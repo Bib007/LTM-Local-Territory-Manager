@@ -54,6 +54,7 @@ POST={
  '/api/restore/preview':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/restore/apply':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/beta/reset':READ_ALL|WRITE_ALL|{'backup.restore'},
+ '/api/export/territory-helper':READ_ALL|{'backup.export'},
  '/api/export/readable/prepare':READ_ALL|{'backup.export'},
  '/api/export/readable/image':READ_ALL|{'backup.export'},
  '/api/export/readable/finish':READ_ALL|{'backup.export'},

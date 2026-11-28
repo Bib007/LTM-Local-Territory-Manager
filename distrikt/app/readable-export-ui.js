@@ -41,3 +41,26 @@ const ReadableExportUI={busy:false,
  }
 };
 document.addEventListener('click',event=>{if(event.target.closest('[data-action="readable-export"]'))ReadableExportUI.open();const start=event.target.closest('#readableExportStart,#readableExportSave');if(start)ReadableExportUI.start(start.id==='readableExportSave');});
+
+const TerritoryHelperExportUI={busy:false,
+ open(){if(!state.beta||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canRoute('post','/api/export/territory-helper')))return;
+  openDialog(`<h2><img src="/territory-helper-icon.webp" width="32" height="32" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui('Eksportér til Territory Helper')}</h2>
+  <p>${ui('Hent én ZIP med distriktsgrænser, forkyndere, tildelinger, lokationer og IB-status i Territory Helpers importformater.')}</p>
+  <p class="notice">${ui('ZIP-filen indeholder private distriktsoplysninger. LTM sender intet til Territory Helper. Kontrollér eksportkontrollen og importér kun i den rigtige menighed. Eksporten er ikke en LTM-sikkerhedskopi.')}</p>
+  <p class="hint">${ui('Importér distrikterne først, kontrollér type og nummer, derefter forkyndere, tildelinger og lokationer. Adresser uden koordinater og ikke-understøttede oplysninger ligger i eksportkontrollen.')}</p>
+  <div class="actions"><button class="primary" id="thExportDownload">${ui('Dan og hent eksportpakke')}</button>${canChooseBackupLocation()?'<button id="thExportSave">'+ui('Gem eksportpakke som…')+'</button>':''}<button data-action="close">${ui('Annuller')}</button></div><p id="thExportStatus" role="status"></p>`,I18n.language());},
+ async start(chooseLocation){if(this.busy)return;this.busy=true;
+  const status=el('thExportStatus'),buttons=[el('thExportDownload'),el('thExportSave')].filter(Boolean),generation=openDialog.generation;
+  const check=()=>{if(openDialog.generation!==generation||!el('dialog').open)throw Error(I18n.text('Eksporten blev afbrudt. Start igen.'));};
+  const name=archiveName('LTM-Territory-Helper');let handle;
+  for(const b of buttons)b.disabled=true;
+  try{if(chooseLocation){try{handle=await pickArchive(name);}catch(e){if(e.name==='AbortError')return;throw e;}}
+   check();status.textContent=I18n.text('Danner eksportpakke…');
+   const r=await fetch('/api/export/territory-helper',{method:'POST',headers:{'Content-Type':'application/json','X-Distrikt-Token':token},body:'{}'});
+   if(!r.ok)throw RequestError.fromResponse(await r.json(),'rejected',r.status,false);
+   check();await saveDownload(r,name,handle,check);check();status.textContent=I18n.text('Eksportpakken er hentet. Læs importvejledningen og eksportkontrollen i ZIP-filen.');
+  }catch(e){if(status?.isConnected)status.textContent=I18n.text(e.message);}
+  finally{this.busy=false;for(const b of buttons)b.disabled=false;}
+ }
+};
+document.addEventListener('click',event=>{if(event.target.closest('[data-action="territory-helper-export"]'))TerritoryHelperExportUI.open();const button=event.target.closest('#thExportDownload,#thExportSave');if(button)TerritoryHelperExportUI.start(button.id==='thExportSave');});

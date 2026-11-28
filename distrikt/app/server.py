@@ -408,6 +408,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/runtime/test':return self.send(self.server.runtime_status.test_notification())
             if self.path=='/api/photo/read':return self.send(self.server.photo_ocr.start(data))
             if self.path=='/api/photo/cancel':return self.send(self.server.photo_ocr.cancel(data.get('id')))
+            if self.path=='/api/export/territory-helper':
+                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
+                from territory_helper_export import write_export
+                return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out))
             if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare())
             if self.path=='/api/export/readable/cancel':return self.send(self.server.readable.cancel(data.get('token')))
             if self.path=='/api/export/readable/image':return self.send(self.server.readable.image(data))

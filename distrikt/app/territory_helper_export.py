@@ -1,0 +1,222 @@
+"""Local, read-only migration archive. CSV headers match TH import samples."""
+import csv
+import io
+import json
+import math
+import zipfile
+from collections import defaultdict
+from datetime import date
+from xml.etree.ElementTree import Element, SubElement, tostring
+
+PUBLISHERS = ('First name', 'Last name', 'Email', 'Phone')
+ASSIGNMENTS = ('Territory type', 'Territory number', 'Territory label', 'Territory notes',
+               'Name', 'Email', 'Phone', 'Assigned', 'Returned', 'Notes')
+LOCATIONS = ('Territory type', 'Territory number', 'Location type', 'Status', 'Latitude',
+             'Longitude', 'Address', 'Number', 'Street', 'Unit', 'Floor', 'City',
+             'County', 'Postal code', 'State', 'Country code')
+TYPES = {'By': 'City', 'Land': 'Rural', 'Ukendt': 'Unknown'}
+LOCATION_TYPES = {'Hus': 'House', 'Lejlighed': 'Apartment', 'Erhverv': 'Business'}
+
+def key(value):
+    return str(value or '').strip().casefold()
+
+def unit_key(a):
+    return tuple(key(a.get(k)) for k in ('road', 'number', 'floor', 'door', 'postcode'))
+
+def coordinate(a):
+    try:
+        lng, lat = float(a['lng']), float(a['lat'])
+        return math.isfinite(lng) and math.isfinite(lat) and -180 <= lng <= 180 and -90 <= lat <= 90
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+def csv_bytes(headers, rows, issues, name):
+    def cell(value):
+        # Spreadsheet formula injection protection; original value is retained
+        # in the private review report, not silently converted.
+        value = '' if value is None else str(value)
+        if value.lstrip().startswith(('=', '+', '-', '@')) and not _numeric(value):
+            issues.append({'reason': 'Spreadsheet formula-like text escaped', 'file': name, 'value': value})
+            return "'" + value
+        return value
+    out = io.StringIO(newline='')
+    writer = csv.writer(out)
+    writer.writerow(headers)
+    writer.writerows([cell(v) for v in row] for row in rows)
+    return out.getvalue().encode('utf-8-sig')
+
+def _numeric(value):
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+def us_date(value):
+    if not value:
+        return ''
+    d = date.fromisoformat(value)
+    return f'{d.month}/{d.day}/{d.year}'
+
+def kml(cards, title):
+    root = Element('kml', {'xmlns': 'http://www.opengis.net/kml/2.2'})
+    doc = SubElement(root, 'Document')
+    SubElement(doc, 'name').text = title
+    folders = {}
+    for card in cards:
+        polygon = card.get('geo_polygon') or []
+        if len(polygon) < 3:
+            continue
+        kind = TYPES.get(card.get('kind'), 'Unknown')
+        if kind not in folders:
+            folders[kind] = SubElement(doc, 'Folder')
+            SubElement(folders[kind], 'name').text = kind
+        mark = SubElement(folders[kind], 'Placemark')
+        SubElement(mark, 'name').text = card['number']
+        SubElement(mark, 'description').text = card.get('name', '')
+        ext = SubElement(mark, 'ExtendedData')
+        for name, value in (('Territory number', card['number']), ('Territory type', kind),
+                            ('Territory label', card.get('name', ''))):
+            SubElement(SubElement(ext, 'Data', {'name': name}), 'value').text = value
+        ring = SubElement(SubElement(SubElement(mark, 'Polygon'), 'outerBoundaryIs'), 'LinearRing')
+        points = polygon if polygon[0] == polygon[-1] else [*polygon, polygon[0]]
+        SubElement(ring, 'coordinates').text = ' '.join(f'{lng},{lat},0' for lng, lat in points)
+    return tostring(root, encoding='utf-8', xml_declaration=True)
+
+def build_files(snapshot):
+    cards = sorted(snapshot['cards'], key=lambda c: (c['number'].casefold(), c['id']))
+    people = {p['id']: p for p in snapshot['publishers']}
+    by_card = {c['id']: c for c in cards}
+    geo = {a['id']: a for a in snapshot['geo'] if a.get('entity') == 'address'}
+    issues = []
+    def review(reason, **fields):
+        issues.append({'reason': reason, **fields})
+    def card_ref(c):
+        return (TYPES.get(c.get('kind'), 'Unknown'), c['number'])
+    publisher_rows, assignment_rows, location_rows = [], [], []
+    for p in sorted(people.values(), key=lambda p: p['name'].casefold()):
+        first, sep, last = p['name'].rpartition(' ')
+        if not sep:
+            first, last = p['name'], ''
+        publisher_rows.append((first, last, p.get('email', ''), p.get('phone', '')))
+        if not last:
+            review('Publisher surname not stored separately; check name split', name=p['name'])
+        if p.get('group') or p.get('group_role') or p.get('pioneer'):
+            review('Service group/function not supported by publisher template',
+                   name=p['name'], group=p.get('group'), group_role=p.get('group_role'), pioneer=p.get('pioneer'))
+    for c in cards:
+        if len(c.get('geo_polygon') or []) < 3:
+            review('Territory has no polygon; create it before importing assignments/locations',
+                   number=c['number'], label=c.get('name',''), type=card_ref(c)[0])
+        if c.get('archived'):
+            review('Archived status must be set manually after import', number=c['number'])
+        if c.get('import_note'):
+            review('Territory note retained for manual import if no assignment carries it',
+                   number=c['number'], note=c['import_note'])
+        members = {}
+        # Prefer selected DAR data; unresolved/import-only locations remain exportable.
+        for a in c.get('geo_addresses', []) or [geo[i] for i in c.get('address_ids', []) if i in geo]:
+            if not a.get('retired'):
+                members[unit_key(a)] = a
+            else:
+                review('Retired address', number=c['number'], address=a)
+        pending = {r['id'] for r in c.get('coordinate_review', [])}
+        imported = c.get('imported_addresses', [])
+        for a in imported:
+            if not c.get('geo_addresses') and not c.get('address_ids') or a.get('id') in pending:
+                members.setdefault(unit_key(a), a)
+        if not members or not c.get('geo_addresses') and not imported:
+            for row in c.get('addresses', []):
+                review('Manual street line; no exact geocoded location', number=c['number'], address=row)
+        ib = [r for r in snapshot['ib'] if r.get('card_id') == c['id']]
+        dnc = set()
+        for row in ib:
+            number = key(row.get('number'))
+            candidates = [k for k,a in members.items()
+                          if key(a.get('road')) == key(row.get('road')) and
+                          (not row.get('postcode') or key(a.get('postcode')) == key(row['postcode'])) and
+                          (row.get('address_id') and row['address_id'] == a.get('id') or
+                           number == key(' '.join(str(a.get(x) or '') for x in ('number','floor','door')).strip()) or
+                           number == key(a.get('number')))]
+            if len(candidates) == 1:
+                dnc.add(candidates[0])
+            else:
+                review('IB could not be matched to exactly one location; retain manually',
+                       number=c['number'], ib=row)
+            if row.get('date') or row.get('date_text') or row.get('import_note'):
+                review('IB date/note not supported in location template', number=c['number'], ib=row)
+        for k,a in members.items():
+            if not coordinate(a) or not a.get('road') or not a.get('number'):
+                review('Location lacks required coordinates/street/number', number=c['number'],
+                       status='Do not call' if k in dnc else 'Unknown', address=a)
+                continue
+            formatted = a.get('label') or ' '.join(str(a.get(x) or '') for x in ('road','number','floor','door','postcode','city')).strip()
+            loc_type = LOCATION_TYPES.get(a.get('type'), 'Apartment' if a.get('floor') or a.get('door') else 'House')
+            country = a.get('country_code') or ('DK' if 7 <= float(a['lng']) <= 16 and 54 <= float(a['lat']) <= 58.5 else '')
+            location_rows.append((*card_ref(c),loc_type,'Do not call' if k in dnc else 'Unknown',
+                                  a['lat'],a['lng'],formatted,a['number'],a['road'],a.get('door',''),
+                                  a.get('floor',''),a.get('city',''),a.get('county',''),a.get('postcode',''),
+                                  a.get('state',''),country))
+    for loan in sorted(snapshot['loans'], key=lambda l:(l.get('assigned',''),l['id'])):
+        c, p = by_card.get(loan.get('card_id')), people.get(loan.get('publisher_id'))
+        if not c or not p:
+            review('Assignment references missing territory or publisher', assignment=loan)
+            continue
+        try:
+            assigned, returned = us_date(loan['assigned']), us_date(loan.get('returned'))
+        except (KeyError, ValueError, TypeError):
+            review('Assignment date invalid', number=c['number'], assignment=loan)
+            continue
+        assignment_rows.append((*card_ref(c),c.get('name',''),c.get('import_note',''),p['name'],
+                                p.get('email',''),p.get('phone',''),assigned,returned,loan.get('note','')))
+    for event in snapshot['completions']:
+        review('Completion/visit count has no dedicated import column', completion=event,
+               number=by_card.get(event.get('card_id'),{}).get('number',''))
+    files = {'Distrikter.kml': kml(cards, 'LTM territories')}
+    for name, headers, rows in [('Forkyndere.csv',PUBLISHERS,publisher_rows),
+                                ('Tildelinger.csv',ASSIGNMENTS,assignment_rows),
+                                ('Lokationer.csv',LOCATIONS,location_rows)]:
+        files[name] = csv_bytes(headers, rows, issues, name)
+    if snapshot.get('boundary'):
+        files['Samlet-distriktsgraense.kml'] = kml([{'number':'Samlet distriktsgrænse',
+                                                    'geo_polygon':snapshot['boundary']['points']}],
+                                                 'Overall boundary')
+    files['Eksportkontrol.json'] = json.dumps(issues, ensure_ascii=False, indent=2).encode('utf-8')
+    files['Eksportkontrol.txt'] = (
+        f"Territories: {len(cards)} (with polygon: {sum(len(c.get('geo_polygon') or [])>=3 for c in cards)})\n"
+        f"Publishers: {len(publisher_rows)}\nAssignments: {len(assignment_rows)}\n"
+        f"Locations: {len(location_rows)}\nManual review entries: {len(issues)}\n"
+        "Read Eksportkontrol.json before import. It contains the specific records requiring manual review.\n"
+    ).encode('utf-8')
+    files['Importvejledning.txt'] = (
+        "LTM -> Territory Helper (CSV and KML)\n\n"
+        "1. Unzip privately. The archive contains personal data. Do not share publicly.\n"
+        "2. Import Distrikter.kml as territories. Territory Helper may rename imported territories or assign a new type. "
+        "Check each imported number and type against the CSV fields; rename/reclassify if necessary. "
+        "Create cards without boundaries manually before importing related data.\n"
+        "3. Import Forkyndere.csv using the CSV publisher importer. Check the first/last name split.\n"
+        "4. Import Tildelinger.csv using CSV assignments. Dates follow the supplied M/D/YYYY template. "
+        "An empty Returned means active assignment. Verify completed history separately.\n"
+        "5. Import Lokationer.csv using CSV locations. IB is represented as Do not call when uniquely matched. "
+        "Verify all IB and location counts before using the destination system.\n"
+        "6. Samlet-distriktsgraense.kml is separate reference geometry; do not import it as an ordinary territory. "
+        "Use the destination's map drawing tools if applicable.\n"
+        "7. Review Eksportkontrol.txt and Eksportkontrol.json for unresolved locations, manual street lines, "
+        "archived status, IB dates/notes, completions and other unsupported fields. "
+        "No API keys, account credentials or local application settings are exported. "
+        "This migration is not a full backup. Keep your original LTM backup until everything is verified.\n\n"
+        "Danish: Importér kort først, kontrollér type og nummer, derefter forkyndere, tildelinger og lokationer. "
+        "Gennemgå eksportkontrollen og IB før brug. Den samlede grænse er en separat referencefil. "
+        "Behold din oprindelige LTM-backup. Ingen data sendes automatisk til Territory Helper.\n"
+    ).encode('utf-8')
+    return files
+
+def write_export(store, out):
+    # Capture one coherent committed snapshot, then generate the archive without
+    # holding the store lock. No network calls or data changes.
+    with store.lock:
+        snapshot = {name: store.all(name) for name in
+                    ('cards','publishers','loans','ib','geo','completions')}
+        snapshot['boundary'] = store.main_boundary()
+    with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in build_files(snapshot).items():
+            archive.writestr(name,content)
