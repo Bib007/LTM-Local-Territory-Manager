@@ -1,0 +1,30 @@
+# International address source — experimental Overture probe
+
+Status: development only. No database imports, no LTM UI change, no automatic external downloads in the released application. Keep the user-tested Territory Helper migration and DAR implementation unchanged.
+
+## Public data probe
+
+Official source: https://docs.overturemaps.org/guides/addresses/
+Client: https://docs.overturemaps.org/getting-data/overturemaps-py/
+Schema: https://docs.overturemaps.org/schema/reference/addresses/address/
+Attribution: https://docs.overturemaps.org/attribution/
+
+Use a separate Python 3.11+ development environment. The official client has native dependencies; do not add these to current Mac/HA/Windows packages yet.
+
+    python3 -m venv .venv-overture
+    source .venv-overture/bin/activate
+    python -m pip install overturemaps==2.1.1
+    python scripts/probe_overture_addresses.py --bbox=-71.068,42.353,-71.058,42.363
+
+This is a small public Boston example from the Overture documentation, not a congregation boundary. Repeat with a public European test area. The script can also inspect a file downloaded using Overture Explorer. It reports counts, missing postcodes, units, duplicates and source licenses; it does not write address records or modify application settings.
+
+## Integration milestones
+
+1. Confirm live downloads, duration, memory and transfer sizes for representative public locations. Check Mac arm64, Intel, Windows and HA supported architectures before selecting the production packaging. Pin and audit dependencies. Avoid downloading whole-country or world datasets.
+2. Separate WGS84 validation from DAR-specific validation. Support country, locality, optional postal code, international house numbers and secondary units in the storage model. Preserve every existing DAR ID and card membership. Do not merge identities across providers based on street and postcode.
+3. Inspect all Danish assumptions in range parsing, filters, map initialization, boundary import, address identity, printable street grouping, Territory Helper export, backup and restore. Keep old settings and data compatible.
+4. Implement an isolated downloader that queries a bounded area, filters locally to the saved polygon, previews counts and incomplete records, then saves public data after explicit confirmation. Keep original provider ID, release, provenance and license. Never upload IB, people, assignment history or names of territories. Preserve source-specific attribution.
+5. Reuse geographic selection after validation. Suggest new/changed addresses conservatively; absence from an Overture release is not evidence of retirement. Never retire DAR records or alter an existing card assignment by changing providers.
+6. Verify on fictional datasets covering US ZIP+4, British alphanumeric postcodes, German/French house numbers, missing postcodes, duplicate streets in multiple towns, distinct countries, non-Danish coordinates, units, imported boundaries, IB and loan history. Require a real native build and end-to-end tests before marking Overture available in settings.
+
+The data is freely accessible without an API key, not a guaranteed service-level agreement. Source-specific licensing and attribution must be observed. Coverage varies; missing fields must never be fabricated.
