@@ -60,7 +60,7 @@ def us_date(value):
     d = date.fromisoformat(value)
     return f'{d.month}/{d.day}/{d.year}'
 
-def kml(cards, title):
+def kml(cards, title, target_type=None):
     root = Element('kml', {'xmlns': 'http://www.opengis.net/kml/2.2'})
     doc = SubElement(root, 'Document')
     SubElement(doc, 'name').text = title
@@ -69,7 +69,7 @@ def kml(cards, title):
         polygon = card.get('geo_polygon') or []
         if len(polygon) < 3:
             continue
-        kind = TYPES.get(card.get('kind'), 'Unknown')
+        kind = target_type if target_type is not None else TYPES.get(card.get('kind'), 'Unknown')
         if kind not in folders:
             folders[kind] = SubElement(doc, 'Folder')
             SubElement(folders[kind], 'name').text = kind
@@ -77,8 +77,12 @@ def kml(cards, title):
         SubElement(mark, 'name').text = card['number']
         SubElement(mark, 'description').text = card.get('name', '')
         ext = SubElement(mark, 'ExtendedData')
+        # Use the destination type consistently; include both the conventional
+        # column names and canonical property names used by TH export readers.
         for name, value in (('Territory number', card['number']), ('Territory type', kind),
-                            ('Territory label', card.get('name', ''))):
+                            ('Territory label', card.get('name', '')),
+                            ('TerritoryNumber', card['number']), ('Number', card['number']),
+                            ('TerritoryType', kind), ('Label', card.get('name', ''))):
             SubElement(SubElement(ext, 'Data', {'name': name}), 'value').text = value
         ring = SubElement(SubElement(SubElement(mark, 'Polygon'), 'outerBoundaryIs'), 'LinearRing')
         points = polygon if polygon[0] == polygon[-1] else [*polygon, polygon[0]]
@@ -96,8 +100,19 @@ def split_import(name, rows):
         yield filename, rows[index*limit:(index+1)*limit]
 
 
-def build_files(snapshot):
+DEFAULT_TARGET_TYPE = '(Imported)'
+
+
+def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True):
+    if not isinstance(target_type,str) or not target_type.strip() or len(target_type.strip())>100 or any(ord(c)<32 for c in target_type) or target_type.strip().startswith(('=', '+', '-', '@')):
+        raise ValueError('Angiv den præcise distriktstype i Territory Helper (1–100 tegn).')
+    target_type=target_type.strip()
+    if type(include_boundaries) is not bool:raise ValueError('Ugyldigt valg af kortgrænser.')
     cards = sorted(snapshot['cards'], key=lambda c: (c['number'].casefold(), c['id']))
+    # A single destination type must never collapse two distinct cards.
+    normalized_numbers=[key(c['number']) for c in cards]
+    if len(set(normalized_numbers)) != len(normalized_numbers):
+        raise ValueError('Flere kort har samme nummer. De kan ikke eksporteres sikkert til én distriktstype.')
     people = {p['id']: p for p in snapshot['publishers']}
     by_card = {c['id']: c for c in cards}
     geo = {a['id']: a for a in snapshot['geo'] if a.get('entity') == 'address'}
@@ -105,7 +120,7 @@ def build_files(snapshot):
     def review(reason, **fields):
         issues.append({'reason': reason, **fields})
     def card_ref(c):
-        return (TYPES.get(c.get('kind'), 'Unknown'), c['number'])
+        return (target_type, c['number'])
     publisher_rows, assignment_rows, location_rows = [], [], []
     for p in sorted(people.values(), key=lambda p: p['name'].casefold()):
         first, sep, last = p['name'].rpartition(' ')
@@ -199,9 +214,10 @@ def build_files(snapshot):
     files = {}
     import_parts = []
     polygons = [c for c in cards if len(c.get('geo_polygon') or []) >= 3]
-    for filename, part in split_import('Distrikter.kml', polygons):
-        files[filename] = kml(part, 'LTM territories')
-        import_parts.append((filename, len(part)))
+    if include_boundaries:
+        for filename, part in split_import('Distrikter.kml', polygons):
+            files[filename] = kml(part, 'LTM territories', target_type)
+            import_parts.append((filename, len(part)))
     for name, headers, rows in [('Forkyndere.csv',PUBLISHERS,publisher_rows),
                                 ('Tildelinger.csv',ASSIGNMENTS,assignment_rows),
                                 ('Lokationer.csv',LOCATIONS,location_rows)]:
@@ -212,13 +228,17 @@ def build_files(snapshot):
     # The header is not counted as a data record.
     import_order = '\n'.join(f'{index}. {filename} ({count} rows / poster)'
                              for index, (filename, count) in enumerate(import_parts, 1))
-    if snapshot.get('boundary'):
+    if include_boundaries and snapshot.get('boundary'):
         files['Samlet-distriktsgraense.kml'] = kml([{'number':'Samlet distriktsgrænse',
                                                     'geo_polygon':snapshot['boundary']['points']}],
                                                  'Overall boundary')
+    files['Distriktsmatch.json'] = json.dumps([{'number':c['number'], 'label':c.get('name',''), 'original_type':c.get('kind',''), 'territory_helper_type':target_type} for c in cards],ensure_ascii=False,indent=2).encode('utf-8')
     files['Eksportkontrol.json'] = json.dumps(issues, ensure_ascii=False, indent=2).encode('utf-8')
     files['Eksportkontrol.txt'] = (
         f"Territories: {len(cards)} (with polygon: {sum(len(c.get('geo_polygon') or [])>=3 for c in cards)})\n"
+        f"Destination territory type / Distriktstype: {target_type}\n"
+        f"Include boundaries / Med kortgrænser: {'yes' if include_boundaries else 'no'}\n"
+        "See Distriktsmatch.json for the expected type and number of every territory.\n"
         f"Publishers: {len(publisher_rows)}\nAssignments: {len(assignment_rows)}\n"
         f"Locations: {len(location_rows)}\nManual review entries: {len(issues)}\n"
         "Read Eksportkontrol.json before import. It contains the specific records requiring manual review.\n"
@@ -231,21 +251,31 @@ def build_files(snapshot):
         "200 publishers, 500 assignment rows and 1000 locations per file. "
         "Import every numbered part once, in the order below. Do not combine the parts. "
         "Skip files with zero records. CSV headers are repeated in every part.\n\n"
-        "2. Import all Distrikter KML files as territories. Territory Helper may rename imported territories or assign a new type. "
-        "Check each imported number and type against the CSV fields; rename/reclassify if necessary. "
-        "Create cards without boundaries manually before importing related data.\n"
+        f"2. Expected destination territory type: {target_type}. "
+        "If KML files are included, import them only once. Territory Helper can create an '(Imported)' type "
+        "or rename territories. Verify the actual type and number against Distriktsmatch.json before proceeding. "
+        "If the type differs, regenerate the data-only export with the actual type; if numbers differ, correct them first. "
+        "If there are no KML files, use the already existing territories; do not re-import boundaries. "
+        "Create missing territories manually before importing related data.\n"
         "3. Import all Forkyndere CSV files using the CSV publisher importer. Check the first/last name split.\n"
         "4. Import all Tildelinger CSV files in numbered order using CSV assignments. Dates follow the supplied M/D/YYYY template. "
         "An empty Returned means active assignment. Verify completed history separately.\n"
         "5. Import all Lokationer CSV files using CSV locations. IB is represented as Do not call when uniquely matched. "
-        "Verify all IB and location counts before using the destination system.\n"
+        "Verify all IB and location counts before using the destination system. "
+        "If the review says 'No change', do not assume the existing location belongs to the expected territory. "
+        "Check its actual territory and IB status; correct mismatches manually before using the destination system.\n"
         "6. Samlet-distriktsgraense.kml is separate reference geometry; do not import it as an ordinary territory. "
         "Use the destination's map drawing tools if applicable.\n"
         "7. Review Eksportkontrol.txt and Eksportkontrol.json for unresolved locations, manual street lines, "
         "archived status, IB dates/notes, completions and other unsupported fields. "
         "No API keys, account credentials or local application settings are exported. "
         "This migration is not a full backup. Keep your original LTM backup until everything is verified.\n\n"
-        "Danish: Importér kort først, kontrollér type og nummer, derefter forkyndere, tildelinger og lokationer. "
+        f"Dansk: Alle tildelinger og lokationer refererer til distriktstypen {target_type}. "
+        "Kontrollér kortenes faktiske type og nummer mod Distriktsmatch.json. "
+        "Hvis kortene allerede findes, skal du ikke importere grænserne igen. "
+        "Hvis typen er en anden, dan en ny eksport med den faktiske type og uden kortgrænser. "
+        "Importér derefter forkyndere, tildelinger og lokationer. "
+        "Ved Ingen ændring: kontrollér korttilknytningen og IB i Territory Helper, før du fortsætter. "
         "Gennemgå eksportkontrollen og IB før brug. Den samlede grænse er en separat referencefil. "
         "Behold din oprindelige LTM-backup. Ingen data sendes automatisk til Territory Helper.\n"
         "Filerne er automatisk opdelt: 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1000 lokationer pr. fil. "
@@ -255,7 +285,7 @@ def build_files(snapshot):
     ).encode('utf-8')
     return files
 
-def write_export(store, out):
+def write_export(store, out, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True):
     # Capture one coherent committed snapshot, then generate the archive without
     # holding the store lock. No network calls or data changes.
     with store.lock:
@@ -263,5 +293,5 @@ def write_export(store, out):
                     ('cards','publishers','loans','ib','geo','completions')}
         snapshot['boundary'] = store.main_boundary()
     with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, content in build_files(snapshot).items():
+        for name, content in build_files(snapshot,target_type,include_boundaries).items():
             archive.writestr(name,content)

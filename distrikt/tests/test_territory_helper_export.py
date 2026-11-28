@@ -108,6 +108,31 @@ class TerritoryHelperExportTests(unittest.TestCase):
         self.assertIn('Samlet-distriktsgraense.kml',files)
         self.assertNotIn('Samlet-distriktsgraense.kml (',files['Eksportkontrol.txt'].decode('utf-8'))
 
+    def test_destination_type_matches_kml_assignments_and_locations(self):
+        a={'id':'a','road':'Testvej','number':'1','lat':55.1,'lng':10.1}
+        c={'id':'c','number':'001','kind':'By','geo_polygon':[[10,55],[10.2,55],[10.1,55.2]],
+           'geo_addresses':[a]}
+        snapshot={'cards':[c],'publishers':[{'id':'p','name':'Test Person'}],
+                  'loans':[{'id':'l','card_id':'c','publisher_id':'p','assigned':'2026-01-02'}],
+                  'ib':[],'geo':[],'completions':[]}
+        for kind in ('(Imported)','Eget distrikt'):
+            files=build_files(snapshot,kind)
+            for filename in ('Tildelinger.csv','Lokationer.csv'):
+                rows=list(csv.DictReader(io.StringIO(files[filename].decode('utf-8-sig'))))
+                self.assertEqual(rows[0]['Territory type'],kind)
+                self.assertEqual(rows[0]['Territory number'],'001')
+            root=ET.fromstring(files['Distrikter.kml'])
+            self.assertEqual(root.find('.//{*}Data[@name="TerritoryType"]/{*}value').text,kind)
+            self.assertEqual(json.loads(files['Distriktsmatch.json'])[0]['territory_helper_type'],kind)
+        data_only=build_files(snapshot,'(Imported)',False)
+        self.assertFalse(any(n.endswith('.kml') for n in data_only))
+        self.assertIn('Tildelinger.csv',data_only)
+        self.assertIn('Lokationer.csv',data_only)
+        duplicate={**snapshot,'cards':[c,dict(c,id='c2')]}
+        with self.assertRaisesRegex(ValueError,'samme nummer'):build_files(duplicate)
+        with self.assertRaises(ValueError):build_files(snapshot,' ')
+        with self.assertRaises(ValueError):build_files(snapshot,'(Imported)','false')
+
     def test_read_only_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=Store(tmp)
