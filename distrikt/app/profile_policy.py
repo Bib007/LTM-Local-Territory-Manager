@@ -66,6 +66,7 @@ POST={
  '/api/share/date-preview':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/publish':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/withdraw':('sharing.manage','cards.view'), '/api/share/retry':('sharing.manage','cards.view'),
+ '/api/address-source/overture-preview':('connections.manage','settings.manage','geo.view'),
  '/api/address-source/connect':('connections.manage',), '/api/address-source/check':('connections.manage',),
  '/api/address-source/diagnose':('connections.manage',), '/api/address-source/disconnect':('connections.manage',),
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),

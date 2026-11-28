@@ -440,6 +440,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     with self.server.sharing.lock:
                         result=self.server.restores.apply(data.get('token'));self.server.profiles.bases.clear()
                         return self.send(result)
+            if self.path=='/api/address-source/overture-preview':
+                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
+                from overture_preview import download_preview
+                return self.send(download_preview(data.get('bbox')))
             if self.path=='/api/address-source/connect':return self.send(self.server.address_source.connect(data.get('api_key')))
             if self.path=='/api/connections/restore':return self.send(restore_connections(self.server,data.get('backup'),data.get('confirmation')))
             if self.path=='/api/address-source/check':return self.send(self.server.address_source.check())

@@ -46,6 +46,8 @@ def command(output):
         "--hidden-import", "s13_reader",
         "--icon", str(ROOT / "distrikt" / "icon.png"),
     ]
+    if os.environ.get('LTM_OVERTURE_PREVIEW')=='1':
+        args += ['--hidden-import','overturemaps.cli','--collect-all','overturemaps','--copy-metadata','overturemaps','--collect-data','certifi']
     if sys.platform == "darwin":
         args += ["--windowed", "--osx-bundle-identifier", "org.localterritorymanager.ltm" + (".beta" if "-beta." in version() else "")]
     else:

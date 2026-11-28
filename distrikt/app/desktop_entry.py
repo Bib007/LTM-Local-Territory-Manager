@@ -25,6 +25,9 @@ def main(argv=None):
         date_font()
         print(json.dumps({'ok':True,'build':server.IMPORT_BUILD}))
         return
+    if args and args[0]=='--ltm-overture-download':
+        from overture_preview import worker
+        worker(args[1:]);return
     if args == ['--ltm-read-s13']:
         # Maintain the existing disposable subprocess boundary for PDF imports.
         runpy.run_module('s13_reader', run_name='__main__')

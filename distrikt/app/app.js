@@ -75,7 +75,7 @@ class RequestError extends Error{
  }
 }
 const WriteGuard={uncertain:false,needsReview:false,loginExpired:false,error:null,epoch:0,
- writes(path,body){return !!body&&!(path==='/api/mutate'&&typeof body.action==='string'&&body.action.endsWith('.preview'))&&!['/api/profiles/edit-base','/api/profiles/edit-base/release','/api/runtime/test','/api/profiles/heartbeat','/api/profiles/guide/preview','/api/photo/read','/api/photo/cancel','/api/share/prepare','/api/share/date-preview','/api/share/check','/api/address-source/diagnose','/api/restore/preview','/api/profiles/backup/preview','/api/address-source/check','/api/open-data','/api/logout','/api/shutdown','/api/geo/pause'].includes(path);},
+ writes(path,body){return !!body&&!(path==='/api/mutate'&&typeof body.action==='string'&&body.action.endsWith('.preview'))&&!['/api/profiles/edit-base','/api/profiles/edit-base/release','/api/runtime/test','/api/profiles/heartbeat','/api/profiles/guide/preview','/api/photo/read','/api/photo/cancel','/api/share/prepare','/api/share/date-preview','/api/address-source/overture-preview','/api/share/check','/api/address-source/diagnose','/api/restore/preview','/api/profiles/backup/preview','/api/address-source/check','/api/open-data','/api/logout','/api/shutdown','/api/geo/pause'].includes(path);},
  assert(epoch=this.epoch){if(this.uncertain||this.needsReview||epoch!==this.epoch)throw new RequestError('Kontrollér den tidligere ændring med Opdater, før du gemmer igen.','blocked',0,'',true);if(this.loginExpired)throw new RequestError('Login er udløbet · log ind igen.','login',401,'',true);},
  mark(error){this.uncertain=true;this.error=error;this.epoch++;clearTimeout(autosaveTimer);failed(error);},
  requireRefresh(error){this.needsReview=true;this.error=error;this.epoch++;clearTimeout(autosaveTimer);failed(error);},
@@ -94,7 +94,7 @@ async function api(path,body){
  if(path==='/api/mutate'&&state?.profile&&!explicitBase){body={...body,profile_snapshot:ProfilesUI.dialogBase||state.profile.snapshot};}
  const writing=WriteGuard.writes(path,body);if(writing)WriteGuard.assert();
  const problem=(key,kind,status=0,detail='')=>new RequestError(key,kind,status,detail,writing);
- const controller=typeof AbortController==='function'?new AbortController():null,timer=controller?setTimeout(()=>controller.abort(),['/api/share/connect','/api/share/check','/api/address-source/connect','/api/address-source/check','/api/address-source/diagnose'].includes(path)?90000:writing?60000:30000):null;
+ const controller=typeof AbortController==='function'?new AbortController():null,timer=controller?setTimeout(()=>controller.abort(),['/api/share/connect','/api/share/check','/api/address-source/connect','/api/address-source/check','/api/address-source/diagnose'].includes(path)?90000:path==='/api/address-source/overture-preview'?150000:writing?60000:30000):null;
  try{
  const previousState=state,previousRevision=state?.revision,profileGeneration=openDialog.generation,profileContext=path==='/api/mutate'&&state?.profile&&!explicitBase&&typeof EditorBases!=='undefined'?(el('dialog').open?EditorBases.current:EditorBases.page):null;
  let r;try{r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Distrikt-Token':token,...(body?{'Content-Type':'application/json'}:{})},...(controller?{signal:controller.signal}:{}),...(body?{body:JSON.stringify(body)}:{})});}
