@@ -28,3 +28,6 @@ jobs:
         run: python scripts/probe_overture_addresses.py --bbox=-71.068,42.353,-71.058,42.363
       - name: Download and inspect public Amsterdam addresses
         run: python scripts/probe_overture_addresses.py --bbox=4.885,52.365,4.895,52.375
+
+      - name: Download public Biesenthal addresses and inspect licenses
+        run: python scripts/probe_overture_addresses.py --bbox=13.625,52.762,13.645,52.778
