@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Isolated native-bundle smoke test. Never reads the user's LTM data."""
 import argparse
+import base64
+import struct
+import zlib
 import json
 import subprocess
 import tempfile
@@ -9,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 
-def request(base, url, token=None, body=None):
+def request(base, url, token=None, body=None, timeout=8):
     headers = {}
     if token:
         headers["X-Distrikt-Token"] = token
@@ -17,7 +20,7 @@ def request(base, url, token=None, body=None):
         headers["Content-Type"] = "application/json"
     payload = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + url, data=payload, headers=headers)
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=8) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -49,6 +52,21 @@ def check(executable):
                 "action": "card.save", "data": {"number": "990", "temporary": True}
             })
             assert saved.get("result", {}).get("id"), saved
+            # Render a public date preview in the actual frozen executable,
+            # without OAuth credentials, network calls or any real district data.
+            manual=request(info["url"],"/api/mutate",info["token"],{
+                "action":"card.save","data":{"number":"991","addresses":[{"road":"Fiktivvej","numbers":"1","count":1,"type":"Hus"}]}
+            })["result"]["id"]
+            recipe=request(info["url"],"/api/share/prepare",info["token"],{"card_id":manual})
+            def chunk(kind,payload):
+                return struct.pack(">I",len(payload))+kind+payload+struct.pack(">I",zlib.crc32(kind+payload)&0xffffffff)
+            pixels=(b"\x00"+b"\xff"*(2200*3))*1560
+            png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",2200,1560,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b"")
+            result=request(info["url"],"/api/share/date-preview",info["token"],{
+                "card_id":manual,"fingerprint":recipe["fingerprint"],"date_fingerprint":recipe["date_fingerprint"],
+                "png":"data:image/png;base64,"+base64.b64encode(png).decode()
+            },timeout=30)
+            assert result["png"].startswith("data:image/png;base64,"), "Native public date preview failed"
             # The same executable must also support the isolated PDF worker.
             worker = execute("--ltm-read-s13")
             assert worker.returncode == 0, worker.stderr[:1000]

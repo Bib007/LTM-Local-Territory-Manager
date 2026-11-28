@@ -57,6 +57,20 @@ class NativeDesktopTests(unittest.TestCase):
         self.assertTrue(handler._context.check_hostname)
         self.assertEqual(handler._context.verify_mode, ssl.CERT_REQUIRED)
 
+    def test_frozen_macos_google_uses_packaged_certificate_roots(self):
+        from sharing import google_opener
+        context = ssl.create_default_context()
+        bundle = '/fictional/certifi/cacert.pem'
+        with patch.object(sys,'frozen',True,create=True), patch.object(sys,'platform','darwin'), \
+                patch.dict(sys.modules,{'certifi':SimpleNamespace(where=lambda:bundle)}), \
+                patch('ssl.create_default_context',return_value=context), \
+                patch.object(context,'load_verify_locations') as load:
+            opener=google_opener()
+        load.assert_called_once_with(cafile=bundle)
+        handler=next(h for h in opener.handlers if isinstance(h,urllib.request.HTTPSHandler))
+        self.assertTrue(handler._context.check_hostname)
+        self.assertEqual(handler._context.verify_mode,ssl.CERT_REQUIRED)
+
     def test_local_start(self):
         with patch.object(desktop_entry.server, 'main') as start:
             desktop_entry.main(['--data-dir', '/tmp/fictional', '--no-browser'])

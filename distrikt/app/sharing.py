@@ -6,6 +6,7 @@ import json
 import os
 import re
 import struct
+import ssl
 import sys
 import threading
 import time
@@ -28,10 +29,19 @@ SCOPE='https://www.googleapis.com/auth/drive.file'
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 
+def google_opener():
+    if sys.platform == 'darwin' and getattr(sys, 'frozen', False):
+        import certifi
+        context = ssl.create_default_context()
+        context.load_verify_locations(cafile=certifi.where())
+        return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(NoRedirect())
+
+
 def request(url,data=None,headers=None,method=None):
     req=urllib.request.Request(url,data=data,headers=headers or {},method=method)
     try:
-        with urllib.request.build_opener(NoRedirect()).open(req,timeout=30) as r:return json.load(r) if r.status!=204 else {}
+        with google_opener().open(req,timeout=30) as r:return json.load(r) if r.status!=204 else {}
     except urllib.error.HTTPError as e:
         if e.code in (401,403):raise ValueError('Google afviste adgangen. Kontrollér kontoen og forbind Google igen.') from None
         raise ValueError('Google svarede med HTTP '+str(e.code)+'. Prøv igen senere.') from None
