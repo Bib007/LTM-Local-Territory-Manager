@@ -44,8 +44,20 @@ def request(url,data=None,headers=None,method=None):
         with google_opener().open(req,timeout=30) as r:return json.load(r) if r.status!=204 else {}
     except urllib.error.HTTPError as e:
         if e.code in (401,403):raise ValueError('Google afviste adgangen. Kontrollér kontoen og forbind Google igen.') from None
+        if e.code==400 and url=='https://oauth2.googleapis.com/token':
+            # Do not echo the raw OAuth error or any credential values.
+            try:code=json.loads(e.read(4096)).get('error')
+            except (ValueError,OSError,AttributeError):code=None
+            if code in ('invalid_grant','invalid_client','unauthorized_client','invalid_scope'):
+                raise ValueError('Google afviste forbindelsesfilen (OAuth '+code+'). Den tidligere forbindelse er ikke ændret.') from None
         raise ValueError('Google svarede med HTTP '+str(e.code)+'. Prøv igen senere.') from None
-    except (urllib.error.URLError,TimeoutError,OSError):raise ValueError('Ingen forbindelse til Google. Upload forsøges igen senere.') from None
+    except (urllib.error.URLError,TimeoutError,OSError) as error:
+        cause=getattr(error,'reason',error)
+        if isinstance(cause,ssl.SSLCertVerificationError):
+            raise ValueError('Googles sikre forbindelse kunne ikke bekræftes (NET-TLS). Den gemte forbindelse er ikke ændret.') from None
+        if isinstance(cause,TimeoutError):
+            raise ValueError('Google svarede ikke inden for tidsgrænsen (NET-TIMEOUT).') from None
+        raise ValueError('Ingen forbindelse til Google (NET-CONNECTION). Den gemte forbindelse er ikke ændret.') from None
 
 class Drive:
     def __init__(self,root):self.path=Path(root)/'drive-auth.json';self.access='';self.expires=0;self.lock=threading.RLock()
@@ -63,7 +75,7 @@ class Drive:
         if not path.startswith('/') or '://' in path:raise ValueError('Ugyldig Google-handling.')
         body=json.dumps(data).encode() if isinstance(data,dict) else data
         return request(('https://www.googleapis.com/upload/drive/v3' if upload else 'https://www.googleapis.com/drive/v3')+path,body,{'Authorization':'Bearer '+self.token(),'Content-Type':content_type},method)
-    def connect(self,config):
+    def _validate_connection(self,config):
         if not isinstance(config,dict):raise ValueError('Vælg forbindelsesfilen fra Google-guiden.')
         wanted={k:config.get(k) for k in ('client_id','client_secret','refresh_token')}
         if any(not isinstance(v,str) or not v or len(v)>8192 for v in wanted.values()) or not wanted['client_id'].endswith('.apps.googleusercontent.com'):raise ValueError('Ugyldig Google-forbindelsesfil.')
@@ -75,8 +87,23 @@ class Drive:
         token=result['access_token']
         info=request('https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)',headers={'Authorization':'Bearer '+token})
         wanted['account']=info.get('user',{}).get('emailAddress','')
-        with self.lock:write_private(self.path,wanted);self.access=token;self.expires=time.monotonic()+min(int(result.get('expires_in',3600)),3600)-60
-        return self.status()
+        return wanted,token,time.monotonic()+min(int(result.get('expires_in',3600)),3600)-60
+    def connect(self,config):
+        with self.lock:
+            wanted,token,expires=self._validate_connection(config)
+            write_private(self.path,wanted);self.access=token;self.expires=expires
+            return self.status()
+    def check(self):
+        # A saved/backup-restored file alone does not prove OAuth or Drive
+        # access. Validate both without replacing credentials or publishing.
+        with self.lock:
+            if not self.connected():raise ValueError('Forbind Google Drive under Indstillinger → Forbindelser først.')
+            saved=json.loads(self.path.read_text())
+            wanted,token,expires=self._validate_connection(saved)
+            if saved.get('account') and wanted['account']!=saved['account']:
+                raise ValueError('Google-forbindelsen tilhører en anden konto. Kontrollér forbindelsesfilen.')
+            self.access=token;self.expires=expires
+            return {'connected':True,'account':wanted['account'],'verified':True}
     def status(self):
         with self.lock:
             value=json.loads(self.path.read_text()) if self.connected() else {}

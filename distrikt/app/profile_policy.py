@@ -60,7 +60,7 @@ POST={
  '/api/export/readable/finish':READ_ALL|{'backup.export'},
  '/api/export/readable/cancel':READ_ALL|{'backup.export'},
  '/api/connections/restore':('connections.manage',),
- '/api/share/connect':('connections.manage',),
+ '/api/share/connect':('connections.manage',), '/api/share/check':('connections.manage',),
  '/api/share/disconnect':('connections.manage',),
  '/api/share/prepare':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/date-preview':('sharing.manage','cards.view','geo.view','loans.view','history.view'),

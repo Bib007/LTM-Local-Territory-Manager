@@ -21,6 +21,23 @@ class NativeDesktopTests(unittest.TestCase):
         self.assertEqual(resource_paths.templates_dir(), APP.parent / 'templates')
         self.assertEqual(resource_paths.vendor_dir(), APP / 'vendor_py')
 
+    def test_build_identity_changes_when_sharing_or_server_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'territory-helper-ui.js').write_text('same')
+            (root/'sharing.py').write_text('old implementation')
+            (root/'server.py').write_text('old server')
+            first=resource_paths.desktop_build_id(root)
+            self.assertEqual(resource_paths.desktop_build_id(root),first)
+            (root/'sharing.py').write_text('new implementation')
+            second=resource_paths.desktop_build_id(root)
+            self.assertNotEqual(second,first)
+            (root/'server.py').write_text('new server')
+            self.assertNotEqual(resource_paths.desktop_build_id(root),second)
+            before=resource_paths.desktop_build_id(root)
+            (root/'drive-auth.json').write_text('fictional private data')
+            self.assertEqual(resource_paths.desktop_build_id(root),before)
+
     def test_frozen_assets(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(sys, 'frozen', True, create=True), patch.object(sys, '_MEIPASS', directory, create=True):

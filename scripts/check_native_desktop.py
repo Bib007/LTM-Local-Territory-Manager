@@ -45,9 +45,15 @@ def check(executable):
             raise AssertionError("Native LTM never started")
         info = None
         try:
+            resources=execute('--ltm-check-network-resources')
+            assert resources.returncode==0,resources.stderr[:1000]
+            verified=json.loads(resources.stdout)
+            assert verified['ok'] is True
             info = launch()
             assert info["url"].startswith("http://127.0.0.1:")
-            assert request(info["url"], "/api/ping")["app"] == "Distrikt"
+            ping=request(info["url"], "/api/ping")
+            assert ping['app']=='Distrikt'
+            assert ping.get('import_build')==verified['build'], 'Running server has a different build identity'
             saved = request(info["url"], "/api/mutate", info["token"], {
                 "action": "card.save", "data": {"number": "990", "temporary": True}
             })

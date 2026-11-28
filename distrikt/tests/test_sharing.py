@@ -301,6 +301,21 @@ class SharingTests(unittest.TestCase):
         with patch('sharing.request',side_effect=ValueError('fake auth failure')):
             with self.assertRaises(ValueError):drive.connect({'client_id':'test.apps.googleusercontent.com','client_secret':'TEST','refresh_token':'NEW'})
         self.assertIn('OLD_PRIVATE',drive.path.read_text())
+    def test_restored_google_connection_requires_actual_oauth_and_drive_check(self):
+        drive=Drive(self.temp.name)
+        saved={'client_id':'test.apps.googleusercontent.com','client_secret':'FICTIONAL',
+               'refresh_token':'FICTIONAL','account':'fake@example.invalid'}
+        drive.path.write_text(json.dumps(saved))
+        original=drive.path.read_bytes()
+        with patch('sharing.request',side_effect=[{'access_token':'FICTIONAL_ACCESS','scope':'https://www.googleapis.com/auth/drive.file','expires_in':3600},
+                                                 {'user':{'emailAddress':saved['account']}}]) as call:
+            self.assertTrue(drive.check()['verified'])
+            self.assertEqual(call.call_count,2)
+        self.assertEqual(drive.path.read_bytes(),original)
+        with patch('sharing.request',side_effect=ValueError('fictional rejected credentials')):
+            with self.assertRaises(ValueError):drive.check()
+        self.assertEqual(drive.path.read_bytes(),original)
+
     def test_api_upload_reuses_existing_file_and_minimum_permissions(self):
         d=Drive(self.temp.name);calls=[]
         def api(path,data=None,method=None,content_type=None,upload=False):

@@ -20,7 +20,7 @@ import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from pathlib import Path
-from resource_paths import app_dir
+from resource_paths import app_dir, desktop_build_id
 from urllib.parse import parse_qs, urlsplit
 from store import Store, MODULES
 from pdf_export import s13_pdf
@@ -43,11 +43,9 @@ from connection_backup import export as export_connections,restore as restore_co
 
 APP=app_dir()
 VERSION='1.15.0-beta.6'
-# Preview installers can share a version number. Do not reuse a server from
-# an earlier installer with a different import UI or DAR connection code.
-IMPORT_BUILD=(hashlib.sha256((APP/'territory-helper-ui.js').read_bytes() + (APP/'workspace.js').read_bytes() +
-                            (APP/'address_source.py').read_bytes()).hexdigest()[:16]
-              if '-beta.' in VERSION and (APP/'territory-helper-ui.js').is_file() else None)
+# Preview installers can share a version number. Do not reuse an older
+# server after any shipped application-code or UI change.
+IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
 DEFAULT_DATA=(Path.home()/'Library'/'Application Support'/'Distrikt' if sys.platform=='darwin' else Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'.local'/'share')))/'Distrikt')
 
 if '-beta.' in VERSION:DEFAULT_DATA=DEFAULT_DATA.with_name('Distrikt-beta')
@@ -447,6 +445,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 from dar_diagnostic import diagnose
                 return self.send(diagnose(self.server.address_source))
             if self.path=='/api/address-source/disconnect':return self.send(self.server.address_source.disconnect())
+            if self.path=='/api/share/check':return self.send(self.server.sharing.drive.check())
             if self.path=='/api/share/connect':
                 with self.server.sharing.lock:
                     before=self.server.sharing.drive.status();old_auth=json.loads(self.server.sharing.drive.path.read_text()) if self.server.sharing.drive.connected() else None
