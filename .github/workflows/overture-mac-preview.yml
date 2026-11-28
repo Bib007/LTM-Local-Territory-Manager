@@ -1,0 +1,60 @@
+name: Overture experimental Apple Silicon DMG
+on:
+  push:
+    branches: [codex/international-overture-probe]
+    paths:
+      - 'distrikt/app/**'
+      - 'distrikt/tests/test_overture_preview.py'
+      - 'scripts/build_native_desktop.py'
+      - '.github/workflows/overture-mac-preview.yml'
+permissions:
+  contents: read
+jobs:
+  mac-preview:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      LTM_OVERTURE_PREVIEW: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install pinned native and experimental Overture dependencies
+        run: python -m pip install pyinstaller==6.22.3 pillow==11.3.0 qrcode==8.2 pypdf==6.21.4 typing_extensions==4.16.0 certifi==2026.11.20 overturemaps==2.1.1 click==8.5.1 colorama==0.4.6 numpy==2.5.5 orjson==3.13.0 pyarrow==26.0.1 pyfiglet==1.0.4 shapely==2.2.0 tqdm==4.70.1
+      - name: Test license gate and native startup
+        run: |
+          python -m unittest discover -s distrikt/tests -p test_overture_preview.py -v
+          python -m unittest discover -s distrikt/tests -p test_native_desktop.py -v
+      - name: Build experimental native application
+        run: python scripts/build_native_desktop.py --output dist-native
+      - name: Smoke-test isolated LTM application
+        run: python scripts/check_native_desktop.py --executable dist-native/LTM.app/Contents/MacOS/LTM
+      - name: Live address download from frozen executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          dist-native/LTM.app/Contents/MacOS/LTM --ltm-overture-download '4.885,52.365,4.895,52.375' "$tmp/addresses.geojson"
+          PYTHONPATH=distrikt/app python - "$tmp/addresses.geojson" <<'PY'
+          import sys,json
+          from overture_preview import parse_preview,bbox_value
+          result=parse_preview(sys.argv[1],bbox_value('4.885,52.365,4.895,52.375'))
+          assert result['accepted']>0 and result['database_writes']==0
+          print(json.dumps({k:v for k,v in result.items() if k not in ('sample','geojson')}))
+          PY
+      - name: Package experimental DMG
+        run: |
+          codesign --force --deep --sign - --timestamp=none dist-native/LTM.app
+          codesign --verify --deep --strict dist-native/LTM.app
+          mkdir -p dist-native/_dmg
+          ditto dist-native/LTM.app 'dist-native/_dmg/LTM Beta.app'
+          hdiutil create -volname 'LTM Overture experimental beta' -srcfolder dist-native/_dmg -format UDZO -ov dist-native/LTM-Overture-AppleSilicon-experimental.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LTM-Overture-experimental-AppleSilicon-DMG
+          path: dist-native/LTM-Overture-AppleSilicon-experimental.dmg
+          if-no-files-found: error
