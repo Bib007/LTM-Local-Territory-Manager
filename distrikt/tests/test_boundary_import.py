@@ -65,7 +65,7 @@ class BoundaryImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ingen polygoner'):preview_boundary(kml('<Point><coordinates>10,55</coordinates></Point>'))
 
     def test_holes_duplicate_corners_outside_denmark_crossings_and_bad_numbers_reject(self):
-        for body in (polygon(inner='<innerBoundaryIs/>'),polygon(POINTS+POINTS[:1]),polygon([[1,1],[2,1],[1,2]]),polygon([[10,55],[10.03,55.02],[10.03,55],[10,55.03]]),polygon().replace('10,55,0','NaN,55,0'),polygon().replace('10,55,0','10,55,NaN'),polygon().replace('10,55,0','x,55,0')):
+        for body in (polygon(inner='<innerBoundaryIs/>'),polygon(POINTS+POINTS[:1]),polygon([[181,1],[182,1],[181,2]]),polygon([[10,55],[10.03,55.02],[10.03,55],[10,55.03]]),polygon().replace('10,55,0','NaN,55,0'),polygon().replace('10,55,0','10,55,NaN'),polygon().replace('10,55,0','x,55,0')):
             with self.subTest(body=body[:100]),self.assertRaises(ValueError):preview_boundary(kml(body))
 
     def test_main_and_card_boundaries_accept_5000_corners(self):

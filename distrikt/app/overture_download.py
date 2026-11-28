@@ -1,0 +1,76 @@
+"""Bounded public address downloads for the existing geographic store.
+
+No automatic retirement; CC0 only. Keep DAR and Overture identities separate.
+"""
+import math
+import uuid
+from collections import Counter
+from geography import valid_coordinate, valid_polygon, point_in_polygon
+from overture_preview import download_preview
+
+def tiles(bbox):
+    if not isinstance(bbox,list) or len(bbox)!=4:raise ValueError('Vælg et kortudsnit.')
+    w,s=valid_coordinate(bbox[:2]);e,n=valid_coordinate(bbox[2:])
+    if w>=e or s>=n or e-w>180:raise ValueError('Vælg et mindre kortudsnit.')
+    nx=max(1,math.ceil((e-w)/.01));ny=max(1,math.ceil((n-s)/.01))
+    if nx*ny>500:raise ValueError('Området kræver mere end 500 udsnit. Vælg et mindre område.')
+    return [[w+(e-w)*i/nx,s+(n-s)*j/ny,w+(e-w)*(i+1)/nx,s+(n-s)*(j+1)/ny]
+            for j in range(ny) for i in range(nx)]
+
+def convert(result,polygon=None):
+    candidates=[];skipped=0
+    for feature in result['geojson']['features']:
+        p=feature['properties'];lng,lat=valid_coordinate(feature['geometry']['coordinates'])
+        if polygon and not point_in_polygon([lng,lat],polygon):continue
+        if p['country']=='DK' or len(p['road'])>120 or len(p['number'])>30 or len(p['unit'])>30 or len(p['city'])>120:
+            skipped+=1;continue
+        label=' '.join(v for v in (p['road'],p['number'],p['unit'],p['postcode'],p['city'],p['country']) if v)
+        if len(label)>250:skipped+=1;continue
+        house=uuid.uuid5(uuid.NAMESPACE_URL,'|'.join(p[k].casefold() for k in ('country','city','postcode','road','number'))).hex
+        row=dict(id='overture:'+uuid.uuid5(uuid.NAMESPACE_URL,p['source_id']).hex,
+                 entity='address',road=p['road'],number=p['number'],postcode=p['postcode'],
+                 floor='',door=p['unit'],city=p['city'],country_code=p['country'],source_id=p['source_id'],
+                 provenance=p['provenance'],lng=lng,lat=lat,label=label,house_id='overture-house:'+house,
+                 count=1,type='Lejlighed' if p['unit'] else 'Hus',verified=False)
+        candidates.append(row)
+    from geo_store import address_key
+    counts=Counter(address_key(row) for row in candidates)
+    safe=[row for row in candidates if counts[address_key(row)]==1]
+    return safe,skipped+len(candidates)-len(safe)
+
+def download(downloads,kind,data,progress):
+    store=downloads.store
+    polygon=None
+    if kind=='boundary':
+        with store.lock:
+            boundary=store.main_boundary()
+        if not boundary:raise ValueError('Kontrollér og gem den samlede grænse først.')
+        polygon=valid_polygon(boundary['points'],limit=5000)
+        bbox=[min(p[0] for p in polygon),min(p[1] for p in polygon),max(p[0] for p in polygon),max(p[1] for p in polygon)]
+    else:bbox=data.get('bbox')
+    areas=tiles(bbox)
+    received=set();saved=0;restricted=0;skipped=0
+    for index,area in enumerate(areas):
+        downloads.check_cancel()
+        progress(completed=index,total=len(areas),message=f'Overture · udsnit {index+1}/{len(areas)}')
+        result=download_preview(','.join(map(str,area)))
+        downloads.check_cancel()
+        rows,missed=convert(result,polygon)
+        skipped+=missed;restricted+=result['restricted']
+        # Adjacent tiles can include the same edge address.
+        rows=[row for row in rows if row['id'] not in received]
+        received.update(row['id'] for row in rows)
+        downloads.received_addresses(row['id'] for row in rows)
+        if rows:
+            with store.lock:
+                if polygon and (store.main_boundary() or {}).get('points')!=polygon:
+                    raise ValueError('Grænsen er ændret. Start en ny hentning til den gemte grænse.')
+                value=store.mutate('geo.import',{'records':rows,'source':'Overture Maps',
+                  'label':'Overture · CC0','bbox':area,'review_changes':True})
+                saved+=value['count']
+        progress(completed=index+1,total=len(areas))
+    warnings=[]
+    if restricted:warnings.append(f'Overture: {restricted} poster med ikke-godkendt licens blev udeladt.')
+    if skipped:warnings.append(f'Overture: {skipped} poster blev udeladt (Danmark, tvetydige dubletter eller adresseformat).')
+    return dict(count=saved,received_count=len(received),warnings=warnings,complete=False,
+                note='Overture · CC0. Eksisterende adresser fjernes ikke, hvis de mangler i kilden.')

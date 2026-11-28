@@ -29,9 +29,13 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         self.address_source=address_source if address_source is not None else (Datafordeler(store.root) if store is not None else None)
     def start(self,kind,data):
         if kind not in ('road','area','osm','postcode','boundary'):raise ValueError('Ukendt hentning.')
-        if kind!='osm':
-            from address_provider import require_danish
-            require_danish(self.store)
+        from address_provider import selected,require_danish
+        provider=selected(self.store)
+        if kind!='osm' and not (provider=='overture' and kind in ('area','boundary')):require_danish(self.store)
+        if provider=='overture' and kind in ('area','boundary'):
+            from overture_preview import available
+            if not available():raise ValueError('Overture-klienten er ikke installeret i denne version.')
+        data={**data,'_provider':provider}
         with self.lock:
             if self.active:raise ValueError('En hentning kører allerede. Vent på den før næste område.')
             ident=uuid.uuid4().hex
@@ -78,7 +82,10 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
             if seconds is not None:
                 if type(seconds) not in (int,float) or not __import__('math').isfinite(seconds) or not 0<seconds<=10800:raise ValueError('Ugyldig tidsgrænse for baggrundskontrol.')
                 self.deadline=time.monotonic()+seconds;self.background_work=True
-            if kind=='road':result=self.road(data,lambda **kw:self.update(ident,**kw))
+            if data.get('_provider')=='overture' and kind in ('area','boundary'):
+                from overture_download import download
+                result=download(self,kind,data,lambda **kw:self.update(ident,**kw))
+            elif kind=='road':result=self.road(data,lambda **kw:self.update(ident,**kw))
             elif kind=='postcode':result=self.postcode(data,lambda **kw:self.update(ident,**kw))
             elif kind=='boundary':result=self.boundary(data,lambda **kw:self.update(ident,**kw))
             else:result=self.area(data,kind=='area',lambda **kw:self.update(ident,**kw))
