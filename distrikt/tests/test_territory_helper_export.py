@@ -133,6 +133,28 @@ class TerritoryHelperExportTests(unittest.TestCase):
         with self.assertRaises(ValueError):build_files(snapshot,' ')
         with self.assertRaises(ValueError):build_files(snapshot,'(Imported)','false')
 
+    def test_two_step_export_remaps_actual_renumbered_polygons(self):
+        a={'id':'a','road':'Testvej','number':'1','lat':55.1,'lng':10.1}
+        c={'id':'c','number':'2','kind':'By','geo_polygon':[[10,55],[10.2,55],[10.1,55.2]],'geo_addresses':[a]}
+        d={'id':'d','number':'10','kind':'By','geo_polygon':[[11,55],[11.2,55],[11.1,55.2]]}
+        snap={'cards':[c,d],'publishers':[{'id':'p','name':'Test Person'}],
+              'loans':[{'id':'l','card_id':'c','publisher_id':'p','assigned':'2026-01-02'}],
+              'ib':[],'geo':[],'completions':[]}
+        first=build_files(snap,phase='boundaries')
+        self.assertIn('Distrikter.kml',first)
+        self.assertNotIn('Tildelinger.csv',first)
+        self.assertNotIn('Lokationer.csv',first)
+        renamed=[dict(d,number='3'),dict(c,number='17',geo_polygon=list(reversed(c['geo_polygon'])))]
+        from territory_helper_export import kml
+        actual=kml(renamed,'TH','(Imported)').decode()
+        second=build_files(snap,phase='matched',destination=actual)
+        self.assertFalse(any(name.endswith('.kml') for name in second))
+        for name in ('Tildelinger.csv','Lokationer.csv'):
+            rows=list(csv.DictReader(io.StringIO(second[name].decode('utf-8-sig'))))
+            self.assertEqual(rows[0]['Territory number'],'17')
+        with self.assertRaises(ValueError):build_files(snap,phase='matched',destination=kml(renamed[:1],'TH','(Imported)').decode())
+        with self.assertRaises(ValueError):build_files(snap,phase='matched',destination=kml([renamed[0],dict(renamed[1],number='3')],'TH','(Imported)').decode())
+
     def test_read_only_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=Store(tmp)

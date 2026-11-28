@@ -11,6 +11,7 @@
 - Eksportér til Territory Helper fra Backup og vedligeholdelse: lokal ZIP med KML, skabelonbaserede CSV-filer og særskilt eksportkontrol. Automatisk opdeling ved 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1.000 lokationer pr. fil med nummerering, antal og importrækkefølge.
 - Territory Helper-eksport: brug den faktiske distriktstype (standard (Imported)) på tværs af kort, lokationer og tildelinger. Eksportér eventuelt uden grænser, når kortene allerede er importeret; kontrollér kortmatch via Distriktsmatch.json.
 - Adressekilde vælges i opsætningsguiden og Indstillinger: Danmark (DAR), ingen automatisk kilde eller international Overture-præference (planlagt). Overture er endnu ikke en aktiv downloader; udenlandske koordinater/postnumre kræver særskilt udvikling. Dansk adressehentning pauses ved andre valg; eksisterende data og forbindelsesnøgler bevares.
+- Territory Helper-eksport i to trin: eksportér grænser først, match derefter faktiske importerede kort via en ny KML/GeoJSON-eksport fra Territory Helper. Tildelinger og lokationer bruger det verificerede kortnummer, ikke importens rækkefølge. Manglende eller tvetydige match stopper eksporten.
 
 ## English
 
@@ -25,3 +26,4 @@
 - Export to Territory Helper from Backup and maintenance: local ZIP with KML, template-based CSV files and a separate review report. Automatically split files at 500 territories, 200 publishers, 500 assignment rows and 1,000 locations, with numbering, counts and import order.
 - Territory Helper export: use the actual destination territory type (default (Imported)) consistently; optionally omit boundaries when already imported and verify territory mappings in Distriktsmatch.json.
 - Address source selection in setup and settings: Denmark (DAR), no automatic source, or planned international Overture preference. International coordinate/postcode support and live downloads are not enabled yet. Existing data and credentials are preserved.
+- Two-step Territory Helper export: boundaries first, then match actual destination geometry from a Territory Helper KML/GeoJSON export. Assignments and locations use verified destination numbers. Missing or ambiguous matches block dependent exports.

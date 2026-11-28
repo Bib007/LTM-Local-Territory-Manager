@@ -409,7 +409,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/export/territory-helper':
                 if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
                 from territory_helper_export import write_export
-                return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out,data.get('target_type','(Imported)'),data.get('include_boundaries',True)))
+                phase=data.get('phase','boundaries')
+                if phase not in ('boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
+                return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out,data.get('target_type','(Imported)'),phase=phase,destination=data.get('destination')))
             if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare())
             if self.path=='/api/export/readable/cancel':return self.send(self.server.readable.cancel(data.get('token')))
             if self.path=='/api/export/readable/image':return self.send(self.server.readable.image(data))

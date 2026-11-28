@@ -51,18 +51,22 @@ const TerritoryHelperExportUI={busy:false,
   <label for="thExportType">${ui('Distriktstype i Territory Helper')}</label>
   <input id="thExportType" type="text" value="(Imported)" maxlength="100" required autocomplete="off">
   <p class="hint">${ui('Brug det præcise navn på distriktstypen i Territory Helper. KML-import opretter ofte typen (Imported). Samme type bruges i tildelings- og lokationsfilerne.')}</p>
-  <label class="check"><input id="thExportExisting" type="checkbox"> ${ui('Kortgrænserne findes allerede i Territory Helper (eksportér kun øvrige data)')}</label>
+  <label for="thExportPhase">${ui('Eksporttrin')}</label><select id="thExportPhase"><option value="boundaries">${ui('1. Eksportér kortgrænser og forkyndere')}</option><option value="matched">${ui('2. Match importerede kort og eksportér øvrige data')}</option></select>
+  <label for="thExportDestination">${ui('Trin 2: Distriktsfil eksporteret fra Territory Helper')}</label><input id="thExportDestination" type="file" accept=".kml,.json,.geojson">
+  <p class="hint">${ui('Territory Helper kan ændre kortnumrene. Eksportér først kortgrænserne, importér dem i Territory Helper, og eksportér distrikterne derfra igen. Ved trin 2 matcher LTM grænserne og anvender de faktiske kortnumre i lokationer og tildelinger. Ved manglende eller tvetydigt match stoppes eksporten.')}</p>
   <p class="hint">${ui('Kontrollér kortnumre og distriktstype i Territory Helper før import af tildelinger og lokationer. Se Distriktsmatch.json i ZIP-filen. Adresser uden koordinater fremgår af eksportkontrollen.')}</p>
   <div class="actions"><button class="primary" id="thExportDownload">${ui('Dan og hent eksportpakke')}</button>${canChooseBackupLocation()?'<button id="thExportSave">'+ui('Gem eksportpakke som…')+'</button>':''}<button data-action="close">${ui('Annuller')}</button></div><p id="thExportStatus" role="status"></p>`,I18n.language());},
  async start(chooseLocation){if(this.busy)return;this.busy=true;
-  const status=el('thExportStatus'),typeInput=el('thExportType'),existing=el('thExportExisting'),buttons=[el('thExportDownload'),el('thExportSave'),typeInput,existing].filter(Boolean),generation=openDialog.generation;
-  const target_type=typeInput.value.trim(),include_boundaries=!existing.checked;
+  const status=el('thExportStatus'),typeInput=el('thExportType'),phaseInput=el('thExportPhase'),destinationInput=el('thExportDestination'),buttons=[el('thExportDownload'),el('thExportSave'),typeInput,phaseInput,destinationInput].filter(Boolean),generation=openDialog.generation;
+  const target_type=typeInput.value.trim(),phase=phaseInput.value,file=destinationInput.files?.[0];
   const check=()=>{if(openDialog.generation!==generation||!el('dialog').open)throw Error(I18n.text('Eksporten blev afbrudt. Start igen.'));};
   const name=archiveName('LTM-Territory-Helper');let handle;
   for(const b of buttons)b.disabled=true;
   try{if(chooseLocation){try{handle=await pickArchive(name);}catch(e){if(e.name==='AbortError')return;throw e;}}
    check();if(!target_type)throw Error(I18n.text('Angiv den præcise distriktstype i Territory Helper (1–100 tegn).'));status.textContent=I18n.text('Danner eksportpakke…');
-   const r=await fetch('/api/export/territory-helper',{method:'POST',headers:{'Content-Type':'application/json','X-Distrikt-Token':token},body:JSON.stringify({target_type,include_boundaries})});
+   if(phase==='matched'&&(!file||file.size>2000000))throw Error(I18n.text('Vælg en distriktsfil fra Territory Helper (maks. 2 MB).'));
+   const destination=phase==='matched'?await file.text():null;check();
+   const r=await fetch('/api/export/territory-helper',{method:'POST',headers:{'Content-Type':'application/json','X-Distrikt-Token':token},body:JSON.stringify({target_type,phase,destination})});
    if(!r.ok)throw RequestError.fromResponse(await r.json(),'rejected',r.status,false);
    check();await saveDownload(r,name,handle,check);check();status.textContent=I18n.text('Eksportpakken er hentet. Læs importvejledningen og eksportkontrollen i ZIP-filen.');
   }catch(e){if(status?.isConnected)status.textContent=I18n.text(e.message);}

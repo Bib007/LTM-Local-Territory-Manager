@@ -103,7 +103,7 @@ def split_import(name, rows):
 DEFAULT_TARGET_TYPE = '(Imported)'
 
 
-def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True):
+def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True, *, phase=None, destination=None):
     if not isinstance(target_type,str) or not target_type.strip() or len(target_type.strip())>100 or any(ord(c)<32 for c in target_type) or target_type.strip().startswith(('=', '+', '-', '@')):
         raise ValueError('Angiv den præcise distriktstype i Territory Helper (1–100 tegn).')
     target_type=target_type.strip()
@@ -113,6 +113,13 @@ def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=Tr
     normalized_numbers=[key(c['number']) for c in cards]
     if len(set(normalized_numbers)) != len(normalized_numbers):
         raise ValueError('Flere kort har samme nummer. De kan ikke eksporteres sikkert til én distriktstype.')
+    if phase not in (None,'boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
+    mapping=None
+    if phase=='matched':
+        from territory_helper_match import match_destination
+        mapping=match_destination(cards,destination,target_type)
+        include_boundaries=False
+    elif phase=='boundaries':include_boundaries=True
     people = {p['id']: p for p in snapshot['publishers']}
     by_card = {c['id']: c for c in cards}
     geo = {a['id']: a for a in snapshot['geo'] if a.get('entity') == 'address'}
@@ -120,7 +127,7 @@ def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=Tr
     def review(reason, **fields):
         issues.append({'reason': reason, **fields})
     def card_ref(c):
-        return (target_type, c['number'])
+        return mapping[c['id']] if mapping is not None else (target_type, c['number'])
     publisher_rows, assignment_rows, location_rows = [], [], []
     for p in sorted(people.values(), key=lambda p: p['name'].casefold()):
         first, sep, last = p['name'].rpartition(' ')
@@ -221,6 +228,7 @@ def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=Tr
     for name, headers, rows in [('Forkyndere.csv',PUBLISHERS,publisher_rows),
                                 ('Tildelinger.csv',ASSIGNMENTS,assignment_rows),
                                 ('Lokationer.csv',LOCATIONS,location_rows)]:
+        if phase=='boundaries' and name!='Forkyndere.csv':continue
         for filename, part in split_import(name, rows):
             files[filename] = csv_bytes(headers, part, issues, filename)
             import_parts.append((filename, len(part)))
@@ -232,7 +240,7 @@ def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=Tr
         files['Samlet-distriktsgraense.kml'] = kml([{'number':'Samlet distriktsgrænse',
                                                     'geo_polygon':snapshot['boundary']['points']}],
                                                  'Overall boundary')
-    files['Distriktsmatch.json'] = json.dumps([{'number':c['number'], 'label':c.get('name',''), 'original_type':c.get('kind',''), 'territory_helper_type':target_type} for c in cards],ensure_ascii=False,indent=2).encode('utf-8')
+    files['Distriktsmatch.json'] = json.dumps([{'number':c['number'], 'label':c.get('name',''), 'original_type':c.get('kind',''), 'territory_helper_type':card_ref(c)[0], 'territory_helper_number':card_ref(c)[1]} for c in cards],ensure_ascii=False,indent=2).encode('utf-8')
     files['Eksportkontrol.json'] = json.dumps(issues, ensure_ascii=False, indent=2).encode('utf-8')
     files['Eksportkontrol.txt'] = (
         f"Territories: {len(cards)} (with polygon: {sum(len(c.get('geo_polygon') or [])>=3 for c in cards)})\n"
@@ -283,9 +291,22 @@ def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=Tr
         "Spring filer med 0 poster over; sæt ikke delfilerne sammen igen.\n\n"
         "Import order / Importrækkefølge:\n" + import_order + "\n"
     ).encode('utf-8')
+    if phase=='boundaries':
+        files['Importvejledning.txt']=("TRIN 1 / STEP 1\nImportér kun kortgrænserne og eventuelt forkynderne. "
+            "Territory Helper kan omnummerere kort ved import. Eksportér derefter de importerede distrikter som KML eller GeoJSON fra Territory Helper. "
+            "I LTM: vælg trin 2 og upload denne kontrolfil. LTM matcher grænser og bruger de faktiske kortnumre. "
+            "Ingen lokationer, IB eller tildelinger følger med i trin 1.\n\n"
+            "Import boundaries and optionally publishers only. Export the resulting territories from Territory Helper, then use step 2 in LTM. "
+            "No dependent location or assignment files are included until the destination geometry is matched.\n\n"+import_order).encode('utf-8')
+    elif phase=='matched':
+        files['Importvejledning.txt']=("TRIN 2 / STEP 2\nKortnumrene er matchet efter de faktiske grænser fra Territory Helper. "
+            "Kontrollér Distriktsmatch.json, før du importerer. Importér IKKE grænser igen. "
+            "Hvis forkynderne allerede er importeret, spring deres fil over. Kontrollér de enkelte kort, historik og IB. "
+            "Matched using the actual destination boundary geometry. Review Distriktsmatch.json; do not import boundaries again. "
+            "Skip publisher files if already imported. Review territories, history and DNC status.\n\n"+import_order).encode('utf-8')
     return files
 
-def write_export(store, out, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True):
+def write_export(store, out, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True, *, phase=None,destination=None):
     # Capture one coherent committed snapshot, then generate the archive without
     # holding the store lock. No network calls or data changes.
     with store.lock:
@@ -293,5 +314,5 @@ def write_export(store, out, target_type=DEFAULT_TARGET_TYPE, include_boundaries
                     ('cards','publishers','loans','ib','geo','completions')}
         snapshot['boundary'] = store.main_boundary()
     with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, content in build_files(snapshot,target_type,include_boundaries).items():
+        for name, content in build_files(snapshot,target_type,include_boundaries,phase=phase,destination=destination).items():
             archive.writestr(name,content)
