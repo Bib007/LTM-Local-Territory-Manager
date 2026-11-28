@@ -6,13 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from resource_paths import app_dir
 import re
 import struct
 import zlib
 
 @lru_cache(maxsize=1)
 def date_font():
-    value=json.loads((Path(__file__).parent/'vendor_fonts/date-glyphs.json').read_text())
+    value=json.loads((app_dir()/'vendor_fonts/date-glyphs.json').read_text(encoding='utf-8'))
     if value.get('format')!=1 or set(value.get('glyphs',{}))!=set('0123456789.-'):raise ValueError('Datotegnenes lokale skrifttype er ugyldig.')
     glyphs={}
     for char,glyph in value['glyphs'].items():

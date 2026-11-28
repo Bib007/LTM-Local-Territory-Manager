@@ -465,7 +465,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 with self.server.sharing.lock:self.server.sharing.drive.disconnect()
                 return self.send({'ok':True})
             if self.path=='/api/share/prepare':return self.send(self.server.sharing.prepare(data.get('card_id')))
-            if self.path=='/api/share/date-preview':return self.send(self.server.sharing.date_preview(data))
+            if self.path=='/api/share/date-preview':
+                try:return self.send(self.server.sharing.date_preview(data))
+                except OSError:return self.send({'error':'Kortets lokale datoressourcer kunne ikke læses. Installer den nyeste version af LTM. Der er ikke uploadet noget.'},status=500)
             if self.path=='/api/share/publish':return self.send(self.server.sharing.enqueue(data))
             if self.path=='/api/share/withdraw':return self.send(self.server.sharing.withdraw(data.get('card_id')))
             if self.path=='/api/share/retry':return self.send(self.server.sharing.retry(data.get('card_id')))

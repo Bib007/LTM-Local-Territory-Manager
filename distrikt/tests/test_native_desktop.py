@@ -28,6 +28,21 @@ class NativeDesktopTests(unittest.TestCase):
                 self.assertEqual(resource_paths.templates_dir(), Path(directory) / 'templates')
                 self.assertEqual(resource_paths.vendor_dir(), Path(directory) / 'app' / 'vendor_py')
 
+    def test_frozen_publication_dates_read_bundled_glyphs(self):
+        from publication_dates import date_font
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)/'app'/'vendor_fonts'
+            folder.mkdir(parents=True)
+            (folder/'date-glyphs.json').write_bytes((APP/'vendor_fonts'/'date-glyphs.json').read_bytes())
+            date_font.cache_clear()
+            try:
+                with patch.object(sys,'frozen',True,create=True), patch.object(sys,'_MEIPASS',directory,create=True):
+                    self.assertEqual(set(date_font()),set('0123456789.-'))
+                    date_font.cache_clear()
+                    (folder/'date-glyphs.json').unlink()
+                    with self.assertRaises(FileNotFoundError):date_font()
+            finally:date_font.cache_clear()
+
     def test_frozen_macos_dar_uses_packaged_certificate_roots(self):
         from address_source import datafordeler_opener
         runtime_context = ssl.create_default_context()
