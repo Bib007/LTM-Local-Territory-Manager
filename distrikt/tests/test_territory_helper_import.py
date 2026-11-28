@@ -66,6 +66,14 @@ class TerritoryHelperImportTests(unittest.TestCase):
         self.assertEqual(len(self.store.all('completions')), 1)
         self.assertEqual(len(self.store.all('publishers')), 1)
 
+    def test_import_explicit_overall_boundary(self):
+        files = dict(self.example(), main_boundary=json.dumps({'type':'Polygon','coordinates':[self.polygon]}))
+        result = self.store.mutate(self.preview_action, {'files':files, '_owner':'test'})
+        self.assertEqual(result['main_boundary']['points'], self.polygon[:-1])
+        self.assertIsNone(self.store.main_boundary())
+        self.store.mutate(self.apply_action, {'token':result['token'],'all':True,'_owner':'test','save_main_boundary':True})
+        self.assertEqual(self.store.main_boundary()['points'], self.polygon[:-1])
+
     def test_unknown_reference_does_not_match_house_number(self):
         result = self.store.mutate(self.preview_action, {'files': {
             'cards': 'TerritoryId,Number\na,01',

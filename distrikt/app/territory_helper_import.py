@@ -60,7 +60,7 @@ FIELDS = {
     'notes': 'notes note description kommentar bemærkning noter notater',
     'boundary': 'boundary coordinates grænse polygon',
 }
-KINDS = ('cards', 'locations', 'ib', 'publishers', 'assignments', 'geometry', 'kml')
+KINDS = ('cards', 'locations', 'ib', 'publishers', 'assignments', 'geometry', 'kml', 'main_boundary')
 CSV_NAMES = {
     'cards': ('distrikter', 'territories'),
     'locations': ('lokationer', 'locations'),
@@ -125,7 +125,7 @@ def upload_files(data):
         if (not isinstance(filename, str) or not 1 <= len(filename) <= 240
                 or not isinstance(content, str) or len(content.encode('utf-8')) > 2_000_000):
             raise UIError('Vælg én eksportfil på højst 2 MB pr. filtype.')
-        kind = classify(filename, content)
+        kind = 'main_boundary' if upload.get('main_boundary') is True else classify(filename, content)
         if kind in files:
             raise UIError('Der er valgt flere filer af samme type. Fjern en af filerne.')
         files[kind], names[kind] = content, filename
@@ -415,6 +415,12 @@ def preview(store, data):
             not isinstance(v, str) or len(v.encode('utf-8')) > 2_000_000 for v in files.values()):
         raise UIError('Vælg én eksportfil på højst 2 MB pr. filtype.')
     files = {k: v.lstrip('\ufeff') for k, v in files.items()}
+    main_boundary = None
+    if files.get('main_boundary'):
+        result = preview_boundary(files['main_boundary'], 'main')
+        if not result.get('points'):
+            raise UIError('Den samlede distriktsgrænse skal indeholde præcis én gyldig polygon uden huller.')
+        main_boundary = {'points': result['points'], 'existing': store.main_boundary()}
     csv_rows = {k: read_csv(files.get(k, '')) for k in KINDS[:5]}
     geometry = geometry_rows(files['geometry']) if files.get('geometry') else []
     source_cards = csv_rows['cards'] or [r for r, _ in geometry]
@@ -604,12 +610,12 @@ def preview(store, data):
         card['errors'] = list(dict.fromkeys(card['errors'] + [entry['message'] for entry in card['pending'] + rejected]))
     batch_id = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     token = store.setup_remember('territory-helper', {'owner': data.get('_owner'), 'cards': cards, 'unlinked': unlinked,
-                                                     'batch_id': batch_id, 'kml_matches': kml_matches})
+                                                     'batch_id': batch_id, 'kml_matches': kml_matches, 'main_boundary': main_boundary})
     # Recovery payloads remain server-side until a user opens the follow-up.
     public = [{**{key: value for key, value in card.items() if key not in ('pending', 'import_id')},
                'diagnostics': [diagnostic(entry) for entry in card['pending'][:20]]} for card in cards]
     return {'token': token, 'cards': public, 'unmatched': dict(issues), 'sources': source_names,
-            'unmatched_details': [diagnostic(entry) for entry in unlinked[:100]]}
+            'unmatched_details': [diagnostic(entry) for entry in unlinked[:100]], 'main_boundary': main_boundary}
 
 
 def ib_number(address):
@@ -696,6 +702,15 @@ def apply(store, data):
     index = data.get('index')
     if not bulk and (type(index) is not int or not 0 <= index < len(plan['cards'])):
         raise UIError('Vælg et kort i forhåndsvisningen.')
+    boundary = plan.get('main_boundary')
+    if data.get('save_main_boundary') is True and boundary:
+        current = store.main_boundary()
+        if current and current.get('points') == boundary['points']:
+            pass  # idempotent repeat
+        elif current != boundary['existing']:
+            raise UIError('Den samlede distriktsgrænse er ændret. Hent en ny forhåndsvisning.')
+        else:
+            store.main_boundary_mutate('geo.main.save', {'points': boundary['points']})
     active = store.all('cards')
     existing = active + store.all('cards', deleted=True)
     active_by_number = {norm(c['number']): c for c in active}
