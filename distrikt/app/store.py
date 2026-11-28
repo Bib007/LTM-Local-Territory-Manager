@@ -113,11 +113,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.migrate_tasks()
             # Repair old lossy labels from their exact geographic membership.
             # Manual/imported lines have no authoritative geographic snapshot.
-            from geography import street_rows
+            from geography import card_street_rows
             from territory_helper_import import grouped_import_addresses
             for c in self.all('cards'):
                 if c.get('geo_addresses'):
-                    rows=street_rows(c['geo_addresses'])
+                    rows=card_street_rows(c)
                     if rows!=c.get('addresses'):
                         c['addresses']=rows;c['front_revision']=True
                         self.put('cards',c)

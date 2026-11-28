@@ -624,6 +624,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     if(ignored.has(id))add('checks',[c.id,'ignored',id],'Valgt adresse er også markeret Se bort fra: {address}',{...extra,params:{address:addresses.get(id)?.label||id}});
     if(addresses.get(id)?.retired)add('checks',[c.id,'retired',id],'Adresse på kortet er nedlagt hos DAR: {address}',{...extra,params:{address:addresses.get(id)?.label||id}});
    }
+   for(const review of c.coordinate_review||[]){
+    const a=(c.imported_addresses||[]).find(a=>a.id===review.id);
+    if(a)add('checks',[c.id,'coordinate',review.id],'{address} · {reason}',{...extra,params:{address:[a.road,a.number,a.floor,a.door,a.postcode].filter(Boolean).join(' '),reason:I18n.text(review.reason)}});
+   }
    if(c.front_revision)add('reprint',[c.id,'front'],'Kortets forside skal genprintes',{...extra,side:'front'});
    if(c.back_revision)add('reprint',[c.id,'back'],loanFor(c.id)?'Udleveret fysisk kort · IB-bagsiden skal ajourføres':'IB-bagsiden skal genprintes',{...extra,side:'back'});
   }
@@ -644,7 +648,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(item.side)return item.side==='back'&&item.card&&loanFor(item.card.id)?'Aftal ajourføring med kortholderen. Bekræft først print af den rettede IB-bagside, når det fysiske kort er opdateret.':'Åbn kortet, kontrollér oplysningerne, og print den viste side. Bekræft først print, når det fysiske kort er klar.';
   if(item.relatedCard)return 'Åbn begge kort, og sammenlign deres grænser. Ret et utilsigtet overlap i korteditoren; der ændres intet automatisk.';
   const kind=JSON.parse(item.key)[2];
-  return ({area:'Redigér kortet, vælg en områdegruppe, og gem.',addresses:'Åbn kortet, og tilføj den korrekte vejliste, når den er kendt. Kortnummer og udlån kan bruges imens.',boundary:'Åbn kortets geografiske visning, og tegn den korrekte grænse i korteditoren.',duplicate:'Undersøg begge kort. Vælg hvilket kort adressen hører til på, og ret adressevalget i korteditoren.',ignored:'Kontrollér om adressen skal bruges eller fortsat springes over. Ret adressevalget eller markeringen Se bort fra.',retired:'Kontrollér den nedlagte adresse. Fjern den ikke fra kortet, før ændringen og eventuel IB er gennemgået.'})[kind]||'Åbn kortet, kontrollér forholdet, og gem den relevante rettelse.';
+  return ({coordinate:'Kontrollér den importerede adresse, hent eventuelt flere DAR-adresser, og kør koordinatforslaget igen.',area:'Redigér kortet, vælg en områdegruppe, og gem.',addresses:'Åbn kortet, og tilføj den korrekte vejliste, når den er kendt. Kortnummer og udlån kan bruges imens.',boundary:'Åbn kortets geografiske visning, og tegn den korrekte grænse i korteditoren.',duplicate:'Undersøg begge kort. Vælg hvilket kort adressen hører til på, og ret adressevalget i korteditoren.',ignored:'Kontrollér om adressen skal bruges eller fortsat springes over. Ret adressevalget eller markeringen Se bort fra.',retired:'Kontrollér den nedlagte adresse. Fjern den ikke fra kortet, før ændringen og eventuel IB er gennemgået.'})[kind]||'Åbn kortet, kontrollér forholdet, og gem den relevante rettelse.';
  },
  followupAudit(item){
   if(!item.ignored)return '';

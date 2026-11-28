@@ -138,6 +138,25 @@ class GeoStorageTests(unittest.TestCase):
         self.assertEqual(after['address_ids'],['dar'])
         self.assertEqual(after['addresses'][0]['road'],'Eksempelvej')
 
+    def test_partial_coordinate_assignment_keeps_unmatched_street_rows(self):
+        self.s.mutate('geo.import',{'records':[address('dar','1')],'source':'DAR','label':'Fiktive adresser'})
+        ident=self.s.mutate('card.save',{'number':'120','temporary':True})['id']
+        before=self.s.get('cards',ident)
+        a=dict(address('a'*32,'1'),numbers='1',count=1,type='Hus')
+        b=dict(address('b'*32,'9'),numbers='9',count=1,type='Hus',lng=None,lat=None)
+        before['imported_addresses']=[a,b]
+        before['addresses']=[{'road':'Eksempelvej','numbers':'1 & 9 (ulige)','type':'Hus','count':2}]
+        with self.s.transaction():self.s.put('cards',before)
+        expected={'polygon':[],'address_ids':[],'addresses':before['addresses'],'imported_addresses':[a,b]}
+        self.s.mutate('geo.assign',{'card_id':ident,'polygon':[],'address_ids':['dar'],'auto_expected':expected,'coordinate_bulk':True})
+        after=self.s.get('cards',ident)
+        self.assertEqual(after['address_ids'],['dar'])
+        self.assertEqual(after['imported_addresses'],[a,b])
+        self.assertEqual(after['coordinate_review'],[{'id':b['id'],'reason':'Mangler koordinater'}])
+        self.assertEqual(sum(r['count'] for r in after['addresses']),2)
+        self.s.close();self.s=Store(self.tmp.name)
+        self.assertEqual(self.s.get('cards',ident)['addresses'],after['addresses'])
+
     def test_range_new_card_and_conflict_reservation(self):
         self.add([address('a42','42'),address('a42b','42B'),address('a43','43'),address('a58','58')])
         p=self.s.mutate('geo.preview',{'mode':'range','road':'Eksempelvej','postcode':'9999','from':'42','to':'58','parity':'even'})

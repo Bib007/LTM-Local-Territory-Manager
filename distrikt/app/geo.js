@@ -318,7 +318,7 @@ const GeoUI={
     const origin=page,session=this.session,active=()=>page===origin&&this.session===session&&!this.dirty;
     const same=(a,b)=>a&&JSON.stringify(expected(a))===JSON.stringify(expected(b));
     this.bulkAutoBusy=true;this.bulkAutoProgress={done:0,total:cards.length};
-    let updated=0,skipped=0,done=0;
+    let updated=0,skipped=0,done=0,matched=0,unmatched=0,blockedCount=0,unchanged=0;
     const previews=[],owners=new Map();
     try{
       render();
@@ -340,28 +340,27 @@ const GeoUI={
       for(const {original,result} of previews){
         const blocked=new Set([...result.ignored,...(result.retired||[]),...result.conflicts.map(c=>c.id)]);
         const existing=new Set(original.address_ids||[]);
-        // Do not rebuild a street list from an incomplete import. The original
-        // imported points remain available for individual review.
-        const incomplete=result.unmatched_points>0||original.imported_addresses.some(a=>!Number.isFinite(a.lng)||!Number.isFinite(a.lat));
-        const uncertain=result.addresses.some(a=>blocked.has(a.id)||owners.get(a.id).size>1);
-        const additions=result.addresses.filter(a=>!existing.has(a.id)).map(a=>a.id);
-        if(incomplete||uncertain||!additions.length){skipped++;continue;}
-        plan.push({original,ids:[...new Set([...existing,...additions])]});
+        const safe=result.addresses.filter(a=>!blocked.has(a.id)&&owners.get(a.id).size===1);
+        const additions=safe.filter(a=>!existing.has(a.id)).map(a=>a.id);
+        unmatched+=result.unmatched_points||0;
+        blockedCount+=result.addresses.length-safe.length;
+        matched+=additions.length;
+        if(!additions.length)unchanged++;
+        plan.push({original,ids:[...new Set([...existing,...additions])],additions:additions.length});
       }
-      if(!plan.length){done=cards.length;return;}
-      if(!active()||!window.confirm(I18n.format('Gem entydige koordinatforslag på {count} kort? {skipped} kort springes over og kan kontrolleres enkeltvis. Eksisterende adressevalg, grænser, IB og historik beholdes.',{count:plan.length,skipped})))return;
+      if(!active()||!window.confirm(I18n.format('Gem {matched} nye DAR-adresser på {count} kort? {unmatched} importerede adresser uden match og {blocked} blokerede forslag bliver bevaret til opfølgning. {unchanged} kort har ingen nye adresser. Eksisterende grænser, IB og historik beholdes.',{matched,count:cards.length-unchanged,unmatched,blocked:blockedCount,unchanged})))return;
       this.bulkAutoProgress={done:0,total:plan.length};
-      done=skipped;
-      for(const {original,ids} of plan){
+      done=0;
+      for(const {original,ids,additions} of plan){
         if(!active()||!same(card(original.id),original))break;
         const stamp=this.draftStamp(false);
-        await mutate('geo.assign',{card_id:original.id,address_ids:ids,polygon:original.geo_polygon||[],auto_expected:expected(original)},{close:false,autosave:true,synchronize:(_response,snapshot)=>this.syncWrite(stamp,()=>{if(this.target===original.id){const saved=card(original.id);this.ids=new Set(saved.address_ids||[]);this.polygon=(saved.geo_polygon||[]).map(p=>p.slice());this.suggestedOutline=null;this.streetApproval=null;}},undefined,snapshot)});
-        updated++;done++;this.bulkAutoProgress.done++;
+        await mutate('geo.assign',{card_id:original.id,address_ids:ids,polygon:original.geo_polygon||[],auto_expected:expected(original),coordinate_bulk:true},{close:false,autosave:true,synchronize:(_response,snapshot)=>this.syncWrite(stamp,()=>{if(this.target===original.id){const saved=card(original.id);this.ids=new Set(saved.address_ids||[]);this.polygon=(saved.geo_polygon||[]).map(p=>p.slice());this.suggestedOutline=null;this.streetApproval=null;}},undefined,snapshot)});
+        if(additions)updated++;else skipped++;done++;this.bulkAutoProgress.done++;
         if(active())render();
       }
     }finally{
       this.bulkAutoBusy=false;this.bulkAutoProgress=null;
-      if(active()){this.setNotice('{updated} kort opdateret · {skipped} sprunget over · {remaining} ikke behandlet.',{updated,skipped,remaining:cards.length-done});render();}
+      if(active()){this.setNotice('{updated} kort med nye adresser · {skipped} uden nye adresser · {remaining} ikke behandlet.',{updated,skipped,remaining:cards.length-done});render();}
     }
   },
   async autoAll(){

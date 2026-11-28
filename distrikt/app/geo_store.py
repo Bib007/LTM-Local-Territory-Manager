@@ -21,7 +21,7 @@ def text(value,limit=120,required=False):
 
 def address_key(a):return tuple(str(a.get(k,'')).casefold().strip() for k in ('postcode','road','number','floor','door'))
 
-def imported_point_matches(card, addresses):
+def imported_point_matches(card, addresses, details=False):
     # DAR points must be close to the exported point and match the house number.
     # Never resolve an ambiguous entrance or apartment by proximity alone.
     cells = defaultdict(list)
@@ -30,9 +30,11 @@ def imported_point_matches(card, addresses):
         if address.get('retired') or not address.get('source', '').startswith('DAR'):
             continue
         cells[int(address['lng'] * scale), int(address['lat'] * scale)].append(address)
-    matches, missed = [], 0
+    matches, missed, pairs = [], 0, []
     for point in card.get('imported_addresses', []):
         if point.get('lng') is None or point.get('lat') is None:
+            missed += 1
+            pairs.append((point, None, 'Mangler koordinater'))
             continue
         x, y = point['lng'], point['lat']
         i, j = int(x * scale), int(y * scale)
@@ -48,10 +50,13 @@ def imported_point_matches(card, addresses):
         if len(candidates) > 1:
             candidates = {key: a for key, a in candidates.items() if same('road', a)}
         if len(candidates) == 1:
-            matches.append(next(iter(candidates.values())))
+            match=next(iter(candidates.values()))
+            matches.append(match)
+            pairs.append((point, match, ''))
         else:
             missed += 1
-    return matches, missed
+            pairs.append((point, None, 'Flere mulige DAR-adresser' if candidates else 'Intet DAR-match'))
+    return (matches, missed, pairs) if details else (matches, missed)
 
 
 class GeoStore(MainBoundaryStore):
@@ -243,7 +248,22 @@ class GeoStore(MainBoundaryStore):
             if preview['retired']:raise ValueError('Nogle adresser er ikke længere gældende hos DAR. Fjern dem fra valget først.')
             if preview['ignored']:raise ValueError('Nogle valgte adresser er markeret Se bort fra. Ophæv markeringen eller fjern dem fra valget.')
             members=preview['addresses']
-            if not members:raise ValueError('Vælg mindst én adresse.')
+            coordinate_bulk=data.get('coordinate_bulk') is True
+            if coordinate_bulk and ('auto_expected' not in data or 'imported_addresses' not in data['auto_expected'] or automatic):
+                raise ValueError('Hent et nyt koordinatforslag.')
+            original=self.require('cards',data['card_id']) if data.get('card_id') else {}
+            pending=original.get('coordinate_review', [])
+            if coordinate_bulk or pending:
+                _,_,pairs=imported_point_matches(original,[a for a in self.all('geo') if a.get('entity')=='address'],details=True)
+                chosen={a['id'] for a in members}
+                pending=[]
+                for point,match,reason in pairs:
+                    if match and match['id'] in chosen:continue
+                    pending.append({'id':point['id'],'reason':reason or 'DAR-match ikke valgt (konflikt eller overlap)'})
+            if not members:
+                if not coordinate_bulk:raise ValueError('Vælg mindst én adresse.')
+                self.put('cards',dict(original,coordinate_review=pending))
+                return {'id':original['id'],'count':0,'visits':0,'rows':original.get('addresses',[])}
             polygon=data.get('polygon')
             if automatic:
                 expected=data.get('outline_expected')
@@ -264,7 +284,8 @@ class GeoStore(MainBoundaryStore):
             else:
                 result=self._mutate('card.save',{'number':data.get('number'),'name':data.get('name',''),'area_id':data.get('area_id',''),'kind':data.get('kind','Ukendt'),'temporary':True,**({'planned':True} if data.get('planned') else {})})
                 c=self.require('cards',result['id'])
-            rows=street_rows(members)
+            from geography import card_street_rows
+            rows=card_street_rows(dict(c,geo_addresses=members,coordinate_review=pending))
             self._mutate('card.save',dict(c,temporary=False,addresses=rows,map_color=data.get('map_color',c.get('map_color','#477596'))),geographic=True)
             c=self.require('cards',c['id']);c['address_ids']=[a['id'] for a in members];c['geo_addresses']=members
             if 'auto_expected' not in data:
@@ -276,6 +297,9 @@ class GeoStore(MainBoundaryStore):
                 # street-list rows; a DAR road-name correction must not erase them.
                 if 'imported_addresses' in current:c['imported_addresses']=current['imported_addresses']
                 if current.get('geo_outline_source') is not None:c['geo_outline_source']=current['geo_outline_source']
+            if coordinate_bulk or original.get('coordinate_review'):
+                c['coordinate_review']=pending
+                c['imported_addresses']=original.get('imported_addresses',[])
             c['geo_updated']=stamp()
             if data.get('street_expected'):c['front_revision']=True
             self.put('cards',c)

@@ -129,6 +129,15 @@ def street_rows(addresses):
     return rows
 
 
+def card_street_rows(card):
+    # Keep unresolved imported locations in the printable street list until
+    # a DAR address has been selected for them; they are not DAR membership.
+    pending={row['id'] for row in card.get('coordinate_review', [])}
+    members=list(card.get('geo_addresses', []))
+    members.extend(a for a in card.get('imported_addresses', []) if a.get('id') in pending)
+    return street_rows(members)
+
+
 def wgs84_to_utm32(lng,lat):
     """ETRS89 / UTM 32N forward projection (GRS80)."""
     lng,lat=valid_coordinate([lng,lat]);p=math.radians(lat);l=math.radians(lng)
