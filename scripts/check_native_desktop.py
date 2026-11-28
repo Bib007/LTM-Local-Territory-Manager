@@ -99,6 +99,18 @@ def check(executable):
                 assert result['status']=='done',result
                 assert result['result']['count']>0,result
                 print('PASS: Overture boundary download through the local server')
+                boundary=[[13.625,52.762],[13.645,52.762],[13.645,52.778],[13.625,52.778]]
+                request(info['url'],'/api/mutate',info['token'],{'action':'geo.main.save','data':{'points':boundary}})
+                job=request(info['url'],'/api/geo/download',info['token'],{'kind':'boundary','data':{}})['job_id']
+                for _ in range(240):
+                    result=request(info['url'],'/api/geo/job?id='+job,info['token'])
+                    if result.get('status')!='running':break
+                    time.sleep(1)
+                assert result['status']=='done' and result['result']['count']>0,result
+                geo=request(info['url'],'/api/geo',info['token'])
+                assert any(a.get('country_code')=='DE' and a.get('source_notices') for a in geo['addresses'])
+                assert geo['info']['source_notices']
+                print('PASS: Biesenthal addresses saved with explicit attribution: '+str(result['result']['count']))
             # The same executable must also support the isolated PDF worker.
             worker = execute("--ltm-read-s13")
             assert worker.returncode == 0, worker.stderr[:1000]

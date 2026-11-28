@@ -1,6 +1,6 @@
 """Bounded public address downloads for the existing geographic store.
 
-No automatic retirement; CC0 only. Keep DAR and Overture identities separate.
+No automatic retirement; approved licenses only. Keep DAR and Overture identities separate.
 """
 import math
 import uuid
@@ -49,14 +49,14 @@ def download(downloads,kind,data,progress):
         bbox=[min(p[0] for p in polygon),min(p[1] for p in polygon),max(p[0] for p in polygon),max(p[1] for p in polygon)]
     else:bbox=data.get('bbox')
     areas=tiles(bbox)
-    received=set();saved=0;restricted=0;skipped=0
+    received=set();saved=0;restricted=0;skipped=0;raw_count=0;source_notices=set();licenses=Counter()
     for index,area in enumerate(areas):
         downloads.check_cancel()
         progress(completed=index,total=len(areas),message=f'Overture · udsnit {index+1}/{len(areas)}')
         result=download_preview(','.join(map(str,area)))
         downloads.check_cancel()
         rows,missed=convert(result,polygon)
-        skipped+=missed;restricted+=result['restricted']
+        skipped+=missed;restricted+=result['restricted'];raw_count+=result['received'];source_notices.update(result.get('source_notices',[]));licenses.update(result.get('restricted_licenses',{}))
         # Adjacent tiles can include the same edge address.
         rows=[row for row in rows if row['id'] not in received]
         received.update(row['id'] for row in rows)
@@ -66,11 +66,14 @@ def download(downloads,kind,data,progress):
                 if polygon and (store.main_boundary() or {}).get('points')!=polygon:
                     raise ValueError('Grænsen er ændret. Start en ny hentning til den gemte grænse.')
                 value=store.mutate('geo.import',{'records':rows,'source':'Overture Maps',
-                  'label':'Overture · CC0','bbox':area,'review_changes':True})
+                  'label':'Overture · approved licenses','bbox':area,'review_changes':True})
                 saved+=value['count']
         progress(completed=index+1,total=len(areas))
     warnings=[]
-    if restricted:warnings.append(f'Overture: {restricted} poster med ikke-godkendt licens blev udeladt.')
+    if restricted:warnings.append(f'Overture: {restricted} poster med ikke-godkendt licens blev udeladt ({", ".join(sorted(licenses))}).')
     if skipped:warnings.append(f'Overture: {skipped} poster blev udeladt (Danmark, tvetydige dubletter eller adresseformat).')
-    return dict(count=saved,received_count=len(received),warnings=warnings,complete=False,
-                note='Overture · CC0. Eksisterende adresser fjernes ikke, hvis de mangler i kilden.')
+    note=f'Overture: {raw_count} modtaget fra kilden, {saved} behandlet i LTM.'
+    if warnings:note+=' '+' '.join(warnings)
+    if not saved:note+=' Ingen adresser gemt. Kontrollér dækning, licens og grænse.'
+    return dict(count=saved,received_count=len(received),raw_count=raw_count,warnings=warnings,complete=False,
+                provider='overture',source_notices=sorted(source_notices),note=note)

@@ -18,6 +18,16 @@ class OverturePreviewTests(unittest.TestCase):
             self.assertNotIn(raw,str(worker_failure(code)))
         self.assertEqual(failure_code(-11,''),'OV-WORKER-SIGNAL')
 
+    def test_brandenburg_license_specific_allowlist(self):
+        from overture_licenses import notices,check_output,BRANDENBURG_NOTICE
+        bb={'dataset':'de/bb/statewide','license':'DL-DE-BY-2.0'}
+        self.assertEqual(notices([bb],'DE'),[BRANDENBURG_NOTICE])
+        self.assertIsNone(notices([bb],'NL'))
+        self.assertIsNone(notices([dict(bb,dataset='de/unknown')],'DE'))
+        self.assertIsNone(notices([bb,{'dataset':'unknown','license':'LicenseRef-Proprietary'}],'DE'))
+        with self.assertRaises(ValueError):check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[bb],'country_code':'DE'}]}])
+        check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[{'dataset':'BAG','license':'CC0-1.0'}],'country_code':'NL'}]}])
+
     def test_license_gate(self):
         def feature(ident,licenses):
             return {'type':'Feature','id':ident,'geometry':{'type':'Point','coordinates':[4.89,52.37]},

@@ -71,12 +71,12 @@ def normalize(feature, bbox):
                 lng=lng,lat=lat,provenance=provenance,version=props.get('version'))
 
 
-# First preview deliberately supports only explicitly CC0-licensed records.
+# Only explicit CC0 or a specifically reviewed attributed dataset is accepted.
 LOCK=threading.Lock()
 
 def licensed(row):
-    sources=row['provenance']
-    return bool(sources) and all(p.get('dataset') and p.get('license')=='CC0-1.0' for p in sources)
+    from overture_licenses import notices
+    return notices(row['provenance'],row['country']) is not None
 
 def parse_preview(path,bbox):
     path=Path(path)
@@ -99,6 +99,8 @@ def parse_preview(path,bbox):
             for label in {p.get('license') or 'unknown' for p in row['provenance']} or {'unknown'}:licenses[label]+=1
             # If the same identity has mixed licenses, do not export it.
             conflicts.add(ident);rows.pop(ident,None);continue
+        from overture_licenses import notices
+        row['source_notices']=notices(row['provenance'],row['country'])
         if ident in conflicts:continue
         if ident in rows and rows[ident]!=row:
             conflicts.add(ident);rows.pop(ident);continue
@@ -110,6 +112,7 @@ def parse_preview(path,bbox):
             'possible_duplicates':sum(v-1 for v in keys.values() if v>1),
             'sources':sorted({p['dataset'] for row in values for p in row['provenance']}),
             'database_writes':0,'complete':False,'sample':values[:20],
+            'source_notices':sorted({note for row in values for note in row['source_notices']}),
             'geojson':{'type':'FeatureCollection','features':[
               {'type':'Feature','id':row['source_id'],'geometry':{'type':'Point','coordinates':[row['lng'],row['lat']]},
                'properties':{k:v for k,v in row.items() if k not in ('lng','lat')}} for row in values]}}

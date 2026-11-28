@@ -104,6 +104,8 @@ DEFAULT_TARGET_TYPE = '(Imported)'
 
 
 def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=True, *, phase=None, destination=None):
+    from overture_licenses import check_output
+    check_output(snapshot['cards'],snapshot['geo'])
     if not isinstance(target_type,str) or not target_type.strip() or len(target_type.strip())>100 or any(ord(c)<32 for c in target_type) or target_type.strip().startswith(('=', '+', '-', '@')):
         raise ValueError('Angiv den præcise distriktstype i Territory Helper (1–100 tegn).')
     target_type=target_type.strip()

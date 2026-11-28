@@ -352,6 +352,8 @@ class Publications:
     def prepare(self,card_id):
         with self.store.lock:
             c=self.store.require('cards',card_id)
+            from overture_licenses import check_output
+            check_output([c],self.store.all('geo'))
             manual_rows,manual_ib_withheld=public_manual_front(self.store,c)
             has_geo=bool(c.get('geo_polygon') or c.get('geo_addresses') or c.get('address_ids'))
             if not has_geo and not manual_rows and not manual_ib_withheld:raise ValueError('Tilføj kortets grænse, adresser eller sikre manuelle vejlinjer først.')
@@ -423,6 +425,8 @@ class Publications:
         if not self.drive.connected():raise ValueError('Forbind Google Drive først.')
         with self.lock,self.store.transaction():
             c=self.store.require('cards',data['card_id']);fp=fingerprint(self.store,c)
+            from overture_licenses import check_output
+            check_output([c],self.store.all('geo'))
             if data.get('fingerprint')!=fp:raise ValueError('Kortet er ændret, mens billedet blev dannet. Åbn kortet igen og publicér på ny.')
             old=self.store.get('maps',self.key(c['id'])) or {}
             # Repeated confirmation of the same click must never enqueue a second upload,

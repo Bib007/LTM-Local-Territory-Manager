@@ -72,6 +72,7 @@ class GeoStore(MainBoundaryStore):
         self._info_cache={'addresses':sum(r.get('entity')=='address' for r in rows),'buildings':sum(r.get('entity')=='building' for r in rows),
             'roads':sum(r.get('entity')=='road' for r in rows),'dividers':sum(r.get('entity')=='divider' for r in rows),'changes':sum(r.get('entity')=='address_change' for r in rows),'downloads':[r for r in rows if r.get('entity')=='download'],
             'postcodes':[r for r in rows if r.get('entity')=='postcode_download'],
+            'source_notices':sorted({notice for r in rows if r.get('entity')=='address' for notice in r.get('source_notices',[])}),
             'token_custom':bool((self.get('geo','config') or {}).get('token'))}
         return self._info_cache
     def geo_state(self):
@@ -156,12 +157,14 @@ class GeoStore(MainBoundaryStore):
                         country=text(raw.get('country_code'),2,True)
                         if not re.fullmatch(r'[A-Z]{2}',country) or country=='DK':raise ValueError('Overture-betaen understøtter foreløbig kun adresser udenfor Danmark.')
                         provenance=raw.get('provenance')
-                        if not isinstance(provenance,list) or not provenance or any(not isinstance(p,dict) or p.get('license')!='CC0-1.0' or not p.get('dataset') for p in provenance):raise ValueError('Overture-adressen mangler godkendt CC0-kilde.')
+                        from overture_licenses import notices
+                        source_notices=notices(provenance,country)
+                        if source_notices is None:raise ValueError('Overture-adressen mangler godkendt licens.')
                         source_id=text(raw.get('source_id'),160,True)
                         identifier='overture:'+uuid.uuid5(uuid.NAMESPACE_URL,source_id).hex
                         if raw.get('id')!=identifier:raise ValueError('Ugyldigt Overture-adresse-ID.')
                         post=text(raw.get('postcode'),40)
-                        item.update(country_code=country,city=text(raw.get('city'),120),provenance=provenance,source_id=source_id)
+                        item.update(country_code=country,city=text(raw.get('city'),120),provenance=provenance,source_id=source_id,source_notices=source_notices)
                     else:
                         number_key(number)
                         post=text(raw.get('postcode'),4,True)
