@@ -1902,6 +1902,7 @@ const I18n={
   "Vælg et lille gyldigt WGS84-udsnit (maks. 25 km²).":"Choose a small valid WGS84 area (max 25 km²).",
   "Overture-klienten er ikke installeret i denne version.":"The Overture client is not installed in this version.",
   "En Overture-hentning kører allerede.":"An Overture download is already running.",
+  "Overture-hentningen mislykkedes ({code}). Ingen lokale data er ændret.":"Overture download failed ({code}). No local data was changed.",
   "Overture-hentningen mislykkedes eller tog for lang tid. Ingen lokale data er ændret.":"Overture download failed or timed out. No local data was changed.",
   "Overture-resultatet er for stort. Vælg et mindre område.":"The Overture result is too large. Choose a smaller area.",
   "Ugyldigt Overture-svar.":"Invalid Overture response.",

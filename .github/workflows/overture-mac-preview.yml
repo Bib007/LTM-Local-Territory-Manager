@@ -30,8 +30,13 @@ jobs:
           python -m unittest discover -s distrikt/tests -p test_native_desktop.py -v
       - name: Build experimental native application
         run: python scripts/build_native_desktop.py --output dist-native
-      - name: Smoke-test isolated LTM application
-        run: python scripts/check_native_desktop.py --executable dist-native/LTM.app/Contents/MacOS/LTM
+      - name: Sign and test installed-style copy through the local server
+        run: |
+          codesign --force --deep --sign - --timestamp=none dist-native/LTM.app
+          codesign --verify --deep --strict dist-native/LTM.app
+          mkdir -p 'dist-native/Installation test'
+          ditto dist-native/LTM.app 'dist-native/Installation test/LTM Beta.app'
+          python scripts/check_native_desktop.py --executable 'dist-native/Installation test/LTM Beta.app/Contents/MacOS/LTM'
       - name: Live address download from frozen executable
         shell: bash
         run: |

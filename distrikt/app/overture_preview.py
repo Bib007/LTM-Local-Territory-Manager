@@ -1,5 +1,6 @@
 import collections
 import importlib.util
+import os
 import sys
 import threading
 import json
@@ -117,13 +118,56 @@ def worker(args):
     if len(args)!=2:raise ValueError('Invalid Overture worker arguments.')
     bbox=bbox_value(args[0])
     path=Path(args[1])
-    # The parent provides a private temporary output file path.
+    # Finder-launched frozen apps cannot rely on build-host CA paths.
+    # Trust the bundled CA store explicitly, including Arrow's native S3 client.
+    import certifi
+    import ssl
+    ca=certifi.where()
+    context=ssl.create_default_context(cafile=ca)
+    if context.cert_store_stats()['x509_ca']<1 or context.verify_mode!=ssl.CERT_REQUIRED:
+        raise RuntimeError('OVERTURE-CA')
+    os.environ['SSL_CERT_FILE']=ca
+    os.environ['AWS_CA_BUNDLE']=ca
+    os.environ['REQUESTS_CA_BUNDLE']=ca
+    from overturemaps import core
     from overturemaps.cli import cli
-    cli.main(args=['download','--bbox='+','.join(map(str,bbox)),'-f','geojson','--type=address','-o',str(path)],standalone_mode=False)
+    native_fs=core.fs
+    class TrustedFilesystem:
+        def __getattr__(self,name):
+            return getattr(native_fs,name)
+        def S3FileSystem(self,*args,**kwargs):
+            kwargs['tls_ca_file_path']=ca
+            return native_fs.S3FileSystem(*args,**kwargs)
+    # Scope the adapter to this dedicated worker and Overture's filesystem usage.
+    core.fs=TrustedFilesystem()
+    try:
+        cli.main(args=['download','--bbox='+','.join(map(str,bbox)),'-f','geojson','--type=address','-o',str(path)],standalone_mode=False)
+    finally:
+        core.fs=native_fs
 
 def available():
     try:return importlib.util.find_spec('overturemaps') is not None
     except (ImportError,ValueError):return False
+
+def failure_code(returncode,diagnostic):
+    message=diagnostic.casefold()
+    if 'overture-ca' in message or any(word in message for word in ('certificate','ssl peer','ssl connect','tls handshake','curlcode: 60','curlcode: 77')):
+        return 'OV-TLS'
+    if any(word in message for word in ('modulenotfounderror','importerror','library not loaded','symbol not found','dlopen','no module named')):
+        return 'OV-PACKAGE'
+    if any(word in message for word in ('could not resolve','name resolution','nodename nor servname','network is unreachable','failed to connect','connection refused','connection reset','curlcode: 6','curlcode: 7')):
+        return 'OV-NET'
+    if any(word in message for word in ('timed out','timeout','curlcode: 28')):
+        return 'OV-TIMEOUT'
+    if any(word in message for word in ('accessdenied','access denied','403 forbidden','429','throttl','503','service unavailable')):
+        return 'OV-SOURCE'
+    if returncode is not None and returncode<0:return 'OV-WORKER-SIGNAL'
+    return 'OV-WORKER'
+
+def worker_failure(code):
+    # Only fixed codes leave the worker; never expose paths, credentials or provider payloads.
+    from ui_errors import UIError
+    return UIError('Overture-hentningen mislykkedes ({code}). Ingen lokale data er ændret.',code=code)
 
 def download_preview(raw_bbox):
     if not isinstance(raw_bbox,str) or len(raw_bbox)>160:
@@ -136,8 +180,19 @@ def download_preview(raw_bbox):
         with tempfile.TemporaryDirectory(prefix='ltm-overture-') as tmp:
             path=Path(tmp)/'addresses.geojson'
             cmd=[sys.executable,'--ltm-overture-download'] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve()),'--worker']
-            try:subprocess.run(cmd+[','.join(map(str,bbox)),str(path)],check=True,timeout=120,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            except (subprocess.SubprocessError,OSError):raise ValueError('Overture-hentningen mislykkedes eller tog for lang tid. Ingen lokale data er ændret.') from None
+            env=os.environ.copy()
+            if getattr(sys,'frozen',False):env['PYINSTALLER_RESET_ENVIRONMENT']='1'
+            # Capture diagnostics in a private temporary file, never in the user's logs.
+            with tempfile.TemporaryFile() as diagnostic:
+                try:
+                    result=subprocess.run(cmd+[','.join(map(str,bbox)),str(path)],check=False,timeout=120,
+                                          stdin=subprocess.DEVNULL,stdout=diagnostic,stderr=diagnostic,env=env)
+                except subprocess.TimeoutExpired:raise worker_failure('OV-TIMEOUT') from None
+                except OSError:raise worker_failure('OV-START') from None
+                if result.returncode:
+                    diagnostic.seek(max(0,diagnostic.tell()-16384))
+                    raise worker_failure(failure_code(result.returncode,diagnostic.read(16384).decode('utf-8','replace'))) from None
+            if not path.is_file():raise worker_failure('OV-NO-RESULT')
             return parse_preview(path,bbox)
     finally:LOCK.release()
 

@@ -5,6 +5,7 @@ import base64
 import struct
 import zlib
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -30,7 +31,12 @@ def check(executable):
     with tempfile.TemporaryDirectory(prefix="ltm-native-fake-") as folder:
         data = Path(folder) / "fictional"
         def execute(*args):
-            return subprocess.run([str(executable), *args], capture_output=True, timeout=50)
+            env=os.environ.copy()
+            if env.get('LTM_OVERTURE_PREVIEW')=='1':
+                # Model a Finder launch rather than relying on runner CA env vars.
+                for key in ('SSL_CERT_FILE','SSL_CERT_DIR','AWS_CA_BUNDLE','REQUESTS_CA_BUNDLE','CURL_CA_BUNDLE','PYTHONPATH'):
+                    env.pop(key,None)
+            return subprocess.run([str(executable), *args], capture_output=True, timeout=50,env=env)
         def launch():
             result = execute("--data-dir", str(data), "--no-browser")
             assert result.returncode == 0, result.stderr[:1000]
@@ -73,6 +79,15 @@ def check(executable):
                 "png":"data:image/png;base64,"+base64.b64encode(png).decode()
             },timeout=30)
             assert result["png"].startswith("data:image/png;base64,"), "Native public date preview failed"
+            if os.environ.get('LTM_OVERTURE_PREVIEW')=='1':
+                before=request(info['url'],'/api/state',info['token'])
+                result=request(info['url'],'/api/address-source/overture-preview',info['token'],
+                               {'bbox':'4.885,52.365,4.895,52.375'},timeout=150)
+                assert result['accepted']>0 and result['database_writes']==0
+                assert result['geojson']['features']
+                after=request(info['url'],'/api/state',info['token'])
+                assert before['cards']==after['cards'] and before['revision']==after['revision']
+                print('PASS: real local-server Overture route, licensed records: '+str(result['accepted']))
             # The same executable must also support the isolated PDF worker.
             worker = execute("--ltm-read-s13")
             assert worker.returncode == 0, worker.stderr[:1000]
