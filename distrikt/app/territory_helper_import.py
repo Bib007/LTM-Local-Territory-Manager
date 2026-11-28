@@ -11,7 +11,7 @@ from datetime import date, datetime
 from html.parser import HTMLParser
 
 from boundary_import import _points, preview_boundary
-from geography import number_key, street_rows, valid_coordinate
+from geography import number_key, street_rows, valid_coordinate, valid_danish_coordinate
 from history_import import day
 from history_loans import LoanPreview, apply_loans, overlaps
 from ui_errors import UIError
@@ -218,7 +218,7 @@ def optional_point(row):
     return {'lng': x, 'lat': y}
 
 
-def address(row):
+def address(row, *, international_location=False):
     road, house = get(row, 'road'), get(row, 'house')
     if not road or not house:
         match = re.fullmatch(r'(.+?)\s+(\d+[A-Za-zÆØÅæøå]?)(?:,\s*\d{4}(?:\s+.*)?)?', get(row, 'address'))
@@ -231,13 +231,20 @@ def address(row):
     if len(house) > 80:
         raise UIError('Husnummerfeltet har {count} tegn. LTM kan gemme op til 80 tegn.', count=len(house))
     floor, door = get(row, 'floor'), get(row, 'door')
-    post = text_field(get(row, 'post'), 4)
-    if post and not re.fullmatch(r'\d{4}', post):
-        raise UIError('Postnummer skal være fire cifre eller stå tomt.')
+    coords = optional_point(row)
+    foreign = False
+    if international_location and coords:
+        try:
+            valid_danish_coordinate([coords['lng'], coords['lat']])
+        except ValueError:
+            foreign = True
+    post = text_field(get(row, 'post'), 40 if foreign else 4)
+    if post and (not all(c.isalnum() or c in ' -' for c in post) if foreign else not re.fullmatch(r'\d{4}', post)):
+        raise UIError('Ugyldigt internationalt postnummer.' if foreign else 'Postnummer skal være fire cifre eller stå tomt.')
     return {'road': text_field(road, 120, required=True),
             'number': text_field(house, 80, required=True),
             'postcode': post, 'floor': text_field(floor, 20), 'door': text_field(door, 30),
-            **optional_point(row)}
+            **coords}
 
 
 def card_number(row):
@@ -305,7 +312,7 @@ def parse_entry(kind, fields):
         return {'publisher': text_field(fields['publisher'], 100, required=True), 'assigned': assigned,
                 'returned': returned, 'completed': bool(completed) or bool(returned and fields['completed'] == '1')}
     row = {FIELDS[field].split()[0]: value for field, value in fields.items()}
-    record = {**address(row), 'note': text_field(fields['notes'], 500)}
+    record = {**address(row, international_location=kind == 'locations'), 'note': text_field(fields['notes'], 500)}
     try:
         number_key(record['number'])
     except ValueError:

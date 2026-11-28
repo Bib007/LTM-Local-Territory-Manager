@@ -39,4 +39,46 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(store.get('geo','change:'+row['id'])['kind'],'changed')
                 self.assertEqual(store.get('cards',card['id'])['address_ids'],[row['id']])
             finally:store.close()
+
+    def test_overture_coordinate_match_is_exact_and_unambiguous(self):
+        from geo_store import imported_point_matches
+        row = dict(id='nl-1', source='Overture Maps', country_code='NL',
+                   road='Boeier 02', number='12', postcode='8242 AB', floor='', door='',
+                   lng=4.89, lat=52.37)
+        point = dict(id='th-1', road='Boeier 02', number='12', postcode='8242AB',
+                     floor='', door='', lng=4.89001, lat=52.37001)
+        card = {'imported_addresses': [point]}
+        self.assertEqual(imported_point_matches(card, [row]), ([row], 0))
+        for change in ({'number': '13'}, {'road': 'Boeier 03'}, {'door': 'B'},
+                       {'postcode': '8242 AC'}, {'lat': 52.38}, {'retired': True}):
+            self.assertEqual(imported_point_matches(card, [dict(row, **change)]), ([], 1))
+        self.assertEqual(imported_point_matches(card, [row, dict(row, id='nl-2')]), ([], 1))
+        apartment = dict(row, id='nl-3', door='B')
+        self.assertEqual(imported_point_matches(card, [row, apartment]), ([row], 0))
+        self.assertEqual(imported_point_matches({'imported_addresses': [dict(point, door='B')]},
+                                                [row, apartment]), ([apartment], 0))
+        self.assertEqual(imported_point_matches({'imported_addresses': [dict(point, lng=None)]}, [row]), ([], 1))
+        dar = dict(row, id='dar-1', source='DAR / Adressevælger', postcode='8242AB')
+        self.assertEqual(imported_point_matches(card, [row, dar]), ([], 1))
+
+    def test_international_th_location_import_and_cached_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            try:
+                preview = store.mutate('setup.territory-helper.preview', {'files': {
+                    'cards': 'TerritoryId,TerritoryNumber,Label,TerritoryType\na,01,Fictief,City',
+                    'locations': 'TerritoryId,Street,HouseNumber,PostalCode,Latitude,Longitude\na,Fictief,12,1234 AB,52.37,4.89'}})
+                ident = store.mutate('setup.territory-helper.apply', {'token': preview['token'], 'index': 0})['id']
+                card = store.require('cards', ident)
+                self.assertEqual(card['imported_addresses'][0]['postcode'], '1234 AB')
+                rows, _ = convert({'geojson': {'features': [feature(number='12')]}})
+                row = dict(rows[0], door='', type='Hus')
+                store.mutate('geo.import', {'records': [row], 'source': 'Overture Maps', 'label': 'Test', 'review_changes': True})
+                result = store.geo_preview_snapshot()[0].geo_preview({'mode': 'imported_points', 'card_id': ident})
+                self.assertEqual([a['id'] for a in result['addresses']], [row['id']])
+                self.assertEqual(result['unmatched_points'], 0)
+                self.assertEqual(store.require('cards', ident)['imported_addresses'], card['imported_addresses'])
+            finally:
+                store.close()
+
 if __name__=='__main__':unittest.main()

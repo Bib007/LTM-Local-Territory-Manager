@@ -6,7 +6,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from collections import defaultdict
-from math import cos, hypot, radians
+from math import asin, cos, hypot, radians, sin, sqrt
 from geography import valid_coordinate, valid_polygon, point_in_polygon, enclosing_outline, street_rows, in_number_range
 from main_boundary import MainBoundaryStore
 from admin_store import signature
@@ -26,14 +26,23 @@ def address_key(a):
     return tuple(str(a.get(k,'')).casefold().strip() for k in fields)
 
 def imported_point_matches(card, addresses, details=False):
-    # DAR points must be close to the exported point and match the house number.
-    # Never resolve an ambiguous entrance or apartment by proximity alone.
+    # Keep the existing DAR rules; international matches require the exact street,
+    # number and unit, plus a unique nearby cached address. No network lookup.
     cells = defaultdict(list)
+    international = defaultdict(list)
     scale = 1000
+    def normalized(value):
+        return str(value or '').casefold().strip()
+    def postcode(value):
+        return ''.join(normalized(value).split())
     for address in addresses:
-        if address.get('retired') or not address.get('source', '').startswith('DAR'):
+        if address.get('retired'):
             continue
-        cells[int(address['lng'] * scale), int(address['lat'] * scale)].append(address)
+        source = address.get('source', '')
+        if source == 'Overture Maps' and address.get('country_code') not in ('', None, 'DK'):
+            international[tuple(normalized(address.get(f)) for f in ('road', 'number', 'floor', 'door'))].append(address)
+        elif source.startswith('DAR'):
+            cells[int(address['lng'] * scale), int(address['lat'] * scale)].append(address)
     matches, missed, pairs = [], 0, []
     for point in card.get('imported_addresses', []):
         if point.get('lng') is None or point.get('lat') is None:
@@ -53,13 +62,30 @@ def imported_point_matches(card, addresses, details=False):
                         candidates.setdefault(address_key(a), a)
         if len(candidates) > 1:
             candidates = {key: a for key, a in candidates.items() if same('road', a)}
-        if len(candidates) == 1:
-            match=next(iter(candidates.values()))
+        # Never use proximity to choose among international units or duplicate IDs.
+        # A postcode, if present in the export, must match even across formatting.
+        key = tuple(normalized(point.get(f)) for f in ('road', 'number', 'floor', 'door'))
+        overture = {}
+        if key[0] and key[1]:
+            for a in international.get(key, ()):
+                if point.get('postcode') and postcode(point['postcode']) != postcode(a.get('postcode')):
+                    continue
+                if point.get('country_code') and not same('country_code', a):
+                    continue
+                dlat = radians(a['lat'] - y)
+                dlng = radians(a['lng'] - x)
+                h = sin(dlat / 2)**2 + cos(radians(y)) * cos(radians(a['lat'])) * sin(dlng / 2)**2
+                metres = 12_742_000 * asin(sqrt(max(0, min(1, h))))
+                if metres <= 25:
+                    overture[a['id']] = a
+        # Do not silently select a provider when both could match.
+        if len(candidates) + len(overture) == 1:
+            match=next(iter(candidates.values() if candidates else overture.values()))
             matches.append(match)
             pairs.append((point, match, ''))
         else:
             missed += 1
-            pairs.append((point, None, 'Flere mulige DAR-adresser' if candidates else 'Intet DAR-match'))
+            pairs.append((point, None, 'Flere mulige lokale adresser' if candidates or overture else 'Intet lokalt adressematch'))
     return (matches, missed, pairs) if details else (matches, missed)
 
 
@@ -285,7 +311,7 @@ class GeoStore(MainBoundaryStore):
                 pending=[]
                 for point,match,reason in pairs:
                     if match and match['id'] in chosen:continue
-                    pending.append({'id':point['id'],'reason':reason or 'DAR-match ikke valgt (konflikt eller overlap)'})
+                    pending.append({'id':point['id'],'reason':reason or 'Adressematch ikke valgt (konflikt eller overlap)'})
             if not members:
                 if not coordinate_bulk:raise ValueError('Vælg mindst én adresse.')
                 self.put('cards',dict(original,coordinate_review=pending))
