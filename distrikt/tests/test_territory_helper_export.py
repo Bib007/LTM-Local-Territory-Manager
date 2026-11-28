@@ -38,6 +38,20 @@ class TerritoryHelperExportTests(unittest.TestCase):
         root=ET.fromstring(files['Distrikter.kml'])
         self.assertEqual(root.find('.//{*}Placemark/{*}name').text,'001')
         self.assertIn('Samlet-distriktsgraense.kml',files)
+    def test_linked_ib_never_falls_back_to_other_unit(self):
+        a={'id':'a','road':'Testvej','number':'4A','floor':'1','door':'tv','postcode':'1234',
+           'lat':55.1,'lng':10.1,'type':'Lejlighed'}
+        b={**a,'id':'b','door':'th'}
+        c={'id':'c','number':'001','kind':'By','geo_addresses':[a,b]}
+        base={'cards':[c],'publishers':[],'loans':[],'geo':[],'completions':[]}
+        ib={'id':'ib','card_id':'c','road':'Testvej','number':'4A, 1 tv','postcode':'1234'}
+        for rows,expected in [([dict(ib,address_id='missing')],['Unknown','Unknown']),
+                              ([ib],['Do not call','Unknown']),
+                              ([dict(ib,address_id='b')],['Unknown','Do not call'])]:
+            files=build_files(dict(base,ib=rows))
+            locations=list(csv.DictReader(io.StringIO(files['Lokationer.csv'].decode('utf-8-sig'))))
+            self.assertEqual([r['Status'] for r in locations],expected)
+
     def test_read_only_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=Store(tmp)

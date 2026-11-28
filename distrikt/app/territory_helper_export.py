@@ -4,7 +4,6 @@ import io
 import json
 import math
 import zipfile
-from collections import defaultdict
 from datetime import date
 from xml.etree.ElementTree import Element, SubElement, tostring
 
@@ -98,7 +97,7 @@ def build_files(snapshot):
         if not sep:
             first, last = p['name'], ''
         publisher_rows.append((first, last, p.get('email', ''), p.get('phone', '')))
-        if not last:
+        if not last or first.count(' '):
             review('Publisher surname not stored separately; check name split', name=p['name'])
         if p.get('group') or p.get('group_role') or p.get('pioneer'):
             review('Service group/function not supported by publisher template',
@@ -124,19 +123,28 @@ def build_files(snapshot):
         for a in imported:
             if not c.get('geo_addresses') and not c.get('address_ids') or a.get('id') in pending:
                 members.setdefault(unit_key(a), a)
-        if not members or not c.get('geo_addresses') and not imported:
+            elif unit_key(a) not in members:
+                review('Original imported location differs from current DAR membership; check before import', number=c['number'], address=a)
+        if not members or not c.get('geo_addresses') and not imported and not c.get('address_ids'):
             for row in c.get('addresses', []):
                 review('Manual street line; no exact geocoded location', number=c['number'], address=row)
         ib = [r for r in snapshot['ib'] if r.get('card_id') == c['id']]
         dnc = set()
         for row in ib:
             number = key(row.get('number'))
-            candidates = [k for k,a in members.items()
-                          if key(a.get('road')) == key(row.get('road')) and
-                          (not row.get('postcode') or key(a.get('postcode')) == key(row['postcode'])) and
-                          (row.get('address_id') and row['address_id'] == a.get('id') or
-                           number == key(' '.join(str(a.get(x) or '') for x in ('number','floor','door')).strip()) or
-                           number == key(a.get('number')))]
+            if row.get('address_id'):
+                # Linked DNC records identify exactly one address. Never fall
+                # back to a different unit when a linked address is absent.
+                candidates = [k for k,a in members.items() if row['address_id'] == a.get('id')]
+            else:
+                candidates = []
+                for k,a in members.items():
+                    if key(a.get('road')) != key(row.get('road')) or (row.get('postcode') and key(a.get('postcode')) != key(row['postcode'])):
+                        continue
+                    unit = ' '.join(str(a.get(x) or '').strip() for x in ('floor','door')).strip()
+                    full = key(str(a.get('number','')) + (', '+unit if unit else ''))
+                    if number == full:
+                        candidates.append(k)
             if len(candidates) == 1:
                 dnc.add(candidates[0])
             else:
@@ -151,6 +159,8 @@ def build_files(snapshot):
                 continue
             formatted = a.get('label') or ' '.join(str(a.get(x) or '') for x in ('road','number','floor','door','postcode','city')).strip()
             loc_type = LOCATION_TYPES.get(a.get('type'), 'Apartment' if a.get('floor') or a.get('door') else 'House')
+            if a.get('type') and a['type'] not in LOCATION_TYPES:
+                review('Check translated location type', number=c['number'], address=a)
             country = a.get('country_code') or ('DK' if 7 <= float(a['lng']) <= 16 and 54 <= float(a['lat']) <= 58.5 else '')
             location_rows.append((*card_ref(c),loc_type,'Do not call' if k in dnc else 'Unknown',
                                   a['lat'],a['lng'],formatted,a['number'],a['road'],a.get('door',''),
