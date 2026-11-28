@@ -28,6 +28,9 @@ class AddressSchedule:
     def status(self):
         with self.store.lock:
             row=self.row();row['available']=self.available
+            from address_provider import selected
+            if selected(self.store)!='danish' and row.get('enabled'):
+                row['status']='paused';row['message']='Automatisk dansk adressekontrol er sat på pause af kildevalget.'
             row['pending']=self.store.geo_info().get('changes',0)
             if self.job:
                 job=self.downloads.status(self.job)
@@ -48,6 +51,9 @@ class AddressSchedule:
                     row.update(enabled=False,status='stopping',message='Stopper efter det aktuelle opslag…');self.store.put('settings',row)
                     self.downloads.cancel_event.set()
                     return {'ok':True}
+                if enabled:
+                    from address_provider import require_danish
+                    require_danish(self.store)
                 if enabled and not self.store.main_boundary():raise ValueError('Gem den samlede distriktsgrænse før automatisk adressekontrol.')
                 if enabled and not self.downloads.address_source.status().get('configured'):raise ValueError('Forbind Datafordeleren under Kortdata først.')
                 row.update(enabled=enabled,days=days,time=clock,status='scheduled' if enabled else 'idle',next_due=next_night(self.clock(),0,clock))
@@ -120,6 +126,8 @@ class AddressSchedule:
                     row.update(status='waiting',attempt=row.get('attempt',0)+1,retry_streak=streak,retry_reason=reason,retry_at=iso(current+timedelta(seconds=delay)),last_problem=str(problem)[:500],message=message)
                     self.store.put('settings',row)
                 return
+            from address_provider import selected
+            if selected(self.store)!='danish':return
             if row.get('retry_at','')>iso(current):return
             if not row.get('run') and row.get('next_due','9999')>iso(current):return
             if self.pressure():

@@ -21,6 +21,20 @@ class OnboardingProgressTests(unittest.TestCase):
         data={k:v for k,v in self.store.get('settings','config').items() if k in ('congregation','folder_minimum','rural_minimum','rural_mode','require_revision')}
         data.update(changes);return self.store.mutate('settings.save',data)
 
+    def test_address_provider_preference_is_saved_in_setup_and_settings(self):
+        from address_provider import selected,require_danish
+        self.assertEqual(selected(self.store),'danish')
+        before={m:copy.deepcopy(self.store.all(m)) for m in ('cards','loans','geo')}
+        self.store.mutate('setup.onboarding.save',{'answers':dict(ANSWERS,address_provider='overture')})
+        self.assertEqual(selected(self.store),'overture')
+        with self.assertRaises(ValueError):require_danish(self.store)
+        self.settings(address_provider='manual')
+        self.assertEqual(selected(self.store),'manual')
+        with self.assertRaises(ValueError):self.settings(address_provider='unsupported')
+        self.settings(address_provider='danish')
+        require_danish(self.store)
+        self.assertEqual({m:self.store.all(m) for m in before},before)
+
     def test_optional_split_review_status_changes_no_cards_or_history(self):
         self.start()
         before={m:copy.deepcopy([r for r in self.store.all(m) if r.get('entity')!='activity']) for m in ('cards','loans','completions','notes','geo')}

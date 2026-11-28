@@ -893,6 +893,9 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             return {}
         if action == 'settings.save':
             c = dict(self.require('settings', 'config'))
+            if 'address_provider' in data:
+                from address_provider import set_preference
+                set_preference(self,c,data['address_provider'])
             minimum = int(data.get('folder_minimum', c.get('folder_minimum',0)))
             rural = int(data.get('rural_minimum', c.get('rural_minimum',0)))
             mode = data.get('rural_mode', c.get('rural_mode', 'auto'))

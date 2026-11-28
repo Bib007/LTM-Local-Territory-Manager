@@ -29,6 +29,9 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         self.address_source=address_source if address_source is not None else (Datafordeler(store.root) if store is not None else None)
     def start(self,kind,data):
         if kind not in ('road','area','osm','postcode','boundary'):raise ValueError('Ukendt hentning.')
+        if kind!='osm':
+            from address_provider import require_danish
+            require_danish(self.store)
         with self.lock:
             if self.active:raise ValueError('En hentning kører allerede. Vent på den før næste område.')
             ident=uuid.uuid4().hex
@@ -158,6 +161,8 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         with self.store.lock:cfg=self.store.get('geo','config') or {}
         return cfg.get('token') or PUBLIC_TOKEN
     def suggest(self,road,postcode=''):
+        from address_provider import selected
+        if selected(self.store)!='danish':return {'suggestions':[]}
         road=str(road).strip();post=str(postcode).strip()
         if not 2<=len(road)<=40:raise ValueError('Skriv mindst to tegn og højst 40 tegn i vejnavnet.')
         if post and not re.fullmatch(r'\d{4}',post):raise ValueError('Skriv et firecifret postnummer.')
