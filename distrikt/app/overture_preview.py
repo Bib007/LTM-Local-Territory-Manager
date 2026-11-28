@@ -35,6 +35,15 @@ def field(props, name, limit=250):
     return value.strip()
 
 
+def locality(props):
+    levels=props.get('address_levels') or []
+    if not isinstance(levels,list):return ''
+    # Overture levels are ordered from broad to narrow. Preserve the full
+    # sub-country path, rather than guessing that the last level is a city.
+    names=[field(level,'value',120) for level in levels if isinstance(level,dict)]
+    return ' / '.join(v for v in names if v)[:120]
+
+
 def normalize(feature, bbox):
     if not isinstance(feature,dict) or feature.get('type')!='Feature':
         raise ValueError('Expected a GeoJSON feature.')
@@ -66,7 +75,7 @@ def normalize(feature, bbox):
     provenance=[{k:field(v,k,1000) for k in ('dataset','license','record_id','update_time') if v.get(k) is not None}
                 for v in sources]
     return dict(source='Overture Maps',source_id=ident,country=country,road=street,number=number,
-                postcode=field(props,'postcode',40),city=field(props,'postal_city'),
+                postcode=field(props,'postcode',40),city=field(props,'postal_city') or locality(props),
                 unit=field(props,'unit',100),address_levels=props.get('address_levels') or [],
                 lng=lng,lat=lat,provenance=provenance,version=props.get('version'))
 

@@ -311,7 +311,7 @@ class GeoStore(MainBoundaryStore):
                 result=self._mutate('card.save',{'number':data.get('number'),'name':data.get('name',''),'area_id':data.get('area_id',''),'kind':data.get('kind','Ukendt'),'temporary':True,**({'planned':True} if data.get('planned') else {})})
                 c=self.require('cards',result['id'])
             from geography import card_street_rows
-            rows=card_street_rows(dict(c,geo_addresses=members,coordinate_review=pending))
+            rows=card_street_rows(dict(c,geo_addresses=members,coordinate_review=pending),self.get('settings','config'))
             self._mutate('card.save',dict(c,temporary=False,addresses=rows,map_color=data.get('map_color',c.get('map_color','#477596'))),geographic=True)
             c=self.require('cards',c['id']);c['address_ids']=[a['id'] for a in members];c['geo_addresses']=members
             if 'auto_expected' not in data:

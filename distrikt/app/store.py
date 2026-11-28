@@ -117,7 +117,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             from territory_helper_import import grouped_import_addresses
             for c in self.all('cards'):
                 if c.get('geo_addresses'):
-                    rows=card_street_rows(c)
+                    rows=card_street_rows(c,self.get('settings','config'))
                     if rows!=c.get('addresses'):
                         c['addresses']=rows;c['front_revision']=True
                         self.put('cards',c)
@@ -339,7 +339,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 for side in ('front','back'):c[side+'_print_token']=self.print_token(c,side,print_context)
             histories=self.loan_history_tokens(result['cards'],result['loans'])
             result['loan_delete_tokens']={loan['id']:histories[loan['card_id']] for loan in result['loans']}
-            front_summaries(result['cards'])
+            front_summaries(result['cards'],next((x for x in result['settings'] if x['id']=='config'),None))
             from front_labels import token as front_labels_token
             for c in result['cards']:c['front_labels_token']=front_labels_token(c)
             settings_rows=result['settings']
@@ -896,6 +896,19 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             if 'address_provider' in data:
                 from address_provider import set_preference
                 set_preference(self,c,data['address_provider'])
+            previous_layout=(c.get('international_street_grouping','locality'),c.get('international_number_style','auto'))
+            for field,allowed in (('international_street_grouping',('locality','postcode')),('international_number_style',('auto','parity','exact'))):
+                if field in data:
+                    if data[field] not in allowed:raise ValueError('Ugyldigt internationalt vejlinjeformat.')
+                    c[field]=data[field]
+            new_layout=(c.get('international_street_grouping','locality'),c.get('international_number_style','auto'))
+            if previous_layout!=new_layout:
+                from geography import card_street_rows
+                for card in self.all('cards'):
+                    if any(a.get('source')=='Overture Maps' for a in card.get('geo_addresses',[])):
+                        rows=card_street_rows(card,c)
+                        if rows!=card.get('addresses'):
+                            card['addresses']=rows;card['front_revision']=True;self.put('cards',card)
             minimum = int(data.get('folder_minimum', c.get('folder_minimum',0)))
             rural = int(data.get('rural_minimum', c.get('rural_minimum',0)))
             mode = data.get('rural_mode', c.get('rural_mode', 'auto'))

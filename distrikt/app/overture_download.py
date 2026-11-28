@@ -48,6 +48,10 @@ def download(downloads,kind,data,progress):
         polygon=valid_polygon(boundary['points'],limit=5000)
         bbox=[min(p[0] for p in polygon),min(p[1] for p in polygon),max(p[0] for p in polygon),max(p[1] for p in polygon)]
     else:bbox=data.get('bbox')
+    road=str(data.get('road') or '').strip().casefold() if kind=='road' else ''
+    post=str(data.get('postcode') or '').strip().replace(' ','').casefold() if kind in ('road','postcode') else ''
+    if kind=='road' and (not road or len(road)>120):raise ValueError('Angiv et vejnavn.')
+    if kind=='postcode' and (not post or len(post)>40):raise ValueError('Angiv et postnummer.')
     areas=tiles(bbox)
     received=set();saved=0;restricted=0;skipped=0;raw_count=0;source_notices=set();licenses=Counter()
     for index,area in enumerate(areas):
@@ -56,6 +60,8 @@ def download(downloads,kind,data,progress):
         result=download_preview(','.join(map(str,area)))
         downloads.check_cancel()
         rows,missed=convert(result,polygon)
+        if road:rows=[a for a in rows if a['road'].casefold()==road]
+        if post:rows=[a for a in rows if a['postcode'].replace(' ','').casefold()==post]
         skipped+=missed;restricted+=result['restricted'];raw_count+=result['received'];source_notices.update(result.get('source_notices',[]));licenses.update(result.get('restricted_licenses',{}))
         # Adjacent tiles can include the same edge address.
         rows=[row for row in rows if row['id'] not in received]
@@ -73,6 +79,7 @@ def download(downloads,kind,data,progress):
     if restricted:warnings.append(f'Overture: {restricted} poster med ikke-godkendt licens blev udeladt ({", ".join(sorted(licenses))}).')
     if skipped:warnings.append(f'Overture: {skipped} poster blev udeladt (Danmark, tvetydige dubletter eller adresseformat).')
     note=f'Overture: {raw_count} modtaget fra kilden, {saved} behandlet i LTM.'
+    if kind in ('road','postcode'):note+=' Kun adresser i det valgte kortudsnit er omfattet.'
     if warnings:note+=' '+' '.join(warnings)
     if not saved:note+=' Ingen adresser gemt. Kontrollér dækning, licens og grænse.'
     return dict(count=saved,received_count=len(received),raw_count=raw_count,warnings=warnings,complete=False,

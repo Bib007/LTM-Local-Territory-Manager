@@ -86,7 +86,7 @@ def save(store,data):
         raise ValueError('DAR-grundlaget eller en anden redigering er ændret. Genåbn vejlinjerne før du gemmer.')
     from geography import front_summaries
     working={'geo_addresses':card['geo_addresses']}
-    front_summaries([working])
+    front_summaries([working],store.get('settings','config'))
     source_rows=[row for row in working.get('front_addresses',[]) if row['source_ids']]
     submitted=data.get('rows')
     if not isinstance(submitted,list) or len(submitted)!=len(source_rows) or len(submitted)>300:

@@ -117,31 +117,55 @@ def format_numbers(values):
     return ' & '.join(parts)
 
 
-def international_rows(addresses):
+def international_preferences(settings=None):
+    settings=settings or {}
+    return settings.get('international_street_grouping','locality'),settings.get('international_number_style','auto')
+
+
+def international_rows(addresses,settings=None):
+    grouping,style=international_preferences(settings)
     groups=defaultdict(list)
     for a in addresses:
-        groups[(a['road'],a.get('city',''),a.get('postcode',''),a.get('country_code',''),a.get('type','Hus'))].append(a)
+        city=a.get('city','')
+        # Missing locality is not permission to merge identical streets in unknown towns.
+        post=a.get('postcode','') if grouping=='postcode' or not city else ''
+        groups[(a['road'],city,post,a.get('country_code',''),a.get('type','Hus'))].append(a)
     rows=[]
+    road_places=defaultdict(set)
+    for road,city,post,country,typ in groups:
+        road_places[road].add((city,country))
     for (road,city,post,country,typ),members in sorted(groups.items()):
         label=road
-        # Keep the street intact; distinguish identical street names in different localities.
-        suffix=' · '.join(v for v in (city,post,country) if v)
+        suffix=' · '.join(v for v in ((city if len(road_places[road])>1 else ''),post) if v)
         if suffix and len(road)+len(suffix)+3<=120:label+=' · '+suffix
         houses=defaultdict(list)
         for a in members:houses[a['number']].append(a)
+        def sort_key(value):
+            return tuple((0,int(p)) if p.isdigit() else (1,p.casefold()) for p in re.split(r'(\d+)',value))
+        def format_batch(numbers):
+            if style=='exact' or style=='auto' and country not in ('NL','DE','BE','FR','DK'):
+                return ' & '.join(numbers)
+            # Compress only explicitly present consecutive numbers. Never treat a
+            # non-standard number as an interval or invent missing suffixes.
+            simple=[];other=[]
+            for n in numbers:
+                try:number_key(n)
+                except ValueError:other.append(n)
+                else:simple.append(n)
+            result=format_numbers(simple) if simple else ''
+            return ' & '.join(([result] if result else [])+other)
         batch=[];labels=[]
         def emit():
-            rows.append({'road':label,'numbers':' & '.join(labels),'count':sum(a.get('count',1) for a in batch),'type':typ,
+            rows.append({'road':label,'numbers':format_batch(labels),'count':sum(a.get('count',1) for a in batch),'type':typ,
                          'source_ids':sorted(a['id'] for a in batch),'postcode':post})
-        for number in sorted(houses,key=str.casefold):
-            if labels and len(' & '.join(labels+[number]))>100:
+        for number in sorted(houses,key=sort_key):
+            if labels and len(format_batch(labels+[number]))>100:
                 emit();batch=[];labels=[]
             labels.append(number);batch.extend(houses[number])
         if batch:emit()
     return rows
 
-
-def street_rows(addresses):
+def street_rows(addresses,settings=None):
     international=[a for a in addresses if a.get('country_code') and a.get('source')=='Overture Maps']
     groups=defaultdict(list)
     for a in addresses:
@@ -159,17 +183,17 @@ def street_rows(addresses):
                 emit();batch=[]
             batch.extend(houses[number])
         if batch:emit()
-    rows.extend({k:v for k,v in row.items() if k not in ('source_ids','postcode')} for row in international_rows(international))
+    rows.extend({k:v for k,v in row.items() if k not in ('source_ids','postcode')} for row in international_rows(international,settings))
     return rows
 
 
-def card_street_rows(card):
+def card_street_rows(card,settings=None):
     # Keep unresolved imported locations in the printable street list until
     # a DAR address has been selected for them; they are not DAR membership.
     pending={row['id'] for row in card.get('coordinate_review', [])}
     members=list(card.get('geo_addresses', []))
     members.extend(a for a in card.get('imported_addresses', []) if a.get('id') in pending)
-    return street_rows(members)
+    return street_rows(members,settings)
 
 
 def wgs84_to_utm32(lng,lat):
@@ -208,14 +232,14 @@ def decode_dar(items):
     return output
 
 
-def front_summaries(cards):
+def front_summaries(cards,settings=None):
     """Numeric display intervals; missing base numbers split, internal letters do not."""
     for card in cards:
         members=card.get('geo_addresses') or []
         if not members:continue
         if any(a.get('source')=='Overture Maps' for a in members):
             # Preserve literal international numbers; no invented Danish parity intervals.
-            rows=international_rows([a for a in members if a.get('source')=='Overture Maps'])
+            rows=international_rows([a for a in members if a.get('source')=='Overture Maps'],settings)
             if any(a.get('source')!='Overture Maps' for a in members):continue
             card['front_addresses']=rows
             from front_labels import apply_overrides

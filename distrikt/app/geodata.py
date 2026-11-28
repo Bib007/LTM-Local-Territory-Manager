@@ -31,8 +31,8 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         if kind not in ('road','area','osm','postcode','boundary'):raise ValueError('Ukendt hentning.')
         from address_provider import selected,require_danish
         provider=selected(self.store)
-        if kind!='osm' and not (provider=='overture' and kind in ('area','boundary')):require_danish(self.store)
-        if provider=='overture' and kind in ('area','boundary'):
+        if kind!='osm' and not (provider=='overture' and kind in ('area','boundary','road','postcode')):require_danish(self.store)
+        if provider=='overture' and kind in ('area','boundary','road','postcode'):
             from overture_preview import available
             if not available():raise ValueError('Overture-klienten er ikke installeret i denne version.')
         data={**data,'_provider':provider}
@@ -82,7 +82,7 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
             if seconds is not None:
                 if type(seconds) not in (int,float) or not __import__('math').isfinite(seconds) or not 0<seconds<=10800:raise ValueError('Ugyldig tidsgrænse for baggrundskontrol.')
                 self.deadline=time.monotonic()+seconds;self.background_work=True
-            if data.get('_provider')=='overture' and kind in ('area','boundary'):
+            if data.get('_provider')=='overture' and kind in ('area','boundary','road','postcode'):
                 from overture_download import download
                 result=download(self,kind,data,lambda **kw:self.update(ident,**kw))
             elif kind=='road':result=self.road(data,lambda **kw:self.update(ident,**kw))
