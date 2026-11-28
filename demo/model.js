@@ -64,6 +64,31 @@ const DemoModel=(()=>{
   return {events:events.length,total:s.cards.length,covered:current.length,missing:missing.length,
    assigned:assignedCount,home:s.cards.length-assignedCount,missingAssigned,missingHome:missing.length-missingAssigned,coveredIds:covered};
  }
+ function dashboardFacts(s, service=period(s.today)){
+  const completed=new Set(s.completions.filter(event=>inPeriod(event.date,service)).map(event=>event.card_id));
+  const available=s.cards.filter(card=>!card.temporary&&!active(s,card.id));
+  const oldest=available.filter(card=>validDate(card.last_completed||'')&&card.last_completed<=s.today)
+   .sort((a,b)=>a.last_completed.localeCompare(b.last_completed)||a.number.localeCompare(b.number,undefined,{numeric:true}))[0];
+  const rolling=period(s.today,'rolling');
+  const completedReturns=new Set(s.completions.filter(event=>event.loan_id&&inPeriod(event.date,rolling))
+   .map(event=>event.loan_id+'|'+event.date));
+  const days=(end,start)=>Math.round((Date.parse(end)-Date.parse(start))/86400000);
+  const durations=s.loans.filter(loan=>completedReturns.has(loan.id+'|'+loan.returned))
+   .map(loan=>days(loan.returned,loan.assigned)).filter(value=>Number.isFinite(value)&&value>=0);
+  return {
+   covered:completed.size,
+   visits:s.cards.filter(card=>completed.has(card.id)).reduce((sum,card)=>sum+count(card),0),
+   oldest, oldestDays:oldest?days(s.today,oldest.last_completed):null,
+   average:durations.length?Math.round(durations.reduce((sum,value)=>sum+value,0)/durations.length):null
+  };
+ }
+ function popularity(s, p, metric, direction){
+  const rows=new Map(s.cards.map(card=>[card.id,{card,assignments:0,completions:0}]));
+  for(const loan of s.loans)if(rows.has(loan.card_id)&&inPeriod(loan.assigned,p))rows.get(loan.card_id).assignments++;
+  for(const event of s.completions)if(rows.has(event.card_id)&&inPeriod(event.date,p))rows.get(event.card_id).completions++;
+  return [...rows.values()].sort((a,b)=>direction*(a[metric]-b[metric])||
+   a.card.number.localeCompare(b.card.number,undefined,{numeric:true}));
+ }
  function linkLegacyCompletions(s){
   // Older browser snapshots stored no assignment ID. Only pair unambiguous matches.
   const matches=(loan,event)=>loan.completed&&loan.card_id===event.card_id&&loan.assigned===event.assigned&&
@@ -118,6 +143,6 @@ const DemoModel=(()=>{
   for(const dates of group.values()){dates.sort();for(let i=1;i<dates.length;i++)intervals.push((Date.parse(dates[i]+'T12:00:00Z')-Date.parse(dates[i-1]+'T12:00:00Z'))/86400000);}
   return {events:events.length,visits:events.reduce((n,e)=>n+e.visits,0),unique:new Set(events.map(e=>e.card_id)).size,assigned:s.cards.filter(c=>position(s,c)==='assigned').length,folder:s.cards.filter(c=>position(s,c)==='folder').length,box:s.cards.filter(c=>position(s,c)==='box').length,average:intervals.length?Math.round(intervals.reduce((a,b)=>a+b,0)/intervals.length):null};
  }
- return {seed,day,offset,year,id,active,position,count,members,assign,finish,move,create,period,inPeriod,inventory,linkLegacyCompletions,checkCorrection,correctAssignment,deleteAssignment,deleteCompletion,stats};
+ return {seed,day,offset,year,id,active,position,count,members,assign,finish,move,create,period,inPeriod,inventory,dashboardFacts,popularity,linkLegacyCompletions,checkCorrection,correctAssignment,deleteAssignment,deleteCompletion,stats};
 })();
 if(typeof module!=='undefined')module.exports=DemoModel;
