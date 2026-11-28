@@ -15,6 +15,10 @@ LOCATIONS = ('Territory type', 'Territory number', 'Location type', 'Status', 'L
              'County', 'Postal code', 'State', 'Country code')
 TYPES = {'By': 'City', 'Land': 'Rural', 'Ukendt': 'Unknown'}
 LOCATION_TYPES = {'Hus': 'House', 'Lejlighed': 'Apartment', 'Erhverv': 'Business'}
+# Territory Helper import dialogs cap records per file. For assignments,
+# conservatively cap rows, not only distinct territories, to protect history.
+IMPORT_LIMITS = {'Distrikter.kml': 500, 'Forkyndere.csv': 200,
+                 'Tildelinger.csv': 500, 'Lokationer.csv': 1000}
 
 def key(value):
     return str(value or '').strip().casefold()
@@ -80,6 +84,17 @@ def kml(cards, title):
         points = polygon if polygon[0] == polygon[-1] else [*polygon, polygon[0]]
         SubElement(ring, 'coordinates').text = ' '.join(f'{lng},{lat},0' for lng, lat in points)
     return tostring(root, encoding='utf-8', xml_declaration=True)
+
+def split_import(name, rows):
+    """Stable, non-overlapping chunks; keep the old name for a single file."""
+    limit = IMPORT_LIMITS[name]
+    total = max(1, (len(rows) + limit - 1) // limit)
+    stem, extension = name.rsplit('.', 1)
+    width = max(3, len(str(total)))
+    for index in range(total):
+        filename = name if total == 1 else f'{stem}-{index+1:0{width}d}-af-{total:0{width}d}.{extension}'
+        yield filename, rows[index*limit:(index+1)*limit]
+
 
 def build_files(snapshot):
     cards = sorted(snapshot['cards'], key=lambda c: (c['number'].casefold(), c['id']))
@@ -181,11 +196,22 @@ def build_files(snapshot):
     for event in snapshot['completions']:
         review('Completion/visit count has no dedicated import column', completion=event,
                number=by_card.get(event.get('card_id'),{}).get('number',''))
-    files = {'Distrikter.kml': kml(cards, 'LTM territories')}
+    files = {}
+    import_parts = []
+    polygons = [c for c in cards if len(c.get('geo_polygon') or []) >= 3]
+    for filename, part in split_import('Distrikter.kml', polygons):
+        files[filename] = kml(part, 'LTM territories')
+        import_parts.append((filename, len(part)))
     for name, headers, rows in [('Forkyndere.csv',PUBLISHERS,publisher_rows),
                                 ('Tildelinger.csv',ASSIGNMENTS,assignment_rows),
                                 ('Lokationer.csv',LOCATIONS,location_rows)]:
-        files[name] = csv_bytes(headers, rows, issues, name)
+        for filename, part in split_import(name, rows):
+            files[filename] = csv_bytes(headers, part, issues, filename)
+            import_parts.append((filename, len(part)))
+    # A readable manifest gives the exact import order and counts.
+    # The header is not counted as a data record.
+    import_order = '\n'.join(f'{index}. {filename} ({count} rows / poster)'
+                             for index, (filename, count) in enumerate(import_parts, 1))
     if snapshot.get('boundary'):
         files['Samlet-distriktsgraense.kml'] = kml([{'number':'Samlet distriktsgrænse',
                                                     'geo_polygon':snapshot['boundary']['points']}],
@@ -196,17 +222,22 @@ def build_files(snapshot):
         f"Publishers: {len(publisher_rows)}\nAssignments: {len(assignment_rows)}\n"
         f"Locations: {len(location_rows)}\nManual review entries: {len(issues)}\n"
         "Read Eksportkontrol.json before import. It contains the specific records requiring manual review.\n"
+        "\nImport files / Importfiler:\n" + import_order + "\n"
     ).encode('utf-8')
     files['Importvejledning.txt'] = (
         "LTM -> Territory Helper (CSV and KML)\n\n"
         "1. Unzip privately. The archive contains personal data. Do not share publicly.\n"
-        "2. Import Distrikter.kml as territories. Territory Helper may rename imported territories or assign a new type. "
+        "Files are automatically split at Territory Helper's limits: 500 territory polygons, "
+        "200 publishers, 500 assignment rows and 1000 locations per file. "
+        "Import every numbered part once, in the order below. Do not combine the parts. "
+        "Skip files with zero records. CSV headers are repeated in every part.\n\n"
+        "2. Import all Distrikter KML files as territories. Territory Helper may rename imported territories or assign a new type. "
         "Check each imported number and type against the CSV fields; rename/reclassify if necessary. "
         "Create cards without boundaries manually before importing related data.\n"
-        "3. Import Forkyndere.csv using the CSV publisher importer. Check the first/last name split.\n"
-        "4. Import Tildelinger.csv using CSV assignments. Dates follow the supplied M/D/YYYY template. "
+        "3. Import all Forkyndere CSV files using the CSV publisher importer. Check the first/last name split.\n"
+        "4. Import all Tildelinger CSV files in numbered order using CSV assignments. Dates follow the supplied M/D/YYYY template. "
         "An empty Returned means active assignment. Verify completed history separately.\n"
-        "5. Import Lokationer.csv using CSV locations. IB is represented as Do not call when uniquely matched. "
+        "5. Import all Lokationer CSV files using CSV locations. IB is represented as Do not call when uniquely matched. "
         "Verify all IB and location counts before using the destination system.\n"
         "6. Samlet-distriktsgraense.kml is separate reference geometry; do not import it as an ordinary territory. "
         "Use the destination's map drawing tools if applicable.\n"
@@ -217,6 +248,10 @@ def build_files(snapshot):
         "Danish: Importér kort først, kontrollér type og nummer, derefter forkyndere, tildelinger og lokationer. "
         "Gennemgå eksportkontrollen og IB før brug. Den samlede grænse er en separat referencefil. "
         "Behold din oprindelige LTM-backup. Ingen data sendes automatisk til Territory Helper.\n"
+        "Filerne er automatisk opdelt: 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1000 lokationer pr. fil. "
+        "Importér alle nummererede delfiler én gang i rækkefølgen nedenfor. "
+        "Spring filer med 0 poster over; sæt ikke delfilerne sammen igen.\n\n"
+        "Import order / Importrækkefølge:\n" + import_order + "\n"
     ).encode('utf-8')
     return files
 

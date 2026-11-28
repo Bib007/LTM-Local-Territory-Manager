@@ -8,7 +8,7 @@
 - Vælg automatisk adresser inden for alle gemte kortgrænser med én handling. Bevar eksisterende adressevalg, og spring nye adresser i flere kortgrænser over. Ignorér alle kendte kortoverlap samlet under Opfølgninger.
 - Foreslå DAR-adresser fra importerede koordinater på alle kort samlet. Gem entydige match også på kort med uafklarede adresser, bevar gemte valg og grænser, og gennemgå usikre kort enkeltvis.
 - Importér også en separat samlet distriktsgrænse som KML/GeoJSON; eksisterende grænse erstattes kun ved udtrykkeligt valg.
-- Eksportér til Territory Helper fra Backup og vedligeholdelse: lokal ZIP med KML, skabelonbaserede CSV-filer og særskilt eksportkontrol for oplysninger, der kræver manuel overførsel.
+- Eksportér til Territory Helper fra Backup og vedligeholdelse: lokal ZIP med KML, skabelonbaserede CSV-filer og særskilt eksportkontrol. Automatisk opdeling ved 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1.000 lokationer pr. fil med nummerering, antal og importrækkefølge.
 
 ## English
 
@@ -20,4 +20,4 @@
 - Automatically select addresses within all saved territory boundaries in one action. Preserve existing address selections and skip new addresses within multiple boundaries. Dismiss all known boundary overlaps together under Follow-ups.
 - Suggest DAR addresses from imported coordinates across all territories. Save unambiguous matches even on territories with unresolved addresses, preserve saved selections and boundaries, and review uncertain territories individually.
 - Import a separate overall territory boundary from KML/GeoJSON; replacing an existing boundary requires explicit selection.
-- Export to Territory Helper from Backup and maintenance: local ZIP with KML, template-based CSV files and a separate report for data requiring manual migration.
+- Export to Territory Helper from Backup and maintenance: local ZIP with KML, template-based CSV files and a separate review report. Automatically split files at 500 territories, 200 publishers, 500 assignment rows and 1,000 locations, with numbering, counts and import order.

@@ -46,6 +46,7 @@ const TerritoryHelperExportUI={busy:false,
  open(){if(!state.beta||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canRoute('post','/api/export/territory-helper')))return;
   openDialog(`<h2><img src="/territory-helper-icon.webp" width="32" height="32" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui('Eksportér til Territory Helper')}</h2>
   <p>${ui('Hent én ZIP med distriktsgrænser, forkyndere, tildelinger, lokationer og IB-status i Territory Helpers importformater.')}</p>
+  <p class="hint">${ui('Filerne opdeles automatisk efter Territory Helpers importgrænser: 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1.000 lokationer pr. fil. Importér alle nummererede delfiler i den angivne rækkefølge.')}</p>
   <p class="notice">${ui('ZIP-filen indeholder private distriktsoplysninger. LTM sender intet til Territory Helper. Kontrollér eksportkontrollen og importér kun i den rigtige menighed. Eksporten er ikke en LTM-sikkerhedskopi.')}</p>
   <p class="hint">${ui('Importér distrikterne først, kontrollér type og nummer, derefter forkyndere, tildelinger og lokationer. Adresser uden koordinater og ikke-understøttede oplysninger ligger i eksportkontrollen.')}</p>
   <div class="actions"><button class="primary" id="thExportDownload">${ui('Dan og hent eksportpakke')}</button>${canChooseBackupLocation()?'<button id="thExportSave">'+ui('Gem eksportpakke som…')+'</button>':''}<button data-action="close">${ui('Annuller')}</button></div><p id="thExportStatus" role="status"></p>`,I18n.language());},

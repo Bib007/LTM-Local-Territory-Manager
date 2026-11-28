@@ -8,7 +8,7 @@ import sys
 from xml.etree import ElementTree as ET
 import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from territory_helper_export import build_files,write_export,PUBLISHERS,ASSIGNMENTS,LOCATIONS
+from territory_helper_export import build_files,write_export,PUBLISHERS,ASSIGNMENTS,LOCATIONS,split_import,IMPORT_LIMITS
 from store import Store
 
 class TerritoryHelperExportTests(unittest.TestCase):
@@ -51,6 +51,62 @@ class TerritoryHelperExportTests(unittest.TestCase):
             files=build_files(dict(base,ib=rows))
             locations=list(csv.DictReader(io.StringIO(files['Lokationer.csv'].decode('utf-8-sig'))))
             self.assertEqual([r['Status'] for r in locations],expected)
+
+    def test_split_boundaries_exact_and_overflow(self):
+        for name,limit in IMPORT_LIMITS.items():
+            for count in (0,1,limit-1,limit,limit+1,limit*2,limit*2+1):
+                with self.subTest(name=name,count=count):
+                    rows=list(range(count))
+                    parts=list(split_import(name,rows))
+                    self.assertEqual([r for _,part in parts for r in part],rows)
+                    self.assertTrue(all(len(part)<=limit for _,part in parts))
+                    self.assertEqual(len(parts),max(1,(count+limit-1)//limit))
+                    self.assertEqual(len({filename for filename,_ in parts}),len(parts))
+                    if count<=limit:self.assertEqual(parts[0][0],name)
+
+    def test_large_export_all_parts_preserve_rows_headers_and_order(self):
+        polygon=[[10,55],[10.2,55],[10.1,55.2]]
+        cards=[{'id':f'c{i}','number':str(i+1).zfill(3),'kind':'By','geo_polygon':polygon}
+               for i in range(501)]
+        cards[0]['imported_addresses']=[
+            {'id':f'a{i}','road':'Fiktivvej','number':str(i+1),'postcode':'0123',
+             'lat':55.1,'lng':10.1,'type':'Hus'} for i in range(2001)]
+        people=[{'id':f'p{i}','name':f'Person{i:03} Fiktiv'} for i in range(201)]
+        loans=[{'id':f'l{i:04}','card_id':'c0','publisher_id':'p0',
+                'assigned':'2026-01-02','returned':'2026-01-03'} for i in range(1001)]
+        # History on ONE territory must still split by assignment row count.
+        files=build_files({'cards':cards,'publishers':people,'loans':loans,
+                           'ib':[],'completions':[],'geo':[],'boundary':{'points':polygon}})
+        def collect(prefix,headers,counts):
+            names=sorted(n for n in files if n.startswith(prefix+'-') and n.endswith('.csv'))
+            self.assertEqual(len(names),len(counts))
+            result=[]
+            for name,count in zip(names,counts):
+                reader=csv.DictReader(io.StringIO(files[name].decode('utf-8-sig')))
+                self.assertEqual(reader.fieldnames,list(headers))
+                rows=list(reader)
+                self.assertEqual(len(rows),count)
+                result.extend(rows)
+                self.assertIn(name,files['Importvejledning.txt'].decode('utf-8'))
+                self.assertIn(name,files['Eksportkontrol.txt'].decode('utf-8'))
+            return result
+        p=collect('Forkyndere',PUBLISHERS,[200,1])
+        self.assertEqual([r['First name'] for r in p],[f'Person{i:03}' for i in range(201)])
+        a=collect('Tildelinger',ASSIGNMENTS,[500,500,1])
+        self.assertEqual(len(a),1001)
+        self.assertTrue(all(r['Territory number']=='001' and r['Returned']=='1/3/2026' for r in a))
+        locations=collect('Lokationer',LOCATIONS,[1000,1000,1])
+        self.assertEqual([r['Number'] for r in locations],[str(i+1) for i in range(2001)])
+        names=sorted(n for n in files if n.startswith('Distrikter-') and n.endswith('.kml'))
+        self.assertEqual(len(names),2)
+        numbers=[]
+        for name,count in zip(names,[500,1]):
+            marks=ET.fromstring(files[name]).findall('.//{*}Placemark')
+            self.assertEqual(len(marks),count)
+            numbers.extend(mark.find('{*}name').text for mark in marks)
+        self.assertEqual(numbers,[c['number'] for c in cards])
+        self.assertIn('Samlet-distriktsgraense.kml',files)
+        self.assertNotIn('Samlet-distriktsgraense.kml (',files['Eksportkontrol.txt'].decode('utf-8'))
 
     def test_read_only_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
