@@ -88,6 +88,17 @@ def check(executable):
                 after=request(info['url'],'/api/state',info['token'])
                 assert before['cards']==after['cards'] and before['revision']==after['revision']
                 print('PASS: real local-server Overture route, licensed records: '+str(result['accepted']))
+                request(info['url'],'/api/mutate',info['token'],{'action':'settings.save','data':{'address_provider':'overture'}})
+                boundary=[[4.885,52.365],[4.895,52.365],[4.895,52.375],[4.885,52.375]]
+                request(info['url'],'/api/mutate',info['token'],{'action':'geo.main.save','data':{'points':boundary}})
+                job=request(info['url'],'/api/geo/download',info['token'],{'kind':'boundary','data':{}})['job_id']
+                for _ in range(240):
+                    result=request(info['url'],'/api/geo/job?id='+job,info['token'])
+                    if result.get('status')!='running':break
+                    time.sleep(1)
+                assert result['status']=='done',result
+                assert result['result']['count']>0,result
+                print('PASS: Overture boundary download through the local server')
             # The same executable must also support the isolated PDF worker.
             worker = execute("--ltm-read-s13")
             assert worker.returncode == 0, worker.stderr[:1000]

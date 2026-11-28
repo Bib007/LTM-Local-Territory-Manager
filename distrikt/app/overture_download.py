@@ -28,7 +28,7 @@ def convert(result,polygon=None):
         if len(label)>250:skipped+=1;continue
         house=uuid.uuid5(uuid.NAMESPACE_URL,'|'.join(p[k].casefold() for k in ('country','city','postcode','road','number'))).hex
         row=dict(id='overture:'+uuid.uuid5(uuid.NAMESPACE_URL,p['source_id']).hex,
-                 entity='address',road=p['road'],number=p['number'],postcode=p['postcode'],
+                 entity='address',source='Overture Maps',road=p['road'],number=p['number'],postcode=p['postcode'],
                  floor='',door=p['unit'],city=p['city'],country_code=p['country'],source_id=p['source_id'],
                  provenance=p['provenance'],lng=lng,lat=lat,label=label,house_id='overture-house:'+house,
                  count=1,type='Lejlighed' if p['unit'] else 'Hus',verified=False)

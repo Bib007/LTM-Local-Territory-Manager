@@ -1896,7 +1896,7 @@ const I18n={
   "Hent internationale adresser · test":"Download international addresses · test",
   "Henter Overture-adresser…":"Downloading Overture addresses…",
   "Modtaget {received} · CC0-adresser {accepted} · øvrige licenser {restricted}":"Received {received} · CC0 addresses {accepted} · other licenses {restricted}",
-  "Mulige dubletter: {possible_duplicates}. Ingen adresseposter gemt i LTM.":"Possible duplicates: {possible_duplicates}. No address records saved in LTM.",
+  "Mulige dubletter: {duplicates}. Ingen adresseposter gemt i LTM.":"Possible duplicates: {duplicates}. No address records saved in LTM.",
   "Hent CC0-adresser som GeoJSON":"Download CC0 addresses as GeoJSON",
   "Angiv vest,syd,øst,nord i WGS84.":"Enter west,south,east,north in WGS84.",
   "Vælg et lille gyldigt WGS84-udsnit (maks. 25 km²).":"Choose a small valid WGS84 area (max 25 km²).",
