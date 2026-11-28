@@ -48,3 +48,52 @@
  .reportSummary h2{font-size:23px}
  .pageTitle:has(.demoYear)>div{flex:1;min-width:145px}
 }
+
+/* The public demo mirrors LTM's compact dashboard with fictional records. */
+.demoWelcome h1 { margin: 0; }
+.demoWelcome p { margin: .15rem 0 0; }
+.demoDashboardPrimary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(2,minmax(0, 1fr));
+  gap: .875rem;
+  margin-block: .875rem;
+}
+.demoDashboardPrimary h2, .demoFactsHeader h2 { margin: 0; font-size: 1.05rem; }
+.demoCoverageHeading, .demoCoverageDetails, .demoFactsHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+}
+.demoCoverageHeading strong, .demoSpotlight > strong, .demoSpotlight > button {
+  font-size: clamp(1.4rem, 3vw, 2rem);
+  font-weight: 700;
+}
+.demoCoverage progress { display: block; accent-color: var(--accent,#218160); width: 100%; height: 1rem; margin-block: .65rem; }
+.demoCoverageDetails { font-size: .85rem; }
+.demoCoverageVisits, .demoSpotlight p { margin: .65rem 0 0; }
+.demoSpotlight > button { padding-inline: 0; }
+.demoFactsHeader { margin-block: 1.15rem .65rem; }
+.demoFacts { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.demoStatistics, .demoPopularityFilters {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: .75rem;
+}
+.demoStatistics dl { margin: .75rem 0 0; }
+.demoStatistics dd { margin: .1rem 0 .65rem; font-weight: 700; }
+.demoBatchOptions { max-height: 16rem; overflow: auto; margin-block: 1rem; }
+.demoBatchOptions input[type=checkbox] { width: 1rem; height: 1rem; margin: .15rem .35rem .15rem 0; }
+.demoBatchOptions .demoBatchChoice, .demoReturnChoice label { display: flex; align-items: center; gap: .25rem; min-height: 40px; }
+.demoReturnChoice { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+@media(max-width:1000px) {
+  .demoDashboardPrimary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .demoCoverage { grid-column: 1/-1; }
+}
+@media(max-width:640px) {
+  .demoDashboardPrimary, .demoStatistics, .demoPopularityFilters { grid-template-columns: minmax(0,1fr); }
+  .demoFacts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.demoPublisherFilter { display: flex; align-items: center; gap: .45rem; margin-block-end: .75rem; }
+.demoPublisherFilter input { width: 1rem; height: 1rem; }

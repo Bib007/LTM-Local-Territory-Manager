@@ -56,6 +56,18 @@ async function shot(page, name) {
       await page.goto(origin+'/project/');
       await page.locator('.dashboardHero').waitFor();
       assert.match(await page.locator('#notice').innerText(), /DEMO/);
+      await page.locator('[data-do=dashboard-stats]').click();
+      assert.equal(await page.locator('.demoStatistics section').count(),3);
+      await fits(page,`statistics dialog at ${width}px`);
+      await page.locator('.dialogClose').click();
+      await page.locator('[data-do=dashboard-popularity]').click();
+      await page.locator('#popularityMetric').selectOption('assignments');
+      await page.locator('#popularityOrder').selectOption('least');
+      const counts=await page.locator('#popularityResults tbody td:nth-child(2)').allTextContents();
+      assert.deepEqual(counts.map(Number),counts.map(Number).sort((a,b)=>a-b));
+      await fits(page,`popularity dialog at ${width}px`);
+      await page.locator('.dialogClose').click();
+
 
       for (const lang of ['da','en']) {
         await page.locator('#language').selectOption(lang);
@@ -192,6 +204,19 @@ async function shot(page, name) {
       await page.locator('#demoRole').selectOption('assistant');
       assert.equal(await page.locator('nav [data-go=reports]').count(),0);
       assert.equal(await page.locator('[data-do=delete-loan]').count(),0);
+      await page.locator('[data-do=assign-many]').click();
+      const first=page.locator('[data-form=assign-many] input[name=card]').first();
+      const id=await first.inputValue();
+      await first.check();
+      const person=await page.locator('[data-form=assign-many] select').inputValue();
+      await page.locator('[data-form=assign-many] button.primary').click();
+      await page.locator('[data-do=return-publisher]').click();
+      await page.locator('#returnPublisher').selectOption(person);
+      await page.locator(`[data-form=return-publisher] input[name=card][value="${id}"]`).check();
+      await page.locator(`[data-form=return-publisher] input[name=completed][value="${id}"]`).check();
+      await page.locator('[data-form=return-publisher] button.primary').click();
+      assert.equal(await page.evaluate(id=>M.position(data,card(id)),id),'box');
+
       assert.deepEqual(errors,[]);
       assert.deepEqual(unexpected,[]);
       await context.close();
