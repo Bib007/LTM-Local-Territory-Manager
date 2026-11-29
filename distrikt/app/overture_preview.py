@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-from overture_licenses import REVIEWED_RELEASE, notices
+from overture_licenses import REGISTRY_VERSION, REVIEWED_RELEASE, notices
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RECORDS = 20000
@@ -96,6 +96,7 @@ def parse_preview(path,bbox):
     features=data['features']
     if len(features)>MAX_RECORDS:raise ValueError('For mange adresser. Vælg et mindre område.')
     rows={};conflicts=set();rejected=0;restricted=0;licenses=collections.Counter()
+    restricted_sources=collections.Counter()
     for feature in features:
         try:row=normalize(feature,bbox)
         except (ValueError,TypeError,OverflowError):
@@ -104,6 +105,9 @@ def parse_preview(path,bbox):
         source_notices = notices(row['provenance'], row['country'])
         if source_notices is None:
             restricted+=1
+            provenance={(p.get('dataset') or '',p.get('license') or '') for p in row['provenance']}
+            for dataset,license_id in provenance or {('','')}:
+                restricted_sources[row['country'],dataset,license_id]+=1
             for label in {p.get('license') or 'unknown' for p in row['provenance']} or {'unknown'}:licenses[label]+=1
             # If the same identity has mixed licenses, do not export it.
             conflicts.add(ident);rows.pop(ident,None);continue
@@ -114,7 +118,10 @@ def parse_preview(path,bbox):
         rows[ident]=row
     values=list(rows.values())
     keys=collections.Counter(tuple(row[k].casefold() for k in ('country','city','postcode','road','number','unit')) for row in values)
-    return {'overture_release':REVIEWED_RELEASE,'received':len(features),'accepted':len(values),'rejected':rejected,
+    source_summary=[{'country':key[0],'dataset':key[1],'license':key[2],'count':count}
+                    for key,count in restricted_sources.most_common(20)]
+    return {'overture_release':REVIEWED_RELEASE,'registry_version':REGISTRY_VERSION,
+            'restricted_sources':source_summary,'received':len(features),'accepted':len(values),'rejected':rejected,
             'restricted':restricted,'restricted_licenses':dict(licenses),
             'possible_duplicates':sum(v-1 for v in keys.values() if v>1),
             'sources':sorted({p['dataset'] for row in values for p in row['provenance']}),

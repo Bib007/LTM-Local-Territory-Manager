@@ -92,3 +92,57 @@ the official development history and review the full patch against this
 ancestor. The experimental history also contains Territory Helper migration
 and native startup changes, so review their dependencies individually. Run the version policy and release checks on the resulting candidate.
 The experimental history must not be joined wholesale to official Beta.
+
+## Registry version 2 — expanded country coverage
+
+The following IDs and license strings were observed in small predefined public
+areas by looking up overlapping address files in the release's STAC index and
+aggregating only the country and source metadata. All observations use
+`2026-11-18.0`. They establish the presence of a particular source, rather
+than coverage of a whole country or the completeness of any street.
+
+| Country / sample | Verified Overture dataset ID | Recorded license | Publisher evidence |
+|---|---|---|---|
+| Slovakia / Bratislava | `sk/countrywide` | `CC0-1.0` | [Ministry address extracts](https://data.slovensko.sk/datasety/b27f57f1-7e76-45e0-8968-631f9176b2e9) |
+| Luxembourg / Luxembourg | `lu/countrywide` | `CC0-1.0` | [ACT BD-Adresses](https://data.public.lu/en/datasets/adresses-georeferencees-bd-adresses/) and [publisher's OpenAddresses record](https://data.public.lu/fr/reuses/openaddresses-io/) |
+| Germany / Berlin | `de/berlin` | `DL-DE-ZERO-2.0` | [Berlin house coordinates](https://daten.berlin.de/datensaetze/hauskoordinaten-als-teildatenbestand-adressen-berlin-796582aa) |
+| Germany / Frankfurt | `de/he/statewide` | `DL-DE-ZERO-2.0` | [Hesse house coordinate register](https://registry.gdi-de.org/id/de.he.0462/d1d26664-c8c5-488d-991c-1f26ca61d2b1) |
+| Germany / Cologne | `de/nw/statewide` | `DL-DE-ZERO-2.0` | [Geobasis NRW open-data terms](https://www.bezreg-koeln.nrw.de/system/files/media/document/file/lizenzbedingungen_geobasis_nrw.pdf) |
+| Finland / Helsinki | `fi/countrywide-fi` | `CC-BY-4.0` | [Syke Ryhti dataset and named credit](https://ckan.ymparisto.fi/dataset/rakennetun-ympariston-tietojarjestelman-rakennusten-osoitetiedot) |
+| Belgium / Brussels, Ghent, Liège | `be/bru/bosa-region-brussels-fr`, `be/vlg/bosa-region-flanders-nl`, `be/wal/bosa-region-wallonia-fr` | `CC-BY-4.0` | [BOSA distribution and regional terms](https://opendata.bosa.be/download/best/bestinabox/bestinabox_conditionsdutilisation.pdf) |
+| Norway / Oslo | `no/countrywide` | `CC-BY-4.0` | [Kartverket terms and credit](https://www.kartverket.no/en/api-and-data/terms-of-use) |
+| New Zealand / Wellington | `nz/countrywide` | `CC-BY-4.0` | [LINZ NZ Addresses](https://data.linz.govt.nz/layer/123113-nz-addresses/) |
+| Czechia / Prague | `ČÚZK` | `CC-BY-4.0` | [ČÚZK RÚIAN terms](https://www.cuzk.gov.cz/English/Practical-Information/Conditions-of-Provision-for-Spatial-Data-and-Netwo/Conditions-for-CUZK-Spatial-Data-Provision.aspx) |
+| Latvia / Riga | `lv/countrywide` | `CC-BY-4.0` | [State Address Register](https://data.gov.lv/dati/dataset/varis-atvertie-dati) |
+| Italy / Rome | `it/countrywide` | `CC-BY-4.0` | [Italian data catalogue for ANNCSU](https://www.dati.gov.it/node/view-dataset/dataset?id=c069fc68-1d79-4eb4-a01f-c78da6bd053f) |
+| Taiwan / Taipei | `tw/tpe/regionwide` | `CC-BY-4.0` | [Municipal doorplate dataset](https://data.taipei/dataset/detail?id=b7c8e724-1e98-45ee-a0bd-f3840623ed97) and [Taiwan government licence § 4(2) on CC BY compatibility](https://data.gov.tw/license) |
+
+The five new CC0 and [DL-DE Zero](https://docs.fitko.de/govdata/docs/terms/dl-de-0-20/)
+entries permit clean physical print. The ten new CC BY entries permit the
+credited digital map, preview GeoJSON, and shared digital PDF and address
+list. The shared PDF derives its credits from stored metadata at generation
+time, with notices on each page. The physical S-12 and mixed-format bulk
+export gates remain in place for the attributed sources.
+
+### Open issues from the wider public check
+
+- Estonia (`ee/countrywide`) and São Paulo (`br/sp/statewide`) say
+  `LicenseRef-Proprietary` in the release despite the CC0 documentation.
+  [The Estonian publisher explicitly licenses address-point attributes under CC0](https://aks.geoportaal.ee/aks-ogc).
+  Direct publisher ingestion or a corrected Overture record are viable routes,
+  but the conflicting Overture records remain excluded.
+- The same runtime label appeared in the sampled sources for Australia, Canada,
+  Croatia, the Faroes, Greenland, Hong Kong, Iceland, Liechtenstein, Mexico,
+  Serbia, Singapore, Switzerland, Uruguay and Massachusetts. Each requires
+  source-specific reconciliation or direct ingestion.
+- Paris (`fr/75/statewide`) and Nouméa (`nc/countrywide`) report `etalab-2.0`.
+  Ljubljana reports GURS under CC BY 4.0. These publishers require a source
+  data date. The Overture record update fields were observed, but their
+  equivalence to the publisher's source edition has not been established.
+- Positive license signals in Chile, Colombia, Lithuania, Portugal, Spain and
+  Poland require precise source and attribution checks before enabling them.
+  Japan also needs a check that the sampled block-level points are suitable for
+  a house-address workflow. The Papeete sample contained no address records.
+- Denmark stays with DAR. A public area without an approved match continues to
+  show limited coverage. Unknown countries, unknown dataset IDs and mismatched
+  or mixed provenance stay gated.

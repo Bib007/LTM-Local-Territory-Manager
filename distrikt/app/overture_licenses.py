@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 1
+REGISTRY_VERSION = 2
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -14,6 +14,27 @@ class SourcePolicy:
     license_url: str
     clean_print: bool
     digital_notice: str
+    share_pdf: bool = False
+
+
+CC0_URL = 'https://creativecommons.org/publicdomain/zero/1.0/'
+CC_BY_URL = 'https://creativecommons.org/licenses/by/4.0/'
+ZERO_URL = 'https://docs.fitko.de/govdata/docs/terms/dl-de-0-20/'
+
+
+def open_source(license_id, publisher, title, dataset_url, license_url):
+    return SourcePolicy(
+        license_id, publisher, dataset_url, license_url, True,
+        f'Adresser: {publisher} ({title}) · Overture Maps · {license_id}', True,
+    )
+
+
+def attributed_source(publisher, title, dataset_url):
+    return SourcePolicy(
+        'CC-BY-4.0', publisher, dataset_url, CC_BY_URL, False,
+        f'{publisher} ({title}) · {dataset_url} · CC BY 4.0 · {CC_BY_URL} · '
+        'Data adapted by Overture Maps and LTM', True,
+    )
 
 
 BRANDENBURG_URL = 'https://geobasis-bb.de/lgb/de/geodaten/liegenschaftskataster/georeferenzierte-adresse/'
@@ -28,7 +49,67 @@ SOURCES = {
         'CC0-1.0', 'Kadaster',
         'https://data.overheid.nl/dataset/basisregistratie-adressen-en-gebouwen--bag-',
         'https://creativecommons.org/publicdomain/zero/1.0/', True,
-        'Adresser: Kadaster (BAG Light) · Overture Maps · CC0 1.0',
+        'Adresser: Kadaster (BAG Light) · Overture Maps · CC0 1.0', True,
+    ),
+    ('SK', 'sk/countrywide'): open_source(
+        'CC0-1.0', 'Ministerstvo vnútra SR', 'Register adries',
+        'https://data.slovensko.sk/datasety/b27f57f1-7e76-45e0-8968-631f9176b2e9', CC0_URL,
+    ),
+    ('LU', 'lu/countrywide'): open_source(
+        'CC0-1.0', 'Administration du cadastre et de la topographie', 'BD-Adresses',
+        'https://data.public.lu/en/datasets/adresses-georeferencees-bd-adresses/', CC0_URL,
+    ),
+    ('DE', 'de/berlin'): open_source(
+        'DL-DE-ZERO-2.0', 'Geoportal Berlin', 'Amtliche Hauskoordinaten',
+        'https://daten.berlin.de/datensaetze/hauskoordinaten-als-teildatenbestand-adressen-berlin-796582aa', ZERO_URL,
+    ),
+    ('DE', 'de/he/statewide'): open_source(
+        'DL-DE-ZERO-2.0', 'Hessisches Landesamt für Bodenmanagement und Geoinformation',
+        'Hauskoordinaten Hessen', 'https://registry.gdi-de.org/id/de.he.0462/d1d26664-c8c5-488d-991c-1f26ca61d2b1', ZERO_URL,
+    ),
+    ('DE', 'de/nw/statewide'): open_source(
+        'DL-DE-ZERO-2.0', 'Bezirksregierung Köln, Geobasis NRW', 'Hauskoordinaten NRW',
+        'https://www.opengeodata.nrw.de/produkte/geobasis/lika/akt/hk/', ZERO_URL,
+    ),
+    ('FI', 'fi/countrywide-fi'): attributed_source(
+        'Syke Ryhti', 'Rakennusten osoitetiedot',
+        'https://ckan.ymparisto.fi/dataset/rakennetun-ympariston-tietojarjestelman-rakennusten-osoitetiedot',
+    ),
+    ('BE', 'be/bru/bosa-region-brussels-fr'): attributed_source(
+        'Région de Bruxelles-Capitale / SPF BOSA', 'BeSt Address',
+        'https://opendata.bosa.be/',
+    ),
+    ('BE', 'be/vlg/bosa-region-flanders-nl'): attributed_source(
+        'Digitaal Vlaanderen / FOD BOSA', 'BeSt Address',
+        'https://opendata.bosa.be/',
+    ),
+    ('BE', 'be/wal/bosa-region-wallonia-fr'): attributed_source(
+        'Service public de Wallonie / SPF BOSA', 'BeSt Address',
+        'https://opendata.bosa.be/',
+    ),
+    ('IT', 'it/countrywide'): attributed_source(
+        'Agenzia delle Entrate / Istat', 'ANNCSU',
+        'https://www.anncsu.gov.it/it/consultazione-dellarchivio/open-data/',
+    ),
+    ('TW', 'tw/tpe/regionwide'): attributed_source(
+        'Taipei City Government Civil Affairs Bureau', 'Taipei doorplate locations',
+        'https://data.taipei/dataset/detail?id=b7c8e724-1e98-45ee-a0bd-f3840623ed97',
+    ),
+    ('NZ', 'nz/countrywide'): attributed_source(
+        'Land Information New Zealand', 'NZ Addresses',
+        'https://data.linz.govt.nz/layer/123113-nz-addresses/',
+    ),
+    ('CZ', 'ČÚZK'): attributed_source(
+        'Czech Office for Surveying, Mapping and Cadastre', 'RUIAN address points',
+        'https://vdp.cuzk.cz/',
+    ),
+    ('LV', 'lv/countrywide'): attributed_source(
+        'Valsts zemes dienests', 'State Address Register',
+        'https://data.gov.lv/dati/dataset/varis-atvertie-dati',
+    ),
+    ('NO', 'no/countrywide'): attributed_source(
+        '©Kartverket', 'Matrikkelen – Adresse',
+        'https://kartkatalog.geonorge.no/metadata/kartverket/matrikkelen-adresse/f7df7a18-b30f-4745-bd64-d0863812350c',
     ),
     ('DE', 'de/bb/statewide'): SourcePolicy(
         'DL-DE-BY-2.0', 'GeoBasis-DE/LGB', BRANDENBURG_URL, BRANDENBURG_LICENSE,
@@ -64,6 +145,7 @@ def address_permissions(address):
         'source_notices': sorted(policy.digital_notice for policy in approved or ()),
         'clean_print': bool(approved and all(policy.clean_print for policy in approved)),
         'digital_map_allowed': bool(approved),
+        'share_pdf_allowed': bool(approved and all(policy.share_pdf for policy in approved)),
     }
 
 
@@ -72,6 +154,13 @@ def card_notices(card, geo=()):
     addresses = card.get('geo_addresses') or (a for a in geo if a.get('id') in selected)
     return sorted({notice for address in addresses
                    for notice in address_permissions(address).get('source_notices', [])})
+
+
+def check_shared_pdf(card, geo=()):
+    selected = set(card.get('address_ids', []))
+    addresses = [*card.get('geo_addresses', []), *(a for a in geo if a.get('id') in selected)]
+    if any(address_permissions(address).get('share_pdf_allowed') is False for address in addresses):
+        raise ValueError(OUTPUT_ERROR)
 
 
 def check_output(cards, geo=()):

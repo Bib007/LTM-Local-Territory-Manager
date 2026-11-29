@@ -34,6 +34,55 @@ class OverturePreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[bb],'country_code':'DE'}]}])
         check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[{'dataset':'BAG Light','license':'CC0-1.0'}],'country_code':'NL'}]}])
 
+    def test_reviewed_country_sources_and_output_permissions(self):
+        from overture_licenses import address_permissions, check_output, check_shared_pdf, notices
+
+        def address(country,dataset,license_id):
+            return {'source':'Overture Maps','country_code':country,
+                    'provenance':[{'dataset':dataset,'license':license_id}]}
+
+        cases = [
+            ('SK','sk/countrywide','CC0-1.0',True),
+            ('LU','lu/countrywide','CC0-1.0',True),
+            ('DE','de/berlin','DL-DE-ZERO-2.0',True),
+            ('DE','de/he/statewide','DL-DE-ZERO-2.0',True),
+            ('DE','de/nw/statewide','DL-DE-ZERO-2.0',True),
+            ('BE','be/bru/bosa-region-brussels-fr','CC-BY-4.0',False),
+            ('BE','be/vlg/bosa-region-flanders-nl','CC-BY-4.0',False),
+            ('BE','be/wal/bosa-region-wallonia-fr','CC-BY-4.0',False),
+            ('FI','fi/countrywide-fi','CC-BY-4.0',False),
+            ('NO','no/countrywide','CC-BY-4.0',False),
+            ('CZ','ČÚZK','CC-BY-4.0',False),
+            ('IT','it/countrywide','CC-BY-4.0',False),
+            ('TW','tw/tpe/regionwide','CC-BY-4.0',False),
+            ('LV','lv/countrywide','CC-BY-4.0',False),
+            ('NZ','nz/countrywide','CC-BY-4.0',False),
+        ]
+        for country,dataset,license_id,can_print in cases:
+            with self.subTest(dataset=dataset):
+                item=address(country,dataset,license_id)
+                policy=address_permissions(item)
+                self.assertTrue(policy['digital_map_allowed'])
+                self.assertEqual(policy['clean_print'],can_print)
+                self.assertTrue(policy['source_notices'])
+                card={'geo_addresses':[item]}
+                check_shared_pdf(card)
+                if can_print:
+                    check_output([card])
+                else:
+                    with self.assertRaises(ValueError):
+                        check_output([card])
+                    self.assertIn('https://creativecommons.org/licenses/by/4.0/',policy['source_notices'][0])
+                self.assertIsNone(notices(item['provenance'],'DK'))
+                item['provenance'].append({'dataset':'other','license':'CC0-1.0'})
+                with self.assertRaises(ValueError):
+                    check_shared_pdf(card)
+
+        for country,dataset in [('EE','ee/countrywide'),('BR','br/sp/statewide')]:
+            item=address(country,dataset,'LicenseRef-Proprietary')
+            self.assertFalse(address_permissions(item)['digital_map_allowed'])
+            self.assertFalse(address_permissions(item)['clean_print'])
+
     def test_license_gate(self):
         def feature(ident,licenses):
             return {'type':'Feature','id':ident,'geometry':{'type':'Point','coordinates':[4.89,52.37]},
@@ -48,6 +97,9 @@ class OverturePreviewTests(unittest.TestCase):
             result=parse_preview(path,bbox_value('4.885,52.365,4.895,52.375'))
         self.assertEqual(result['accepted'],1)
         self.assertEqual(result['restricted'],4)
+        self.assertIn({'country':'NL','dataset':'BAG Light','license':'LicenseRef-Proprietary','count':2},
+                      result['restricted_sources'])
+        self.assertEqual(result['registry_version'],2)
         self.assertEqual(result['database_writes'],0)
         self.assertEqual(result['geojson']['features'][0]['id'],'a')
         self.assertEqual(result['sample'][0]['postcode'],'1234 AB')

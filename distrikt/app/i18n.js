@@ -1898,6 +1898,7 @@ const I18n={
   "Google svarede ikke inden for tidsgrænsen (NET-TIMEOUT).":"Google did not respond in time (NET-TIMEOUT).",
   "Ingen forbindelse til Google (NET-CONNECTION). Den gemte forbindelse er ikke ændret.":"Cannot connect to Google (NET-CONNECTION). The saved connection has not changed.",
   "Google-forbindelsen tilhører en anden konto. Kontrollér forbindelsesfilen.":"The Google connection belongs to another account. Check the connection file.",
+  "Kilder bag licensfilteret":"Sources held by the license filter",
   "Overture Maps · eksperimentel adressehentning":"Overture Maps · experimental address download",
   "Prøv et lille offentligt kortudsnit. Kun CC0-adresser med kendt kilde medtages. Forhåndsvisningen ændrer ingen kort eller adresseposter i LTM. Kun koordinaterne sendes til datakilden.":"Try a small public map area. Only CC0 addresses with a known source are included. The preview does not change any LTM territories or addresses. Only coordinates are sent to the data provider.",
   "Kortudsnit (vest,syd,øst,nord)":"Bounding box (west,south,east,north)",

@@ -6,6 +6,9 @@ const AddressSourceUI={busy:false,providerBusy:false,
   node.textContent=I18n.text('Henter Overture-adresser…');
   try{const result=await(await api('/api/address-source/overture-preview',{bbox:input.value})).json();if(el('overtureResult')!==node)return;
    node.innerHTML=`<p><b>${ui('Modtaget {received} · godkendte adresser {accepted} · øvrige licenser {restricted}',result)}</b></p><p>${ui('Mulige dubletter: {duplicates}. Ingen adresseposter gemt i LTM.',{duplicates:result.possible_duplicates})}</p><p>${esc((result.sources||[]).join(', '))}</p>${(result.source_notices||[]).map(n=>'<p class="hint">'+esc(n)+'</p>').join('')}<ul>${(result.sample||[]).map(r=>'<li>'+esc([r.road,r.number,r.unit,r.postcode,r.city,r.country].filter(Boolean).join(' '))+'</li>').join('')}</ul>`;
+   if(result.restricted_sources?.length){
+    node.insertAdjacentHTML('beforeend',`<details><summary>${ui('Kilder bag licensfilteret')}</summary><ul>${result.restricted_sources.map(row=>`<li>${esc([row.country,row.dataset||'—',row.license||'—',row.count].join(' · '))}</li>`).join('')}</ul></details>`);
+   }
    const download=document.createElement('button');download.type='button';download.textContent=I18n.text('Hent godkendte adresser som GeoJSON');download.disabled=!result.accepted;
    download.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(result.geojson)],{type:'application/geo+json'}));const link=document.createElement('a');link.href=url;link.download='Overture-adresser.geojson';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};node.append(download);
   }catch(error){if(el('overtureResult')===node)I18n.errorContent(node,error);}finally{this.overtureBusy=false;if(button.isConnected)button.disabled=false;}

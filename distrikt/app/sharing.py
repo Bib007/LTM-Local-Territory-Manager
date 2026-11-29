@@ -19,7 +19,7 @@ from pathlib import Path
 from access import write_private
 from publication_dates import ApprovedImages,dates,date_key,render as render_dates
 from pdf_export import shared_card_pdf
-from overture_licenses import card_notices, check_output
+from overture_licenses import card_notices, check_shared_pdf
 from public_address_list import address_entries
 from resource_paths import vendor_dir
 sys.path.insert(0,str(vendor_dir()))
@@ -232,6 +232,10 @@ def fingerprint(store,c,legacy=False):
         if c.get('geo_addresses') or c.get('address_ids'):
             source_notices=card_notices(c, () if c.get('geo_addresses') else store.all('geo'))
             if source_notices:content['source_notices']=source_notices
+            try:
+                check_shared_pdf(c, () if c.get('geo_addresses') else store.all('geo'))
+            except ValueError:
+                content['restricted_source']=True
         if c.get('front_line_overrides'):
             content['front_line_overrides']=c['front_line_overrides']
     if c.get('archived'):content['archived']=True
@@ -357,7 +361,7 @@ class Publications:
         with self.store.lock:
             c=self.store.require('cards',card_id)
             geo=self.store.all('geo')
-            check_output([c],geo)
+            check_shared_pdf(c,geo)
             source_notices=card_notices(c,geo)
             manual_rows,manual_ib_withheld=public_manual_front(self.store,c)
             has_geo=bool(c.get('geo_polygon') or c.get('geo_addresses') or c.get('address_ids'))
@@ -431,7 +435,7 @@ class Publications:
         with self.lock,self.store.transaction():
             c=self.store.require('cards',data['card_id']);fp=fingerprint(self.store,c)
             geo=self.store.all('geo')
-            check_output([c],geo)
+            check_shared_pdf(c,geo)
             if card_notices(c,geo) and revision<PDF_ADDRESS_RENDER_REVISION:
                 raise ValueError('Dan et nyt digitalt kort med kildeangivelse før deling.')
             if data.get('fingerprint')!=fp:raise ValueError('Kortet er ændret, mens billedet blev dannet. Åbn kortet igen og publicér på ny.')
@@ -519,7 +523,7 @@ class Publications:
                             current_card=self.store.require('cards',row['card_id'])
                             safe_manual,_=public_manual_front(self.store,current_card)
                             geo=self.store.all('geo')
-                            check_output([current_card],geo)
+                            check_shared_pdf(current_card,geo)
                             options={'address_list':address_entries(public_members(self.store,current_card),safe_manual),
                                      'number':current_card['number'],'name':public_name(self.store,current_card),
                                      'source_notices':card_notices(current_card,geo)}

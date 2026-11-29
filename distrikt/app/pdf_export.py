@@ -1,6 +1,7 @@
 """Small standard-library PDF writer for local S-13 output; no cloud service."""
 import math
 import re
+from textwrap import wrap
 import json
 from pathlib import Path
 from resource_paths import templates_dir
@@ -41,12 +42,15 @@ def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name='',sour
     from publication_dates import png_idat,rgb_pixels
 
     width,height=841.89,595.28
-    footer_height=14+10*len(source_notices) if source_notices else 0
+    source_lines=[line for notice in source_notices for line in wrap(notice,120,break_on_hyphens=False)]
+    footer_height=14+10*len(source_lines) if source_lines else 0
+    if footer_height>height/3:
+        raise ValueError('Kortet har for mange kildeangivelser til dette PDF-format.')
     scale=min(width/2200,(height-footer_height)/1560)
     w,h=2200*scale,1560*scale
     draw=['q %.3f 0 0 %.3f %.3f %.3f cm /Im1 Do Q' % (w,h,(width-w)/2,(height+footer_height-h)/2)]
     draw.extend(text(42,12+10*index,notice,9,maxchars=135)
-                for index,notice in enumerate(reversed(source_notices)))
+                for index,notice in enumerate(reversed(source_lines)))
     # Reuse the lossless RGB data directly. Convert RGBA only if a browser
     # generated it, flattening transparency onto white.
     images=[(png_idat(raw) if raw[25]==2 else zlib.compress(rgb_pixels(raw)),
@@ -54,7 +58,7 @@ def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name='',sour
     pages=[draw,draw]
     if address_list is not None:
         from public_address_list import address_pages
-        pages.extend(address_pages(address_list,number,name,width,height,source_notices=source_notices))
+        pages.extend(address_pages(address_list,number,name,width,height,source_notices=source_lines))
     return pdf_document(pages,width,height,page_images=images)
 
 def text(x,y,value,size=8,maxchars=None):
