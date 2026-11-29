@@ -2,6 +2,7 @@
 from resource_paths import templates_dir
 from pdf_export import pdf_document, text, fmt
 import qrcode
+import re
 
 
 def chunks(rows, size):
@@ -43,6 +44,7 @@ def front_pdf(state):
             start=top-h*(.25 if english else .30)-14
             step=h*.034
             count_w=72
+            commands.append(text(right-count_w,start+step+2,'Visits' if english else 'Besøg',9))
             for row_index in range(12):
                 r=block[row_index] if row_index<len(block) else {}
                 numbers=r.get('display_numbers') or r.get('numbers') or r.get('from','')
@@ -73,16 +75,18 @@ def front_pdf(state):
 def ib_pdf(state):
     W,H=595.28,841.89
     pages=[];form_pages=[]
+    english=state['settings'].get('print_profiles',{}).get('back',{}).get('form_language','da')=='en'
+    def natural(value):return [(0,int(part)) if part.isdigit() else (1,part.casefold()) for part in re.split(r'(\d+)',value)]
     by_card={}
     for item in state['ib']:
         by_card.setdefault(item['card_id'],[]).append(item)
     for c in state['cards']+state.get('archived_cards',[]):
-        rows=sorted(by_card.get(c['id'],[]),key=lambda r:(r['road'].casefold(),r['number'].casefold(),r['id']))
+        rows=sorted(by_card.get(c['id'],[]),key=lambda r:(natural(r['road']),natural(r['number']),r['id']))
         blocks=chunks(rows,28)
         for index,block in enumerate(blocks,1):
-            commands=[text(32,802,'ØNSKER IKKE BESØG',14),text(32,776,'Kort nr.',11),
+            commands=[text(32,802,'DO NOT CALL' if english else 'ØNSKER IKKE BESØG',14),text(32,776,'Terr. no.' if english else 'Kort nr.',11),
                       text(420,776,'%d / %d'%(index,len(blocks)),10),
-                      text(35,745,'Vejnavn',10),text(330,745,'Husnummer / lejlighed',9),text(475,745,'Dato',10)]
+                      text(35,745,'Street' if english else 'Vejnavn',10),text(330,745,'House no. / unit' if english else 'Husnummer / lejlighed',9),text(475,745,'Date' if english else 'Dato',10)]
             fields=[field('territory_number',c['number'],88,770,270,18,11)]
             for row_index in range(28):
                 row=block[row_index] if row_index<len(block) else {}

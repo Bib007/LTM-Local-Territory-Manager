@@ -66,6 +66,7 @@ class ReadableExportTests(unittest.TestCase):
     def test_editable_archive_forms_cover_all_pages_and_empty_fields(self):
         from resource_paths import vendor_dir
         sys.path.insert(0,str(vendor_dir()))
+        sys.path.insert(0,str(vendor_dir()/'pypdf-6.21.4.zip'))
         from pypdf import PdfReader, PdfWriter
         with self.store.transaction():
             card=self.store.require('cards','c')
