@@ -4,7 +4,7 @@
 
 Mac og Windows har nu en selvstændig [DMG-/Setup-installation](NATIVE-INSTALLERS.md) med indbygget Python. Hent filen til din platform fra [Stable-udgivelsen](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/tag/v1.12.19). Til privat server eller Linux bruges fortsat [Egen hosting](SELF-HOSTING.md) med Python. Luk LTM før opdatering, og behold datamappen.
 
-[English](INSTALL.en.md) · [Kom i gang](FIRST-STEPS.md)
+[English](INSTALL.en.md) · [Kom i gang](https://localterritorymanager.com/da/guide/#first-setup)
 
 **Stabil udgave: 1.12.19.** Brug den almindelige repositoryadresse til HA; `develop` er til næste version og er ikke en almindelig opdateringskilde.
 
