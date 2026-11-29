@@ -10,6 +10,8 @@ from datetime import date, datetime
 from pathlib import Path
 import struct
 import subprocess
+import shutil
+import time
 import tempfile
 
 MAX_LAT = 85.05112878
@@ -92,12 +94,15 @@ def contains_bounds(bounds, requested, tolerance=1e-6):
 
 def status(root, points):
     """Report archive bounds, not a guarantee that every individual tile exists."""
-    requested = regional_bounds(points)
     try:
-        info = archive_info(Path(root)/ARCHIVE)
+        path=Path(root)/ARCHIVE
+        info=archive_info(path)
+        version=str(path.stat().st_mtime_ns)
     except (OSError, ValueError):
         return {'available':False,'bounds_cover_area':False}
-    return {**info,'available':True,'bounds_cover_area':contains_bounds(info['bounds'],requested)}
+    try:covered=contains_bounds(info['bounds'],regional_bounds(points))
+    except ValueError:covered=False
+    return {**info,'available':True,'bounds_cover_area':covered,'version':version}
 
 
 def extract(root, points, build_date, cli, *, runner=subprocess.run, progress=lambda **kw:None):
@@ -114,12 +119,25 @@ def extract(root, points, build_date, cli, *, runner=subprocess.run, progress=la
         raise ValueError('Protomaps-værktøjet er ikke installeret.')
     root = Path(root)
     target = root / ARCHIVE
+    if runner is subprocess.run and shutil.disk_usage(root).free<MAX_BYTES+128*1024*1024:
+        raise ValueError('Der er ikke tilstrækkelig ledig plads til offlinekortet.')
     with tempfile.TemporaryDirectory(prefix='.offline-basemap-', dir=root) as work:
         staged = Path(work)/ARCHIVE
         def run(args, timeout):
             try:
-                runner([str(cli), *args], check=True, timeout=timeout,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                kwargs=dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                if runner is not subprocess.run:runner([str(cli), *args],check=True,timeout=timeout,**kwargs)
+                else:
+                    with subprocess.Popen([str(cli), *args],**kwargs) as child:
+                        deadline=time.monotonic()+timeout
+                        try:
+                            while child.poll() is None:
+                                if time.monotonic()>deadline or (staged.exists() and staged.stat().st_size>MAX_BYTES) or shutil.disk_usage(root).free<64*1024*1024:
+                                    raise ValueError('Kortpakken overskrider tids- eller pladsgrænsen.')
+                                time.sleep(.5)
+                            if child.returncode:raise subprocess.CalledProcessError(child.returncode,args)
+                        finally:
+                            if child.poll() is None:child.kill();child.wait()
             except (OSError, subprocess.SubprocessError):
                 raise ValueError('Kortpakken kunne ikke hentes eller kontrolleres. Tidligere kortdata er bevaret.') from None
         progress(message='Henter Protomaps-kortpakke…', completed=0, total=2)

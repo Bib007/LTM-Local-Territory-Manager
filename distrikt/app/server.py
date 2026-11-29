@@ -114,6 +114,8 @@ class Server(ThreadingHTTPServer):
             result=self.store.state()
             result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links(),address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
+            from offline_basemap import status as offline_status
+            result['offline_basemap']=offline_status(self.store.root,(self.store.main_boundary() or {}).get('points',[]))
             if self.profiles.enabled:
                 if profile_token is None:raise PermissionError('Profile session required')
                 return self.profiles.state(profile_token,result)
@@ -226,6 +228,15 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         if not self.allowed(public=public):return
         try:
             if self.profile_get(path):return
+            if path=='/offline-map-tile.svg':
+                from offline_tiles import local_tile
+                try:
+                    z,x,y=(int(q.get(k,[''])[0]) for k in ('z','x','y'))
+                    tile=local_tile(self.server.store.root,z,x,y)
+                except (ValueError,OSError,OverflowError):tile=None
+                if tile is None:
+                    tile=b'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#e9e9e9"/><path d="M0 0L256 256M-128 0L128 256M128 0L384 256" stroke="#d4d4d4"/><text x="128" y="128" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#777">No local coverage</text></svg>'
+                return self.send(tile,'image/svg+xml')
             if path=='/api/photo/status':return self.send(self.server.photo_ocr.available())
             if path=='/api/photo/job':return self.send(self.server.photo_ocr.status(q.get('id',[''])[0]))
             if path=='/api/ping':return self.send({'app':'Distrikt','version':VERSION})

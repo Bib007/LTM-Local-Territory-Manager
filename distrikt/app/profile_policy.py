@@ -21,7 +21,7 @@ GET={
  '/api/profiles/admin':('users.manage',), '/api/profiles/online':('presence.view',),
  '/api/profiles/backup':('users.manage',),
  '/api/connections/drive':('connections.manage',), '/api/connections/backup':('connections.manage',),
- '/api/geo':('cards.view','geo.view'), '/api/geo/job':('geo.view',),
+ '/offline-map-tile.svg':('cards.view','geo.view'), '/api/geo':('cards.view','geo.view'), '/api/geo/job':('geo.view',),
  '/api/geo/suggest':('geo.view',), '/api/map':('cards.view','geo.view'),
  '/api/storage':('settings.manage',), '/api/data-info':('settings.manage',),
  '/api/runtime/status':('settings.manage',),
@@ -257,6 +257,7 @@ def state_for(raw,user):
     result.update(ignored=[],followup_ignores=[],maps=[],recovery=[],public_maps=[],geo_info={},address_task={},backup_last_day=None,undo_available=False)
     if 'geo.view' in p:
         result['geo_info']=deepcopy(raw['geo_info'])
+        if 'cards.view' in p:result['offline_basemap']=deepcopy(raw.get('offline_basemap',{}))
         result['ignored']=[{k:deepcopy(v) for k,v in r.items() if k in ('id','address_id','label','reason','date')} for r in raw['ignored']]
     if {'cards.view','geo.view'}<=p:
         result['maps']=deepcopy(raw['maps'])

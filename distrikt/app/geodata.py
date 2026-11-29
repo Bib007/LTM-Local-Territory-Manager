@@ -28,14 +28,21 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         self.pressure=lambda:resource_pressure()['high']
         self.address_source=address_source if address_source is not None else (Datafordeler(store.root) if store is not None else None)
     def start(self,kind,data):
-        if kind not in ('road','area','osm','postcode','boundary'):raise ValueError('Ukendt hentning.')
+        if kind not in ('road','area','osm','postcode','boundary','protomaps'):raise ValueError('Ukendt hentning.')
         from address_provider import selected,require_danish,require_external_data
         require_external_data(self.store)
         provider=selected(self.store)
-        if kind!='osm' and not (provider=='overture' and kind in ('area','boundary','road','postcode')):require_danish(self.store)
+        if kind not in ('osm','protomaps') and not (provider=='overture' and kind in ('area','boundary','road','postcode')):require_danish(self.store)
         if provider=='overture' and kind in ('area','boundary','road','postcode'):
             from overture_preview import available
             if not available():raise ValueError('Overture-klienten er ikke installeret i denne version.')
+        if kind=='protomaps':
+            from offline_basemap import regional_bounds,build_url
+            from offline_tools import asset
+            if not asset():raise ValueError('Offlinekort understøttes ikke på denne platform.')
+            with self.store.lock:points=(self.store.main_boundary() or {}).get('points',[])
+            regional_bounds(points);build_url(data.get('build_date'))
+            data={'build_date':data['build_date'],'points':points}
         data={**data,'_provider':provider}
         with self.lock:
             if self.active:raise ValueError('En hentning kører allerede. Vent på den før næste område.')
@@ -43,7 +50,7 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
             self.cancel_event.clear()
             self._received_addresses.clear()
             self.jobs[ident]={'id':ident,'kind':kind,'status':'running','message':'Forbereder hentning af offentlige data…','completed':0,'total':0}
-            if kind!='osm':self.jobs[ident]['received_count']=0
+            if kind not in ('osm','protomaps'):self.jobs[ident]['received_count']=0
             self.active=ident
         thread=threading.Thread(target=self.run,args=(ident,kind,dict(data)),daemon=True);thread.start()
         return {'job_id':ident}
@@ -83,7 +90,16 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
             if seconds is not None:
                 if type(seconds) not in (int,float) or not __import__('math').isfinite(seconds) or not 0<seconds<=10800:raise ValueError('Ugyldig tidsgrænse for baggrundskontrol.')
                 self.deadline=time.monotonic()+seconds;self.background_work=True
-            if data.get('_provider')=='overture' and kind in ('area','boundary','road','postcode'):
+            if kind=='protomaps':
+                from offline_basemap import extract
+                from offline_tools import install
+                from address_provider import require_external_data
+                def check():require_external_data(self.store)
+                self.update(ident,message='Forbereder lokalt kortværktøj…')
+                cli=install(self.store.root,check=check)
+                check()
+                result=extract(self.store.root,data['points'],data['build_date'],cli,progress=lambda **kw:self.update(ident,**kw))
+            elif data.get('_provider')=='overture' and kind in ('area','boundary','road','postcode'):
                 from overture_download import download
                 result=download(self,kind,data,lambda **kw:self.update(ident,**kw))
             elif kind=='road':result=self.road(data,lambda **kw:self.update(ident,**kw))
