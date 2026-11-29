@@ -172,6 +172,11 @@ module.exports=async(browser,out)=>{
   assert.equal(new Set(result.labels.map(label=>[label.x,label.y].join())).size,result.labels.length,'Nearby numbers receive separate positions');
   assert.ok(result.labels.every(label=>label.darkPixels>15),`Expected visible ink for each house number: ${JSON.stringify(result.labels)}`);
   assert.match(result.svg,/<g data-map-background="muted" opacity=".3"><image /);assert.ok(!calls.includes('/api/share/publish'),'Preview never uploads');assert.deepEqual(errors,[]);
+  const transparency=await page.evaluate(()=>{
+   const previous=state.settings.drive_map_transparency,{recipe,background}=ShareUI.previewRecipe;
+   try{return [0,45,100].map(n=>{state.settings.drive_map_transparency=n;const svg=MapExport.svg(recipe.card.id,{...background,publicCard:recipe.card,publicMembers:recipe.members,sharedPdf:true});const doc=new DOMParser().parseFromString(svg,'image/svg+xml');return {opacity:Number(doc.querySelector('[data-map-background]').getAttribute('opacity')),dots:doc.querySelectorAll('circle[fill="#c62828"]').length};});}
+   finally{if(previous===undefined)delete state.settings.drive_map_transparency;else state.settings.drive_map_transparency=previous;}
+  });assert.deepEqual(transparency,[{opacity:1,dots:privateVisits},{opacity:.55,dots:privateVisits},{opacity:0,dots:privateVisits}]);
   await page.locator('#shareApproved').check();
   try{await page.locator('#shareHouseNumbers').uncheck();}catch(e){throw Error('Toggle error: '+await page.locator('#toast').textContent()+' / '+e.message);}
   await page.waitForFunction(()=>!ShareUI.busy&&!document.querySelector('#shareHouseNumbers').disabled);

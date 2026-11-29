@@ -20,7 +20,7 @@ const contract=html=>(html.match(/(?:name|value|type|min|max|maxlength|data-acti
 const submit=listeners.submit.find(fn=>String(fn).includes("case 'settingsForm'"));
 const click=listeners.click.find(fn=>String(fn).includes("case 'cleanup'"));
 const action=name=>({target:{dataset:{action:name},isConnected:true,closest(selector){return selector==='[data-action]'?this:null;}},preventDefault(){}});
-const form=(id,fields,dataset={})=>({id,dataset,fields,reportValidity(){return true;},querySelector(){return {disabled:false};}});
+const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidity(){return true;},querySelector(){return {disabled:false};}});
 (async()=>{
  const payloads={};
  for(const language of ['da','en']){
@@ -30,6 +30,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,reportValidity(){return t
   assert.match(html,/name="history_years" type="number" min="1" max="100" step="1" required value="2"/);
   assert.match(html,/<form id="settingsForm"><section class="settingsSection">/);
   assert.equal((html.match(/<form id="settingsForm">/g)||[]).length,1);
+  assert.match(html,/id="settings-connections"[\s\S]*?<form id="externalDataForm">[\s\S]*?role="switch"/);
   assert.match(html,/<fieldset id="folderWorkflowOptions"[^>]*><legend>/);
   assert.match(html,/<textarea id="overdueTemplate" name="overdue_message_template" rows="11" maxlength="3000" required>/);
   assert.match(html,/<div class="actions settingsSaveActions"><button class="primary">/);
@@ -42,6 +43,9 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,reportValidity(){return t
   await submit({target:form('settingsForm',[['congregation','Områder <invented> & Kort'],['folder_minimum','30'],['rural_mode','manual'],['rural_minimum','7'],['require_revision','on'],['guide_member','1'],['guide_pioneer','2'],['guide_assistant','3'],['guide_overseer','4']]),preventDefault(){}});
   await submit({target:form('settingsForm',[['congregation','Områder <invented> & Kort'],['folder_minimum','0'],['rural_mode','auto'],['rural_minimum','0'],['guide_member','0'],['guide_pioneer','4'],['guide_assistant','1'],['guide_overseer','2']]),preventDefault(){}});
   await submit({target:form('historySettingsForm',[['history_years','7']]),preventDefault(){}});
+  await submit({target:form('externalDataForm',[['external_data_enabled','on']]),preventDefault(){}});
+  await submit({target:form('externalDataForm',[]),preventDefault(){}});
+  await submit({target:form('driveTransparencyForm',[['drive_map_transparency','45']]),preventDefault(){}});
   await submit({target:form('areaForm',[['name','Menighed og mappe <invented>']],{id:'area-1'}),preventDefault(){}});
   payloads[language]=JSON.parse(JSON.stringify(writes.slice(start).map(({action,data})=>({action,data}))));
   const before=writes.length;await run('TransferUI.preview({size:12})');assert.equal(writes.length,before,'Preview must never import data');
@@ -50,7 +54,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,reportValidity(){return t
   assert.equal(requests.at(-1).url,'/api/restore/preview');assert.equal(requests.at(-1).options.headers['X-Distrikt-Token'],'INVENTED_TOKEN');
  }
  assert.deepEqual(contracts.en,contracts.da,'Translated labels must keep values, keys, limits and confirmation actions');
- assert.deepEqual(payloads.en,payloads.da);assert.equal(payloads.en[0].data.folder_minimum,30);assert.equal(payloads.en[0].data.require_revision,true);assert.equal(payloads.en[1].data.require_revision,false);assert.equal(payloads.en[1].data.rural_mode,'auto');
+ assert.deepEqual(payloads.en,payloads.da);assert.equal(payloads.en[0].data.folder_minimum,30);assert.equal('external_data_enabled' in payloads.en[0].data,false);assert.equal('external_data_enabled' in payloads.en[1].data,false);assert.deepEqual(payloads.en[3].data,{external_data_enabled:true});assert.deepEqual(payloads.en[4].data,{external_data_enabled:false});assert.deepEqual(payloads.en[5].data,{drive_map_transparency:45});assert.equal(payloads.en[0].data.require_revision,true);assert.equal(payloads.en[1].data.require_revision,false);assert.equal(payloads.en[1].data.rural_mode,'auto');
  assert.equal(payloads.en[2].action,'settings.save');
  assert.equal(payloads.en[2].data.history_years,7);
  assert.deepEqual(payloads.en[0].data.publisher_card_guidance,{member:1,pioneer:2,assistant:3,overseer:4});

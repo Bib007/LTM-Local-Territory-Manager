@@ -369,13 +369,28 @@ class GeoStore(MainBoundaryStore):
         if action=='geo.boundary':
             c=self.require('cards',data['card_id']);c['geo_polygon']=valid_polygon(data['polygon'],limit=5000);c['geo_outline_source']='manual';self.put('cards',c);return {}
         if action=='ignore.save':
-            a=self.require('geo',data['address_id'])
-            if a.get('entity')!='address':raise ValueError('Vælg en adresse.')
-            if any(a['id'] in c.get('address_ids',[]) or any(address_key(a)==address_key(old) for old in c.get('geo_addresses',[])) for c in self.all('cards')):
-                raise ValueError('Adressen ligger allerede på et kort. Fjern den fra kortets valg først.')
-            existing=next((i for i in self.all('ignored') if i['address_id']==a['id']),None)
-            self.put('ignored',{'id':existing['id'] if existing else uuid.uuid4().hex,'address_id':a['id'],'label':a['label'],'reason':text(data.get('reason'),200,True),'date':stamp()})
-            return {}
+            reason=text(data.get('reason'),200,True)
+            bulk='address_ids' in data
+            ids=data.get('address_ids') if bulk else [data.get('address_id')]
+            if not isinstance(ids,list) or not 1<=len(ids)<=5000 or any(not isinstance(i,str) or not i for i in ids) or len(set(ids))!=len(ids):
+                raise ValueError('Vælg mellem 1 og 5.000 forskellige adresser.')
+            cards=self.all('cards')
+            occupied_ids={ident for c in cards for ident in c.get('address_ids',[])}
+            occupied_keys={address_key(a) for c in cards for a in c.get('geo_addresses',[])}
+            ignored={i['address_id']:i for i in self.all('ignored')}
+            addresses=[]
+            for ident in ids:
+                a=self.require('geo',ident)
+                if a.get('entity')!='address' or a.get('retired'):raise ValueError('Vælg en aktiv adresse.')
+                if ident in occupied_ids or address_key(a) in occupied_keys:
+                    raise ValueError('Adressen ligger allerede på et kort. Fjern den fra kortets valg først.')
+                if bulk and ident in ignored:raise ValueError('En adresse er allerede markeret Se bort fra. Opdatér valget.')
+                addresses.append(a)
+            now=stamp()
+            for a in addresses:
+                existing=ignored.get(a['id'])
+                self.put('ignored',{'id':existing['id'] if existing else uuid.uuid4().hex,'address_id':a['id'],'label':a['label'],'reason':reason,'date':now})
+            return {'count':len(addresses)} if bulk else {}
         raise ValueError('Ukendt geografisk handling.')
     def geo_retire(self,road,postcode,imported_ids,review=False):
         for old in self.all('geo'):

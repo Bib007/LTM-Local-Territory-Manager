@@ -45,16 +45,16 @@ document.addEventListener('click',event=>{if(event.target.closest('[data-action=
 const TerritoryHelperExportUI={busy:false,
  open(){if(!state.beta||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canRoute('post','/api/export/territory-helper')))return;
   openDialog(`<h2><img src="/territory-helper-icon.webp" width="32" height="32" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui('Eksportér til Territory Helper')}</h2>
-  <p>${ui('Hent én ZIP med distriktsgrænser, forkyndere, tildelinger, lokationer og IB-status i Territory Helpers importformater.')}</p>
+  <p>${ui('Trin 1 henter kun KML-kortgrænser. Trin 2 henter forkyndere, tildelinger, lokationer og IB-status efter match af de importerede kort.')}</p>
   <p class="hint">${ui('Filerne opdeles automatisk efter Territory Helpers importgrænser: 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1.000 lokationer pr. fil. Importér alle nummererede delfiler i den angivne rækkefølge.')}</p>
   <p class="notice">${ui('ZIP-filen indeholder private distriktsoplysninger. LTM sender intet til Territory Helper. Kontrollér eksportkontrollen og importér kun i den rigtige menighed. Eksporten er ikke en LTM-sikkerhedskopi.')}</p>
   <label for="thExportType">${ui('Distriktstype i Territory Helper')}</label>
   <input id="thExportType" type="text" value="(Imported)" maxlength="100" required autocomplete="off">
   <p class="hint">${ui('Brug det præcise navn på distriktstypen i Territory Helper. KML-import opretter ofte typen (Imported). Samme type bruges i tildelings- og lokationsfilerne.')}</p>
-  <label for="thExportPhase">${ui('Eksporttrin')}</label><select id="thExportPhase"><option value="boundaries">${ui('1. Eksportér kortgrænser og forkyndere')}</option><option value="matched">${ui('2. Match importerede kort og eksportér øvrige data')}</option></select>
+  <label for="thExportPhase">${ui('Eksporttrin')}</label><select id="thExportPhase"><option value="boundaries">${ui('1. Eksportér kun kortgrænser')}</option><option value="matched">${ui('2. Match importerede kort og eksportér øvrige data')}</option></select>
   <label for="thExportDestination">${ui('Trin 2: Distriktsfil eksporteret fra Territory Helper')}</label><input id="thExportDestination" type="file" accept=".kml,.json,.geojson">
   <p class="hint">${ui('Territory Helper kan ændre kortnumrene. Eksportér først kortgrænserne, importér dem i Territory Helper, og eksportér distrikterne derfra igen. Ved trin 2 matcher LTM grænserne og anvender de faktiske kortnumre i lokationer og tildelinger. Ved manglende eller tvetydigt match stoppes eksporten.')}</p>
-  <p class="hint">${ui('Kontrollér kortnumre og distriktstype i Territory Helper før import af tildelinger og lokationer. Se Distriktsmatch.json i ZIP-filen. Adresser uden koordinater fremgår af eksportkontrollen.')}</p>
+  <p class="hint">${ui('Kontrollér kortnumre og distriktstype i Territory Helper før trin 2. Distriktsmatch.json og eksportkontrollen medfølger kun i trin 2.')}</p>
   <div class="actions"><button class="primary" id="thExportDownload">${ui('Dan og hent eksportpakke')}</button>${canChooseBackupLocation()?'<button id="thExportSave">'+ui('Gem eksportpakke som…')+'</button>':''}<button data-action="close">${ui('Annuller')}</button></div><p id="thExportStatus" role="status"></p>`,I18n.language());},
  async start(chooseLocation){if(this.busy)return;this.busy=true;
   const status=el('thExportStatus'),typeInput=el('thExportType'),phaseInput=el('thExportPhase'),destinationInput=el('thExportDestination'),buttons=[el('thExportDownload'),el('thExportSave'),typeInput,phaseInput,destinationInput].filter(Boolean),generation=openDialog.generation;

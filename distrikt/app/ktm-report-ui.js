@@ -10,12 +10,10 @@ const KtmReportUI={
   const fields=[['Besøgspunkter på aktuelle distriktskort',totals.visit_points]];
   if(Number.isInteger(totals.ib_total))fields.push(['IB-registreringer i alt',totals.ib_total]);
   const unknown=Number(totals.unknown_visit_cards||0);
-  const note=unknown?
-   t('Besøgstallet er kun summen af kendte antal på kortene. Kort uden et kendt besøgstal er ikke medregnet:')+' '+unknown+'.':
-   t('Besøgstallet er summen af registrerede besøgspunkter på de aktuelle distriktskort. Adresser uden et kort tælles ikke.');
+  const note=unknown?t('Besøgstallet er kun summen af kendte antal på kortene. Kort uden et kendt besøgstal er ikke medregnet:')+' '+unknown+'.':'';
   return '<section class="report boundaryReport"><h2>'+t('Distriktstal')+'</h2><div class="metrics">'+
    fields.map(([label,value])=>'<div><small>'+t(label)+'</small><strong>'+Number(value)+'</strong></div>').join('')+
-   '</div><p class="hint">'+note+' '+t('IB-tallet omfatter alle aktive registreringer, også uden en DAR-adresse. Tallene beskriver den nuværende kortbestand.')+'</p></section>';
+   '</div>'+(note?'<p class="hint">'+note+'</p>':'')+'</section>';
  },
  ring({total,covered,missing},localized=false){
   const t=label=>this.text(label,localized),safeTotal=Math.max(0,Number(total)||0),safeCovered=Math.max(0,Math.min(safeTotal,Number(covered)||0)),pct=safeTotal?Math.round(safeCovered/safeTotal*100):null;
@@ -51,7 +49,7 @@ const KtmReportUI={
    return '<tr><td>'+title+'</td><td>'+esc(areaName(c.area_id))+'</td><td>'+(last?fmt(last):t('Ingen dato registreret'))+'</td><td>'+status+'</td></tr>';
   }).join('');
   return '<section class="ktmMissing"><h3>'+heading+' · '+s.missing+' / '+s.total+'</h3>'+
-   '<p class="hint">'+t('Listen viser aktuelle kort uden registreret gennemgang i den valgte periode. Sidste dato kan ligge uden for perioden; arkiverede kort er ikke med i listen.')+'</p>'+
+   '<p class="hint">'+t('Listen viser aktuelle kort uden registreret gennemgang i den valgte periode.')+'</p>'+
    '<div class="tablewrap"><table><thead><tr><th>'+t('Distriktskort')+'</th><th>'+t('Område')+'</th><th>'+t('Senest gennemgået')+'</th><th>'+t('Status')+'</th></tr></thead><tbody>'+rows+'</tbody></table></div></section>';
  },
  aggregate(summary,selected=''){

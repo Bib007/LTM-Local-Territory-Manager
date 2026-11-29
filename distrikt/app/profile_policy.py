@@ -21,7 +21,7 @@ GET={
  '/api/profiles/admin':('users.manage',), '/api/profiles/online':('presence.view',),
  '/api/profiles/backup':('users.manage',),
  '/api/connections/drive':('connections.manage',), '/api/connections/backup':('connections.manage',),
- '/api/geo':('cards.view','geo.view'), '/api/geo/job':('geo.view',),
+ '/offline-map-tile.svg':('cards.view','geo.view'), '/api/geo':('cards.view','geo.view'), '/api/geo/job':('geo.view',),
  '/api/geo/suggest':('geo.view',), '/api/map':('cards.view','geo.view'),
  '/api/storage':('settings.manage',), '/api/data-info':('settings.manage',),
  '/api/runtime/status':('settings.manage',),
@@ -181,7 +181,7 @@ FIELDS={
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
               'loans':'loans.view','ib':'ib.view','notes':'notes.view','completions':'history.view','visits':'history.view'}
-CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style'.split())
+CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency'.split())
 
 def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
@@ -228,6 +228,8 @@ def state_for(raw,user):
         if 'users.manage' not in p:note.pop('assignee_id',None)
         if 'geo.view' not in p:note.pop('followup_key',None)
     result['settings']={k:deepcopy(v) for k,v in raw['settings'].items() if k in CONFIG_FIELDS} if 'settings.manage' in p else {'congregation':'','folder_minimum':0,'rural_minimum':0,'rural_mode':'auto','require_revision':False}
+    result['settings']['external_data_enabled']=raw['settings'].get('external_data_enabled',True)
+    if 'sharing.manage' in p:result['settings']['drive_map_transparency']=raw['settings'].get('drive_map_transparency',70)
     # Congregation-facing terms and folder workflow are visible to all card readers,
     # including restricted desk accounts, without granting settings.manage.
     if 'settings.manage' not in p and 'cards.view' in p:
@@ -256,6 +258,7 @@ def state_for(raw,user):
     result.update(ignored=[],followup_ignores=[],maps=[],recovery=[],public_maps=[],geo_info={},address_task={},backup_last_day=None,undo_available=False)
     if 'geo.view' in p:
         result['geo_info']=deepcopy(raw['geo_info'])
+        if 'cards.view' in p:result['offline_basemap']=deepcopy(raw.get('offline_basemap',{}))
         result['ignored']=[{k:deepcopy(v) for k,v in r.items() if k in ('id','address_id','label','reason','date')} for r in raw['ignored']]
     if {'cards.view','geo.view'}<=p:
         result['maps']=deepcopy(raw['maps'])

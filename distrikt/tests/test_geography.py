@@ -170,6 +170,22 @@ class GeoStorageTests(unittest.TestCase):
     def test_duplicate_import_ids_do_not_inflate_units(self):
         self.add([address('a','1'),address('same-physical-unit','1')]);self.assertEqual(self.s.geo_info()['addresses'],1);result=self.s.mutate('geo.assign',{'number':'120','address_ids':['a','a']})
         self.assertEqual(result['visits'],1)
+    def test_bulk_ignore_has_one_shared_reason_and_is_atomic(self):
+        self.add([address('a','1'),address('b','2'),address('c','3')])
+        self.s.mutate('geo.assign',{'number':'120','address_ids':['c']})
+        for invalid in (['a','c'],['a','missing'],['a','a'],[]):
+            with self.assertRaises((ValueError,KeyError)):
+                self.s.mutate('ignore.save',{'address_ids':invalid,'reason':'Fiktiv fælles note'})
+            self.assertEqual(self.s.all('ignored'),[])
+        result=self.s.mutate('ignore.save',{'address_ids':['a','b'],'reason':'Fiktiv fælles note'})
+        self.assertEqual(result['count'],2)
+        self.assertEqual({i['address_id']:i['reason'] for i in self.s.all('ignored')},{'a':'Fiktiv fælles note','b':'Fiktiv fælles note'})
+        self.assertEqual(len({i['date'] for i in self.s.all('ignored')}),1)
+        self.assertEqual(self.s.mutate('geo.preview',{'address_ids':['a','b']})['ignored'],['a','b'])
+        with self.assertRaises(ValueError):
+            self.s.mutate('ignore.save',{'address_ids':['a','b'],'reason':'Må ikke overskrive'})
+        self.assertTrue(all(i['reason']=='Fiktiv fælles note' for i in self.s.all('ignored')))
+
     def test_ignore_and_recovery_are_local(self):
         self.add([address()]);self.s.mutate('ignore.save',{'address_id':'a','reason':'Transformerstation'})
         preview=self.s.mutate('geo.preview',{'address_ids':['a']});self.assertEqual(preview['ignored'],['a'])

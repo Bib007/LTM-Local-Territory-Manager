@@ -57,6 +57,17 @@ class AddressScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.configure()
         self.scheduler.available=True;self.configure();self.scheduler.tick()
         self.assertFalse(self.calls);self.assertEqual(self.scheduler.status()['status'],'scheduled')
+    def test_offline_pauses_schedule_without_losing_preferences(self):
+        self.due()
+        self.store.mutate('settings.save',{'external_data_enabled':False})
+        self.complete()
+        self.assertFalse(self.calls)
+        self.assertEqual(self.scheduler.status()['status'],'paused')
+        self.assertTrue(self.scheduler.status()['enabled'])
+        self.store.mutate('settings.save',{'external_data_enabled':True})
+        self.complete()
+        self.assertEqual(self.scheduler.status()['status'],'complete')
+
     def test_new_street_is_staged_and_requires_explicit_review(self):
         self.due();self.complete();status=self.scheduler.status()
         self.assertEqual(status['status'],'complete');self.assertEqual(status['last_result'],{'new':1,'changed':0,'retired':0})
@@ -212,6 +223,21 @@ class AddressTaskHTTPTests(unittest.TestCase):
         raw=json.dumps(data).encode() if data is not None else None
         if raw is not None:headers['Content-Type']='application/json'
         with urllib.request.urlopen(urllib.request.Request(self.server.origin+path,raw,headers),timeout=3) as response:return json.load(response)
+    def test_offline_blocks_external_endpoints_and_preserves_local_data(self):
+        self.server.update_checker.check=Mock(side_effect=AssertionError('Network forbidden'))
+        self.server.address_source.check=Mock(side_effect=AssertionError('Network forbidden'))
+        before=self.api('/api/geo')
+        self.api('/api/mutate',{'action':'settings.save','data':{'external_data_enabled':False}})
+        self.assertFalse(self.api('/api/state')['settings']['external_data_enabled'])
+        self.assertIsNone(self.api('/api/update-check'))
+        self.assertEqual(self.api('/api/geo/suggest?road=Fiktiv'),{'suggestions':[]})
+        for path,body in [('/api/geo/download',{'kind':'osm','data':{}}),('/api/address-source/check',{}),('/api/address-source/diagnose',{}),('/api/address-source/overture-preview',{'bbox':'4.88,52.36,4.89,52.37'})]:
+            with self.assertRaises(urllib.error.HTTPError) as error:self.api(path,body)
+            self.assertEqual(error.exception.code,400)
+        self.assertEqual(before,self.api('/api/geo'))
+        self.api('/api/mutate',{'action':'settings.save','data':{'external_data_enabled':True}})
+        self.assertTrue(self.api('/api/state')['settings']['external_data_enabled'])
+
     def test_real_task_api_preserves_revision_and_server_only_contract(self):
         state=self.api('/api/state');self.assertTrue(state['address_task']['available'])
         data={'action':'address.task.configure','data':{'enabled':True,'days':3,'time':'02:15','_revision':state['revision']}}

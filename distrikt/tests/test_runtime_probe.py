@@ -94,6 +94,11 @@ class RuntimeProbeHTTPTests(unittest.TestCase):
         # Establish a quiet recovery observation, rather than racing the probe
         # against the sampler's own brief Store read (legitimately 'busy').
         for reading in (self.bridge.sampler,self.bridge.probe):
+            # A worker started at the previous fictional timestamp can still be
+            # returning. Drain it before asking for the due recovery reading.
+            if reading.thread:
+                reading.thread.join(2)
+                self.assertFalse(reading.thread.is_alive())
             reading.poll();reading.thread.join(2)
             self.assertFalse(reading.thread.is_alive())
         self.bridge.publish()

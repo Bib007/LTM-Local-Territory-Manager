@@ -166,3 +166,98 @@ An empty IB back does not reproduce address data. A missing independent address
 blocks the entire physical output rather than omitting an IB. Changes to the
 underlying address invalidate a prior print override unless independently
 confirmed again. No new source licenses are approved by this change.
+
+## Registry version 3 — 29 November 2026
+
+The [36 public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372) requested the pinned 2026-11-18.0 release and observed exact source IDs and CC-BY-4.0 values. The following four additional sources are enabled for attributed digital use and shared PDFs only. Clean physical print and uncredited exports remain gated. No countrywide completeness is inferred.
+
+| Source | Valid observed in first public sample | Publisher evidence |
+|---|---:|---|
+| AT / `at/countrywide` | 1086 | [© Österreichisches Adressregister; Datenquelle: BEV](https://www.bev.gv.at/Services/Downloads/Produktbezogene-Downloads/Unentgeltliche-Produkte/Adressregister.html) |
+| LT / `lt/countrywide` | 269 | [Valstybės įmonė Registrų centras](https://www.registrucentras.lt/atviri-duomenys-ir-statistika/adresu-registro-pirminiai-duomenys-raw-data) |
+| PT / `pt/countrywide` | 7033 | [Instituto Nacional de Estatística (INE)](https://dados.gov.pt/en/datasets/base-nacional-de-moradas) |
+| CO / `co/countrywide` | 2058 | [Departamento Administrativo Nacional de Estadística - DANE: www.dane.gov.co](https://geoportal.dane.gov.co/acerca-del-geoportal/licencia-y-condiciones-de-uso/) |
+
+Portugal's publisher describes mainland coverage; the website must not imply that island addresses are verified. Lithuania's [national open data catalogue](https://data.gov.lt/datasets/?selected_facets=category_exact%3A244&selected_facets=organization_exact%3A9) and Overture's [attribution list](https://docs.overturemaps.org/attribution/) corroborate its publisher and licence. Portugal also returned 4,317 valid addresses in Porto. Chile's general publisher terms mention CC BY-SA while the sample reports CC BY; keep it excluded until dataset-specific terms are reconciled. Spain's IGN attribution policy needs product-specific credit and date assessment; France and New Caledonia need the verified source date for Etalab. Poland's public-domain marker needs source-specific legal review. Quebec, the US NAD and German states have positive observations but are not enabled in this batch pending region-specific source/credit and coverage review. No changes to existing stored data.
+
+## Registry version 4 — German states and Québec
+
+Source IDs and license strings were observed in the [same pinned public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372). Overture's [attribution register](https://docs.overturemaps.org/attribution/) confirms the providers and license families. The following are source-level approvals, not complete coverage claims. All require visible attribution and keep clean physical output blocked. CC BY rows use the existing attributed digital/shared-PDF path; German BY rows use the more restrictive Brandenburg-equivalent local digital policy (shared PDF remains gated).
+
+| Source | License | Valid sample records | Publisher evidence |
+|---|---|---:|---|
+| DE / `de/hb/statewide` | CC-BY-4.0 | 870 | [Landesamt GeoInformation Bremen](https://www.geo.bremen.de/produkte/katasterprodukte/hausumringe-und-hauskoordinaten-12289) |
+| DE / `de/ni/statewide` | CC-BY-4.0 | 482 | [Landesamt für Geoinformation und Landesvermessung Niedersachsen (LGLN)](https://ni-lgln-opengeodata.hub.arcgis.com/) |
+| DE / `de/sh/statewide` | CC-BY-4.0 | 357 | [©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)](https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/lizenz.html) |
+| DE / `de/mv/statewide` | CC-BY-4.0 | 755 | [© GeoBasis-DE/M-V; Landesamt für innere Verwaltung Mecklenburg-Vorpommern](https://laiv.geodaten-mv.de/afgvk/Liegenschaftskataster/Beschreibung?produkt=HK) |
+| DE / `de/hh/statewide` | DL-DE-BY-2.0 | 515 | [Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)](https://archiv.transparenz.hamburg.de/hmbtgarchive/HMDK/trefferanzeige_48868_snap_23.HTML) |
+| DE / `de/bw/statewide` | DL-DE-BY-2.0 | 303 | [LGL Baden-Württemberg (2026, Jahr des Datenbezugs durch Overture)](https://www.daten-bw.de/suche/daten/alkis-hauskoordinaten?ids=3a4ac012-1b25-4145-b81a-dc508da6a534) |
+| DE / `de/sn/statewide` | DL-DE-BY-2.0 | 276 | [Landesamt für Geobasisinformation Sachsen (GeoSN)](https://www.geodaten.sachsen.de/downloadbereich-hauskoordinaten-4172.html) |
+| DE / `de/th/statewide` | DL-DE-BY-2.0 | 1220 | [© GDI-Th; Freistaat Thüringen](https://geoportal.thueringen.de/gdi-th/download-offene-geodaten) |
+| DE / `de/rp/statewide` | DL-DE-BY-2.0 | 1179 | [© GeoBasis-DE / LVermGeoRP (2026, Jahr des Datenbezugs durch Overture); www.lvermgeo.rlp.de](https://lvermgeo.rlp.de/geodaten-geoshop/open-data) |
+| DE / `de/st/statewide` | DL-DE-BY-2.0 | 261 | [© GeoBasis-DE / LVermGeo ST (2026, Jahr des Datenbezugs durch Overture)](https://www.geodatenportal.sachsen-anhalt.de/) |
+| CA / `ca/qc/province` | CC-BY-4.0 | 15991 | [Gouvernement du Québec – Ministère des Ressources naturelles et des Forêts](https://www.donneesquebec.ca/recherche/dataset/adresses-quebec) |
+
+German BY notices follow the provider names, license and adaptation notice, including 2026 where the publisher requests the year of data acquisition (Overture's listed access is 2026-11-17). Recheck on release changes. Supplementary official terms: [Bremen open data](https://www.geo.bremen.de/open-data-landingpage-15613), [Mecklenburg-Vorpommern terms](https://laiv.geodaten-mv.de/afgvk/Sonstiges/Nutzungsbedingungen), [Saxony terms](https://www.geodaten.sachsen.de/rechtsgrundlagen-und-nutzungsbedingungen-4509.html), [Rheinland-Pfalz credit](https://www.geoportal.rlp.de/mapbender/php/mod_getWmcDisclaimer.php?hostName=&id=24893&languageCode=de&withHeader=true). No approval for remaining Canada, Bavaria, Saarland, Spain, Poland or Etalab sources in this batch. Spain requires verified product/date credit; Poland's law requires further exact data-source assessment. Bavaria returned no addresses in the public sample; Saarland's prescribed current credit/date still needs reconciliation.
+
+## Registry version 5 — United States and two Polish regions
+
+The same [public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372) observed 457 valid Seattle records with the exact dataset name `National Address Database` and license `LicenseRef-Public-Domain-US`. The [USDOT NAD disclaimer](https://www.transportation.gov/mission/open/gis/national-address-database/national-address-database-nad-disclaimer), updated January 9 2026, explicitly states that the NAD is a federal-government work under 17 U.S.C. § 105 and available for reuse without copyright restrictions; it disclaims accuracy/completeness and notes state restrictions on mailing-list use. LTM uses the approved NAD source for geographical visit planning, not postal mailing lists. Keep the disclaimer in digital source notices and preserve exact provenance. Clean S-12 print and credited digital PDF are permitted for this exact NAD combination; other US sources and mixed unapproved provenance remain blocked. National scope is partial, not verified nationwide coverage. Boston and NYC sampled proprietary-marked records; no blanket US approval.
+
+Poland: Overture's [address attribution](https://docs.overturemaps.org/attribution/) identifies the Polish Geodesy and Cartography Law and no conditions on access/use. The [law](https://eli.gov.pl/api/acts/DU/2024/1151/text.html), arts. 40a(2), 40c(5), and the [GUGiK public address download](https://www.gov.pl/web/gugik/adres-uniwersalny-dostepny-w-serwisie-wwwgeoportalgovpl) support use of PRG address records. The exact observed identifiers `pl/mazowieckie` (Warsaw, 233) and `pl/malopolskie` (Kraków, 738) are approved for attributed digital maps and shared PDF. Clean physical outputs remain conservatively gated until the dataset-specific print review is completed. Other Polish regional identifiers remain excluded.
+
+## Registry v6 — additional California counties and Saarland
+
+[US public sample run](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46304227535): 6,040 San Francisco records (PDDL-1.0), 2,400 San Diego records (LicenseRef-Public-Domain-US-CA-Law). [Official San Francisco dataset](https://data.sf.gov/d/ramy-di5m) explicitly uses PDDL; [Overture attribution](https://docs.overturemaps.org/attribution/) matches. Clean print and credited digital sharing allowed. San Diego's [situs address dataset](https://data.sandiego.gov/datasets/gis-address-points-apn/) and Overture's explicit public-domain classification under [County of Santa Clara v. Superior Court](https://law.justia.com/cases/california/court-of-appeal/2009/h031658/) support reuse. Conservative credited digital-only policy; clean print remains gated. Sacramento stays excluded: Overture's attribution lists CC BY 4.0 but the actual sample reports California-law public domain. No approval for proprietary-marked records.
+
+NAD was observed in Seattle, Chicago, Dallas, Houston, Atlanta, Salt Lake City, Anchorage, Nashville, Baltimore, Charlotte, Indianapolis and Columbus. These samples establish presence, not state or national completeness.
+
+Saarland: 471 valid records in [original sample](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372), matching DL-DE-BY-2.0. [Official metadata](https://www.distributions.informationgrid.eu/freitextsuche?maintain=Niedersachsen%3BSaarland&productgroup=at3%3Bat14&q=name) prescribes © GeoBasis DE/LVGL-SL (year). Overture records access on 2026-11-17; use the year 2026 and keep the required notice. Local digital maps only, as with Brandenburg; shared PDF and clean print blocked. Bavaria remains unverified. Spain, Slovenia and Etalab sources still require exact source-edition date evidence. No automatic permission expansion.
+
+## Registry v7 — Spain
+
+The [public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372) observed 2,256 Madrid and 1,503 Barcelona records from the exact es/countrywide dataset, CC-BY-4.0. [Overture's attribution](https://docs.overturemaps.org/attribution/) and [OpenAddresses source configuration](https://github.com/openaddresses/openaddresses/blob/master/sources/es/countrywide.json) identify SCNE/CNIG, 52 regional packages, and CC BY 4.0. The official [SCNE product table](https://www.scne.es/tablaProductos.php) specifies "CartoCiudad Continua CC-BY 4.0 scne.es" as the attribution, with "Continua" in the date field. Section 4 of the [IGN license](https://www.ign.es/resources/licencia/Condiciones_licenciaUso_IGN.pdf) requires the derived-work prefix. Use that specific notice, retain exact provenance and gate clean physical print; digital map and attributed PDF allowed. No guessed source-edition date. Declared national source scope, not verified address completeness. Slovenia and Etalab remain gated until actual publisher date evidence is established.
+
+## Registry v8 — Poland and Taiwan regional expansion
+
+[40 public-area sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46305735802) confirms exact source IDs for all 14 remaining Polish voivodeships, with the same Polish Geodesy Law marker as v5. [GUGiK national PRG address data](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze), [the law](https://eli.gov.pl/api/acts/DU/2024/1151/text.html) and [Overture source attribution](https://docs.overturemaps.org/attribution/) support the same credited digital/shared-PDF policy. All 16 Polish regions now have at least one reviewed source, not a guarantee of every address. Taiwan: exact source metadata and the listed regional publisher in Overture's attribution register corroborate each row. [Taiwan Government Open Data License §4(2)](https://data.gov.tw/license) confirms CC BY 4.0 compatibility. Some publisher links could not be fetched during this review; their URLs and licence come from Overture's official source list. Keep physical clean print gated for all newly approved sources. Chiayi, Nantou and Yilan returned no valid addresses, so remain unapproved. Other country candidates had proprietary markers and remain gated. No user data touched.
+
+| Source | Valid sample records | Publisher |
+|---|---:|---|
+| PL / `pl/pomorskie` | 313 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Pomorskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/dolnoslaskie` | 755 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Dolnośląskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/wielkopolskie` | 721 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Wielkopolskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/lodzkie` | 341 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Łódzkie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/slaskie` | 532 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Śląskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/lubelskie` | 407 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Lubelskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/podlaskie` | 235 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Podlaskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/zachodniopomorskie` | 543 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Zachodniopomorskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/swietokrzyskie` | 377 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Świętokrzyskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/podkarpackie` | 429 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Podkarpackie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/opolskie` | 638 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Opolskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/warminsko-mazurskie` | 371 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Warmińsko-Mazurskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/lubuskie` | 899 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Lubuskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/kujawsko-pomorskie` | 361 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Kujawsko-Pomorskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| TW / `tw/nwt/regionwide` | 14585 | [New Taipei City Government Civil Affairs Bureau](https://data.gov.tw/dataset/168887) |
+| TW / `tw/tao/regionwide` | 14681 | [Taoyuan City Government Civil Affairs Bureau](https://data.gov.tw/dataset/157689) |
+| TW / `tw/hsz/regionwide` | 9758 | [Hsinchu City Civil Affairs Office](https://data.gov.tw/dataset/157547) |
+| TW / `tw/tnn/regionwide` | 9605 | [Tainan City Government Civil Affairs Bureau](https://data.gov.tw/dataset/120044) |
+| TW / `tw/khh/regionwide` | 15201 | [Kaohsiung City Government Civil Affairs Bureau](https://data.gov.tw/dataset/172400) |
+| TW / `tw/txg/regionwide` | 12171 | [Taichung City Government Civil Affairs Bureau](https://data.gov.tw/dataset/172808) |
+| TW / `tw/kee/regionwide` | 12383 | [Keelung City Government Civil Affairs Bureau](https://www.klcg.gov.tw/tw/civil/2209-292163.html) |
+| TW / `tw/cha/regionwide` | 7851 | [Changhua County Government Civil Affairs Office](https://data.gov.tw/dataset/170727) |
+| TW / `tw/hua/regionwide` | 7004 | [Hualien County Government](https://data.gov.tw/dataset/175221) |
+| TW / `tw/pif/regionwide` | 5233 | [Pingtung County Government](https://data.gov.tw/dataset/170847) |
+| TW / `tw/mia/regionwide-zh` | 6612 | [Miaoli Civil Affairs Office](https://data.gov.tw/dataset/178083) |
+
+## Registry v9 — five additional Taiwan regions
+
+[Public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46307099655) observed exact CC-BY-4.0 metadata for these sources in release 2026-11-18.0. [Overture attribution](https://docs.overturemaps.org/attribution/) and [Taiwan government licence](https://data.gov.tw/license) corroborate publisher and CC BY compatibility. Digital maps and credited shared PDFs permitted; clean physical print remains gated. Samples do not establish regional completeness.
+
+| Source | Valid records | Publisher |
+|---|---:|---|
+| TW / `tw/hsq/regionwide` | 6274 | [Hsinchu County Civil Affairs Office](https://data.gov.tw/dataset/172380) |
+| TW / `tw/yun/regionwide` | 6989 | [Yunlin County Government](https://data.gov.tw/dataset/166201) |
+| TW / `tw/ttt/regionwide` | 3535 | [Taitung County Government](https://data.gov.tw/dataset/165619) |
+| TW / `tw/kin/regionwide` | 3710 | [Kinmen County Civil Affairs Office](https://data.gov.tw/dataset/171571) |
+| TW / `tw/pen/regionwide` | 4118 | [Penghu County Government](https://data.gov.tw/dataset/170852) |

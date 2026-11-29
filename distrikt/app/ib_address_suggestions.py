@@ -131,7 +131,13 @@ def label(address):
     )
 
 
+def auto_threshold(store):
+    value = store.require('settings','config').get('ib_auto_match_threshold',95)
+    return value if type(value) is int and 80<=value<=99 else 95
+
+
 def preview(store, card_id):
+    threshold = auto_threshold(store)
     card = store.require('cards', card_id)
     if card.get('archived'):
         raise UIError('Vælg et aktivt kort.')
@@ -195,8 +201,9 @@ def preview(store, card_id):
         if eligible:
             changes[item['id']] = ident
         rows.append({'id': item['id'], 'before': label(item), 'after': label(fields) if fields else '',
-                     'selectable': bool(eligible), 'match_score': score if fields else 0})
-    return {'rows': rows, 'expected': signature([card_id, items, rows, changes])}, changes
+                     'selectable': bool(eligible), 'match_score': score if fields else 0,
+                     'auto_selected': bool(eligible and score >= threshold)})
+    return {'rows': rows, 'threshold': threshold, 'expected': signature([card_id, threshold, items, rows, changes])}, changes
 
 
 def mutate(store, action, data):

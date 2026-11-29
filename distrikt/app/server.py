@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.0-beta.7'
+VERSION='1.15.0-beta.8'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -114,6 +114,8 @@ class Server(ThreadingHTTPServer):
             result=self.store.state()
             result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links(),address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
+            from offline_basemap import status as offline_status
+            result['offline_basemap']=offline_status(self.store.root,(self.store.main_boundary() or {}).get('points',[]))
             if self.profiles.enabled:
                 if profile_token is None:raise PermissionError('Profile session required')
                 return self.profiles.state(profile_token,result)
@@ -226,6 +228,15 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         if not self.allowed(public=public):return
         try:
             if self.profile_get(path):return
+            if path=='/offline-map-tile.svg':
+                from offline_tiles import local_tile
+                try:
+                    z,x,y=(int(q.get(k,[''])[0]) for k in ('z','x','y'))
+                    tile=local_tile(self.server.store.root,z,x,y)
+                except (ValueError,OSError,OverflowError):tile=None
+                if tile is None:
+                    tile=b'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#e9e9e9"/><path d="M0 0L256 256M-128 0L128 256M128 0L384 256" stroke="#d4d4d4"/><text x="128" y="128" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#777">No local coverage</text></svg>'
+                return self.send(tile,'image/svg+xml')
             if path=='/api/photo/status':return self.send(self.server.photo_ocr.available())
             if path=='/api/photo/job':return self.send(self.server.photo_ocr.status(q.get('id',[''])[0]))
             if path=='/api/ping':return self.send({'app':'Distrikt','version':VERSION})
@@ -286,7 +297,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send(self.server.app_state(self.profile_token()))
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
-            if path=='/api/update-check':return self.send(self.server.update_checker.check())
+            if path=='/api/update-check':
+                from address_provider import external_data_enabled
+                return self.send(self.server.update_checker.check() if external_data_enabled(self.server.store) else None)
             if path=='/api/activity':
                 items=self.server.profiles.authors(self.server.store.activity())
                 if self.profile_user:
@@ -440,6 +453,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     with self.server.sharing.lock:
                         result=self.server.restores.apply(data.get('token'));self.server.profiles.bases.clear()
                         return self.send(result)
+            if self.path in ('/api/address-source/overture-preview','/api/address-source/connect','/api/address-source/check','/api/address-source/diagnose','/api/geo/download'):
+                from address_provider import require_external_data
+                require_external_data(self.server.store)
             if self.path=='/api/address-source/overture-preview':
                 if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
                 from overture_preview import download_preview
@@ -488,6 +504,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     raise UIError('Automatisk kortinddeling er sat på pause. Brug korteditoren til at oprette kort.')
                 with self.server.address_schedule.lock:
                     change=data.get('data',{})
+                    if data.get('action')=='settings.save' and isinstance(change,dict) and change.get('external_data_enabled') is False and self.server.downloads.status().get('status')=='running':
+                        raise ValueError('Afslut eller sæt den aktuelle hentning på pause, før ekstern datahentning slås fra.')
                     provider_change=(data.get('action')=='settings.save' and isinstance(change,dict) and 'address_provider' in change or data.get('action')=='setup.onboarding.save' and isinstance(change,dict) and isinstance(change.get('answers'),dict) and 'address_provider' in change['answers'])
                     if provider_change and self.server.downloads.status().get('status')=='running':raise ValueError('Afslut adressehentningen før adressekilden ændres.')
                     if data.get('action') in ('geo.main.prune','geo.main.save','address.change.outside.reject') and self.server.address_schedule.busy():raise ValueError('Vent på den automatiske adressekontrol før grænsen ændres eller adresser ryddes op.')

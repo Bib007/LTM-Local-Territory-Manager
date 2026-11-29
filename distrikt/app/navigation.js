@@ -52,6 +52,9 @@ const Navigation={
  },
  active(item){return page==='Opstart'&&item[1]==='Indstillinger'||page===item[1]||page==='Kortopsætning'&&item[1]==='Adresser';},
  html(){
+  // Native details toggle events are deferred; capture the live DOM before replacing it.
+  // Compact groups are divs, so they never overwrite the expanded preference.
+  for(const group of document.querySelectorAll?.('#nav details[data-nav-group]')||[])this.opened[group.dataset.navGroup]=group.open;
   const desk=typeof state!=='undefined'&&state?.profile?.desk_only,compact=this.compact();
   const icons={
    Forside:'<path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
