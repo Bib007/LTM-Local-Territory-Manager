@@ -49,23 +49,49 @@ const FrontLabelsUI={
   observeFrontCard(el('frontLabelPreview').querySelector('.cardPreview'));
   form.addEventListener('input',()=>this.preview(c,form));
  },
+ manualRow(row={}){
+  const count=row.count_unknown?'':(row.count??'');
+  return `<fieldset class="frontLabelRow" data-manual-print-row>
+   <legend>${ui('Vejlinje')}</legend>
+   <label>${ui('Vejnavn')}<input data-manual-field="road" maxlength="120" value="${esc(row.road||'')}"></label>
+   <div class="twocol">
+    <label>${ui('Husnumre til print')}<input data-manual-field="numbers" maxlength="100" value="${esc(row.numbers||'')}"></label>
+    <label>${ui('Antal besøg (valgfrit)')}<input data-manual-field="count" type="number" min="1" max="10000" step="1" value="${esc(count)}"></label>
+   </div>
+   <button type="button" data-manual-remove>${ui('Fjern vejlinje')}</button>
+  </fieldset>`;
+ },
  openManual(c){
-  const value=(c.manual_print_rows||[]).map(r=>[r.road,r.numbers,r.count_unknown?'':r.count].join(' | ')).join('\n');
+  const rows=c.manual_print_rows?.length?c.manual_print_rows:[{}];
   openDialog(`<h2>${ui('Manuelle vejlinjer til fysisk print')} · ${esc(c.number)}</h2>
    <p>${ui('De automatiske adresser beholdes digitalt med kildeangivelse. Til fysisk print skal du registrere vejlinjer fra en uafhængig kilde, der tillader print uden kildeangivelse. Afskriv ikke de kildepligtige data.')}</p>
    <form id="frontLabelsForm" data-id="${esc(c.id)}" data-token="${esc(c.front_labels_token)}" data-manual-print="yes">
-    <label for="manualPrintRows">${ui('Én vejlinje pr. linje: vejnavn | husnumre | antal besøg (valgfrit)')}</label>
-    <textarea id="manualPrintRows" name="manual_print_rows" rows="9" maxlength="75000" placeholder="${esc(I18n.text('Fiktivvej | 2–8 | 4'))}">${esc(value)}</textarea>
+    <div data-manual-print-list>${rows.map(row=>this.manualRow(row)).join('')}</div>
+    <button type="button" data-manual-add>${ui('Tilføj vejlinje')}</button>
     <label class="check"><input type="checkbox" name="independent"> ${ui('Jeg bekræfter, at vejlinjerne kommer fra en uafhængig kilde med tilladelse til print uden kildeangivelse.')}</label>
-    <p class="hint">${ui('Tøm alle linjer for at fjerne de manuelle printvejlinjer. Digitale adresser ændres ikke.')}</p>
+    <p class="hint">${ui('Fjern alle vejlinjer for at nulstille det manuelle print. Digitale adresser ændres ikke.')}</p>
     ${formEnd('Gem forsidetekst')}</form>`,I18n.language());
+  const form=el('frontLabelsForm');
+  if(!form)return;
+  form.addEventListener('click',event=>{
+   const target=event.target.closest('[data-manual-add],[data-manual-remove]');
+   if(!target||form.dataset.saving==='yes')return;
+   if(target.hasAttribute('data-manual-remove')){target.closest('[data-manual-print-row]').remove();return;}
+   const list=form.querySelector('[data-manual-print-list]');
+   if(list.children.length>=300)return;
+   list.insertAdjacentHTML('beforeend',this.manualRow());
+   list.lastElementChild.querySelector('[data-manual-field="road"]').focus();
+  });
  },
  manualRows(form){
-  return form.querySelector('[name="manual_print_rows"]').value.split(/\r?\n/).filter(line=>line.trim()).map(line=>{
-   const fields=line.split('|').map(v=>v.trim());
-   if(fields.length<2||fields.length>3||!fields[0]||!fields[1]||(fields[2]&&!/^\d+$/.test(fields[2])))throw Error(I18n.text('Kontrollér de manuelle printvejlinjer.'));
-   return {road:fields[0],numbers:fields[1],count:fields[2]?Number(fields[2]):null};
-  });
+  return [...form.querySelectorAll('[data-manual-print-row]')].map(row=>{
+   const read=key=>row.querySelector('[data-manual-field="'+key+'"]').value.trim();
+   const road=read('road'),numbers=read('numbers'),rawCount=read('count');
+   if(!road&&!numbers&&!rawCount)return null;
+   const count=rawCount?Number(rawCount):null;
+   if(!road||!numbers||road.includes('|')||numbers.includes('|')||road.length+numbers.length>180||(rawCount&&(!/^\d+$/.test(rawCount)||!Number.isSafeInteger(count)||count<1||count>10000)))throw Error(I18n.text('Kontrollér de manuelle printvejlinjer.'));
+   return {road,numbers,count};
+  }).filter(Boolean);
  },
  preview(c,form){
   const draft=this.collect(form);

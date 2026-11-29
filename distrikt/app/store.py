@@ -342,8 +342,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             from geography import front_summaries
             maps=self.all('maps');print_context=self.print_context(result['ib'],result['settings'],maps)
             from overture_licenses import address_permissions
-            from front_labels import print_blocked
+            from front_labels import print_blocked, token as front_labels_token
             for c in result['cards']:
+                # Concurrency tokens must describe stored rows, not enriched response data.
+                c['front_labels_token']=front_labels_token(c)
                 c.setdefault('internal_number','')  # Old cards remain valid.
                 c.setdefault('internal_name','')  # Optional local label on legacy cards.
                 for side in ('front','back'):c[side+'_print_token']=self.print_token(c,side,print_context)
@@ -358,8 +360,6 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             histories=self.loan_history_tokens(result['cards'],result['loans'])
             result['loan_delete_tokens']={loan['id']:histories[loan['card_id']] for loan in result['loans']}
             front_summaries(result['cards'],next((x for x in result['settings'] if x['id']=='config'),None))
-            from front_labels import token as front_labels_token
-            for c in result['cards']:c['front_labels_token']=front_labels_token(c)
             settings_rows=result['settings']
             result['settings'] = next((x for x in settings_rows if x['id']=='config'),None)
             try:

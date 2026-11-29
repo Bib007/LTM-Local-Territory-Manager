@@ -26,7 +26,21 @@ class ManualOverturePrint(unittest.TestCase):
             self.store.put('cards',c)
     def view(self):return next(c for c in self.store.state()['cards'] if c['id']==self.id)
     def save(self,rows,independent=True,expected=None):
-        return self.store.mutate('card.front_labels.save',{'card_id':self.id,'expected_token':expected or token(self.store.require('cards',self.id)),'manual_print_rows':rows,'independent':independent})
+        return self.store.mutate('card.front_labels.save',{'card_id':self.id,'expected_token':self.view()['front_labels_token'] if expected is None else expected,'manual_print_rows':rows,'independent':independent})
+    def test_real_state_token_matches_stored_addresses_before_permission_projection(self):
+        before=self.view()
+        stored=self.store.require('cards',self.id)
+        self.assertTrue(before['geo_addresses'][0]['clean_print'] is False)
+        self.assertEqual(before['front_labels_token'],token(stored))
+        self.save(self.rows,expected=before['front_labels_token'])
+        saved=self.view()
+        self.assertEqual(saved['manual_print_rows'][0]['count'],5)
+        self.set_geo([dict(self.geo,number='17')])
+        with self.assertRaises(ValueError):self.save([],expected=saved['front_labels_token'])
+        self.assertEqual(self.view()['manual_print_rows'],saved['manual_print_rows'])
+        self.save([],expected=self.view()['front_labels_token'])
+        self.assertEqual(self.view()['manual_print_rows'],[])
+
     def test_separate_rows_change_front_token_and_keep_digital_data(self):
         before=self.view();self.assertTrue(before['overture_print_blocked'])
         notices=card_notices(self.store.require('cards',self.id));self.assertTrue(notices)

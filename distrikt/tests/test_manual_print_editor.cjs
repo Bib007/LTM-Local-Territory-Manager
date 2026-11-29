@@ -1,0 +1,17 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
+const context=vm.createContext({document:{addEventListener(){}},I18n:{text:s=>s},ui:s=>s,esc:s=>String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;')});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../app/front-label-ui.js'),'utf8'),context);
+const editor=vm.runInContext('FrontLabelsUI',context);
+const form=rows=>({querySelectorAll:()=>rows.map(values=>({querySelector:selector=>({value:values[selector.match(/"([^"]+)"/)[1]]??''})}))});
+const read=rows=>JSON.parse(JSON.stringify(editor.manualRows(form(rows))));
+assert.deepEqual(read([{road:'Fiktivvej',numbers:'9-21 14-26',count:'24'},{road:'Prøvesti',numbers:'hele vejen',count:''},{}]),[{road:'Fiktivvej',numbers:'9-21 14-26',count:24},{road:'Prøvesti',numbers:'hele vejen',count:null}]);
+assert.deepEqual(read([]),[]);
+for(const row of [{road:'Fiktivvej'},{count:'24'},{road:'Fiktivvej',numbers:'1',count:'24 besøg'},{road:'Fiktivvej',numbers:'1',count:'0'},{road:'Fiktivvej',numbers:'1',count:'10001'}])assert.throws(()=>read([row]),/Kontrollér/);
+const markup=editor.manualRow({road:'<Fiktiv>',numbers:'1–9',count:5});
+assert.match(markup,/data-manual-field="road"[^>]*value="&lt;Fiktiv&gt;"/);
+assert.match(markup,/data-manual-field="numbers"/);
+assert.match(markup,/data-manual-field="count" type="number"/);
+assert.match(markup,/data-manual-remove/);
+assert.match(editor.manualRow({count:0,count_unknown:true}),/data-manual-field="count"[^>]*value=""/);
+console.log('Manual physical street editor: separate fields, multiple rows, empty counts, validation, clearing and escaped saved values passed.');
