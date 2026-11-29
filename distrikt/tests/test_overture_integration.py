@@ -67,6 +67,26 @@ class IntegrationTests(unittest.TestCase):
                              ('12-14, 3B', '1234 AB', rows[1]['id']))
             self.assertEqual(store.require('cards', card_id)['addresses'],before)
 
+    def test_international_note_suggestions_use_only_unambiguous_local_literals(self):
+        from territory_helper_import import international_note_roads
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            try:
+                rows, _ = convert({'geojson': {'features':[feature(number='12-14'),feature('b','7/2')]}})
+                rows = [dict(a, road='Fictief 02') for a in rows]
+                store.mutate('geo.import', {'records':rows,'source':'Overture Maps','label':'Fiktiv'})
+                note = {'import_note':'• Fictief 02: 12-14, 7/2\nFictief 02 7/3\nFictief 02 7/2 lukket'}
+                self.assertEqual(international_note_roads(store, note), [
+                    {'road':'Fictief 02','postcode':'1234 AB','city':'Teststad',
+                     'country':'NL','numbers':'12-14, 7/2'},
+                ])
+                other, _ = convert({'geojson': {'features':[feature('other','7/2')]}})
+                other[0].update(road='Fictief 02',city='Anden by')
+                store.mutate('geo.import', {'records':other,'source':'Overture Maps','label':'Fiktiv'})
+                self.assertEqual(international_note_roads(store, note), [])
+            finally:
+                store.close()
+
     def test_overture_coordinate_match_is_exact_and_unambiguous(self):
         from geo_store import imported_point_matches
         row = dict(id='nl-1', source='Overture Maps', country_code='NL',

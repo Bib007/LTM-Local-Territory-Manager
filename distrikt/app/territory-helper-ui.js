@@ -343,8 +343,8 @@ const TerritoryHelperUI = {
       const {result} = await response.json();
       if (generation !== openDialog.generation || !button.isConnected) return;
       const content = result.roads.length
-        ? '<ul>' + result.roads.map(row => `<li>${esc(row.road)} ${esc(row.numbers)} · ${esc(row.postcode)}</li>`).join('') + '</ul>'
-        : `<p>${ui('Ingen entydige vejlinjer fundet. Hent DAR-adresser for området, og kontrollér vejnavne og husnumre i notatet.')}</p>`;
+        ? '<ul>' + result.roads.map(row => `<li>${esc([row.road+' '+row.numbers,row.postcode,row.city,row.country].filter(Boolean).join(' · '))}</li>`).join('') + '</ul>'
+        : `<p>${ui('Ingen entydige vejlinjer fundet. Hent adresser for området, og kontrollér vejnavne og husnumre i notatet.')}</p>`;
       openDialog(`<h2>${ui('Vejlinjer fra notatet')}</h2>
         ${content}<p class="hint">${ui('Kontrollér forslagene, og tilføj de rigtige vejlinjer på kortet.')}</p>
         <div class="actions"><button type="button" data-action="detail" data-id="${esc(button.dataset.card)}">${ui('Åbn kort')}</button>

@@ -413,9 +413,49 @@ def note_roads(store, note):
     return list(matches.values())[:50]
 
 
+
+def international_note_roads(store, card):
+    """Preview literal street lines using approved, locally cached addresses."""
+    from geography import point_in_polygon
+    from overture_licenses import address_permissions
+
+    streets = defaultdict(lambda: defaultdict(set))
+    polygon = card.get('geo_polygon') or []
+    for address in store.all('geo'):
+        if (address.get('entity') != 'address' or address.get('retired')
+                or not address_permissions(address).get('digital_map_allowed')):
+            continue
+        if polygon and not point_in_polygon([address['lng'], address['lat']], polygon):
+            continue
+        key = (address['road'], address.get('postcode', ''), address.get('city', ''), address['country_code'])
+        streets[norm(address['road'])][key].add(norm(address['number']))
+
+    matches = {}
+    for line in (card.get('import_note') or '').splitlines():
+        words = line.strip().lstrip('•*- ').split()
+        candidates = []
+        for index in range(1, len(words)):
+            groups = streets.get(norm(' '.join(words[:index]).rstrip(':')))
+            if not groups or len(groups) != 1:
+                continue
+            key, observed = next(iter(groups.items()))
+            numbers = ' '.join(words[index:])
+            tokens = [norm(token) for token in numbers.split(',')]
+            if all(token in observed for token in tokens):
+                candidates.append((key, numbers))
+        if len(candidates) == 1:
+            (road, postcode, city, country), numbers = candidates[0]
+            matches[road, postcode, city, country, numbers] = {
+                'road': road, 'postcode': postcode, 'city': city, 'country': country, 'numbers': numbers,
+            }
+    return list(matches.values())[:50]
+
 def preview(store, data):
     if data.get('note_card_id'):
         card = store.require('cards', data['note_card_id'])
+        from address_provider import selected
+        if selected(store) == 'overture':
+            return {'roads': international_note_roads(store, card)}
         return {'roads': note_roads(store, card.get('import_note', ''))}
     files, source_names = upload_files(data) if 'uploads' in data else (data.get('files'), {})
     if not isinstance(files, dict) or set(files) - set(KINDS) or any(

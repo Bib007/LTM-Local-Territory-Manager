@@ -87,7 +87,7 @@ const I18n={
   "Find vejlinjer i notatet":"Find road lines in the note",
   "Vejlinjer fra notatet":"Road lines from the note",
   "Kontrollér forslagene, og tilføj de rigtige vejlinjer på kortet.":"Review the suggestions and add the correct road lines to the territory.",
-  "Ingen entydige vejlinjer fundet. Hent DAR-adresser for området, og kontrollér vejnavne og husnumre i notatet.":"No unambiguous road lines were found. Download DAR addresses for the area and check the road names and house numbers in the note.",
+  "Ingen entydige vejlinjer fundet. Hent adresser for området, og kontrollér vejnavne og husnumre i notatet.":"No unambiguous road lines were found. Download addresses for the area and check the road names and house numbers in the note.",
   "Det eksporterede kortnotat er for langt.":"The exported territory note is too long.",
   "Importér fra Territory Helper":"Import from Territory Helper",
   "Distrikter · CSV":"Territories · CSV",
