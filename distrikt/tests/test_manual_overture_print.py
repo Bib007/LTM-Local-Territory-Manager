@@ -57,3 +57,27 @@ class ManualOverturePrint(unittest.TestCase):
         free=dict(self.geo,id='overture:free',country_code='NL',provenance=[{'dataset':'BAG Light','license':'CC0-1.0'}])
         self.set_geo([free,self.geo]);self.assertTrue(self.view()['overture_print_blocked'])
         self.set_geo([free]);self.assertFalse(self.view()['overture_print_blocked'])
+
+    def test_manual_ib_print_is_separate_and_revision_bound(self):
+        ident=self.store.mutate('ib.save',{'card_id':self.id,'address_id':self.geo['id'],'date_text':'2024'})['id']
+        def row():return next(i for i in self.store.state()['ib'] if i['id']==ident)
+        self.assertTrue(row()['ib_print_blocked']);before=self.view()['back_print_token']
+        payload={'id':ident,'card_id':self.id,'address_id':self.geo['id'],'date_text':'2024',
+                 'manual_print_road':'Uafhængig IB-vej','manual_print_number':'3B','manual_print_expected':before}
+        with self.assertRaises(ValueError):self.store.mutate('ib.save',payload)
+        self.store.mutate('ib.save',dict(payload,manual_print_independent='yes'))
+        after=row();self.assertEqual(after['manual_ib_print'],{'road':'Uafhængig IB-vej','number':'3B'})
+        self.assertEqual(after['road'],self.geo['road']);self.assertEqual(after['address_id'],self.geo['id'])
+        self.assertNotEqual(before,self.view()['back_print_token'])
+        with self.assertRaises(ValueError):self.store.mutate('ib.save',dict(payload,manual_print_number='9',manual_print_independent='yes'))
+        self.store.mutate('ib.save',{'id':ident,'card_id':self.id,'address_id':'','road':'Ny fiktiv vej','number':'9','date_text':'2024'})
+        self.assertNotIn('manual_ib_print',row());self.assertTrue(row()['ib_print_blocked'])
+        self.set_geo([]);self.assertTrue(row()['ib_print_blocked'])
+
+    def test_clean_ib_needs_no_manual_print(self):
+        free=dict(self.geo,id='overture:free',country_code='NL',provenance=[{'dataset':'BAG Light','license':'CC0-1.0'}])
+        self.set_geo([free]);ident=self.store.mutate('ib.save',{'card_id':self.id,'address_id':free['id'],'date_text':'2024'})['id']
+        row=next(i for i in self.store.state()['ib'] if i['id']==ident)
+        self.assertFalse(row['ib_print_blocked']);self.assertNotIn('manual_ib_print',row)
+        user={'id':'fictional','name':'Fictional','permissions':{'cards.view'},'onboarded':True,'revision':1,'desk_only':True}
+        self.assertEqual(state_for(dict(self.store.state(),beta=False),user)['ib'],[])

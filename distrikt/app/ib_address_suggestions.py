@@ -17,6 +17,46 @@ def card_addresses(store, card):
     ]
 
 
+def ib_print_blocked(store, card, item, card_blocked=None):
+    """Keep unresolved or attributed IB address text out of clean physical print."""
+    from front_labels import print_blocked
+    from overture_licenses import address_permissions
+    if item.get('ib_source_restricted') or (print_blocked(store, card) if card_blocked is None else card_blocked):
+        return True
+    ident = item.get('address_id') or ''
+    if not ident.startswith('overture:'):
+        return False
+    address = next((a for a in card_addresses(store, card) if a and a.get('id') == ident), None)
+    return address_permissions(address or store.get('geo', ident) or {}).get('clean_print') is not True
+
+
+def independent_ib_print(store, card, old, item, data):
+    from front_labels import _custom
+    restricted = ib_print_blocked(store, card, item) or bool(old and ib_print_blocked(store, card, old))
+    if restricted:
+        item['ib_source_restricted'] = True
+    changed = bool(old and any(old.get(k) != item.get(k) for k in ('road', 'number', 'address_id', 'postcode')))
+    if 'manual_print_road' not in data and 'manual_print_number' not in data:
+        if changed: item.pop('manual_ib_print', None)
+        return
+    road = _custom(data.get('manual_print_road') or None, 120)
+    number = _custom(data.get('manual_print_number') or None, 80)
+    if bool(road) != bool(number):
+        raise ValueError('Udfyld både vejnavn og husnummer til fysisk IB-print.')
+    manual = {'road': road, 'number': number} if road else None
+    previous = (old or {}).get('manual_ib_print')
+    if manual == previous and not changed:
+        return
+    if data.get('manual_print_expected') != store.print_token(card, 'back'):
+        raise ValueError('Printgrundlaget er ændret. Åbn print igen.')
+    if manual:
+        if not restricted or data.get('manual_print_independent') != 'yes':
+            raise ValueError('Bekræft uafhængig kilde til fysisk IB-print.')
+        item['manual_ib_print'] = manual
+    else:
+        item.pop('manual_ib_print', None)
+
+
 def international_address(address):
     country = address.get('country_code')
     return address.get('source') == 'Overture Maps' or bool(country and country != 'DK')

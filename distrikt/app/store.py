@@ -316,7 +316,13 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             content['front_line_overrides']=c['front_line_overrides']
         if side=='front' and c.get('manual_print_rows'):
             content['manual_print_rows']=c['manual_print_rows']
-        if side=='back':content['ib']=context['ib'].get(c['id'],[])
+        if side=='back':
+            content['ib']=context['ib'].get(c['id'],[])
+            from front_labels import print_blocked
+            from ib_address_suggestions import ib_print_blocked
+            blocked=print_blocked(self,c)
+            restricted=[i['id'] for i in content['ib'] if ib_print_blocked(self,c,i,blocked)]
+            if restricted:content['ib_print_restricted']=restricted
         else:
             content['area_name']=context['areas'].get(c.get('area_id'),'')
             content['links']=context['links'].get(c['id'],[])
@@ -344,6 +350,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 for address in c.get('geo_addresses', []):
                     address.update(address_permissions(address))
                 c['overture_print_blocked'] = print_blocked(self,c)
+            from ib_address_suggestions import ib_print_blocked
+            card_lookup={c['id']:c for c in result['cards']}
+            for item in result['ib']:
+                c=card_lookup.get(item['card_id'])
+                if c: item['ib_print_blocked']=ib_print_blocked(self,c,item,c['overture_print_blocked'])
             histories=self.loan_history_tokens(result['cards'],result['loans'])
             result['loan_delete_tokens']={loan['id']:histories[loan['card_id']] for loan in result['loans']}
             front_summaries(result['cards'],next((x for x in result['settings'] if x['id']=='config'),None))
@@ -1082,6 +1093,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 postcode = ib_postcode(payload['postcode'], international)
                 item['postcode']=postcode
                 item['missing_fields']=[] if postcode else ['postcode']
+            from ib_address_suggestions import independent_ib_print
+            independent_ib_print(self,c,old,item,data)
             self.put('ib', item)
             c['back_revision'] = True
             self.put('cards', c)

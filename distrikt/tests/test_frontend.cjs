@@ -219,7 +219,17 @@ run(`restrictedPrintCard.manual_print_rows=[{road:'Uafhængig prøvevej',numbers
 const independentPrint=run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'),true)");
 assert(independentPrint.includes('Uafhængig prøvevej'));assert(independentPrint.includes('5 besøg'));assert(!independentPrint.includes('SOURCE_ONLY_SENTINEL'));assert(!independentPrint.includes('999 besøg'));
 assert.throws(()=>run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'))"));
-assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)"));
+assert(run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)").includes('ØNSKER IKKE BESØG'));
+run(`var savedIB=state.ib;state.ib=[{id:'fict-ib',card_id:restrictedPrintCard.id,road:'SOURCE_IB_SENTINEL',number:'88',date:'2026-10-01',ib_print_blocked:true}]`);
+assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)"),/manuel printadresse/);
+run(`state.ib[0].manual_ib_print={road:'Fiktiv IB-vej',number:'7B'}`);
+const manualIB=run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)");
+assert(manualIB.includes('Fiktiv IB-vej'));assert(manualIB.includes('7B'));assert(!manualIB.includes('SOURCE_IB_SENTINEL'));
+assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'))"));
+assert(run('ibOverviewDocument(state.ib)').includes('Fiktiv IB-vej'));assert(!run('ibOverviewDocument(state.ib)').includes('SOURCE_IB_SENTINEL'));
+assert(run('IBUI.manualPrintFields(restrictedPrintCard,state.ib[0])').includes('Fiktiv IB-vej'));assert(!run('IBUI.manualPrintFields(restrictedPrintCard,state.ib[0])').includes('SOURCE_IB_SENTINEL'));
+assert.equal(run('IBUI.manualPrintFields({overture_print_blocked:false},null)'),'');
+run('state.ib=savedIB');
 assert.throws(()=>run("printDocument([restrictedPrintCard,{...restrictedPrintCard,manual_print_rows:[]}],'front',defaultPrintProfile('front'),true)"));
 assert.equal(run('restrictedPrintCard.addresses[0].count'),999);
 // The A4 preview is real-size paper, not a scaled pre-cut card; template offsets are shared with PDF output.

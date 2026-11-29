@@ -158,5 +158,11 @@ Only the physical front print path may substitute these rows, including its
 visit total; the original S-12 layout and print revision checks stay intact.
 Removing the rows restores the source-based print gate. This is not a license
 exception for transcription or transformation of protected datasets. The
-existing restrictions on IB backs and mixed-format exports remain pending
-separate provenance review. No new source licenses are approved by this change.
+existing restrictions on mixed-format exports remain pending separate provenance
+review. Physical IB backs and the local physical IB overview may use separately
+confirmed, independently obtained street/house-number fields for restricted IB
+entries, without changing the digital address, link or private recorded date.
+An empty IB back does not reproduce address data. A missing independent address
+blocks the entire physical output rather than omitting an IB. Changes to the
+underlying address invalidate a prior print override unless independently
+confirmed again. No new source licenses are approved by this change.
