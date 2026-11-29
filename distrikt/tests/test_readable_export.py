@@ -97,6 +97,27 @@ class ReadableExportTests(unittest.TestCase):
             out=io.BytesIO();writer.write(out)
             self.assertEqual(PdfReader(out).get_fields()['page_0001_territory_number']['/V'],'F-NEW')
 
+    def test_editable_archive_preserves_ib_license_gate_and_revision_guard(self):
+        with self.store.transaction():
+            row=self.store.require('ib','i')
+            row['ib_source_restricted']=True
+            self.store.put('ib',row)
+        with self.assertRaisesRegex(ValueError,'vilkår'):
+            self.export.prepare(editable=True)
+        with self.store.transaction():
+            row=self.store.require('ib','i')
+            row.pop('ib_source_restricted')
+            self.store.put('ib',row)
+        job=self.export.prepare(editable=True)
+        self.export.image({'token':job['token'],'card_id':'c','png':'data:image/png;base64,'+base64.b64encode(self.raw_front).decode()})
+        from archive_forms import front_pdf
+        def changed(state):
+            with self.store.transaction():
+                self.store.put('notes',{'id':'during-form-export','task':True,'text':'Ny fiktiv opgave'})
+            return front_pdf(state)
+        with patch('archive_forms.front_pdf',side_effect=changed):
+            with self.assertRaisesRegex(ValueError,'Data er ændret'):self.finish(job['token'])
+
     def test_token_revision_completeness_and_replacement(self):
         first=self.export.prepare();second=self.export.prepare()
         with self.assertRaises(ValueError):self.finish(first['token'])

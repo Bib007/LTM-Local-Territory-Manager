@@ -39,13 +39,13 @@ def pdf_document(pages, width=595.28, height=841.89, image=None, *, page_images=
                 # Unsupported glyphs retain their Unicode value and visible code point.
                 visible = ''.join(c if c.encode('cp1252','replace')!=b'?' or c=='?' else '[U+%04X]'%ord(c) for c in value)
                 w,h=right-left,top-bottom
-                font_size=min(size,h*.72,max(.5,(w-2)/max(1,len(visible))/.72))
+                font_size=min(size,h*.72,max(.5,(w-2)/max(1,len(visible))/.95))
                 commands_ap=('q 0 0 %.3f %.3f re W n /Tx BMC BT /F1 %.3f Tf 0 g 1 %.3f Td (%s) Tj ET EMC Q'%(w,h,font_size,max(0,(h-font_size)*.5),literal(visible))).encode('latin1')
                 ap_id=len(objects)+1
                 objects.append(('<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 %.3f %.3f] /Resources << /Font << /F1 3 0 R >> >> /Length %d >>\nstream\n'%(w,h,len(commands_ap))).encode()+commands_ap+b'\nendstream')
                 field_id=len(objects)+1
                 val='<FEFF'+value.encode('utf-16-be').hex().upper()+'>'
-                field=('<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V %s /DV %s /Rect [%.3f %.3f %.3f %.3f] /P %d 0 R /F 4 /Ff 0 /DA (/F1 0 Tf 0 g) /BS << /W 0 >> /AP << /N %d 0 R >> >>'%(literal('page_%04d_%s'%(index+1,name)),val,val,left,bottom,right,top,page_id,ap_id))
+                field=('<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V %s /DV %s /Rect [%.3f %.3f %.3f %.3f] /P %d 0 R /F 4 /Ff 0 /DA (/F1 0 Tf 0 g) /BS << /W 0 >> /AP << /N %d 0 R >> >>'%(literal('page_%04d_%s'%(index+1,name.replace('.','_'))),val,val,left,bottom,right,top,page_id,ap_id))
                 objects.append(field.encode('latin1'))
                 annotations.append('%d 0 R'%field_id)
             form_fields.extend(annotations)

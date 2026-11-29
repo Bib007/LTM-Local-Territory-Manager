@@ -211,10 +211,12 @@ class ReadableExport:
     def prepare(self,editable=False):
         with self.lock,self.store.lock:
             state=self.store.state();geo=self.store.all('geo');view=SnapshotView(state,geo);cards=[]
-            from overture_licenses import card_notices, check_output
+            from overture_licenses import card_notices, check_output, OUTPUT_ERROR
             # Address CSV includes the complete local address cache.
             check_output([*state['cards'],*state.get('archived_cards',[]),
                           {'geo_addresses':[a for a in geo if a.get('entity')=='address']}],geo)
+            if editable is True and any(i.get('ib_print_blocked') or i.get('ib_source_restricted') for i in state['ib']):
+                raise ValueError(OUTPUT_ERROR)
             current={c['id']:c for c in state['cards']};state['public_maps']=[]
             for row in self.store.all('maps'):
                 c=current.get(row.get('card_id'));url=row.get('front_url') or row.get('url')

@@ -26,16 +26,17 @@ def front_pdf(state):
     for c in state['cards']+state.get('archived_cards',[]):
         rows=c.get('front_addresses') or c.get('addresses') or []
         blocks=chunks(rows,12)
-        total=sum(int(r.get('count') or 0) for r in rows)
-        unknown=any(r.get('count_unknown') for r in rows)
+        original=c.get('addresses') or []
+        total=sum(int(r.get('count') or 0) for r in original)
+        unknown=not original or any(r.get('count_unknown') for r in original)
         for index,block in enumerate(blocks,1):
             commands=['q %.3f 0 0 %.3f %.3f %.3f cm /Im1 Do Q'%(w,h,x,y)]
             commands.append(text(x,H-19,('Reading copy' if english else 'Læsekopi')+' · '+str(index)+' / '+str(len(blocks)),9))
             top=y+h
             fx=x+w*(.165 if english else .26)
             nx=x+w*(.768 if english else .81)
-            fields=[field('territory_name',c.get('name') or areas.get(c.get('area_id'),''),fx,top-h*.205,nx-fx-15,h*.048,12),
-                    field('territory_number',c['number'],nx,top-h*.205,w*.15,h*.048,12)]
+            fields=[field('territory_name',c.get('name') or areas.get(c.get('area_id'),''),fx,top-h*.205,x+w*(.64 if english else .66)-fx,h*.048,12),
+                    field('territory_number',c['number'],nx,top-h*.205,x+w*.927-nx,h*.048,12)]
             qr_url=urls.get(c['id'])
             right=x+w*(.79 if qr_url else .93)
             left=x+w*.07
@@ -44,7 +45,7 @@ def front_pdf(state):
             count_w=72
             for row_index in range(12):
                 r=block[row_index] if row_index<len(block) else {}
-                numbers=r.get('short_numbers') if r.get('number_style')=='range' and r.get('short_numbers') else r.get('display_numbers') or r.get('numbers') or r.get('from','')
+                numbers=r.get('display_numbers') or r.get('numbers') or r.get('from','')
                 label=' – '.join(filter(None,(' '.join(filter(None,(r.get('road',''),str(numbers or '')))),r.get('extra_road'),r.get('extra_numbers'))))
                 visits=('unknown' if english else 'ukendt') if r.get('count_unknown') else r.get('count','')
                 yy=start-row_index*step
