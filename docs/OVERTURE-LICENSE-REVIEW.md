@@ -50,7 +50,7 @@ release remain legacy rows until re-observed.
 
 | Dataset | Source terms | Digital | Clean physical S-12 |
 |---|---|---|---|
-| NL / `BAG Light` | [Kadaster BAG, CC0](https://data.overheid.nl/dataset/basisregistratie-adressen-en-gebouwen--bag-) | Source shown in local views, map PNG and preview GeoJSON | Allowed under CC0 |
+| NL / `BAG Light` | [Kadaster BAG, CC0](https://data.overheid.nl/dataset/basisregistratie-adressen-en-gebouwen--bag-) | Source shown in local views, digital map PNG, shared PDF and address list, readable KML and CSV, and preview GeoJSON | Allowed under CC0 |
 | DE / `de/bb/statewide` | [LGB dataset metadata](https://geoportal.brandenburg.de/detailansichtdienst/render?url=https%3A%2F%2Fgeoportal.brandenburg.de%2Fgs-json%2Fxml%3Ffileid%3D51600a1d-c7a3-4211-aff8-e94fb7dc166d&view=gdibb), [DL-DE BY 2.0](https://docs.fitko.de/govdata/docs/terms/dl-de-by-20/) | Publisher, license, dataset link and change indication in local views, map PNG and preview GeoJSON. Shared maps and bulk exports are gated pending end-to-end notice handling. | Gated pending written permission or a verified alternative |
 | All other IDs or conflicting metadata | No source-specific approval | Excluded from new imports | Gated for legacy rows |
 

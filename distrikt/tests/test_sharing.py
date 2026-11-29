@@ -81,6 +81,23 @@ class SharingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.enqueue()
 
+    def test_bag_notice_is_present_on_every_digital_pdf_page(self):
+        from pypdf import PdfReader
+        with self.s.transaction():
+            card=self.s.require('cards',self.c)
+            card['geo_addresses'][0].update(source='Overture Maps',country_code='NL',
+                provenance=[{'dataset':'BAG Light','license':'CC0-1.0'}])
+            self.s.put('cards',card)
+        recipe=self.p.prepare(self.c)
+        self.assertIn('BAG Light',recipe['card']['source_notices'][0])
+        self.enqueue_dates()
+        self.p.process_one()
+        pdf=self.p.drive.uploads[-1][0]
+        pages=PdfReader(io.BytesIO(pdf)).pages
+        self.assertEqual(len(pages),3)
+        for page in pages:
+            self.assertIn('BAG Light',page.extract_text())
+
     def test_drive_multipart_updates_pdf_mime_type_and_keeps_id(self):
         drive=Drive(self.temp.name)
         with patch.object(drive,'api',return_value={'id':'TEST_FILE_12345','mimeType':'application/pdf'}) as api:

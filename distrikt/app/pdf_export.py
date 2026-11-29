@@ -35,15 +35,18 @@ def pdf_document(pages, width=595.28, height=841.89, image=None, *, page_images=
     result.extend(('trailer\n<< /Size %s /Root 1 0 R >>\nstartxref\n%s\n%%%%EOF\n' % (len(objects)+1,xref)).encode())
     return bytes(result)
 
-def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name=''):
+def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name='',source_notices=()):
     """Place approved raster pages first, followed by searchable address pages."""
     import zlib
     from publication_dates import png_idat,rgb_pixels
 
     width,height=841.89,595.28
-    scale=min(width/2200,height/1560)
+    footer_height=14+10*len(source_notices) if source_notices else 0
+    scale=min(width/2200,(height-footer_height)/1560)
     w,h=2200*scale,1560*scale
-    draw=['q %.3f 0 0 %.3f %.3f %.3f cm /Im1 Do Q'%(w,h,(width-w)/2,(height-h)/2)]
+    draw=['q %.3f 0 0 %.3f %.3f %.3f cm /Im1 Do Q' % (w,h,(width-w)/2,(height+footer_height-h)/2)]
+    draw.extend(text(42,12+10*index,notice,9,maxchars=135)
+                for index,notice in enumerate(reversed(source_notices)))
     # Reuse the lossless RGB data directly. Convert RGBA only if a browser
     # generated it, flattening transparency onto white.
     images=[(png_idat(raw) if raw[25]==2 else zlib.compress(rgb_pixels(raw)),
@@ -51,7 +54,7 @@ def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name=''):
     pages=[draw,draw]
     if address_list is not None:
         from public_address_list import address_pages
-        pages.extend(address_pages(address_list,number,name,width,height))
+        pages.extend(address_pages(address_list,number,name,width,height,source_notices=source_notices))
     return pdf_document(pages,width,height,page_images=images)
 
 def text(x,y,value,size=8,maxchars=None):

@@ -69,7 +69,7 @@ def _rule(x1, y1, x2, y2, color=(.83, .88, .92)):
     return 'q %.3f %.3f %.3f RG .55 w %.2f %.2f m %.2f %.2f l S Q' % (*color, x1, y1, x2, y2)
 
 
-def address_pages(entries, number, name='', width=841.89, height=595.28):
+def address_pages(entries, number, name='', width=841.89, height=595.28, *, source_notices=()):
     """Readable two-column landscape pages, continued automatically as needed.
 
     Returns PDF drawing commands without modifying any image or private data.
@@ -79,7 +79,8 @@ def address_pages(entries, number, name='', width=841.89, height=595.28):
     gap = 27
     col_width = (width - 2 * left - gap) / 2
     xs = (left, left + col_width + gap)
-    top, bottom = 455, 64
+    footer_offset = 10 * len(source_notices)
+    top, bottom = 455, 64 + footer_offset
     pages = [[]]
     col, y = 0, top
     ordinal = 0
@@ -164,10 +165,12 @@ def address_pages(entries, number, name='', width=841.89, height=595.28):
         ]
         footnote = 'Manuelle nummerintervaller gengives som registreret.' if manual else 'Adresser fra kortets godkendte offentlige adressevalg.'
         footer = [
-            _rule(42, 52, width - 42, 52),
-            'q .47 .55 .62 rg ' + text(42, 33, footnote, 8) + ' Q',
-            'q .47 .55 .62 rg ' + text(width - 155, 33,
+            _rule(42, 52 + footer_offset, width - 42, 52 + footer_offset),
+            'q .47 .55 .62 rg ' + text(42, 33 + footer_offset, footnote, 8) + ' Q',
+            'q .47 .55 .62 rg ' + text(width - 155, 33 + footer_offset,
                                     'Side %s af %s' % (page_number, total + 2), 9) + ' Q',
         ]
+        footer.extend(text(42,12+10*index,notice,9,maxchars=135)
+                      for index,notice in enumerate(reversed(source_notices)))
         result.append(title + commands + footer)
     return result

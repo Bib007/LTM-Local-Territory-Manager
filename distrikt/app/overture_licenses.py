@@ -67,6 +67,13 @@ def address_permissions(address):
     }
 
 
+def card_notices(card, geo=()):
+    selected = set(card.get('address_ids', []))
+    addresses = card.get('geo_addresses') or (a for a in geo if a.get('id') in selected)
+    return sorted({notice for address in addresses
+                   for notice in address_permissions(address).get('source_notices', [])})
+
+
 def check_output(cards, geo=()):
     """Gate formats that do not yet carry a source notice with the output."""
     selected = {ident for card in cards for ident in card.get('address_ids', [])}

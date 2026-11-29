@@ -19,6 +19,7 @@ from pathlib import Path
 from access import write_private
 from publication_dates import ApprovedImages,dates,date_key,render as render_dates
 from pdf_export import shared_card_pdf
+from overture_licenses import card_notices, check_output
 from public_address_list import address_entries
 from resource_paths import vendor_dir
 sys.path.insert(0,str(vendor_dir()))
@@ -228,6 +229,9 @@ def fingerprint(store,c,legacy=False):
         content['manual_front']={'rows':manual_rows,'source_rows':source_rows,'withheld':withheld,'layout':'manual-front-v1'}
     if not legacy:
         content['name']=public_name(store,c)
+        if c.get('geo_addresses') or c.get('address_ids'):
+            source_notices=card_notices(c, () if c.get('geo_addresses') else store.all('geo'))
+            if source_notices:content['source_notices']=source_notices
         if c.get('front_line_overrides'):
             content['front_line_overrides']=c['front_line_overrides']
     if c.get('archived'):content['archived']=True
@@ -352,15 +356,16 @@ class Publications:
     def prepare(self,card_id):
         with self.store.lock:
             c=self.store.require('cards',card_id)
-            from overture_licenses import check_output
-            check_output([c],self.store.all('geo'))
+            geo=self.store.all('geo')
+            check_output([c],geo)
+            source_notices=card_notices(c,geo)
             manual_rows,manual_ib_withheld=public_manual_front(self.store,c)
             has_geo=bool(c.get('geo_polygon') or c.get('geo_addresses') or c.get('address_ids'))
             if not has_geo and not manual_rows and not manual_ib_withheld:raise ValueError('Tilføj kortets grænse, adresser eller sikre manuelle vejlinjer først.')
             public_dates=dates(self.store,c)
             public_card={k:c.get(k) for k in ('id','number','map_color')}
             if c.get('geo_polygon'):public_card['geo_polygon']=c['geo_polygon']
-            public_card.update(name=public_name(self.store,c),public_dates=public_dates)
+            public_card.update(name=public_name(self.store,c),public_dates=public_dates,source_notices=source_notices)
             # Send the same fields for every dot, regardless of its IB status.
             safe_members=public_members(self.store,c)
             members=[{k:a[k] for k in ('id','road','number','lng','lat','count')}
@@ -425,8 +430,10 @@ class Publications:
         if not self.drive.connected():raise ValueError('Forbind Google Drive først.')
         with self.lock,self.store.transaction():
             c=self.store.require('cards',data['card_id']);fp=fingerprint(self.store,c)
-            from overture_licenses import check_output
-            check_output([c],self.store.all('geo'))
+            geo=self.store.all('geo')
+            check_output([c],geo)
+            if card_notices(c,geo) and revision<PDF_ADDRESS_RENDER_REVISION:
+                raise ValueError('Dan et nyt digitalt kort med kildeangivelse før deling.')
             if data.get('fingerprint')!=fp:raise ValueError('Kortet er ændret, mens billedet blev dannet. Åbn kortet igen og publicér på ny.')
             old=self.store.get('maps',self.key(c['id'])) or {}
             # Repeated confirmation of the same click must never enqueue a second upload,
@@ -511,8 +518,11 @@ class Publications:
                         with self.store.lock:
                             current_card=self.store.require('cards',row['card_id'])
                             safe_manual,_=public_manual_front(self.store,current_card)
+                            geo=self.store.all('geo')
+                            check_output([current_card],geo)
                             options={'address_list':address_entries(public_members(self.store,current_card),safe_manual),
-                                     'number':current_card['number'],'name':public_name(self.store,current_card)}
+                                     'number':current_card['number'],'name':public_name(self.store,current_card),
+                                     'source_notices':card_notices(current_card,geo)}
                     pdf=shared_card_pdf(png,self.images.load(row.get('approved_front_image')),**options)
                     send=lambda:self.drive.upload_pdf(pdf,c['number'],row.get('file_id'))
                 else:
