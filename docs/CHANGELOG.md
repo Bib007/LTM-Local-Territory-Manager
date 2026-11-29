@@ -8,7 +8,8 @@
 - Territory Helper-eksportens første trin indeholder kun KML-grænser; øvrige oplysninger eksporteres i andet trin.
 - Deaktivér ekstern datahentning permanent i Indstillinger; Google Drive-deling styres separat. Eksisterende lokale adresser og grænser bevares.
 - Markér flere adresser på kortet og gem Se bort fra med én fælles note i én handling.
-- Fuld offlinekortpakke med Protomaps og automatisk anonymisering af historik er ikke aktiveret i denne beta.
+- Hent hele distriktsgrænsens vejkort som en lokal Protomaps-kortpakke. Vis det gemte kortgrundlag uden internet, og vælg efter hentning, om ekstern datahentning skal slås fra. Adresser hentes separat. Dækning kan være delvis.
+- Automatisk anonymisering af historik er ikke aktiveret i denne beta.
 
 ## 1.15.0-beta.7 · 2026-11-29
 

@@ -8,7 +8,8 @@
 - Territory Helper export step one contains KML boundaries only; other data is exported in step two.
 - Persistently disable external data retrieval in Settings; Google Drive sharing is controlled separately. Existing local addresses and boundaries are preserved.
 - Select multiple addresses on the map and save Ignore with one shared note in a single action.
-- Full offline Protomaps packages and automatic history anonymization are not enabled in this beta.
+- Download a local Protomaps basemap package for the entire congregation boundary. View the stored basemap offline and choose whether to disable external data retrieval after downloading. Addresses are downloaded separately. Coverage may be partial.
+- Automatic history anonymization is not enabled in this beta.
 
 ## 1.15.0-beta.7 · 2026-11-29
 
