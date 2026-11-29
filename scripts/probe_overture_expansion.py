@@ -10,6 +10,19 @@ from review_overture_release import REVIEWED_RELEASE, MAX_BYTES, MAX_RECORDS, no
 
 # Fixed, small public samples: country/region and approximate city centre.
 SAMPLES = {
+    'US Chicago':(-87.63,41.88), 'US Dallas':(-96.80,32.78), 'US Houston':(-95.37,29.76),
+    'US San Francisco':(-122.42,37.77), 'US Los Angeles':(-118.25,34.05),
+    'US San Diego':(-117.16,32.72), 'US Sacramento':(-121.49,38.58),
+    'US Denver':(-104.99,39.74), 'US Phoenix':(-112.07,33.45),
+    'US Atlanta':(-84.39,33.75), 'US Miami':(-80.19,25.76),
+    'US Philadelphia':(-75.16,39.95), 'US Detroit':(-83.05,42.33),
+    'US Minneapolis':(-93.27,44.98), 'US Portland':(-122.68,45.52),
+    'US Salt Lake City':(-111.89,40.76), 'US Honolulu':(-157.86,21.31),
+    'US Anchorage':(-149.90,61.22), 'US Nashville':(-86.78,36.16),
+    'US St Louis':(-90.20,38.63), 'US Baltimore':(-76.61,39.29),
+    'US Charlotte':(-80.84,35.23), 'US Indianapolis':(-86.16,39.77),
+    'US Columbus':(-83.00,39.96),
+
     'FR Paris':(2.35,48.86), 'FR Lyon':(4.84,45.76), 'ES Madrid':(-3.70,40.42),
     'ES Barcelona':(2.17,41.39), 'PT Lisbon':(-9.14,38.72), 'PT Porto':(-8.61,41.15),
     'PL Warsaw':(21.01,52.23), 'PL Krakow':(19.94,50.06), 'LT Vilnius':(25.28,54.69),
