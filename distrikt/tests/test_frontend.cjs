@@ -369,7 +369,7 @@ assert(run("GeoUI.postcodeList().includes('mindst 30 dage gamle')"));assert(run(
  run("window.confirm=()=>true;state.notes=[]");await run("Navigation.go('0:0')");assert.equal(run('page'),'Forside');
  // An ordinary local mount cannot cause a tile request; road mode preserves zoom.
  run("MapBackground.mode='local';tileCalls=[];fitCalls=0;L={tileLayer:(url,options)=>{tileCalls.push({url,options});return {on(){return this;},addTo(){return this;}}}};fakeMap={removeLayer(){}};MapBackground.attach('testMap',fakeMap,()=>{},()=>{fitCalls++})");assert.equal(run('tileCalls.length'),0);
- await run("MapBackground.change('testMap','road')");assert.equal(run('tileCalls.length'),1);assert.equal(run('fitCalls'),0);assert(run("tileCalls[0].url.startsWith('https://tile.openstreetmap.org/')"));assert(!run("tileCalls[0].url.includes('TEST')"));
+ await run("MapBackground.change('testMap','road')");assert.equal(run('tileCalls.length'),1);assert.equal(run('fitCalls'),0);assert.equal(run('tileCalls[0].options.minZoom'),0,'Shared OSM tiles must cover international editor and overview zoom levels below 8');assert.equal(run('tileCalls[0].options.maxNativeZoom'),19);assert(run("tileCalls[0].url.startsWith('https://tile.openstreetmap.org/')"));assert(!run("tileCalls[0].url.includes('TEST')"));
  await run("MapBackground.change('testMap','satellite')");assert.equal(run('MapBackground.mode'),'road');assert.equal(run('tileCalls.length'),1);assert(!run("MapBackground.toolbar('testMap').includes('data-map-key')"));assert(!run("MapBackground.toolbar('testMap').includes('value=\"hybrid\"')"));
  run("MapBackground.detach('testMap');MapBackground.mode='local';delete L;api=originalApi");
  assert(run("MainBoundaryUI.page().includes('data-main=\"import\"')"));

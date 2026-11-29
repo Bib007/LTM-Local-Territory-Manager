@@ -121,6 +121,18 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   await page.evaluate(()=>MainBoundaryUI.open());await page.locator('#mainCorner').fill('3');await page.evaluate(()=>{window.wholeMapBefore=GeoUI.map;window.cornerBefore=el('mainCorner');GeoUI.dirty=true;window.zoomBefore=GeoUI.map.getZoom();I18n.set('en');Navigation.localize();});assert.ok(await page.evaluate(()=>GeoUI.map===window.wholeMapBefore&&el('mainCorner')===window.cornerBefore&&el('mainCorner').value==='3'&&GeoUI.map.getZoom()===window.zoomBefore&&GeoUI.dirty));assert.match(await page.locator('#geoSelection').innerText(),/Save overall boundary/);
   if(out)await page.screenshot({path:path.join(out,`overall-${width}.png`),fullPage:true});
   await page.evaluate(()=>GeoUI.saveBoundary(true));assert.equal(await page.evaluate(()=>GeoUI.dirty),false);
+  // International zoom must continue showing actual OSM tiles below the old Danish minimum.
+  // Tile requests are fulfilled by the existing fictional, offline route.
+  await page.evaluate(()=>{
+   window.providerBeforeZoom=state.settings.address_provider;
+   state.settings.address_provider='overture';
+   GeoUI.dispose();GeoUI.view=null;GeoUI.mount();
+   GeoUI.map.setView([52.37,4.89],3,{animate:false});
+  });
+  await page.waitForFunction(()=>GeoUI.map.getZoom()===3&&[...GeoUI.map.getContainer().querySelectorAll('img.leaflet-tile-loaded')].some(img=>img.naturalWidth>0&&new URL(img.src).pathname.startsWith('/3/')));
+  await page.evaluate(()=>{GeoUI.map.setZoom(2,{animate:false});});
+  await page.waitForFunction(()=>GeoUI.map.getZoom()===2&&[...GeoUI.map.getContainer().querySelectorAll('img.leaflet-tile-loaded')].some(img=>img.naturalWidth>0&&new URL(img.src).pathname.startsWith('/2/')));
+  await page.evaluate(()=>{state.settings.address_provider=window.providerBeforeZoom;GeoUI.dispose();GeoUI.view=null;GeoUI.mount();});
   // Advanced setup keeps the real editable nodes/map and exact stored types on language changes.
   await page.evaluate(()=>SetupUI.open());
   await page.locator('#setupIBFile').waitFor();
