@@ -2,6 +2,9 @@ name: Native beta.6 installers (test artifacts only)
 
 # Only test builds. Never publish or replace a Stable release automatically.
 on:
+  pull_request:
+    branches: [develop]
+    paths: ['.github/workflows/native-installers.yml']
   push:
     branches: [codex/beta6-native-build]
 
