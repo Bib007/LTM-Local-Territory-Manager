@@ -7,13 +7,13 @@ const ReadableExportUI={busy:false,
   const buttons=[el('readableExportStart'),el('readableExportSave')].filter(Boolean),progress=el('readableExportProgress'),snapshot=state,revision=state.revision,origin=page,generation=openDialog.generation,controller=new AbortController();
   const name=archiveName('LTM-laesearkiv');
   let handle,job;
-  const current=()=>{if(controller.signal.aborted||page!==origin||state!==snapshot||state.revision!==revision||openDialog.generation!==generation||el('readableExportProgress')!==progress||!el('dialog').open){controller.abort();throw Error(I18n.text('Eksportgrundlaget er ændret. Start igen.'));}};
+  const current=()=>{if(controller.signal.aborted||page!==origin||state.revision!==revision||openDialog.generation!==generation||el('readableExportProgress')!==progress||!el('dialog').open){controller.abort();throw Error(I18n.text('Eksportgrundlaget er ændret. Start igen.'));}};
   const message=(key,params={})=>{current();progress.dataset.ui=key;progress.dataset.uiParams=JSON.stringify(params);progress.textContent=I18n.format(key,params);};
   this.busy=true;for(const button of buttons)button.disabled=true;const watch=setInterval(()=>{try{current();}catch{controller.abort();}},100);const timer=setTimeout(()=>controller.abort(),3600000);
   try{
    if(chooseLocation){try{handle=await pickArchive(name);}catch(error){if(error.name==='AbortError')return;throw error;}}
    message('Forbereder læsearkiv…');if(!GeoUI.loaded)await GeoUI.load();current();
-   job=await(await this.request('prepare',{},controller.signal)).json();current();if(job.revision!==revision)throw Error(I18n.text('Eksportgrundlaget er ændret. Start igen.'));
+   job=await(await this.request('prepare',{editable:true},controller.signal)).json();current();if(job.revision!==revision||!job.editable)throw Error(I18n.text('Eksportgrundlaget er ændret. Start igen.'));
    for(let i=0;i<job.fronts.length;i++){
     const id=job.fronts[i],front=[...snapshot.cards,...(snapshot.archived_cards||[])].find(c=>c.id===id);if(!front)throw Error(I18n.text('Eksportgrundlaget er ændret. Start igen.'));
     message('Danner kort {index} af {total}…',{index:i+1,total:job.fronts.length});

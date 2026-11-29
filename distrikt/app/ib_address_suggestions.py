@@ -88,11 +88,40 @@ def address_fields(address):
             'postcode': str(address.get('postcode') or '')}
 
 
+def road_key(value):
+    """Ignore presentation differences, not house or flat identifiers."""
+    value = unicodedata.normalize('NFC', str(value or '')).lower()
+    return ''.join(ch for ch in value if not ch.isspace() and ch not in ".,'-’").replace('aa', 'å')
+
+
+def road_score(first, second):
+    """Normalized Damerau-Levenshtein similarity (not a probability)."""
+    a, b = road_key(first), road_key(second)
+    if not a or not b:
+        return 0
+    if a == b:
+        return 100
+    size = max(len(a), len(b))
+    if min(len(a), len(b)) < 5 or abs(len(a)-len(b))*5 > size:
+        return 0
+    previous = list(range(len(b)+1))
+    older = None
+    for i, x in enumerate(a, 1):
+        row = [i]
+        for j, y in enumerate(b, 1):
+            value = min(row[-1]+1, previous[j]+1, previous[j-1]+(x != y))
+            if i > 1 and j > 1 and x == b[j-2] and a[i-2] == y:
+                value = min(value, older[j-2]+1)
+            row.append(value)
+        older, previous = previous, row
+    return round((size-previous[-1])*100/size, 2)
+
+
 def address_match(address):
     number = address['number'].casefold().strip()
     house = re.match(r'^(\d+)(\s*[a-zæøå])?(?=[\s,.]|$)', number)
     unit = re.sub(r'[\s.,]+', ' ', number[house.end():]).strip() if house else ''
-    return (norm(unicodedata.normalize('NFC', address['road'])),
+    return (road_key(address['road']),
             (house[1], (house[2] or '').strip(), unit) if house else (number, '', ''))
 
 
@@ -129,34 +158,44 @@ def preview(store, card_id):
                 or address.get('retired') or ident in ignored or address_fields(current) != fields):
             continue
         details[ident] = fields
-        by_unit[address_match(fields)].append(ident)
+        by_unit[address_match(fields)[1]].append(ident)
 
     candidates = []
+    scores = []
     ambiguous = set()
     for item in items:
         linked = item.get('address_id')
-        matches = ([linked] if linked in details else []) if linked else [
-            ident for ident in by_unit[address_match(item)]
-            if not item.get('postcode') or item['postcode'] == details[ident]['postcode']
-        ]
-        ident = matches[0] if len(matches) == 1 else None
+        ranked = [(100, linked)] if linked in details else []
+        if not linked:
+            ranked = sorted(((road_score(item['road'], details[ident]['road']), ident)
+                             for ident in by_unit[address_match(item)[1]]
+                             if not item.get('postcode') or
+                             postal_key(item['postcode']) == postal_key(details[ident]['postcode'])),
+                            reverse=True)
+        best = ranked[0][0] if ranked else 0
+        near = [ident for score, ident in ranked if score >= 80 and
+                (score == best if best == 100 else best-score < 10)]
+        ident = near[0] if len(near) == 1 else None
+        if len(near) > 1:
+            ambiguous.update(near)
         if ident:
             fields = details[ident]
             peers = text_owners[fields['road'].casefold(), fields['number'].casefold()]
             if (owners[ident] | peers) - {item['id']}:
                 ambiguous.add(ident)
         candidates.append(ident)
+        scores.append(best if ident else 0)
 
     counts = Counter(candidates)
     rows, changes = [], {}
-    for item, ident in zip(items, candidates):
+    for item, ident, score in zip(items, candidates, scores):
         fields = details.get(ident) if counts[ident] == 1 and ident not in ambiguous else None
         eligible = fields and (item.get('address_id') != ident
                                or any((item.get(key) or '') != value for key, value in fields.items()))
         if eligible:
             changes[item['id']] = ident
         rows.append({'id': item['id'], 'before': label(item), 'after': label(fields) if fields else '',
-                     'selectable': bool(eligible)})
+                     'selectable': bool(eligible), 'match_score': score if fields else 0})
     return {'rows': rows, 'expected': signature([card_id, items, rows, changes])}, changes
 
 
