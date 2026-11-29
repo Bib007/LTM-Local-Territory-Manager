@@ -1,5 +1,13 @@
 # Ændringslog
 
+## 1.15.0-beta.7 · 2026-11-29
+
+- Manuelle S-12-vejlinjer gemmes med korrekt revisionskontrol og separate felter.
+- OpenStreetMap-baggrundskortet forbliver synligt ved international zoom.
+- IB-forslag normaliserer store/små bogstaver, mellemrum, tegnsætning og aa/å. Entydige match over 95 % kan godkendes samlet; øvrige forslag fra 80 % kræver individuel godkendelse. Husnummer, lejlighed og angivet postnummer skal passe.
+- Læsearkivet tåler baggrundsopdateringer med uændret revision. Reelle samtidige dataændringer afbryder fortsat eksporten.
+- Redigerbare S-12-, IB- og S-13-læsekopier, inklusive tomme felter og fortsættelsessider. Lange vejlister pagineres. Fysisk print og licensbegrænsninger er uændrede.
+
 ## 1.15.0-beta.6 · 2026-11-28
 
 - Start Territory Helper-importen på opsætningsguidens første trin, godkend alle kort, og fortsæt guiden bagefter. Kontrollér importadvarsler under Opfølgninger.
