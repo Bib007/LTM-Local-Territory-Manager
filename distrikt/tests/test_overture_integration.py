@@ -45,6 +45,28 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(store.get('cards',card['id'])['address_ids'],[row['id']])
             finally:store.close()
 
+    def test_international_ib_preserves_postcode_and_literal_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            self.addCleanup(store.close)
+            rows, _ = convert({'geojson': {'features': [feature(number='7/2'), feature('b', number='12-14')]}})
+            store.mutate('geo.import', {'records':rows, 'source':'Overture Maps', 'label':'Fiktiv'})
+            card_id = store.mutate('geo.assign', {'number':'A1', 'address_ids':[a['id'] for a in rows]})['id']
+            before = store.require('cards', card_id)['addresses']
+            saved = store.mutate('ib.save', {'card_id':card_id, 'address_id':rows[0]['id'],
+                                             'date':'2025-01-01'})['id']
+            item = store.require('ib', saved)
+            self.assertEqual((item['number'],item['postcode']),('7/2, 3B','1234 AB'))
+
+            preview = store.mutate('setup.ib.preview', {'content':
+                'kortnummer;vejnavn;husnummer;postnummer;dør;dato\nA1;Fictief;12-14;1234ab;3B;2025-01-01'})
+            self.assertEqual((preview['errors'],preview['new']),(0,1))
+            store.mutate('setup.ib.apply', {'token':preview['token'],'confirm':'IMPORTÉR IB'})
+            imported = next(i for i in store.all('ib') if i['id'] != saved)
+            self.assertEqual((imported['number'], imported['postcode'], imported['address_id']),
+                             ('12-14, 3B', '1234 AB', rows[1]['id']))
+            self.assertEqual(store.require('cards', card_id)['addresses'],before)
+
     def test_overture_coordinate_match_is_exact_and_unambiguous(self):
         from geo_store import imported_point_matches
         row = dict(id='nl-1', source='Overture Maps', country_code='NL',

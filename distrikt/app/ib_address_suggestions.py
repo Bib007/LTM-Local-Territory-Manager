@@ -17,6 +17,31 @@ def card_addresses(store, card):
     ]
 
 
+def international_address(address):
+    country = address.get('country_code')
+    return address.get('source') == 'Overture Maps' or bool(country and country != 'DK')
+
+
+def international_ib(store, addresses):
+    from address_provider import selected
+    known = [address for address in addresses if address]
+    return any(map(international_address, known)) if known else selected(store) == 'overture'
+
+
+def ib_postcode(value, international):
+    postcode = str(value or '').strip()
+    if international:
+        if len(postcode) > 40 or any(not ch.isprintable() for ch in postcode):
+            raise ValueError('Postnummer må højst være 40 synlige tegn.')
+    elif postcode and not re.fullmatch(r'\d{4}', postcode):
+        raise ValueError('Postnummer skal være fire cifre eller stå tomt.')
+    return postcode
+
+
+def postal_key(value):
+    return ''.join(value.split()).casefold()
+
+
 def address_fields(address):
     unit = ' '.join(str(address[key]) for key in ('floor', 'door') if address.get(key))
     return {'road': address['road'], 'number': address['number'] + (', ' + unit if unit else ''),

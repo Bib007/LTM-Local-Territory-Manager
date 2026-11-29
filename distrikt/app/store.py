@@ -1042,7 +1042,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.put('visits', item)
             return {'id': item['id']}
         if action == 'ib.save':
-            from ib_address_suggestions import address_fields, card_addresses
+            from ib_address_suggestions import (address_fields, card_addresses, ib_postcode,
+                                                international_address, international_ib)
             c = self.require('cards', data['card_id'])
             old = self.get('ib', data.get('id')) if data.get('id') else None
             if data.get('id') and not old:
@@ -1052,6 +1053,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             item = dict(old or {'id': new_id(), 'card_id': c['id']})
             payload = dict(data)
             address_id = clean_text(payload.get('address_id'), 160)
+            address = None
             if address_id:
                 addresses = card_addresses(self, c)
                 address = next((a for a in addresses if a and a.get('id') == address_id), None)
@@ -1073,8 +1075,12 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if date_text:item['date_text']=date_text
                 else:item.pop('date_text',None)
             if 'postcode' in payload:
-                postcode=clean_text(payload.get('postcode'),4)
-                if postcode and not re.fullmatch(r'\d{4}',postcode):raise ValueError('Postnummer skal være fire cifre eller stå tomt.')
+                international = (international_address(address) if address else
+                                 international_ib(self, card_addresses(self, c)))
+                # Existing international manual IB can still be edited after a source switch.
+                if old and address is None and payload['postcode'] == old.get('postcode'):
+                    international = True
+                postcode = ib_postcode(payload['postcode'], international)
                 item['postcode']=postcode
                 item['missing_fields']=[] if postcode else ['postcode']
             self.put('ib', item)
