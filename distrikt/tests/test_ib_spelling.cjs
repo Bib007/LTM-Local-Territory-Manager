@@ -5,8 +5,9 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'../app/ib-ui.js'),'utf8'),c
 const ui=vm.runInContext('IBUI',ctx);
 assert.equal(ui.roadScore('Fiktivgård','Fiktivgaard'),100);
 assert.equal(ui.roadScore('A.B. Prøve Vej','A. B. Prøvevej'),100);
-assert.equal(ui.roadScore('Prøvevje','Prøvevej'),87);
+assert.equal(ui.roadScore('Prøvevje','Prøvevej'),87.5);
 assert.ok(ui.roadScore('Heltandenvej','Prøvevej')<80);
+assert.ok(ui.roadScore('Langfiktivprøvegadenavn','Langfiktivprøvegadenavm')>95);
 const target={id:'a',road:'Prøvevej',number:'1A',postcode:'9999'};
 ui.addresses=()=>[target,{...target,id:'b',number:'1B'},{...target,id:'c',number:'1A',floor:'1',door:'tv'}];
 const item={id:'ib',card_id:'card',road:'Prøvevje',number:'1a'};

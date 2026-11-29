@@ -440,7 +440,7 @@ const I18n={
   "Kontrollér stavematch":"Review spelling match",
   "Adresseforslag":"Address suggestion",
   "Brug adresseforslag":"Use address suggestion",
-  "Forslagene bruger gemte DAR-adresser på kortet. Staveforslag fra 80 % skal markeres manuelt. Fjern fluebenet, hvis du vil beholde den nuværende tekst.":"Suggestions use saved DAR addresses on the territory. Spelling matches from 80% must be selected manually. Uncheck to keep the existing text.",
+  "Forslagene bruger gemte DAR-adresser på kortet. Staveforslag over 95 % er valgt på forhånd; øvrige forslag fra 80 % skal markeres manuelt. Fjern fluebenet, hvis du vil beholde den nuværende tekst.":"Suggestions use saved DAR addresses on the territory. Spelling matches above 95% are preselected; other matches from 80% require manual selection. Uncheck to keep the existing text.",
   "Husnumre til print":"House numbers for print",
   "Antal besøg (valgfrit)":"Visit count (optional)",
   "Fjern vejlinje":"Remove street line",

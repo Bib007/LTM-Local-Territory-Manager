@@ -114,7 +114,7 @@ def road_score(first, second):
                 value = min(value, older[j-2]+1)
             row.append(value)
         older, previous = previous, row
-    return (size-previous[-1])*100//size
+    return round((size-previous[-1])*100/size, 2)
 
 
 def address_match(address):

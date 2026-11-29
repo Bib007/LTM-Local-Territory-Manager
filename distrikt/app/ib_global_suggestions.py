@@ -1,4 +1,4 @@
-"""Read-only preview and atomic approval of exact DAR matches across active cards.
+"""Read-only preview and atomic approval of unique DAR matches above 95% road similarity across active cards.
 
 Only already recorded IB entries with a unique, unlinked DAR address on their
 own card are eligible. Ambiguities stay manual. No remote lookup is performed.
@@ -33,9 +33,9 @@ def prepare(store):
             continue
         per_card, changes = preview(store, card['id'])
         fingerprints.append((card['id'], per_card['expected']))
-        exact_ids = {row['id'] for row in per_card['rows'] if row['match_score'] == 100}
+        safe_ids = {row['id'] for row in per_card['rows'] if row['match_score'] > 95}
         for row in rows:
-            if row.get('address_id') or row['id'] not in changes or row['id'] not in exact_ids:
+            if row.get('address_id') or row['id'] not in changes or row['id'] not in safe_ids:
                 continue
             address_id = changes[row['id']]
             if (text_counts[(address_match(row), str(row.get('postcode') or ''))] != 1

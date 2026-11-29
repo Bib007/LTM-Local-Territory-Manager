@@ -133,6 +133,19 @@ class IBBulkSuggestionsTests(unittest.TestCase):
         self.assertEqual(self.store.get('ib',typo)['address_id'],'house')
         self.assertEqual(self.store.get('ib',typo)['date_text'],'marts 2024')
 
+    def test_unique_above_95_percent_approved_in_global_batch(self):
+        name='Langfiktivprøvegadenavn'
+        self.store.mutate('geo.import',{'source':'DAR / Datafordeleren','records':[
+            dict(id='long-road',road=name,number='19',postcode='9999',lng=10,lat=55)]})
+        card_id=self.store.mutate('geo.assign',{'number':'F404','address_ids':['long-road']})['id']
+        ident=self.store.mutate('ib.save',{'card_id':card_id,'road':name[:-1]+'m',
+            'number':'19','date_text':'2024'})['id']
+        plan=self.store.mutate('ib.global.preview',{})
+        self.assertEqual(plan['matches'],1)
+        self.store.mutate('ib.global.apply',{'expected':plan['expected'],'count':1,'confirm':'GODKEND SIKRE IB'})
+        self.assertEqual(self.store.get('ib',ident)['address_id'],'long-road')
+        self.assertEqual(self.store.get('ib',ident)['date_text'],'2024')
+
     def test_nearly_equal_road_candidates_stay_manual(self):
         self.store.mutate('geo.import',{'source':'DAR / Datafordeleren','records':[
             dict(id='similar',road='Prøvevag',number='2',postcode='9999',lng=10,lat=55)]})
