@@ -40,6 +40,25 @@ SAMPLES = {
 }
 
 
+# Next batch only; keep previous samples for reproducible historical probes.
+NEXT_SAMPLES = {
+    'PL Gdansk':(18.646,54.351),'PL Wroclaw':(17.033,51.110),'PL Poznan':(16.932,52.408),
+    'PL Lodz':(19.457,51.760),'PL Katowice':(19.022,50.259),'PL Lublin':(22.567,51.247),
+    'PL Bialystok':(23.159,53.132),'PL Szczecin':(14.552,53.428),'PL Kielce':(20.628,50.872),
+    'PL Rzeszow':(22.004,50.041),'PL Opole':(17.925,50.668),'PL Olsztyn':(20.486,53.779),
+    'PL Zielona Gora':(15.505,51.939),'PL Bydgoszcz':(18.006,53.123),
+    'TW New Taipei':(121.465,25.012),'TW Taoyuan':(121.309,24.992),'TW Hsinchu':(120.969,24.804),
+    'TW Tainan':(120.204,22.995),'TW Kaohsiung':(120.302,22.630),'TW Taichung':(120.684,24.143),
+    'TW Keelung':(121.744,25.129),'TW Changhua':(120.542,24.079),'TW Hualien':(121.606,23.976),
+    'TW Chiayi':(120.450,23.480),'TW Nantou':(120.685,23.910),'TW Pingtung':(120.488,22.676),
+    'TW Yilan':(121.753,24.756),'TW Miaoli':(120.821,24.560),
+    'CA Whitehorse':(-135.057,60.721),'HR Zagreb':(15.977,45.813),'CH Bern':(7.447,46.948),
+    'HK Kowloon':(114.169,22.319),'SG Singapore':(103.851,1.290),
+    'FO Torshavn':(-6.771,62.011),'GL Nuuk':(-51.740,64.176),'AU Sydney':(151.208,-33.868),
+    'RS Belgrade':(20.457,44.815),'UY Montevideo':(-56.164,-34.901),'MX Mexico City':(-99.133,19.432),
+    'LI Vaduz':(9.522,47.142),
+}
+
 def probe(item):
     label,center=item
     bbox=sample_bounds(center)
@@ -70,5 +89,5 @@ def probe(item):
 
 if __name__=='__main__':
     with ThreadPoolExecutor(max_workers=3) as pool:
-        reports=list(pool.map(probe,SAMPLES.items()))
+        reports=list(pool.map(probe,NEXT_SAMPLES.items()))
     print(json.dumps({'release':REVIEWED_RELEASE,'samples':reports,'database_writes':0,'activation_allowed':False},ensure_ascii=False,indent=2))
