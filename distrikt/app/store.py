@@ -917,6 +917,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             if 'external_data_enabled' in data:
                 if type(data['external_data_enabled']) is not bool:raise ValueError('Vælg om ekstern datahentning er tilladt.')
                 c['external_data_enabled']=data['external_data_enabled']
+            if 'drive_map_transparency' in data:
+                transparency=data['drive_map_transparency']
+                if type(transparency) is not int or not 0<=transparency<=100:raise ValueError('Gennemsigtigheden skal være 0–100 %.')
+                c['drive_map_transparency']=transparency
             if 'ib_auto_match_threshold' in data:
                 threshold=data['ib_auto_match_threshold']
                 if type(threshold) is not int or not 80<=threshold<=99:raise ValueError('IB-matchgrænsen skal være 80–99 %.')
