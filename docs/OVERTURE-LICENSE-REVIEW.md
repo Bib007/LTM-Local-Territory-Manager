@@ -249,3 +249,15 @@ The [public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/
 | TW / `tw/hua/regionwide` | 7004 | [Hualien County Government](https://data.gov.tw/dataset/175221) |
 | TW / `tw/pif/regionwide` | 5233 | [Pingtung County Government](https://data.gov.tw/dataset/170847) |
 | TW / `tw/mia/regionwide-zh` | 6612 | [Miaoli Civil Affairs Office](https://data.gov.tw/dataset/178083) |
+
+## Registry v9 — five additional Taiwan regions
+
+[Public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46307099655) observed exact CC-BY-4.0 metadata for these sources in release 2026-11-18.0. [Overture attribution](https://docs.overturemaps.org/attribution/) and [Taiwan government licence](https://data.gov.tw/license) corroborate publisher and CC BY compatibility. Digital maps and credited shared PDFs permitted; clean physical print remains gated. Samples do not establish regional completeness.
+
+| Source | Valid records | Publisher |
+|---|---:|---|
+| TW / `tw/hsq/regionwide` | 6274 | [Hsinchu County Civil Affairs Office](https://data.gov.tw/dataset/172380) |
+| TW / `tw/yun/regionwide` | 6989 | [Yunlin County Government](https://data.gov.tw/dataset/166201) |
+| TW / `tw/ttt/regionwide` | 3535 | [Taitung County Government](https://data.gov.tw/dataset/165619) |
+| TW / `tw/kin/regionwide` | 3710 | [Kinmen County Civil Affairs Office](https://data.gov.tw/dataset/171571) |
+| TW / `tw/pen/regionwide` | 4118 | [Penghu County Government](https://data.gov.tw/dataset/170852) |

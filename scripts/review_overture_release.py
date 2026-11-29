@@ -24,6 +24,11 @@ CATALOG='https://stac.overturemaps.org/catalog.json'
 # Small fixed public city samples; never a user's district or address list.
 # Coordinates deliberately cover only a small area around each city.
 SAMPLES={
+ ("TW","tw/hsq/regionwide"):(121.013,24.828),
+ ("TW","tw/yun/regionwide"):(120.542,23.711),
+ ("TW","tw/ttt/regionwide"):(121.146,22.755),
+ ("TW","tw/kin/regionwide"):(118.317,24.431),
+ ("TW","tw/pen/regionwide"):(119.574,23.57),
  ("PL","pl/pomorskie"):(18.646,54.351),
  ("PL","pl/dolnoslaskie"):(17.033,51.11),
  ("PL","pl/wielkopolskie"):(16.932,52.408),

@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 8
+REGISTRY_VERSION = 9
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -56,6 +56,26 @@ def german_attributed_source(publisher, title, dataset_url):
 
 
 SOURCES = {
+    ("TW", "tw/hsq/regionwide"): attributed_source(
+        "Hsinchu County Civil Affairs Office", "doorplate locations",
+        "https://data.gov.tw/dataset/172380",
+    ),
+    ("TW", "tw/yun/regionwide"): attributed_source(
+        "Yunlin County Government", "doorplate locations",
+        "https://data.gov.tw/dataset/166201",
+    ),
+    ("TW", "tw/ttt/regionwide"): attributed_source(
+        "Taitung County Government", "doorplate locations",
+        "https://data.gov.tw/dataset/165619",
+    ),
+    ("TW", "tw/kin/regionwide"): attributed_source(
+        "Kinmen County Civil Affairs Office", "doorplate locations",
+        "https://data.gov.tw/dataset/171571",
+    ),
+    ("TW", "tw/pen/regionwide"): attributed_source(
+        "Penghu County Government", "doorplate locations",
+        "https://data.gov.tw/dataset/170852",
+    ),
     ("PL", "pl/pomorskie"): SourcePolicy(
         "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Pomorskie",
         "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
