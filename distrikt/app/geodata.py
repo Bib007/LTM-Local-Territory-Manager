@@ -37,12 +37,12 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
             from overture_preview import available
             if not available():raise ValueError('Overture-klienten er ikke installeret i denne version.')
         if kind=='protomaps':
-            from offline_basemap import regional_bounds,build_url
+            from offline_basemap import regional_bounds
             from offline_tools import asset
             if not asset():raise ValueError('Offlinekort understøttes ikke på denne platform.')
             with self.store.lock:points=(self.store.main_boundary() or {}).get('points',[])
-            regional_bounds(points);build_url(data.get('build_date'))
-            data={'build_date':data['build_date'],'points':points}
+            regional_bounds(points)
+            data={'points':points}
         data={**data,'_provider':provider}
         with self.lock:
             if self.active:raise ValueError('En hentning kører allerede. Vent på den før næste område.')
@@ -91,14 +91,16 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
                 if type(seconds) not in (int,float) or not __import__('math').isfinite(seconds) or not 0<seconds<=10800:raise ValueError('Ugyldig tidsgrænse for baggrundskontrol.')
                 self.deadline=time.monotonic()+seconds;self.background_work=True
             if kind=='protomaps':
-                from offline_basemap import extract
+                from offline_basemap import extract,latest_build
                 from offline_tools import install
                 from address_provider import require_external_data
                 def check():require_external_data(self.store)
+                self.update(ident,message='Finder nyeste Protomaps-kortpakke…')
+                check();build_date=latest_build()
                 self.update(ident,message='Forbereder lokalt kortværktøj…')
                 cli=install(self.store.root,check=check)
                 check()
-                result=extract(self.store.root,data['points'],data['build_date'],cli,progress=lambda **kw:self.update(ident,**kw))
+                result=extract(self.store.root,data['points'],build_date,cli,progress=lambda **kw:self.update(ident,**kw))
             elif data.get('_provider')=='overture' and kind in ('area','boundary','road','postcode'):
                 from overture_download import download
                 result=download(self,kind,data,lambda **kw:self.update(ident,**kw))

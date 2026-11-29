@@ -5,6 +5,10 @@ No address, territory name, publisher, note or other private data is sent.
 This module is deliberately independent of the renderer and server endpoints.
 """
 import math
+import json
+import re
+import urllib.request
+import urllib.error
 import os
 from datetime import date, datetime
 from pathlib import Path
@@ -61,6 +65,28 @@ def build_url(build_date):
     if parsed > date.today():
         raise ValueError('Kortpakkens dato ligger i fremtiden.')
     return 'https://build.protomaps.com/' + build_date + '.pmtiles'
+
+
+def latest_build(*, opener=None):
+    if opener is None:
+        from offline_tools import open_https
+        opener=open_https
+    request=urllib.request.Request('https://build-metadata.protomaps.dev/builds.json',headers={'User-Agent':'LTM offline maps','Accept':'application/json'})
+    try:
+        with opener(request,timeout=30) as response:raw=response.read(2*1024*1024+1)
+        if len(raw)>2*1024*1024:raise ValueError()
+        rows=json.loads(raw)
+        if not isinstance(rows,list):raise ValueError()
+        dates=[]
+        for row in rows:
+            key=row.get('key','') if isinstance(row,dict) else ''
+            if isinstance(key,str) and re.fullmatch(r'[0-9]{8}\.pmtiles',key):
+                try:build_url(key[:8]);dates.append(key[:8])
+                except ValueError:pass
+        if not dates:raise ValueError()
+        return max(dates)
+    except (OSError,ValueError,TypeError,urllib.error.URLError):
+        raise ValueError('Protomaps: listen over tilgængelige kortpakker kunne ikke hentes.') from None
 
 
 def archive_info(path):
@@ -126,6 +152,13 @@ def extract(root, points, build_date, cli, *, runner=subprocess.run, progress=la
         def run(args, timeout):
             try:
                 kwargs=dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                if runner is subprocess.run:
+                    env=os.environ.copy()
+                    try:
+                        import certifi
+                        env['SSL_CERT_FILE']=certifi.where()
+                    except ImportError:pass
+                    kwargs['env']=env
                 if runner is not subprocess.run:runner([str(cli), *args],check=True,timeout=timeout,**kwargs)
                 else:
                     with subprocess.Popen([str(cli), *args],**kwargs) as child:
@@ -139,7 +172,7 @@ def extract(root, points, build_date, cli, *, runner=subprocess.run, progress=la
                         finally:
                             if child.poll() is None:child.kill();child.wait()
             except (OSError, subprocess.SubprocessError):
-                raise ValueError('Kortpakken kunne ikke hentes eller kontrolleres. Tidligere kortdata er bevaret.') from None
+                raise ValueError('Protomaps: kortudsnittet kunne ikke hentes eller verificeres. Tidligere kortdata er bevaret.') from None
         progress(message='Henter Protomaps-kortpakke…', completed=0, total=2)
         run(['extract',url,str(staged),'--bbox='+','.join(f'{v:.8f}' for v in bbox),
              '--maxzoom=15','--download-threads=2'], 1800)

@@ -8,6 +8,8 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import urllib.error
+import ssl
 import zipfile
 
 VERSION='1.31.2'
@@ -28,7 +30,20 @@ def asset():
     return ASSETS.get((sys.platform,machine))
 
 
-def install(root, *, check=lambda:None, opener=urllib.request.urlopen):
+def tls_context():
+    context=ssl.create_default_context()
+    try:
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    except ImportError:pass
+    return context
+
+
+def open_https(request,timeout):
+    return urllib.request.urlopen(request,timeout=timeout,context=tls_context())
+
+
+def install(root, *, check=lambda:None, opener=open_https):
     selected=asset()
     if not selected:raise ValueError('Offlinekort understøttes ikke på denne platform.')
     name,digest=selected
@@ -45,7 +60,9 @@ def install(root, *, check=lambda:None, opener=urllib.request.urlopen):
         import time
         deadline=time.monotonic()+180
         chunks=[];size=0
-        with opener(request,timeout=20) as response:
+        try:response=opener(request,timeout=30)
+        except (OSError,urllib.error.URLError):raise ValueError('Protomaps: kortværktøjet kunne ikke hentes fra GitHub. Kontrollér internetforbindelsen.') from None
+        with response:
             while True:
                 check()
                 if time.monotonic()>deadline:raise ValueError('Tidsgrænsen for kortværktøjet er overskredet.')
