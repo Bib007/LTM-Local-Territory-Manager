@@ -1,0 +1,44 @@
+"""Fictional data and fake transport only; never writes to application storage."""
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts'))
+from review_overture_release import CATALOG,SAMPLES,SOURCES,latest_release,discovery,release_key,summarize,sample_bounds
+
+
+class ReleaseReviewTests(unittest.TestCase):
+    def test_catalog_and_numeric_revision(self):
+        def opener(request,timeout):
+            self.assertEqual(request.full_url,CATALOG)
+            self.assertEqual(timeout,30)
+            return io.BytesIO(b'{"latest":"2026-12-16.10"}')
+        self.assertEqual(latest_release(opener),'2026-12-16.10')
+        self.assertTrue(discovery('2026-12-16.10','2026-12-16.2')['new_release'])
+        self.assertFalse(discovery('2026-12-16.0','2026-12-16.0')['new_release'])
+        self.assertTrue(discovery('2026-11-18.0','2026-12-16.0')['catalog_older'])
+        for bad in ('latest','2026-02-30.0','2026-11-18.0\nunsafe','https://example.invalid'):
+            with self.assertRaises(ValueError):release_key(bad)
+
+    def test_samples_cover_registry(self):
+        self.assertEqual(set(SAMPLES),set(SOURCES))
+        for center in SAMPLES.values():self.assertEqual(len(sample_bounds(center)),4)
+
+    def test_unknown_and_mixed_licenses_not_approved(self):
+        expected=('NL','BAG Light');bbox=[4.88,52.36,4.90,52.38]
+        def feature(ident,sources):
+            return {'type':'Feature','id':ident,'geometry':{'type':'Point','coordinates':[4.89,52.37]},
+                    'properties':{'country':'NL','street':'Fictional road','number':'1','sources':sources}}
+        good={'dataset':'BAG Light','license':'CC0-1.0'}
+        bad={'dataset':'BAG Light','license':'LicenseRef-Proprietary'}
+        data=[feature('one',[good]),feature('two',[bad]),feature('three',[good,bad]),{'bad':True}]
+        report=summarize(data,bbox,expected)
+        self.assertEqual(report['approved_records'],1)
+        self.assertEqual(report['expected_source_records'],1)
+        self.assertEqual(report['rejected'],1)
+        self.assertTrue(report['needs_review'])
+        self.assertEqual(report['unknown_metadata'][0]['count'],2)
+        self.assertNotIn('Fictional road',json.dumps(report))
+        self.assertFalse(summarize([feature('one',[good])],bbox,expected)['needs_review'])
+        self.assertTrue(summarize([],bbox,expected)['needs_review'])
