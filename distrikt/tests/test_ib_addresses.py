@@ -110,6 +110,41 @@ class IBBulkSuggestionsTests(unittest.TestCase):
         self.assertNotIn('address_id', self.store.get('ib', unit))
         self.assertFalse(self.store.get('cards', self.card)['back_revision'])
 
+    def test_spelling_variants_and_fuzzy_match_review(self):
+        from ib_address_suggestions import road_score
+        self.assertEqual(road_score('Fiktivgård', 'Fiktivgaard'),100)
+        self.assertEqual(road_score('A.B. Prøve Vej','A. B. Prøvevej'),100)
+        self.assertGreaterEqual(road_score('Prøvevje','Prøvevej'),80)
+        self.assertLess(road_score('Heltandenvej','Prøvevej'),80)
+        typo=self.manual('1a',road='Prøvevje')
+        exact=self.manual('2',road='PRØVE VEJ.')
+        wrong_unit=self.manual('3, st mf',road='Prøvevje')
+        wrong_post=self.manual('3 st tv',road='Prøvevje',postcode='9998')
+        plan=self.preview()
+        rows={row['id']:row for row in plan['rows']}
+        self.assertTrue(rows[typo]['selectable'])
+        self.assertTrue(80<=rows[typo]['match_score']<100)
+        self.assertEqual(rows[exact]['match_score'],100)
+        self.assertFalse(rows[wrong_unit]['selectable'])
+        self.assertFalse(rows[wrong_post]['selectable'])
+        global_plan=self.store.mutate('ib.global.preview',{})
+        self.assertEqual(global_plan['matches'],1)
+        self.apply(plan,[typo])
+        self.assertEqual(self.store.get('ib',typo)['address_id'],'house')
+        self.assertEqual(self.store.get('ib',typo)['date_text'],'marts 2024')
+
+    def test_nearly_equal_road_candidates_stay_manual(self):
+        self.store.mutate('geo.import',{'source':'DAR / Datafordeleren','records':[
+            dict(id='similar',road='Prøvevag',number='2',postcode='9999',lng=10,lat=55)]})
+        with self.store.transaction():
+            card=self.store.require('cards',self.card)
+            card['geo_addresses'].append(self.store.get('geo','similar'))
+            card['address_ids'].append('similar')
+            self.store.put('cards',card)
+        ident=self.manual('2',road='Prøvevæg')
+        row=next(r for r in self.preview()['rows'] if r['id']==ident)
+        self.assertFalse(row['selectable'])
+
     def test_stale_and_unapproved_rows_cannot_change_anything(self):
         chosen = self.manual('1a')
         unknown = self.manual('5')

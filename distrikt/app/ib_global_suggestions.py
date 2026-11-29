@@ -33,8 +33,9 @@ def prepare(store):
             continue
         per_card, changes = preview(store, card['id'])
         fingerprints.append((card['id'], per_card['expected']))
+        exact_ids = {row['id'] for row in per_card['rows'] if row['match_score'] == 100}
         for row in rows:
-            if row.get('address_id') or row['id'] not in changes:
+            if row.get('address_id') or row['id'] not in changes or row['id'] not in exact_ids:
                 continue
             address_id = changes[row['id']]
             if (text_counts[(address_match(row), str(row.get('postcode') or ''))] != 1
