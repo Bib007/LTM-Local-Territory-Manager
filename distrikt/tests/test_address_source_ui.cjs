@@ -13,6 +13,7 @@ vm.createContext(c);vm.runInContext(fs.readFileSync(path.join(__dirname,'../app/
  const submit=listeners.submit.find(fn=>String(fn).includes('addressSourceForm'));await submit({target:{id:'addressSourceForm',...form},preventDefault(){}});
  assert.equal(calls[0].url,'/api/address-source/connect');assert.equal(calls[0].payload.api_key,key);assert.equal(el('addressSourceKey').value,'');assert.doesNotMatch(el('addressSourceStatus').textContent,new RegExp(key));
  assert.match(el('addressSourceStatus').textContent,/bruger DAR GraphQL/);
+ run("AddressSourceUI.paint({configured:true,checked_at:null},el('addressSourceStatus'))");assert.match(el('addressSourceStatus').textContent,/ikke kontrolleret/);
  c.window.confirm=()=>false;await run("AddressSourceUI.act('disconnect')");assert.equal(calls.length,1);
  c.window.confirm=()=>true;await run("AddressSourceUI.act('disconnect')");assert.equal(calls.at(-1).url,'/api/address-source/disconnect');
  let release;c.api=()=>new Promise(r=>release=r);el('addressSourceKey').value=key;

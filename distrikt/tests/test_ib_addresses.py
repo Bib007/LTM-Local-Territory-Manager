@@ -34,6 +34,11 @@ class IBAddressTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'allerede'):self.save()
         self.save(id=result['id']);self.assertEqual(len(self.s.all('ib')),1)
         self.save(address_id='unit-b');self.assertEqual(len(self.s.all('ib')),2)
+    def test_danish_manual_postcode_still_requires_four_digits(self):
+        with self.assertRaisesRegex(ValueError, 'fire cifre'):
+            self.save(address_id='',road='Eksempelvej',number='42B',postcode='1234 AB')
+        self.assertEqual(self.s.all('ib'), [])
+
     def test_manual_edit_clears_old_binding_and_temporary_cards_remain_supported(self):
         result=self.save()
         self.save(id=result['id'],address_id='',road='Eksempelvej',number='42B')

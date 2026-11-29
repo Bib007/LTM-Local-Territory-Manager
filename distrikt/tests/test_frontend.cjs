@@ -212,6 +212,26 @@ run("state.settings.print_profiles={front:{orientation:'landscape',paper:'a4',mo
 const printHTML=run("printDocument([state.cards[1],state.cards[2]],'front',defaultPrintProfile('front'))");
 assert.equal((printHTML.match(/class="sheet"/g)||[]).length,2);assert(printHTML.includes('146mm 94mm'));assert(!printHTML.includes('PRIVATE_'));
 assert(run("printDocument([state.cards[1]],'back',defaultPrintProfile('back')).includes('94mm 146mm')"));
+// A restricted Overture source may reach a physical front only through independent rows.
+run(`var restrictedPrintCard={id:'fictional-overture',number:'F101',name:'Fiktivt kort',overture_print_blocked:true,addresses:[{road:'SOURCE_ONLY_SENTINEL',numbers:'123',count:999}],front_addresses:[{road:'SOURCE_ONLY_SENTINEL',numbers:'123',count:999}],geo_addresses:[{source:'Overture Maps',clean_print:false,road:'SOURCE_ONLY_SENTINEL'}]}`);
+assert.throws(()=>run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'),true)"),/Manuelle vejlinjer/);
+run(`restrictedPrintCard.manual_print_rows=[{road:'Uafhængig prøvevej',numbers:'1–9',count:5,count_unknown:false}]`);
+const independentPrint=run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'),true)");
+assert(independentPrint.includes('Uafhængig prøvevej'));assert(independentPrint.includes('5 besøg'));assert(!independentPrint.includes('SOURCE_ONLY_SENTINEL'));assert(!independentPrint.includes('999 besøg'));
+assert.throws(()=>run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'))"));
+assert(run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)").includes('ØNSKER IKKE BESØG'));
+run(`var savedIB=state.ib;state.ib=[{id:'fict-ib',card_id:restrictedPrintCard.id,road:'SOURCE_IB_SENTINEL',number:'88',date:'2026-10-01',ib_print_blocked:true}]`);
+assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)"),/manuel printadresse/);
+run(`state.ib[0].manual_ib_print={road:'Fiktiv IB-vej',number:'7B'}`);
+const manualIB=run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)");
+assert(manualIB.includes('Fiktiv IB-vej'));assert(manualIB.includes('7B'));assert(!manualIB.includes('SOURCE_IB_SENTINEL'));
+assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'))"));
+assert(run('ibOverviewDocument(state.ib)').includes('Fiktiv IB-vej'));assert(!run('ibOverviewDocument(state.ib)').includes('SOURCE_IB_SENTINEL'));
+assert(run('IBUI.manualPrintFields(restrictedPrintCard,state.ib[0])').includes('Fiktiv IB-vej'));assert(!run('IBUI.manualPrintFields(restrictedPrintCard,state.ib[0])').includes('SOURCE_IB_SENTINEL'));
+assert.equal(run('IBUI.manualPrintFields({overture_print_blocked:false},null)'),'');
+run('state.ib=savedIB');
+assert.throws(()=>run("printDocument([restrictedPrintCard,{...restrictedPrintCard,manual_print_rows:[]}],'front',defaultPrintProfile('front'),true)"));
+assert.equal(run('restrictedPrintCard.addresses[0].count'),999);
 // The A4 preview is real-size paper, not a scaled pre-cut card; template offsets are shared with PDF output.
 const s12Page=run("printDocument([state.cards[1]],'front',{...defaultPrintProfile('front'),paper:'a4',form_language:'da',s12_layout:{da:{title:{x:1.5,y:-1,scale:1.05},number:{x:0,y:0,scale:1},streets:{x:0,y:0,scale:1},qr:{x:0,y:0,scale:1}}}})");
 assert(s12Page.includes('class="paperPage"'));assert(s12Page.includes('width:210mm;height:297mm'));

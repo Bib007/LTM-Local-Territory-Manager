@@ -81,6 +81,27 @@ class SharingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.enqueue()
 
+    def test_bag_and_cc_by_notices_are_present_on_every_digital_pdf_page(self):
+        from pypdf import PdfReader
+        with self.s.transaction():
+            card=self.s.require('cards',self.c)
+            card['geo_addresses'][0].update(source='Overture Maps',country_code='NL',
+                provenance=[{'dataset':'BAG Light','license':'CC0-1.0'}])
+            card['geo_addresses'][1].update(source='Overture Maps',country_code='FI',
+                provenance=[{'dataset':'fi/countrywide-fi','license':'CC-BY-4.0'}])
+            self.s.put('cards',card)
+        recipe=self.p.prepare(self.c)
+        self.assertIn('BAG Light',recipe['card']['source_notices'][0])
+        self.enqueue_dates()
+        self.p.process_one()
+        pdf=self.p.drive.uploads[-1][0]
+        pages=PdfReader(io.BytesIO(pdf)).pages
+        self.assertEqual(len(pages),3)
+        for page in pages:
+            self.assertIn('BAG Light',page.extract_text())
+            self.assertIn('Syke Ryhti',page.extract_text())
+            self.assertIn('https://creativecommons.org/licenses/by/4.0/',page.extract_text())
+
     def test_drive_multipart_updates_pdf_mime_type_and_keeps_id(self):
         drive=Drive(self.temp.name)
         with patch.object(drive,'api',return_value={'id':'TEST_FILE_12345','mimeType':'application/pdf'}) as api:
@@ -301,6 +322,21 @@ class SharingTests(unittest.TestCase):
         with patch('sharing.request',side_effect=ValueError('fake auth failure')):
             with self.assertRaises(ValueError):drive.connect({'client_id':'test.apps.googleusercontent.com','client_secret':'TEST','refresh_token':'NEW'})
         self.assertIn('OLD_PRIVATE',drive.path.read_text())
+    def test_restored_google_connection_requires_actual_oauth_and_drive_check(self):
+        drive=Drive(self.temp.name)
+        saved={'client_id':'test.apps.googleusercontent.com','client_secret':'FICTIONAL',
+               'refresh_token':'FICTIONAL','account':'fake@example.invalid'}
+        drive.path.write_text(json.dumps(saved))
+        original=drive.path.read_bytes()
+        with patch('sharing.request',side_effect=[{'access_token':'FICTIONAL_ACCESS','scope':'https://www.googleapis.com/auth/drive.file','expires_in':3600},
+                                                 {'user':{'emailAddress':saved['account']}}]) as call:
+            self.assertTrue(drive.check()['verified'])
+            self.assertEqual(call.call_count,2)
+        self.assertEqual(drive.path.read_bytes(),original)
+        with patch('sharing.request',side_effect=ValueError('fictional rejected credentials')):
+            with self.assertRaises(ValueError):drive.check()
+        self.assertEqual(drive.path.read_bytes(),original)
+
     def test_api_upload_reuses_existing_file_and_minimum_permissions(self):
         d=Drive(self.temp.name);calls=[]
         def api(path,data=None,method=None,content_type=None,upload=False):

@@ -16,6 +16,24 @@ const app=read('app.js');vm.runInContext(app.slice(0,app.indexOf("document.addEv
 const run=s=>vm.runInContext(s,context);
 run(`state={today:'2026-10-17',cards:[{id:'fake',number:'PRIVATE_NUMBER',name:'PRIVATE_NAME',addresses:[{road:'PRIVATE_IB_ROAD',numbers:'99',count:1}]}],ib:[{card_id:'fake',road:'PRIVATE_IB_ROAD',number:'99'}],publishers:[{name:'PRIVATE_PERSON'}],loans:[],notes:[{text:'PRIVATE_NOTE'}],public_maps:[],areas:[]};`);
 context.recipe={publicCard:{id:'fake',number:'F120',name:'Fiktivt byområde & <prøve>',map_color:'#477596',geo_polygon:[[10,55],[10.02,55],[10.02,55.02],[10,55.02]],addresses:[{road:'PRIVATE_INJECTED',numbers:'99',count:5}],ib:'PRIVATE_IB'},publicMembers:[{id:'public-a',road:'Fiktiv Vej',number:'1',lng:10.005,lat:55.005,count:1,notes:'PRIVATE_MEMBER_NOTE'},{id:'public-b',road:'Fiktiv Vej',number:'3',lng:10.01,lat:55.01,count:2}],publicTemplate:template};
+context.GeoUI.addresses=()=>[];
+context.GeoUI.ignored=()=>new Set();
+const attributedSvg=run(`(() => {
+ const c=card('fake');
+ c.geo_addresses=recipe.publicMembers.map(a=>({...a,source:'Overture Maps',digital_map_allowed:true,
+     source_notices:['Fiktiv kilde & licens']}));
+ try {
+  const output=MapExport.svg(c.id);
+  c.geo_addresses[0].digital_map_allowed=false;
+  let denied=false;
+  try {MapExport.svg(c.id);} catch(error) {denied=/vilkår|terms/.test(error.message);}
+  return {output,denied};
+ } finally {delete c.geo_addresses;}
+})()`);
+assert.match(attributedSvg.output,/Fiktiv kilde &amp; licens/);
+assert.equal((attributedSvg.output.match(/Fiktiv kilde/g)||[]).length,1);
+assert.doesNotMatch(attributedSvg.output,/Adresser: DAR/);
+assert.equal(attributedSvg.denied,true);
 const before=run('JSON.stringify(state)'),svg=run("MapExport.svg('fake',recipe)");
 assert(svg.includes('DIGITALT DISTRIKTSKORT'));assert(svg.includes('Kortets printforside'));assert(svg.includes('viewBox="0 0 146 94"'));assert(svg.includes(template));assert(svg.includes('Fiktivt byområde &amp; &lt;prøve&gt;'));assert(svg.includes('Fiktiv Vej 1-3'));assert(svg.includes('>3 besøg</text>'));assert(!svg.includes('PRIVATE_'));assert(!svg.includes('<foreignObject'));assert(!svg.includes('<script'));assert.equal((svg.match(/<circle /g)||[]).length,3);
 context.withIB={...context.recipe,publicMembers:[...context.recipe.publicMembers,

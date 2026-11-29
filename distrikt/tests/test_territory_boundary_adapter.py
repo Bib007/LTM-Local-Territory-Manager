@@ -59,10 +59,15 @@ class TerritoryBoundaryAdapterTests(unittest.TestCase):
             with self.subTest(case=content[-50:]), self.assertRaises(ValueError):
                 nws_to_geojson(content)
 
-    def test_out_of_denmark_and_bad_metadata_rejected(self):
+    def test_international_roundtrip_and_invalid_coordinates_or_metadata_rejected(self):
         foreign = [[13, 52], [13.01, 52], [13, 52.01], [13, 52]]
+        geo, _ = nws_to_geojson(nw(boundary=','.join(json.dumps(x) for x in foreign)))
+        self.assertEqual(json.loads(geo)['geometry']['coordinates'][0],foreign)
+        csv_text,_=geojson_to_nws(geo)
+        self.assertEqual(json.loads(nws_to_geojson(csv_text)[0]),json.loads(geo))
+        invalid=[[181,52],[181.01,52],[181,52.01],[181,52]]
         with self.assertRaises(ValueError):
-            nws_to_geojson(nw(boundary=','.join(json.dumps(x) for x in foreign)))
+            nws_to_geojson(nw(boundary=','.join(json.dumps(x) for x in invalid)))
         geo, _ = nws_to_geojson(nw())
         with self.assertRaisesRegex(ValueError, 'afviger'):
             geojson_to_nws(geo, number='18')

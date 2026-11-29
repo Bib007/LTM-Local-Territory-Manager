@@ -6,7 +6,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from collections import defaultdict
-from math import cos, hypot, radians
+from math import asin, cos, hypot, radians, sin, sqrt
 from geography import valid_coordinate, valid_polygon, point_in_polygon, enclosing_outline, street_rows, in_number_range
 from main_boundary import MainBoundaryStore
 from admin_store import signature
@@ -19,20 +19,35 @@ def text(value,limit=120,required=False):
     if len(value)>limit or required and not value:raise ValueError('Udfyld feltet med en passende tekst.')
     return value
 
-def address_key(a):return tuple(str(a.get(k,'')).casefold().strip() for k in ('postcode','road','number','floor','door'))
+def address_key(a):
+    fields=('postcode','road','number','floor','door')
+    if a.get('source')=='Overture Maps':
+        return ('overture',)+tuple(str(a.get(k,'')).casefold().strip() for k in ('country_code','city')+fields)
+    return tuple(str(a.get(k,'')).casefold().strip() for k in fields)
 
-def imported_point_matches(card, addresses):
-    # DAR points must be close to the exported point and match the house number.
-    # Never resolve an ambiguous entrance or apartment by proximity alone.
+def imported_point_matches(card, addresses, details=False):
+    # Keep the existing DAR rules; international matches require the exact street,
+    # number and unit, plus a unique nearby cached address. No network lookup.
     cells = defaultdict(list)
+    international = defaultdict(list)
     scale = 1000
+    def normalized(value):
+        return str(value or '').casefold().strip()
+    def postcode(value):
+        return ''.join(normalized(value).split())
     for address in addresses:
-        if address.get('retired') or not address.get('source', '').startswith('DAR'):
+        if address.get('retired'):
             continue
-        cells[int(address['lng'] * scale), int(address['lat'] * scale)].append(address)
-    matches, missed = [], 0
+        source = address.get('source', '')
+        if source == 'Overture Maps' and address.get('country_code') not in ('', None, 'DK'):
+            international[tuple(normalized(address.get(f)) for f in ('road', 'number', 'floor', 'door'))].append(address)
+        elif source.startswith('DAR'):
+            cells[int(address['lng'] * scale), int(address['lat'] * scale)].append(address)
+    matches, missed, pairs = [], 0, []
     for point in card.get('imported_addresses', []):
         if point.get('lng') is None or point.get('lat') is None:
+            missed += 1
+            pairs.append((point, None, 'Mangler koordinater'))
             continue
         x, y = point['lng'], point['lat']
         i, j = int(x * scale), int(y * scale)
@@ -47,11 +62,31 @@ def imported_point_matches(card, addresses):
                         candidates.setdefault(address_key(a), a)
         if len(candidates) > 1:
             candidates = {key: a for key, a in candidates.items() if same('road', a)}
-        if len(candidates) == 1:
-            matches.append(next(iter(candidates.values())))
+        # Never use proximity to choose among international units or duplicate IDs.
+        # A postcode, if present in the export, must match even across formatting.
+        key = tuple(normalized(point.get(f)) for f in ('road', 'number', 'floor', 'door'))
+        overture = {}
+        if key[0] and key[1]:
+            for a in international.get(key, ()):
+                if point.get('postcode') and postcode(point['postcode']) != postcode(a.get('postcode')):
+                    continue
+                if point.get('country_code') and not same('country_code', a):
+                    continue
+                dlat = radians(a['lat'] - y)
+                dlng = radians(a['lng'] - x)
+                h = sin(dlat / 2)**2 + cos(radians(y)) * cos(radians(a['lat'])) * sin(dlng / 2)**2
+                metres = 12_742_000 * asin(sqrt(max(0, min(1, h))))
+                if metres <= 25:
+                    overture[a['id']] = a
+        # Do not silently select a provider when both could match.
+        if len(candidates) + len(overture) == 1:
+            match=next(iter(candidates.values() if candidates else overture.values()))
+            matches.append(match)
+            pairs.append((point, match, ''))
         else:
             missed += 1
-    return matches, missed
+            pairs.append((point, None, 'Flere mulige lokale adresser' if candidates or overture else 'Intet lokalt adressematch'))
+    return (matches, missed, pairs) if details else (matches, missed)
 
 
 class GeoStore(MainBoundaryStore):
@@ -60,9 +95,11 @@ class GeoStore(MainBoundaryStore):
         # geo_state already decoded this immutable snapshot under the Store lock.
         # Reusing it avoids a second full SQLite read/JSON decode on cold loads.
         if rows is None:rows=self.all('geo')
+        from overture_licenses import address_permissions
         self._info_cache={'addresses':sum(r.get('entity')=='address' for r in rows),'buildings':sum(r.get('entity')=='building' for r in rows),
             'roads':sum(r.get('entity')=='road' for r in rows),'dividers':sum(r.get('entity')=='divider' for r in rows),'changes':sum(r.get('entity')=='address_change' for r in rows),'downloads':[r for r in rows if r.get('entity')=='download'],
             'postcodes':[r for r in rows if r.get('entity')=='postcode_download'],
+            'source_notices':sorted({notice for r in rows if r.get('entity')=='address' for notice in address_permissions(r).get('source_notices', [])}),
             'token_custom':bool((self.get('geo','config') or {}).get('token'))}
         return self._info_cache
     def geo_state(self):
@@ -80,7 +117,9 @@ class GeoStore(MainBoundaryStore):
                     polygons.append((c,poly,(min(p[0] for p in poly),min(p[1] for p in poly),max(p[0] for p in poly),max(p[1] for p in poly))))
             ignored={i['address_id']:i for i in self.all('ignored')};statuses={}
             tracking={r['address_id']:r['status'] for r in rows if r.get('entity')=='address_tracking' and r.get('status') in ('construction','other')}
+            from overture_licenses import address_permissions
             for a in addresses:
+                a.update(address_permissions(a))
                 owner=owners.get(a['id']) or owners.get(address_key(a));item=dict(owner or {})
                 if a['id'] in ignored:item['ignored_id']=ignored[a['id']]['id']
                 if a['id'] in tracking:item['tracking']=tracking[a['id']]
@@ -134,7 +173,7 @@ class GeoStore(MainBoundaryStore):
             records=data.get('records')
             if not isinstance(records,list) or not 1<=len(records)<=20000:raise ValueError('Importen skal indeholde 1–20.000 objekter.')
             source=text(data.get('source'),80,True);count=0;imported_ids=set();known_addresses={address_key(a):a for a in self.all('geo',deleted=True)+self.all('geo') if a.get('entity')=='address'}
-            review=bool(data.get('review_changes'))
+            review=bool(data.get('review_changes'));identity_conflicts=0
             known_roads={(a.get('road'),a.get('postcode')) for a in known_addresses.values()}
             for raw in records:
                 if not isinstance(raw,dict):raise ValueError('Ugyldig importpost.')
@@ -142,9 +181,28 @@ class GeoStore(MainBoundaryStore):
                 if entity=='address':
                     point=valid_coordinate([raw.get('lng'),raw.get('lat')]);road=text(raw.get('road'),120,True);number=text(raw.get('number'),30,True)
                     from geography import number_key
-                    number_key(number)
-                    post=text(raw.get('postcode'),4,True)
-                    if not re.fullmatch(r'\d{4}',post):raise ValueError('Hver adresse skal have et postnummer.')
+                    international=source=='Overture Maps'
+                    if international:
+                        country=text(raw.get('country_code'),2,True)
+                        if not re.fullmatch(r'[A-Z]{2}',country) or country=='DK':raise ValueError('Overture-betaen understøtter foreløbig kun adresser udenfor Danmark.')
+                        provenance=raw.get('provenance')
+                        from overture_licenses import REVIEWED_RELEASE, notices
+                        if raw.get('overture_release') != REVIEWED_RELEASE:
+                            raise ValueError('Overture-adressen mangler den gennemgåede udgivelsesversion.')
+                        source_notices=notices(provenance,country)
+                        if source_notices is None:raise ValueError('Overture-adressen mangler godkendt licens.')
+                        source_id=text(raw.get('source_id'),160,True)
+                        identifier='overture:'+uuid.uuid5(uuid.NAMESPACE_URL,source_id).hex
+                        if raw.get('id')!=identifier:raise ValueError('Ugyldigt Overture-adresse-ID.')
+                        post=text(raw.get('postcode'),40)
+                        item.update(country_code=country,city=text(raw.get('city'),120),provenance=provenance,source_id=source_id,source_notices=source_notices,
+                                    overture_release=REVIEWED_RELEASE)
+                    else:
+                        number_key(number)
+                        post=text(raw.get('postcode'),4,True)
+                        if not re.fullmatch(r'\d{4}',post):raise ValueError('Hver adresse skal have et postnummer.')
+                        from geography import valid_danish_coordinate
+                        valid_danish_coordinate(point)
                     floor=text(raw.get('floor'),20);door=text(raw.get('door'),30)
                     identifier=raw.get('id') or 'local:'+uuid.uuid5(uuid.NAMESPACE_URL,'|'.join([post,road.casefold(),number.casefold(),floor.casefold(),door.casefold()])).hex
                     item.update(id=text(identifier,160,True),road=road,number=number.upper(),postcode=post,floor=floor,door=door,lng=point[0],lat=point[1],
@@ -154,7 +212,12 @@ class GeoStore(MainBoundaryStore):
                     if item['type'] not in ('Hus','Lejlighed','Lejlighedskompleks','Butik','Kontor','Virksomhed','Andet') or not 1<=item['count']<=10000:raise ValueError('Kontrollér adressetype og besøgsantal.')
                     old=self.get('geo',item['id']) or known_addresses.get(address_key(item))
                     if old and old['id']!=item['id']:
+                        if international:
+                            # A matching address with a new source ID is not proof of identity.
+                            identity_conflicts+=1
+                            continue
                         item['source_id']=item['id'];item['id']=old['id']
+                    if international and old and old.get('_deleted_at'):continue
                     known_addresses[address_key(item)]=item
                     if old and old.get('type_override'):item['type']=old['type'];item['type_override']=True
                 elif entity in ('road','building','divider'):
@@ -171,13 +234,16 @@ class GeoStore(MainBoundaryStore):
                 item['downloaded_at']=stamp()
                 if entity=='address' and review:
                     if data.get('review_all') and self.get('geo',item['id']) is None:old=None
-                    fields=('road','number','postcode','floor','door','lng','lat','count','type','retired')
+                    fields=('road','number','postcode','floor','door','lng','lat','count','type','retired')+ (('city','country_code','provenance') if international else ())
                     differs=old and (bool(old.get('_deleted_at')) or any(old.get(k)!=item.get(k) for k in fields))
-                    if differs or (not old and (data.get('review_all') or (road,post) in known_roads)):
+                    if differs or (not old and (data.get('review_all') or (not international and (road,post) in known_roads))):
                         before=self.get('geo',item['id'])
                         self.put('geo',{'id':'change:'+item['id'],'entity':'address_change','kind':'changed' if before else 'new','before':before,'after':item,'at':stamp(),**({'check_run':data['check_run']} if data.get('check_run') else {})})
                         imported_ids.add(item['id']);count+=1;continue
                     if old:
+                        if international and old.get('overture_release') != item['overture_release']:
+                            old = dict(old, overture_release=item['overture_release'],
+                                       source_notices=item['source_notices'])
                         item=old
                         if data.get('review_all'):
                             pending=self.get('geo','change:'+item['id'])
@@ -187,12 +253,13 @@ class GeoStore(MainBoundaryStore):
                     self.db.execute('UPDATE geo.records SET deleted_at=NULL,batch=NULL WHERE id=?',(item['id'],))
                 imported_ids.add(item['id']);count+=1
             complete=data.get('complete_road')
+            if source=='Overture Maps' and complete:raise ValueError('Overture kan ikke bekræfte nedlagte adresser.')
             if complete:
                 self.geo_retire(complete['road'],complete['postcode'],imported_ids,review=review)
             download={'id':'download:'+uuid.uuid4().hex,'entity':'download','label':text(data.get('label'),160),'source':source,'date':stamp(),'count':count}
             if data.get('complete_road'):download['complete_road']=data['complete_road']
             if data.get('bbox'):download['bbox']=data['bbox']
-            self.put('geo',download);return {'count':count}
+            self.put('geo',download);return {'count':count, **({'identity_conflicts':identity_conflicts} if source=='Overture Maps' else {})}
         if action=='geo.manual':
             record=dict(data,entity='address',source='Manuelt indtastet',verified=False)
             record['id']=data.get('id') or 'manual:'+uuid.uuid4().hex
@@ -218,7 +285,9 @@ class GeoStore(MainBoundaryStore):
                 current=self.require('cards',data.get('card_id'))
                 expected=data['auto_expected']
                 actual={'polygon':current.get('geo_polygon') or [],'address_ids':current.get('address_ids') or [],'addresses':current.get('addresses') or []}
-                if expected!=actual or current.get('archived') or data.get('polygon')!=actual['polygon'] or not isinstance(data.get('address_ids'),list) or not set(actual['address_ids']).issubset(data['address_ids']):
+                if isinstance(expected,dict) and 'imported_addresses' in expected:
+                    actual['imported_addresses']=current.get('imported_addresses') or []
+                if expected!=actual or current.get('archived') or (data.get('polygon') or [])!=actual['polygon'] or not isinstance(data.get('address_ids'),list) or not set(actual['address_ids']).issubset(data['address_ids']):
                     raise ValueError('Kortet er ændret. Opdater oversigten og prøv igen.')
             if 'planned' in data and type(data['planned']) is not bool:
                 raise ValueError('Ugyldig status for distriktskort.')
@@ -241,7 +310,22 @@ class GeoStore(MainBoundaryStore):
             if preview['retired']:raise ValueError('Nogle adresser er ikke længere gældende hos DAR. Fjern dem fra valget først.')
             if preview['ignored']:raise ValueError('Nogle valgte adresser er markeret Se bort fra. Ophæv markeringen eller fjern dem fra valget.')
             members=preview['addresses']
-            if not members:raise ValueError('Vælg mindst én adresse.')
+            coordinate_bulk=data.get('coordinate_bulk') is True
+            if coordinate_bulk and ('auto_expected' not in data or 'imported_addresses' not in data['auto_expected'] or automatic):
+                raise ValueError('Hent et nyt koordinatforslag.')
+            original=self.require('cards',data['card_id']) if data.get('card_id') else {}
+            pending=original.get('coordinate_review', [])
+            if coordinate_bulk or pending:
+                _,_,pairs=imported_point_matches(original,[a for a in self.all('geo') if a.get('entity')=='address'],details=True)
+                chosen={a['id'] for a in members}
+                pending=[]
+                for point,match,reason in pairs:
+                    if match and match['id'] in chosen:continue
+                    pending.append({'id':point['id'],'reason':reason or 'Adressematch ikke valgt (konflikt eller overlap)'})
+            if not members:
+                if not coordinate_bulk:raise ValueError('Vælg mindst én adresse.')
+                self.put('cards',dict(original,coordinate_review=pending))
+                return {'id':original['id'],'count':0,'visits':0,'rows':original.get('addresses',[])}
             polygon=data.get('polygon')
             if automatic:
                 expected=data.get('outline_expected')
@@ -262,11 +346,23 @@ class GeoStore(MainBoundaryStore):
             else:
                 result=self._mutate('card.save',{'number':data.get('number'),'name':data.get('name',''),'area_id':data.get('area_id',''),'kind':data.get('kind','Ukendt'),'temporary':True,**({'planned':True} if data.get('planned') else {})})
                 c=self.require('cards',result['id'])
-            rows=street_rows(members)
+            from geography import card_street_rows
+            rows=card_street_rows(dict(c,geo_addresses=members,coordinate_review=pending),self.get('settings','config'))
             self._mutate('card.save',dict(c,temporary=False,addresses=rows,map_color=data.get('map_color',c.get('map_color','#477596'))),geographic=True)
             c=self.require('cards',c['id']);c['address_ids']=[a['id'] for a in members];c['geo_addresses']=members
-            c['geo_polygon']=valid_polygon(polygon,limit=5000) if polygon else enclosing_outline([[a['lng'],a['lat']] for a in members])
-            c['geo_outline_source']='suggestion' if automatic or not polygon else 'manual';c['geo_updated']=stamp()
+            if 'auto_expected' not in data:
+                c['geo_polygon']=valid_polygon(polygon,limit=5000) if polygon else enclosing_outline([[a['lng'],a['lat']] for a in members])
+                c['geo_outline_source']='suggestion' if automatic or not polygon else 'manual'
+            else:
+                c['geo_polygon']=data['auto_expected']['polygon']
+                # The imported export coordinates are provenance, not disposable
+                # street-list rows; a DAR road-name correction must not erase them.
+                if 'imported_addresses' in current:c['imported_addresses']=current['imported_addresses']
+                if current.get('geo_outline_source') is not None:c['geo_outline_source']=current['geo_outline_source']
+            if coordinate_bulk or original.get('coordinate_review'):
+                c['coordinate_review']=pending
+                c['imported_addresses']=original.get('imported_addresses',[])
+            c['geo_updated']=stamp()
             if data.get('street_expected'):c['front_revision']=True
             self.put('cards',c)
             return {'id':c['id'],'count':len(members),'visits':sum(a['count'] for a in members),'rows':rows}

@@ -54,17 +54,19 @@ POST={
  '/api/restore/preview':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/restore/apply':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/beta/reset':READ_ALL|WRITE_ALL|{'backup.restore'},
+ '/api/export/territory-helper':READ_ALL|{'backup.export'},
  '/api/export/readable/prepare':READ_ALL|{'backup.export'},
  '/api/export/readable/image':READ_ALL|{'backup.export'},
  '/api/export/readable/finish':READ_ALL|{'backup.export'},
  '/api/export/readable/cancel':READ_ALL|{'backup.export'},
  '/api/connections/restore':('connections.manage',),
- '/api/share/connect':('connections.manage',),
+ '/api/share/connect':('connections.manage',), '/api/share/check':('connections.manage',),
  '/api/share/disconnect':('connections.manage',),
  '/api/share/prepare':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/date-preview':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/publish':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/withdraw':('sharing.manage','cards.view'), '/api/share/retry':('sharing.manage','cards.view'),
+ '/api/address-source/overture-preview':('connections.manage','settings.manage','geo.view'),
  '/api/address-source/connect':('connections.manage',), '/api/address-source/check':('connections.manage',),
  '/api/address-source/diagnose':('connections.manage',), '/api/address-source/disconnect':('connections.manage',),
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),
@@ -167,19 +169,19 @@ def mutation(user,action,data,store):
     if (action=='revision.approve' and data.get('side')=='back') or (action=='revision.approve_many' and isinstance(data.get('entries'),list) and any(isinstance(e,dict) and e.get('side')=='back' for e in data['entries'])):require(user['permissions'],('ib.view',))
     if action in ('loan.finish','completion.record') and data.get('note'):require(user['permissions'],('notes.view','notes.edit'))
 
-CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_color temporary planned in_folder archived last_completed created front_revision back_revision front_approved back_approved front_print_token back_print_token front_labels_token front_label_unmatched addresses front_addresses address_ids geo_addresses imported_addresses geo_polygon geo_outline_source geo_updated polygon import_note planning_reference planning_date interim_transfer'.split())
+CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_color temporary planned in_folder archived last_completed created front_revision back_revision front_approved back_approved front_print_token back_print_token front_labels_token front_label_unmatched overture_print_blocked manual_print_rows addresses front_addresses address_ids geo_addresses imported_addresses coordinate_review geo_polygon geo_outline_source geo_updated polygon import_note planning_reference planning_date interim_transfer'.split())
 FIELDS={
  'cards':CARD_FIELDS,'archived_cards':CARD_FIELDS,
  'publishers':{'id','name','group','group_role','pioneer','aliases'},
  'loans':set('id card_id publisher_id assigned cycle_start returned initial'.split()),
- 'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note'.split()),
+ 'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
  'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
  'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown'.split()),
  'visits':{'id','date','note'},
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
               'loans':'loans.view','ib':'ib.view','notes':'notes.view','completions':'history.view','visits':'history.view'}
-CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding'.split())
+CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style'.split())
 
 def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
@@ -194,13 +196,15 @@ def state_for(raw,user):
             card.pop('import_note',None)
     if user.get('desk_only'):
         for card in result['cards']+result['archived_cards']:
-            for field in ('geo_polygon','polygon','geo_addresses','address_ids','planning_reference','interim_transfer'):
+            for field in ('geo_polygon','polygon','geo_addresses','address_ids','imported_addresses','coordinate_review','planning_reference','interim_transfer'):
                 card.pop(field,None)
     if 'cards.front_text' not in p:
         for card in result['cards']+result['archived_cards']:
             card.pop('front_labels_token',None)
     if 'geo.view' not in p:
         for card in result['cards']+result['archived_cards']:
+            card.pop('imported_addresses',None)
+            card.pop('coordinate_review',None)
             for field,key in (('planning_reference','membership'),('interim_transfer','address_ids')):
                 if isinstance(card.get(field),dict):card[field].pop(key,None)
     source_notes={note['id']:note for note in raw['notes']} if result['notes'] else {}

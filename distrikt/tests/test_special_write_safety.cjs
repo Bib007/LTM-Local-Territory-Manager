@@ -31,6 +31,13 @@ const posts=()=>requests.filter(r=>r.body),call=s=>run(s),capture=async promise=
  reset();const importNormal=answer;answer=async(url,body)=>{if(url==='/api/state')throw Error('Invented post-import read failure');return importNormal(url,body);};await capture(call('CardImportUI.apply()'));assert.equal(run('CardImportUI.preview.token'),'FICTIONAL_IMPORT');assert.equal(get('dialog').open,true);assert.equal(run('WriteGuard.needsReview'),true);await capture(call('CardImportUI.apply()'));assert.equal(posts().length,1);
  reset();answer=()=>new Promise(r=>release=r);const importing=call('CardImportUI.apply()');await tick();run("CardImportUI.generation++;CardImportUI.preview={token:'NEWER_IMPORT'};openDialog('<form>NEWER IMPORT DRAFT</form>')");release(response({revision:'r2',result:{count:1}}));await importing;assert.equal(run('CardImportUI.preview.token'),'NEWER_IMPORT');assert.match(get('dialog').innerHTML,/NEWER IMPORT DRAFT/);assert.equal(run('WriteGuard.needsReview'),true);
  // Sharing keeps an accepted publication distinct from a failed status read and never republishes it.
+ reset();assert.equal(run("WriteGuard.writes('/api/share/date-preview',{png:'fictional'})"),false);
+ assert.equal(run("WriteGuard.writes('/api/share/publish',{png:'fictional'})"),true);
+ const previewNormal=answer;answer=async()=>({ok:false,status:500,headers:{get:()=>null},json:async()=>({error:'Fictional preview error'})});
+ await capture(call("api('/api/share/date-preview',{png:'fictional'})"));
+ assert.equal(run('WriteGuard.uncertain'),false);
+ assert.equal(run('WriteGuard.needsReview'),false);
+ answer=previewNormal;
  reset();const shareNormal=answer;answer=async(url,body)=>{if(url==='/api/share/status')throw Error('Invented post-publication read failure');return shareNormal(url,body);};await capture(call('ShareUI.publish()'));assert.equal(run('ShareUI.pending'),null);assert.equal(run('WriteGuard.needsReview'),true);assert.equal(run('WriteGuard.uncertain'),false);await call('ShareUI.publish()');assert.equal(posts().length,1);assert.equal(run('ShareUI.publishing'),false);
  reset();await call("ShareUI.handle('retry','fictional')");assert.equal(posts().length,1);assert.equal(run('SaveStatus.kind'),'saved');
  reset();const retryNormal=answer;answer=async(url,body)=>{if(url==='/api/share/status')throw Error('Invented post-retry read failure');return retryNormal(url,body);};await capture(call("ShareUI.handle('retry','fictional')"));assert.equal(run('WriteGuard.needsReview'),true);await capture(call("ShareUI.handle('retry','fictional')"));assert.equal(posts().length,1);

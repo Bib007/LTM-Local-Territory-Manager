@@ -18,7 +18,8 @@ const TerritoryHelperUI = {
     ['publishers', 'Forkyndere · CSV', '.csv'],
     ['assignments', 'Tildelinger → Altid · CSV', '.csv'],
     ['geometry', 'Distrikter · JSON', '.json,.geojson'],
-    ['kml', 'Distrikter · KML', '.kml']
+    ['kml', 'Distrikter · KML', '.kml'],
+    ['main_boundary', 'Samlet distriktsgrænse · KML / GeoJSON', '.kml,.json,.geojson']
   ],
   open(fromGuide) {
     if (!this.allowed()) return;
@@ -36,6 +37,9 @@ const TerritoryHelperUI = {
           <input id="thFiles" type="file" accept=".csv,.json,.geojson,.kml" multiple>
           <ul id="thFileList" aria-live="polite"></ul>
         </div>
+        <label for="thMainBoundary">${ui('Samlet distriktsgrænse (valgfri) · KML / GeoJSON')}</label>
+        <input id="thMainBoundary" type="file" accept=".kml,.json,.geojson">
+        <p class="hint">${ui('Vælg ydergrænsen separat fra de enkelte distriktskort.')}</p>
         <p class="hint">${ui('Vælg mindst distrikternes CSV eller JSON. Tilføj de øvrige filer, hvis du vil have deres data med.')}</p>
         <p id="formError" role="alert"></p>
         <div class="actions"><button class="primary">${ui('Forhåndsvis kort')}</button><button type="button" data-action="close">${ui('Annuller')}</button></div>
@@ -60,11 +64,13 @@ const TerritoryHelperUI = {
     button.disabled = true;
     const active = () => form.isConnected && el('dialog').open;
     try {
-      const selected = this.uploads.slice();
+      const mainFile = el('thMainBoundary')?.files?.[0];
+      const selected = this.uploads.map(file=>({file,main_boundary:false}));
+      if(mainFile)selected.push({file:mainFile,main_boundary:true});
       if (!selected.length || selected.length > this.fields.length)
         throw Error('Vælg én eksportfil på højst 2 MB pr. filtype.');
       const uploads = [];
-      for (const file of selected) {
+      for (const {file,main_boundary} of selected) {
         if (file.size > 2000000) throw Error('Vælg én eksportfil på højst 2 MB pr. filtype.');
         const bytes = new Uint8Array(await file.arrayBuffer());
         let content;
@@ -74,7 +80,7 @@ const TerritoryHelperUI = {
           try { content = new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
           catch { content = new TextDecoder('windows-1252').decode(bytes); }
         }
-        uploads.push({name: file.name, content});
+        uploads.push({name: file.name, content, ...(main_boundary?{main_boundary:true}:{})});
       }
       if (!active()) return;
       const response = await api('/api/mutate', {action: 'setup.territory-helper.preview', data: {uploads}});
@@ -169,6 +175,7 @@ const TerritoryHelperUI = {
     openDialog(`<h2>${ui('Gennemgå importen kort for kort')}</h2>
       <p>${ui('Godkendte kort')} · ${session.saved.size} / ${session.cards.length}</p>
       ${session.skipped?.length ? `<p class="hint">${ui('Kort sprunget over på grund af ugyldige eller optagede kortnumre: {count}', {count: session.skipped.length})}</p>` : ''}
+      ${session.main_boundary?`<section class="panel"><h3>${ui('Samlet distriktsgrænse')}</h3>${this.outline(session.main_boundary.points,[])}<label><input id="thSaveMainBoundary" type="checkbox" ${session.boundarySaved?'checked disabled':(session.saveBoundary??!session.main_boundary.existing)?'checked':''}> ${ui(session.main_boundary.existing?'Erstat eksisterende samlet distriktsgrænse':'Gem samlet distriktsgrænse sammen med importen')}</label></section>`:''}
       ${sources ? `<details><summary>${ui('Genkendte eksportfiler')}</summary><ul>${sources}</ul></details>` : ''}
       ${warnings ? `<details><summary>${ui('Rækker og KML-grænser, som LTM ikke kunne knytte til et kort')}</summary>
         <p>${ui('Se den konkrete række nedenfor. Når du godkender importen, kan du vælge kortet under Opfølgninger.')}</p><ul>${warnings}</ul>
@@ -197,11 +204,13 @@ const TerritoryHelperUI = {
   },
   async save(button) {
     const session = this.session, index = session.index;
+    session.saveBoundary=!!el('thSaveMainBoundary')?.checked;
     if (button.disabled || session.saved.has(index)) return;
     const generation = openDialog.generation;
     button.disabled = true;
     try {
-      await mutate('setup.territory-helper.apply', {token: session.token, index}, {close: false});
+      await mutate('setup.territory-helper.apply', {token: session.token, index, save_main_boundary:session.saveBoundary}, {close: false});
+      if(session.saveBoundary)session.boundarySaved=true;
       session.saved.add(index);
       if (this.session !== session || openDialog.generation !== generation || !el('dialog').open) return;
       if (index < session.cards.length - 1) session.index++;
@@ -213,9 +222,11 @@ const TerritoryHelperUI = {
   async saveAll(button) {
     if (button.disabled) return;
     const session = this.session, generation = openDialog.generation;
+    session.saveBoundary=!!el('thSaveMainBoundary')?.checked;
     el('dialog').querySelectorAll('[data-th-import],#thReviewCard').forEach(control => { control.disabled = true; });
     try {
-      const result = await mutate('setup.territory-helper.apply', {token: session.token, all: true}, {close: false});
+      const result = await mutate('setup.territory-helper.apply', {token: session.token, all: true, save_main_boundary:session.saveBoundary}, {close: false});
+      if(session.saveBoundary)session.boundarySaved=true;
       result.saved.forEach(row => session.saved.add(row.index));
       session.skipped = result.skipped.filter(row => !session.saved.has(row.index));
       session.bulkDone = true;
@@ -332,8 +343,8 @@ const TerritoryHelperUI = {
       const {result} = await response.json();
       if (generation !== openDialog.generation || !button.isConnected) return;
       const content = result.roads.length
-        ? '<ul>' + result.roads.map(row => `<li>${esc(row.road)} ${esc(row.numbers)} · ${esc(row.postcode)}</li>`).join('') + '</ul>'
-        : `<p>${ui('Ingen entydige vejlinjer fundet. Hent DAR-adresser for området, og kontrollér vejnavne og husnumre i notatet.')}</p>`;
+        ? '<ul>' + result.roads.map(row => `<li>${esc([row.road+' '+row.numbers,row.postcode,row.city,row.country].filter(Boolean).join(' · '))}</li>`).join('') + '</ul>'
+        : `<p>${ui('Ingen entydige vejlinjer fundet. Hent adresser for området, og kontrollér vejnavne og husnumre i notatet.')}</p>`;
       openDialog(`<h2>${ui('Vejlinjer fra notatet')}</h2>
         ${content}<p class="hint">${ui('Kontrollér forslagene, og tilføj de rigtige vejlinjer på kortet.')}</p>
         <div class="actions"><button type="button" data-action="detail" data-id="${esc(button.dataset.card)}">${ui('Åbn kort')}</button>

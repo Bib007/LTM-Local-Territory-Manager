@@ -44,7 +44,7 @@ class SetupStore:
             'publisher.save':('publisher',),'setup.publisher-import.apply':('publisher',),
             'card.save':('cards',),'card.bulk.create':('cards',),
             'setup.card-import.apply':('cards',),'setup.apply':('cards',),
-            'setup.territory-helper.apply':('cards','publisher','ib'),
+            'setup.territory-helper.apply':('cards','publisher','ib','boundary'),
             'geo.main.save':('boundary',),'setup.ib.apply':('ib',),
             'backup.record':('backup',),
             'setup.onboarding.save':('congregation','folder','printing','publisher','cards','boundary','ib','backup'),
@@ -210,11 +210,14 @@ class SetupStore:
         if action=='setup.onboarding.save':
             answers=data.get('answers')
             choices={'mode':('desk','map'),'boundary':('yes','later'),'cards':('numbers','excel','auto','manual'),'ib':('yes','later')}
-            if not isinstance(answers,dict) or set(answers)!=set(choices) or any(answers[k] not in allowed for k,allowed in choices.items()):raise ValueError('Vælg et svar på alle spørgsmål.')
+            if not isinstance(answers,dict) or set(answers)-{'address_provider'}!=set(choices) or any(answers[k] not in allowed for k,allowed in choices.items()):raise ValueError('Vælg et svar på alle spørgsmål.')
             if answers['mode']=='desk' and (answers['boundary']!='later' or answers['cards']=='auto'):raise ValueError('Automatisk inddeling kræver kortfunktion.')
             tour=data.get('tour_completed',False)
             if not isinstance(tour,bool):raise ValueError('Ugyldig status for rundtur.')
             config=dict(self.require('settings','config'));previous=config.get('onboarding') or {}
+            if 'address_provider' in answers:
+                from address_provider import set_preference
+                set_preference(self,config,answers['address_provider'])
             config['onboarding']={**previous,'version':2,'answers':dict(answers),'completed':bool(previous.get('completed')) or tour,'tour_completed':bool(previous.get('tour_completed')) or tour}
             self.put('settings',config);return {}
         if action=='setup.preview':return self.setup_plan(data)

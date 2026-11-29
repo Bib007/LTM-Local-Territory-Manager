@@ -11,7 +11,7 @@ from datetime import date, datetime
 from html.parser import HTMLParser
 
 from boundary_import import _points, preview_boundary
-from geography import number_key, street_rows, valid_coordinate
+from geography import number_key, street_rows, valid_coordinate, valid_danish_coordinate
 from history_import import day
 from history_loans import LoanPreview, apply_loans, overlaps
 from ui_errors import UIError
@@ -60,7 +60,7 @@ FIELDS = {
     'notes': 'notes note description kommentar bemærkning noter notater',
     'boundary': 'boundary coordinates grænse polygon',
 }
-KINDS = ('cards', 'locations', 'ib', 'publishers', 'assignments', 'geometry', 'kml')
+KINDS = ('cards', 'locations', 'ib', 'publishers', 'assignments', 'geometry', 'kml', 'main_boundary')
 CSV_NAMES = {
     'cards': ('distrikter', 'territories'),
     'locations': ('lokationer', 'locations'),
@@ -125,7 +125,7 @@ def upload_files(data):
         if (not isinstance(filename, str) or not 1 <= len(filename) <= 240
                 or not isinstance(content, str) or len(content.encode('utf-8')) > 2_000_000):
             raise UIError('Vælg én eksportfil på højst 2 MB pr. filtype.')
-        kind = classify(filename, content)
+        kind = 'main_boundary' if upload.get('main_boundary') is True else classify(filename, content)
         if kind in files:
             raise UIError('Der er valgt flere filer af samme type. Fjern en af filerne.')
         files[kind], names[kind] = content, filename
@@ -218,7 +218,7 @@ def optional_point(row):
     return {'lng': x, 'lat': y}
 
 
-def address(row):
+def address(row, *, international_location=False):
     road, house = get(row, 'road'), get(row, 'house')
     if not road or not house:
         match = re.fullmatch(r'(.+?)\s+(\d+[A-Za-zÆØÅæøå]?)(?:,\s*\d{4}(?:\s+.*)?)?', get(row, 'address'))
@@ -231,13 +231,20 @@ def address(row):
     if len(house) > 80:
         raise UIError('Husnummerfeltet har {count} tegn. LTM kan gemme op til 80 tegn.', count=len(house))
     floor, door = get(row, 'floor'), get(row, 'door')
-    post = text_field(get(row, 'post'), 4)
-    if post and not re.fullmatch(r'\d{4}', post):
-        raise UIError('Postnummer skal være fire cifre eller stå tomt.')
+    coords = optional_point(row)
+    foreign = False
+    if international_location and coords:
+        try:
+            valid_danish_coordinate([coords['lng'], coords['lat']])
+        except ValueError:
+            foreign = True
+    post = text_field(get(row, 'post'), 40 if foreign else 4)
+    if post and (not all(c.isalnum() or c in ' -' for c in post) if foreign else not re.fullmatch(r'\d{4}', post)):
+        raise UIError('Ugyldigt internationalt postnummer.' if foreign else 'Postnummer skal være fire cifre eller stå tomt.')
     return {'road': text_field(road, 120, required=True),
             'number': text_field(house, 80, required=True),
             'postcode': post, 'floor': text_field(floor, 20), 'door': text_field(door, 30),
-            **optional_point(row)}
+            **coords}
 
 
 def card_number(row):
@@ -305,7 +312,7 @@ def parse_entry(kind, fields):
         return {'publisher': text_field(fields['publisher'], 100, required=True), 'assigned': assigned,
                 'returned': returned, 'completed': bool(completed) or bool(returned and fields['completed'] == '1')}
     row = {FIELDS[field].split()[0]: value for field, value in fields.items()}
-    record = {**address(row), 'note': text_field(fields['notes'], 500)}
+    record = {**address(row, international_location=kind == 'locations'), 'note': text_field(fields['notes'], 500)}
     try:
         number_key(record['number'])
     except ValueError:
@@ -406,15 +413,61 @@ def note_roads(store, note):
     return list(matches.values())[:50]
 
 
+
+def international_note_roads(store, card):
+    """Preview literal street lines using approved, locally cached addresses."""
+    from geography import point_in_polygon
+    from overture_licenses import address_permissions
+
+    streets = defaultdict(lambda: defaultdict(set))
+    polygon = card.get('geo_polygon') or []
+    for address in store.all('geo'):
+        if (address.get('entity') != 'address' or address.get('retired')
+                or not address_permissions(address).get('digital_map_allowed')):
+            continue
+        if polygon and not point_in_polygon([address['lng'], address['lat']], polygon):
+            continue
+        key = (address['road'], address.get('postcode', ''), address.get('city', ''), address['country_code'])
+        streets[norm(address['road'])][key].add(norm(address['number']))
+
+    matches = {}
+    for line in (card.get('import_note') or '').splitlines():
+        words = line.strip().lstrip('•*- ').split()
+        candidates = []
+        for index in range(1, len(words)):
+            groups = streets.get(norm(' '.join(words[:index]).rstrip(':')))
+            if not groups or len(groups) != 1:
+                continue
+            key, observed = next(iter(groups.items()))
+            numbers = ' '.join(words[index:])
+            tokens = [norm(token) for token in numbers.split(',')]
+            if all(token in observed for token in tokens):
+                candidates.append((key, numbers))
+        if len(candidates) == 1:
+            (road, postcode, city, country), numbers = candidates[0]
+            matches[road, postcode, city, country, numbers] = {
+                'road': road, 'postcode': postcode, 'city': city, 'country': country, 'numbers': numbers,
+            }
+    return list(matches.values())[:50]
+
 def preview(store, data):
     if data.get('note_card_id'):
         card = store.require('cards', data['note_card_id'])
+        from address_provider import selected
+        if selected(store) == 'overture':
+            return {'roads': international_note_roads(store, card)}
         return {'roads': note_roads(store, card.get('import_note', ''))}
     files, source_names = upload_files(data) if 'uploads' in data else (data.get('files'), {})
     if not isinstance(files, dict) or set(files) - set(KINDS) or any(
             not isinstance(v, str) or len(v.encode('utf-8')) > 2_000_000 for v in files.values()):
         raise UIError('Vælg én eksportfil på højst 2 MB pr. filtype.')
     files = {k: v.lstrip('\ufeff') for k, v in files.items()}
+    main_boundary = None
+    if files.get('main_boundary'):
+        result = preview_boundary(files['main_boundary'], 'main')
+        if not result.get('points'):
+            raise UIError('Den samlede distriktsgrænse skal indeholde præcis én gyldig polygon uden huller.')
+        main_boundary = {'points': result['points'], 'existing': store.main_boundary()}
     csv_rows = {k: read_csv(files.get(k, '')) for k in KINDS[:5]}
     geometry = geometry_rows(files['geometry']) if files.get('geometry') else []
     source_cards = csv_rows['cards'] or [r for r, _ in geometry]
@@ -604,12 +657,12 @@ def preview(store, data):
         card['errors'] = list(dict.fromkeys(card['errors'] + [entry['message'] for entry in card['pending'] + rejected]))
     batch_id = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     token = store.setup_remember('territory-helper', {'owner': data.get('_owner'), 'cards': cards, 'unlinked': unlinked,
-                                                     'batch_id': batch_id, 'kml_matches': kml_matches})
+                                                     'batch_id': batch_id, 'kml_matches': kml_matches, 'main_boundary': main_boundary})
     # Recovery payloads remain server-side until a user opens the follow-up.
     public = [{**{key: value for key, value in card.items() if key not in ('pending', 'import_id')},
                'diagnostics': [diagnostic(entry) for entry in card['pending'][:20]]} for card in cards]
     return {'token': token, 'cards': public, 'unmatched': dict(issues), 'sources': source_names,
-            'unmatched_details': [diagnostic(entry) for entry in unlinked[:100]]}
+            'unmatched_details': [diagnostic(entry) for entry in unlinked[:100]], 'main_boundary': main_boundary}
 
 
 def ib_number(address):
@@ -696,6 +749,15 @@ def apply(store, data):
     index = data.get('index')
     if not bulk and (type(index) is not int or not 0 <= index < len(plan['cards'])):
         raise UIError('Vælg et kort i forhåndsvisningen.')
+    boundary = plan.get('main_boundary')
+    if data.get('save_main_boundary') is True and boundary:
+        current = store.main_boundary()
+        if current and current.get('points') == boundary['points']:
+            pass  # idempotent repeat
+        elif current != boundary['existing']:
+            raise UIError('Den samlede distriktsgrænse er ændret. Hent en ny forhåndsvisning.')
+        else:
+            store.main_boundary_mutate('geo.main.save', {'points': boundary['points']})
     active = store.all('cards')
     existing = active + store.all('cards', deleted=True)
     active_by_number = {norm(c['number']): c for c in active}

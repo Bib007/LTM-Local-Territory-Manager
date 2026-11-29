@@ -60,7 +60,7 @@ def nws_to_geojson(content):
                'properties': {'name': 'Territory ' + number + ('-' + suffix if suffix else ''),
                               'nws': {'Number': number, 'CategoryCode': category, 'Suffix': suffix}},
                'geometry': {'type': 'Polygon', 'coordinates': [ring]}}
-    # Reuse LTM's actual import validation, including WGS84 and its current Danish bounds.
+    # Reuse LTM's actual import validation, including supported WGS84 coordinates and geometry checks.
     checked = preview_boundary(json.dumps(feature, ensure_ascii=False))
     return json.dumps(feature, ensure_ascii=False, indent=2) + '\n', _summary('NWS CSV → LTM GeoJSON', checked, number)
 

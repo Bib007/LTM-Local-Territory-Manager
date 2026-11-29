@@ -21,12 +21,44 @@ class NativeDesktopTests(unittest.TestCase):
         self.assertEqual(resource_paths.templates_dir(), APP.parent / 'templates')
         self.assertEqual(resource_paths.vendor_dir(), APP / 'vendor_py')
 
+    def test_build_identity_changes_when_sharing_or_server_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'territory-helper-ui.js').write_text('same')
+            (root/'sharing.py').write_text('old implementation')
+            (root/'server.py').write_text('old server')
+            first=resource_paths.desktop_build_id(root)
+            self.assertEqual(resource_paths.desktop_build_id(root),first)
+            (root/'sharing.py').write_text('new implementation')
+            second=resource_paths.desktop_build_id(root)
+            self.assertNotEqual(second,first)
+            (root/'server.py').write_text('new server')
+            self.assertNotEqual(resource_paths.desktop_build_id(root),second)
+            before=resource_paths.desktop_build_id(root)
+            (root/'drive-auth.json').write_text('fictional private data')
+            self.assertEqual(resource_paths.desktop_build_id(root),before)
+
     def test_frozen_assets(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(sys, 'frozen', True, create=True), patch.object(sys, '_MEIPASS', directory, create=True):
                 self.assertEqual(resource_paths.app_dir(), Path(directory) / 'app')
                 self.assertEqual(resource_paths.templates_dir(), Path(directory) / 'templates')
                 self.assertEqual(resource_paths.vendor_dir(), Path(directory) / 'app' / 'vendor_py')
+
+    def test_frozen_publication_dates_read_bundled_glyphs(self):
+        from publication_dates import date_font
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)/'app'/'vendor_fonts'
+            folder.mkdir(parents=True)
+            (folder/'date-glyphs.json').write_bytes((APP/'vendor_fonts'/'date-glyphs.json').read_bytes())
+            date_font.cache_clear()
+            try:
+                with patch.object(sys,'frozen',True,create=True), patch.object(sys,'_MEIPASS',directory,create=True):
+                    self.assertEqual(set(date_font()),set('0123456789.-'))
+                    date_font.cache_clear()
+                    (folder/'date-glyphs.json').unlink()
+                    with self.assertRaises(FileNotFoundError):date_font()
+            finally:date_font.cache_clear()
 
     def test_frozen_macos_dar_uses_packaged_certificate_roots(self):
         from address_source import datafordeler_opener
@@ -41,6 +73,20 @@ class NativeDesktopTests(unittest.TestCase):
         handler = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler))
         self.assertTrue(handler._context.check_hostname)
         self.assertEqual(handler._context.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_frozen_macos_google_uses_packaged_certificate_roots(self):
+        from sharing import google_opener
+        context = ssl.create_default_context()
+        bundle = '/fictional/certifi/cacert.pem'
+        with patch.object(sys,'frozen',True,create=True), patch.object(sys,'platform','darwin'), \
+                patch.dict(sys.modules,{'certifi':SimpleNamespace(where=lambda:bundle)}), \
+                patch('ssl.create_default_context',return_value=context), \
+                patch.object(context,'load_verify_locations') as load:
+            opener=google_opener()
+        load.assert_called_once_with(cafile=bundle)
+        handler=next(h for h in opener.handlers if isinstance(h,urllib.request.HTTPSHandler))
+        self.assertTrue(handler._context.check_hostname)
+        self.assertEqual(handler._context.verify_mode,ssl.CERT_REQUIRED)
 
     def test_local_start(self):
         with patch.object(desktop_entry.server, 'main') as start:
