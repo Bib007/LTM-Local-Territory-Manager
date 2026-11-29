@@ -111,4 +111,9 @@ class OfflineBasemapTests(unittest.TestCase):
         layer=field(1,b'roads')+field(2,feature)+field(5,256)
         svg=render(field(3,layer),15)
         self.assertIn(b'M0.0,0.0 L50.0,50.0',svg)
+        from offline_tiles import label_anchor
+        self.assertEqual(label_anchor([[(0,16),(256,16)]],(32,0,32)),(48,16))
+        self.assertEqual(label_anchor([[(0,100),(256,100)]],(32,0,32)),None)
+        child=render(field(3,layer),18,(0,0,32))
+        self.assertIn(b'viewBox="0 0 32 32"',child)
         self.assertEqual([tile_id(1,x,y) for x,y in [(0,0),(0,1),(1,1),(1,0)]],[1,2,3,4])

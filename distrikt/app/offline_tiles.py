@@ -135,7 +135,28 @@ def geometry(data,extent):
     return paths
 
 
-def render(data,z):
+def label_anchor(paths, crop):
+    # Clip road segments to the requested child tile before positioning names.
+    left,top,span=crop;right=left+span;bottom=top+span
+    best=None;length=-1
+    for path in paths:
+        for (x,y),(a,b) in zip(path,path[1:]):
+            dx=a-x;dy=b-y;lo=0;hi=1
+            for p,q in ((-dx,x-left),(dx,right-x),(-dy,y-top),(dy,bottom-y)):
+                if not p:
+                    if q<0:lo=2;break
+                elif p<0:lo=max(lo,q/p)
+                else:hi=min(hi,q/p)
+            if lo<=hi:
+                score=(hi-lo)**2*(dx*dx+dy*dy)
+                if score>length:
+                    t=(lo+hi)/2;best=(x+dx*t,y+dy*t);length=score
+        if best is None and len(path)==1 and left<path[0][0]<right and top<path[0][1]<bottom:best=path[0]
+    return best
+
+
+def render(data,z,crop=(0,0,256)):
+    left,top,span=crop;unit=span/256
     parts=[];labels=[];used=[]
     def add(order,markup):parts.append((order,markup))
     for field,wire,layer in fields(data):
@@ -169,23 +190,29 @@ def render(data,z):
                 add(order,f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{width}" stroke-linejoin="round" stroke-linecap="round"/>')
             title=attrs.get('name','')[:60]
             if title and paths and paths[0] and (name=='places' or name=='roads' and z>=13 or name=='water' and z>=10):
-                p=max(paths,key=len);x,y=p[len(p)//2]
-                if 8<x<248 and 8<y<248:labels.append((0 if name=='places' else 1,x,y,title))
+                at=label_anchor(paths,crop)
+                if at is not None:
+                    x,y=at
+                    # Keep labels legible in screen pixels, even six levels above the archive.
+                    margin=min(90,max(14,len(title)*3))*unit
+                    if left+margin<x<left+span-margin and top+10*unit<y<top+span-10*unit:labels.append((0 if name=='places' else 1,x,y,title))
             if len(parts)>30000:raise ValueError('Tile too complex')
     for priority,x,y,title in sorted(labels,key=lambda l:l[0]):
-        if any(abs(x-a)<45 and abs(y-b)<12 for a,b in used):continue
+        if any(abs(x-a)<45*unit and abs(y-b)<12*unit for a,b in used):continue
         used.append((x,y))
         title=html.escape(''.join(c for c in title if ord(c)>=32 and not 0xd800<=ord(c)<=0xdfff),quote=True)
-        add(10,f'<text x="{x}" y="{y}" font-size="{11 if priority==0 else 8}" font-family="sans-serif" text-anchor="middle" fill="#354650" stroke="#fff" stroke-width="1.8" paint-order="stroke">{title}</text>')
+        add(10,f'<text x="{x}" y="{y}" font-size="{(12 if priority==0 else 10)*unit}" font-family="sans-serif" text-anchor="middle" fill="#354650" stroke="#fff" stroke-width="{1.8*unit}" paint-order="stroke">{title}</text>')
         if len(used)>=80:break
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><rect width="256" height="256" fill="#f5f3ed"/>'+''.join(p for _,p in sorted(parts,key=lambda p:p[0]))+'</svg>').encode()
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="{left} {top} {span} {span}"><rect x="{left}" y="{top}" width="{span}" height="{span}" fill="#f5f3ed"/>'+ ''.join(p for _,p in sorted(parts,key=lambda p:p[0]))+'</svg>').encode()
 
 
 @lru_cache(maxsize=64)
 def cached(path,mtime,size,z,x,y):
-    with open(path,'rb') as f:data=tile_data(f,z,x,y)
+    if not 0<=z<=21 or not 0<=x<2**z or not 0<=y<2**z:raise ValueError('Invalid tile')
+    native=min(z,15);factor=2**(z-native);span=256/factor
+    with open(path,'rb') as f:data=tile_data(f,native,x//factor,y//factor)
     if data is None:return None
-    return render(data,z)
+    return render(data,z,((x%factor)*span,(y%factor)*span,span))
 
 
 def local_tile(root,z,x,y):
