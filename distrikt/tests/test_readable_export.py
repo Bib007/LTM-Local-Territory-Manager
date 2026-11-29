@@ -117,6 +117,23 @@ class ReadableExportTests(unittest.TestCase):
             self.export.prepare()
         self.assertLessEqual(sum(call.args==('geo',) and not call.kwargs.get('deleted',False) for call in reads.call_args_list),2)
 
+    def test_bag_sources_are_exported_and_unassigned_restricted_rows_block_the_archive(self):
+        from readable_export import tables
+        with self.store.transaction():
+            row=self.store.require('geo','one')
+            row.update(source='Overture Maps',country_code='NL',
+                       provenance=[{'dataset':'BAG Light','license':'CC0-1.0'}])
+            self.store.put('geo',row)
+        prepared=self.export.prepare()
+        self.assertIn('BAG Light',prepared['cards'][0]['card']['source_notices'][0])
+        sources=tables(self.store.state(),self.store.all('geo'))['CSV/adressekilder.csv']
+        self.assertIn('one;NL;BAG Light;CC0-1.0;Kadaster',sources.decode('utf-8-sig'))
+        with self.store.transaction():
+            self.store.put('geo',dict(row,id='unassigned',country_code='DE',
+                provenance=[{'dataset':'de/bb/statewide','license':'DL-DE-BY-2.0'}]))
+        with self.assertRaisesRegex(ValueError,'vilkår'):
+            self.export.prepare()
+
     def test_unknown_manual_counts_remain_unknown_in_print_and_csv(self):
         from readable_export import tables
         state=self.store.state()

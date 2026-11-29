@@ -84,7 +84,11 @@ release remain legacy rows until re-observed.
 ### Beta integration
 
 GitHub's current comparison of `beta` and `codex/international-overture-probe`
-reports no common ancestor. When ready, use a candidate rooted in the official
-development history and port the reviewed changes with their tests as explicit
-patches. Run the version policy and release checks on the resulting candidate.
+reports no common ancestor. The comparison with `develop` finds common
+ancestor `81ce5ea6b6ef2b3b93da9f513f5013bc7f97c3d7` (the compared
+`develop` head) and reports the remote experiment 27 commits ahead. The local
+history contains those commits and subsequent changes. Use a candidate from
+the official development history and review the full patch against this
+ancestor. The experimental history also contains Territory Helper migration
+and native startup changes, so review their dependencies individually. Run the version policy and release checks on the resulting candidate.
 The experimental history must not be joined wholesale to official Beta.

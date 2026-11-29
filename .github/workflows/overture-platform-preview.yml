@@ -2,6 +2,10 @@ name: Overture experimental Windows, Intel Mac and Home Assistant
 
 on:
   workflow_dispatch:
+  push:
+    branches: [codex/international-overture-probe]
+    paths:
+      - '.github/workflows/overture-platform-preview.yml'
 
 permissions:
   contents: read

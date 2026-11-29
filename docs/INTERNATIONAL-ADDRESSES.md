@@ -57,6 +57,13 @@ release. Overture's spatial file index identifies Parquet files overlapping
 known bounds. It does not establish the full extent of a street or postcode
 from its name or code.
 
+Candidate national index sources are [PDOK BAG Features](https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/schema?f=html&lang=en)
+for the Netherlands and the [LGB Gazetteer WFS](https://geoportal.brandenburg.de/detailansichtdienst/render?url=https%3A%2F%2Fgeoportal.brandenburg.de%2Fgs-json%2Fxml%3Ffileid%3Df847f01b-0c2e-4e84-9e51-4534e064ced6)
+for Brandenburg. These have useful street, locality and postcode fields or
+layers. They are separately updated products. Before using either as an index,
+verify pagination, geographic and historical coverage against the pinned
+Overture release, and the source terms for the index itself.
+
 The experimental platform workflow prepares a portable Windows bundle, an
 Intel Mac DMG and Home Assistant images for amd64 and aarch64. Its smoke tests
 run without private records. These packages need successful runs on their
