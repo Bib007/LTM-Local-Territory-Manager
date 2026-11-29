@@ -141,7 +141,7 @@ class IBBulkSuggestionsTests(unittest.TestCase):
             card['geo_addresses'].append(self.store.get('geo','similar'))
             card['address_ids'].append('similar')
             self.store.put('cards',card)
-        ident=self.manual('2',road='Prøvevæg')
+        ident=self.manual('2',road='Prøveveg')
         row=next(r for r in self.preview()['rows'] if r['id']==ident)
         self.assertFalse(row['selectable'])
 
