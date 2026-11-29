@@ -27,7 +27,7 @@ const MapExport={
   },
   async prepareOSM(id,options={}){
     const entry=this.osmEntry(id),map=entry?.map,points=this.exportPoints(id,options);
-    if(!map||MapBackground.mode!=='road')throw Error('Åbn kortet, og vælg Vejkort · OpenStreetMap først.');
+    if(!map||!['road','protomaps'].includes(MapBackground.mode))throw Error('Åbn kortet, og vælg Vejkort · OpenStreetMap først.');
     if(!points.length)throw Error('Gem kortets grænse eller adresser først.');
     if(DistrictMap.id===id&&DistrictMap.map===map){DistrictMap.road='';if(el('districtMapRoad'))el('districtMapRoad').value='';DistrictMap.draw(false);}
     const deadline=Date.now()+20000;
@@ -60,7 +60,7 @@ const MapExport={
   osmSnapshot(id,{tight=false,...options}={}){
     const mapId=DistrictMap.map&&DistrictMap.id===id?'districtMap':GeoUI.map&&!GeoUI.whole&&GeoUI.target===id?'geographicEditor':'';
     const entry=MapBackground.instances.get(mapId),map=entry?.map;
-    if(!map||MapBackground.mode!=='road')throw Error('Åbn kortet, og vælg Vejkort · OpenStreetMap først.');
+    if(!map||!['road','protomaps'].includes(MapBackground.mode))throw Error('Åbn kortet, og vælg Vejkort · OpenStreetMap først.');
     return this.captureMap(map,entry.layer,tight?this.tightCrop(id,map,map.getSize(),options):null);
   },
   captureMap(map,layer,crop=null){
