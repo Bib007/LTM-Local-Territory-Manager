@@ -63,6 +63,40 @@ class ReadableExportTests(unittest.TestCase):
                 for secret in (b'DO_NOT_EXPORT_KEY',b'DO_NOT_EXPORT_PASSWORD',b'DO_NOT_EXPORT_TOKEN'):self.assertNotIn(secret,value)
             for row in z.read('SHA256SUMS.txt').decode().splitlines():
                 digest,n=row.split('  ',1);self.assertEqual(hashlib.sha256(z.read(n)).hexdigest(),digest)
+    def test_editable_archive_forms_cover_all_pages_and_empty_fields(self):
+        from resource_paths import vendor_dir
+        sys.path.insert(0,str(vendor_dir()))
+        from pypdf import PdfReader, PdfWriter
+        with self.store.transaction():
+            card=self.store.require('cards','c')
+            card['addresses']=[{'road':'Fiktivvej %02d'%i,'numbers':'1–9','count':5} for i in range(25)]
+            self.store.put('cards',card)
+            for i in range(30):
+                self.store.put('ib',{'id':'fictional-'+str(i),'card_id':'c','road':'Fiktivvej','number':str(i+1),'date':'2024-01-01'})
+        job=self.export.prepare(editable=True)
+        self.assertTrue(job['editable']);self.assertEqual(job['fronts'],[])
+        for item in job['cards']:
+            self.export.image({'token':job['token'],'card_id':item['card']['id'],'png':'data:image/png;base64,'+base64.b64encode(self.raw_front).decode()})
+        with zipfile.ZipFile(io.BytesIO(self.finish(job['token']))) as z:
+            front=PdfReader(io.BytesIO(z.read('PDF/01-alle-forsider.pdf')))
+            back=PdfReader(io.BytesIO(z.read('PDF/02-alle-IB-bagsider.pdf')))
+            s13=PdfReader(io.BytesIO(z.read('S-13/S-13-2024-2025.pdf')))
+            for pdf in (front,back,s13):
+                fields=pdf.get_fields()
+                self.assertTrue(fields)
+                self.assertTrue(all(page.get('/Annots') for page in pdf.pages))
+                self.assertTrue(all(field.get('/FT')=='/Tx' for field in fields.values()))
+                self.assertTrue(any(field.get('/V')=='' for field in fields.values()))
+                self.assertTrue(all(not (field.get('/Ff',0)&1) for field in fields.values()))
+            self.assertEqual(len(front.pages),4)
+            self.assertEqual(len(back.pages),3)
+            self.assertEqual(len(s13.get_fields()),282)
+            self.assertEqual(front.get_fields()['page_0003_street_01']['/V'],'Fiktivvej 24 1–9')
+            writer=PdfWriter(clone_from=front)
+            writer.update_page_form_field_values(writer.pages[0],{'page_0001_territory_number':'F-NEW'},auto_regenerate=False)
+            out=io.BytesIO();writer.write(out)
+            self.assertEqual(PdfReader(out).get_fields()['page_0001_territory_number']['/V'],'F-NEW')
+
     def test_token_revision_completeness_and_replacement(self):
         first=self.export.prepare();second=self.export.prepare()
         with self.assertRaises(ValueError):self.finish(first['token'])

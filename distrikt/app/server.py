@@ -412,7 +412,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 phase=data.get('phase','boundaries')
                 if phase not in ('boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
                 return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out,data.get('target_type','(Imported)'),phase=phase,destination=data.get('destination')))
-            if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare())
+            if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare(editable=data.get('editable') is True))
             if self.path=='/api/export/readable/cancel':return self.send(self.server.readable.cancel(data.get('token')))
             if self.path=='/api/export/readable/image':return self.send(self.server.readable.image(data))
             if self.path=='/api/export/readable/finish':return self.archive_response('LTM-laesearkiv.zip',lambda out:self.server.readable.finish(data.get('token'),out))

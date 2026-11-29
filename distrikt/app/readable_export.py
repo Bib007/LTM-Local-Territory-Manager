@@ -208,7 +208,7 @@ class SnapshotView:
 
 class ReadableExport:
     def __init__(self,store):self.store=store;self.lock=threading.RLock();self.job=None
-    def prepare(self):
+    def prepare(self,editable=False):
         with self.lock,self.store.lock:
             state=self.store.state();geo=self.store.all('geo');view=SnapshotView(state,geo);cards=[]
             from overture_licenses import card_notices, check_output
@@ -227,8 +227,8 @@ class ReadableExport:
                     exported['source_notices']=card_notices(c,geo)
                     cards.append({'card':exported,'members':members,'name':public_name(view,c)+(' · Arkiveret' if c.get('archived') else '')})
             self.clear()
-            self.job={'temp':tempfile.TemporaryDirectory(prefix='ltm-readable-'),'token':secrets.token_hex(24),'revision':state['revision'],'state':state,'geo':geo,'cards':cards,'images':{},'front_images':{},'back_images':{},'until':time.monotonic()+3600}
-            return {**{k:self.job[k] for k in ('token','revision','cards')},'fronts':[c['id'] for c in state['cards']+state.get('archived_cards',[])]}
+            self.job={'temp':tempfile.TemporaryDirectory(prefix='ltm-readable-'),'token':secrets.token_hex(24),'revision':state['revision'],'state':state,'geo':geo,'cards':cards,'images':{},'front_images':{},'back_images':{},'editable':editable is True,'until':time.monotonic()+3600}
+            return {**{k:self.job[k] for k in ('token','revision','cards')},'fronts':[] if self.job['editable'] else [c['id'] for c in state['cards']+state.get('archived_cards',[])],'editable':self.job['editable']}
     def clear(self):
         if self.job:
             job,self.job=self.job,None
@@ -268,21 +268,29 @@ class ReadableExport:
             job=self.require(token)
             if len(job['images'])!=len(job['cards']):raise ValueError('Ikke alle digitale kort er dannet. Ingen eksportpakke er hentet.')
             state=job['state'];files=tables(state,job['geo']);cards=state['cards']+state.get('archived_cards',[]);refs={c['id']:c['number'] for c in cards}
-            if len(job['front_images'])!=len(cards):raise ValueError('Ikke alle forsider er dannet. Ingen eksportpakke er hentet.')
-            backs=job['back_images']
-            if len(backs)!=len(cards) or any(c['id'] not in backs or len(backs[c['id']]['images'])!=backs[c['id']]['total'] for c in cards):
-                raise ValueError('Ikke alle IB-bagsider er dannet. Ingen eksportpakke er hentet.')
-            back_pages=[backs[c['id']]['images'][index] for c in cards for index in range(backs[c['id']]['total'])]
-            image_groups=[('PDF/01-alle-forsider.pdf','Forsider',[job['front_images'][c['id']] for c in cards],False),
-                ('PDF/02-alle-IB-bagsider.pdf','IB-bagsider',back_pages,True),
-                ('PDF/03-alle-digitale-kort.pdf','Digitale kort',[job['images'][c['card']['id']] for c in job['cards']],False)]
+            if job['editable']:
+                from archive_forms import front_pdf, ib_pdf
+                files['PDF/01-alle-forsider.pdf']=front_pdf(state)
+                files['PDF/02-alle-IB-bagsider.pdf']=ib_pdf(state)
+                image_groups=[('PDF/03-alle-digitale-kort.pdf','Digitale kort',[job['images'][c['card']['id']] for c in job['cards']],False)]
+            else:
+                if len(job['front_images'])!=len(cards):raise ValueError('Ikke alle forsider er dannet. Ingen eksportpakke er hentet.')
+                backs=job['back_images']
+                if len(backs)!=len(cards) or any(c['id'] not in backs or len(backs[c['id']]['images'])!=backs[c['id']]['total'] for c in cards):
+                    raise ValueError('Ikke alle IB-bagsider er dannet. Ingen eksportpakke er hentet.')
+                back_pages=[backs[c['id']]['images'][index] for c in cards for index in range(backs[c['id']]['total'])]
+                image_groups=[('PDF/01-alle-forsider.pdf','Forsider',[job['front_images'][c['id']] for c in cards],False),
+                    ('PDF/02-alle-IB-bagsider.pdf','IB-bagsider',back_pages,True),
+                    ('PDF/03-alle-digitale-kort.pdf','Digitale kort',[job['images'][c['card']['id']] for c in job['cards']],False)]
             files['PDF/04-alle-opgaver.pdf']=text_pdf('Alle opgaver',[(('Kort '+refs.get(r.get('card_id'),'')+' · ' if r.get('card_id') else '')+('Udført' if r.get('resolved') else 'Åben'),[r.get('text',''),'Oprettet: '+str(r.get('created','')),'Gentagelse: '+json.dumps(r.get('recurrence'),ensure_ascii=False),'Historik: '+json.dumps(r.get('task_history',[]),ensure_ascii=False)]) for r in state['notes']])
             days=[state['today']]
             for kind,keys in [('cards',('last_completed',)),('archived_cards',('last_completed',)),('loans',('assigned','cycle_start','returned')),('completions',('date','previous_completed'))]:
                 days.extend(r.get(k) for r in state.get(kind,[]) for k in keys if r.get(k))
             years=sorted({date.fromisoformat(d).year+(date.fromisoformat(d).month>=9) for d in days})
-            for year in range(min(years),max(years)+1):files['S-13/S-13-%d-%d.pdf'%(year-1,year)]=s13_pdf(state,year)
+            for year in range(min(years),max(years)+1):files['S-13/S-13-%d-%d.pdf'%(year-1,year)]=s13_pdf(state,year,editable=job['editable'])
             files['LAES-MIG.txt']=('LTM · lokalt læsearkiv\n\nIndeholder private navne, udlån, IB og opgaver. Opbevar pakken privat.\nPDF: aktive og arkiverede kort, hvor data findes. Forsider på original blank formular, IB pr. kort, digitale kort med gemte grænser og adressepunkter samt alle opgaver. Store tekstmængder fortsætter på næste side. Kort uden geografi findes i forsider/CSV, ikke som opdigtede digitale kort.\nKML: gemte geografiske kortgrænser og adressepunkter.\nS-13: hvert tjenesteår fra ældste gemte dato til nyeste; aktive og arkiverede kort indgår.\nCSV: UTF-8 med semikolon. Præcise adresser bevares; ældre vejlinjer er mærket som vejlinjer. Ingen intervaller opfindes. Tekst der kan opfattes som regnearksformler får en indledende apostrof. CSV bevarer Unicode; tegn udenfor PDF-fontens tegnsæt angives med U+kode i læse-PDF.\nIngen adgangskoder, API-nøgler, forbindelsesfiler, sessionsnøgler eller rå indstillinger er medtaget. Pakken erstatter ikke LTM-sikkerhedskopien og kan ikke gendannes som en backup. Eksporten godkender ikke genprint og ændrer ikke Google-adgang.\n').encode('utf-8')
+            if job['editable']:
+                files['LAES-MIG.txt']+=('\nS-12, IB og S-13 har redigerbare PDF-felter, også på fortsættelsessider. Ændringer i PDF ændrer ikke LTM. Forsider med lange vejlister fortsætter på nye sider. Arkivets PDF-formularer er læsekopier, ikke godkendt fysisk print; kortgrafik og formularbaggrunde er faste.\n').encode('utf-8')
             files['KML/distriktskort.kml']=map_kml(job['cards'])
             checksums={}
             with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as archive:
