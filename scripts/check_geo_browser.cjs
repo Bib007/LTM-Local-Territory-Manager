@@ -26,15 +26,10 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
    if(u.pathname==='/api/share/qr')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="white"/><text x="5" y="50">Fictional</text></svg>'});
    if(u.pathname==='/api/address-source/status')return json({configured:false});
    if(u.pathname==='/api/address-source/diagnose'){assert.deepEqual(route.request().postDataJSON(),{});return json({status:'COMPLETE',probes:[{entity:'DAR_NavngivenVej',variant:'plain',status:'ACCEPTED'},{entity:'DAR_Husnummer',variant:'batch',status:'GQL-REJECTED',codes:['HC0011'],terms:['aliases','arguments','complexity','supported']}]});}
-   if(u.pathname==='/api/export/readable/prepare')return json({token:'FICTIONAL_READABLE',revision:storedState.revision,fronts:['c1'],cards:[{card:{id:'c1',number:'101',geo_polygon:points,map_color:'#477596'},name:'Fiktivt eksportkort',members:[geo.addresses[0]]}]});
-   if(u.pathname==='/api/export/readable/image'){const data=route.request().postDataJSON();assert.equal(data.token,'FICTIONAL_READABLE');assert.equal(data.card_id,'c1');assert.match(data.png,/^data:image\/png;base64,/);if(data.side==='front')readableFronts++;
-    else if(data.side==='back'){
-     readableBacks++;assert.equal(data.page,0);assert.equal(data.pages,1);
-     const raw=Buffer.from(data.png.slice('data:image/png;base64,'.length),'base64');
-     assert.deepEqual([raw.readUInt32BE(16),raw.readUInt32BE(20)],[1560,2200],'IB image must keep the portrait canonical layout');
-    }else readableImages++;return json({ok:true});}
+   if(u.pathname==='/api/export/readable/prepare'){assert.deepEqual(route.request().postDataJSON(),{editable:true});return json({token:'FICTIONAL_READABLE',revision:storedState.revision,editable:true,fronts:[],cards:[{card:{id:'c1',number:'101',geo_polygon:points,map_color:'#477596'},name:'Fiktivt eksportkort',members:[geo.addresses[0]]}]});}
+   if(u.pathname==='/api/export/readable/image'){const data=route.request().postDataJSON();assert.equal(data.token,'FICTIONAL_READABLE');assert.equal(data.card_id,'c1');assert.match(data.png,/^data:image\/png;base64,/);assert.ok(!data.side||data.side==='map','Editable forms are generated on the server, not rasterized by the browser');readableImages++;return json({ok:true});}
    if(u.pathname==='/api/export/readable/cancel')return json({ok:true});
-   if(u.pathname==='/api/export/readable/finish'){assert.equal(readableImages,1);assert.equal(readableFronts,1);assert.equal(readableBacks,1);readableFinished++;return route.fulfill({contentType:'application/zip',body:Buffer.from('PK-FICTIONAL-READABLE')});}
+   if(u.pathname==='/api/export/readable/finish'){assert.equal(readableImages,1);assert.equal(readableFronts,0);assert.equal(readableBacks,0);readableFinished++;return route.fulfill({contentType:'application/zip',body:Buffer.from('PK-FICTIONAL-READABLE')});}
    if(u.pathname==='/api/restore/preview')return json({token:'FICTIONAL_RESTORE',warning:'Fictional backup review',counts:{cards:1}});
    if(u.pathname==='/api/restore/apply'){const data=route.request().postDataJSON();assert.equal(data.token,'FICTIONAL_RESTORE');writes.push({action:'FAKE_RESTORE_APPLY',data});await new Promise(resolve=>releaseRestore=resolve);storedState.revision+='-restored';return json({safety_backup:'FICTIONAL-safety.zip'});}
    if(u.pathname==='/api/mutate'){const body=route.request().postDataJSON();writes.push(body);
@@ -261,7 +256,7 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
   const readableStatus=await page.locator('#readableExportProgress').innerText();
   assert.equal(readableStatus,await page.evaluate(()=>I18n.text('Læsearkivet er sendt til browserens downloads. Kontrollér ZIP-filen.')));
   assert.match(archiveFile.suggestedFilename(),/^LTM-laesearkiv-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.zip$/);
-  assert.equal(readableFinished,1);assert.equal(readableImages,1);assert.equal(readableFronts,1);assert.equal(readableBacks,1);
+  assert.equal(readableFinished,1);assert.equal(readableImages,1);assert.equal(readableFronts,0);assert.equal(readableBacks,0);
   assert.equal(await page.locator('#readableExportInclude').count(),0);
   await page.locator('#dialog .dialogClose').click();
   // Publisher suggestions remain readable in the real dark theme, with pointer and keyboard selection.
