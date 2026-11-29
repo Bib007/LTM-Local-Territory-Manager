@@ -1,5 +1,13 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.7 · 2026-11-29
+
+- Manual S-12 street lines save with the correct revision check and separate fields.
+- OpenStreetMap backgrounds remain visible at international zoom levels.
+- Do-not-call suggestions normalize case, spacing, punctuation and aa/å. Unique matches above 95% can be approved in bulk; other suggestions from 80% require individual approval. House number, unit and supplied postcode must match.
+- Reading archive exports tolerate background refreshes with unchanged revisions. Actual concurrent changes still stop the export.
+- Editable S-12, do-not-call and S-13 reading copies, including blank fields and continuation pages. Long street lists paginate. Physical printing and license restrictions are unchanged.
+
 ## 1.15.0-beta.6 · 2026-11-28
 
 - Start the Territory Helper import from the first step of setup, approve all territories, and continue the guide. Review import warnings under Follow-ups.

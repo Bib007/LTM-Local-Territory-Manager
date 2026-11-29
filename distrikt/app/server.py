@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.0-beta.6'
+VERSION='1.15.0-beta.7'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -412,7 +412,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 phase=data.get('phase','boundaries')
                 if phase not in ('boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
                 return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out,data.get('target_type','(Imported)'),phase=phase,destination=data.get('destination')))
-            if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare())
+            if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare(editable=data.get('editable') is True))
             if self.path=='/api/export/readable/cancel':return self.send(self.server.readable.cancel(data.get('token')))
             if self.path=='/api/export/readable/image':return self.send(self.server.readable.image(data))
             if self.path=='/api/export/readable/finish':return self.archive_response('LTM-laesearkiv.zip',lambda out:self.server.readable.finish(data.get('token'),out))
