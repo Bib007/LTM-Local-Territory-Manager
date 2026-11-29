@@ -11,7 +11,7 @@ SAVE={
  'note.save':('notes',{'text','card_id','recurrence'}),
  'ib.save':('ib',{'address_id','road','number','date','date_text','postcode'}),
  'area.save':('settings',{'name','map_color'}),
- 'settings.save':('settings',{'congregation','folder_minimum','rural_minimum','rural_mode','require_revision','publisher_card_guidance','folder_enabled','location_labels','history_years','overdue_message_template'}),
+ 'settings.save':('settings',{'congregation','folder_minimum','rural_minimum','rural_mode','require_revision','publisher_card_guidance','folder_enabled','location_labels','history_years','overdue_message_template','ib_auto_match_threshold','external_data_enabled'}),
  'visit.save':('visits',{'date','note'}),
  'card.color':('cards',{'map_color'}),
  'geo.boundary':('cards',{'geo_polygon'}),

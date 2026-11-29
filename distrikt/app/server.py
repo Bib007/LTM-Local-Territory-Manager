@@ -286,7 +286,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send(self.server.app_state(self.profile_token()))
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
-            if path=='/api/update-check':return self.send(self.server.update_checker.check())
+            if path=='/api/update-check':
+                from address_provider import external_data_enabled
+                return self.send(self.server.update_checker.check() if external_data_enabled(self.server.store) else None)
             if path=='/api/activity':
                 items=self.server.profiles.authors(self.server.store.activity())
                 if self.profile_user:
@@ -440,6 +442,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     with self.server.sharing.lock:
                         result=self.server.restores.apply(data.get('token'));self.server.profiles.bases.clear()
                         return self.send(result)
+            if self.path in ('/api/address-source/overture-preview','/api/address-source/connect','/api/address-source/check','/api/address-source/diagnose','/api/geo/download'):
+                from address_provider import require_external_data
+                require_external_data(self.server.store)
             if self.path=='/api/address-source/overture-preview':
                 if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
                 from overture_preview import download_preview
@@ -488,6 +493,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     raise UIError('Automatisk kortinddeling er sat på pause. Brug korteditoren til at oprette kort.')
                 with self.server.address_schedule.lock:
                     change=data.get('data',{})
+                    if data.get('action')=='settings.save' and isinstance(change,dict) and change.get('external_data_enabled') is False and self.server.downloads.status().get('status')=='running':
+                        raise ValueError('Afslut eller sæt den aktuelle hentning på pause, før ekstern datahentning slås fra.')
                     provider_change=(data.get('action')=='settings.save' and isinstance(change,dict) and 'address_provider' in change or data.get('action')=='setup.onboarding.save' and isinstance(change,dict) and isinstance(change.get('answers'),dict) and 'address_provider' in change['answers'])
                     if provider_change and self.server.downloads.status().get('status')=='running':raise ValueError('Afslut adressehentningen før adressekilden ændres.')
                     if data.get('action') in ('geo.main.prune','geo.main.save','address.change.outside.reject') and self.server.address_schedule.busy():raise ValueError('Vent på den automatiske adressekontrol før grænsen ændres eller adresser ryddes op.')

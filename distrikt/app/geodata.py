@@ -29,7 +29,8 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         self.address_source=address_source if address_source is not None else (Datafordeler(store.root) if store is not None else None)
     def start(self,kind,data):
         if kind not in ('road','area','osm','postcode','boundary'):raise ValueError('Ukendt hentning.')
-        from address_provider import selected,require_danish
+        from address_provider import selected,require_danish,require_external_data
+        require_external_data(self.store)
         provider=selected(self.store)
         if kind!='osm' and not (provider=='overture' and kind in ('area','boundary','road','postcode')):require_danish(self.store)
         if provider=='overture' and kind in ('area','boundary','road','postcode'):
@@ -99,6 +100,8 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         finally:
             with self.lock:self.active=None;self._received_addresses.clear();self.deadline=None;self.background_work=False
     def request(self,host,path,params=None,query=None):
+        from address_provider import require_external_data
+        require_external_data(self.store)
         if host not in ('adressevaelger.dk','overpass-api.de','services.datafordeler.dk'):raise ValueError('Ukendt datakilde.')
         url='https://'+host+path
         if params:url+='?'+urllib.parse.urlencode(params)
@@ -113,6 +116,7 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         timeout=120 if boundary_job else 45
         label=('DAR-kontroltal' if (params or {}).get('count') else 'DAR-adresseside '+str((params or {}).get('page',1)))
         for attempt in range(attempts):
+            require_external_data(self.store)
             if attempts>1:self.check_cancel()
             delay=(2,5)[min(attempt,1)]
             error_type=SourceUnavailable
@@ -168,7 +172,8 @@ class Downloads(PostcodeDownload,BoundaryDownload,DarDownload):
         with self.store.lock:cfg=self.store.get('geo','config') or {}
         return cfg.get('token') or PUBLIC_TOKEN
     def suggest(self,road,postcode=''):
-        from address_provider import selected
+        from address_provider import selected,external_data_enabled
+        if not external_data_enabled(self.store):return {'suggestions':[]}
         if selected(self.store)!='danish':return {'suggestions':[]}
         road=str(road).strip();post=str(postcode).strip()
         if not 2<=len(road)<=40:raise ValueError('Skriv mindst to tegn og højst 40 tegn i vejnavnet.')

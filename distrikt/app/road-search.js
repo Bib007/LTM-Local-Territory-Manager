@@ -2,6 +2,7 @@
 // Only the public road-name fields opt in. Never attach to IB or person inputs.
 const RoadSearch={
   online:true,widgets:new WeakMap(),
+  allowed(){return this.online&&!(typeof state!=='undefined'&&state?.settings?.external_data_enabled===false);},
   normalize(s){return String(s).toLocaleLowerCase('da').replace(/\bgammel\b/g,'gl').replace(/[.,]/g,'').replace(/\s+/g,' ').trim();},
   field(id,value=''){return `<div class="roadSearch"><input id="${id}" name="road" data-road-search autocomplete="off" maxlength="40" value="${esc(value)}" ${I18n.attribute('placeholder',"Vejnavn")} role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}List" required><div id="${id}List" class="roadSuggestions" role="listbox" hidden></div><small class="hint roadSearchHint" aria-live="polite">${ui("Vælg et forslag for korrekt navn og postnummer.")}</small></div>`;},
   local(q,post){
@@ -21,13 +22,14 @@ const RoadSearch={
     const widget=this.state(input);clearTimeout(widget.timer);const sequence=++widget.sequence;
     const q=input.value.trim(),post=input.form.elements.postcode.value.trim();
     if(q.length<2){this.draw(input,[],'Skriv mindst to tegn for vejforslag.');return;}
-    const local=this.local(q,post);this.draw(input,local,this.online?'Søger officielle vejnavne…':'Forslag fra dine lokale kortdata.');
-    if(!this.online)return;
+    const local=this.local(q,post);this.draw(input,local,this.allowed()?'Søger officielle vejnavne…':'Forslag fra dine lokale kortdata.');
+    if(!this.allowed())return;
     if(post&&!/^\d{4}$/.test(post)){this.draw(input,local,'Udfyld fire cifre i postnummeret, eller lad feltet være tomt.');return;}
     widget.timer=setTimeout(async()=>{
       try{
+        if(!this.allowed())return;
         const data=await(await api('/api/geo/suggest?road='+encodeURIComponent(q)+'&postcode='+encodeURIComponent(post))).json();
-        if(sequence!==widget.sequence||!input.isConnected)return;
+        if(sequence!==widget.sequence||!input.isConnected||!this.allowed())return;
         const result=new Map();for(const s of local)result.set(s.road+'|'+s.postcode,s);for(const s of data.suggestions)result.set(s.road+'|'+s.postcode,s);
         const items=[...result.values()].slice(0,16);this.draw(input,items,items.length?'Vælg vejnavnet fra listen.':'Ingen forslag. Prøv et kortere vejnavn eller et andet postnummer.');
       }catch(e){if(sequence===widget.sequence&&input.isConnected)this.draw(input,local,local.length?'Online søgning er utilgængelig. Lokale forslag kan stadig bruges.':e.message);}

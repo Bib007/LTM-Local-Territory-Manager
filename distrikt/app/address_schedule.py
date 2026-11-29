@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from admin_store import signature
-from address_provider import selected
+from address_provider import selected, external_data_enabled
 from overture_licenses import REVIEWED_RELEASE
 from runtime_pressure import resource_pressure
 
@@ -33,13 +33,15 @@ class AddressSchedule:
             row['selected_provider']=selected(self.store)
             if row['selected_provider']!=row.get('provider','danish') and row.get('enabled'):
                 row['status']='paused';row['message']='Adressekontrollen er sat på pause efter skift af adressekilde. Gem tidsplanen for den valgte kilde.'
+            if not external_data_enabled(self.store) and row.get('enabled'):
+                row['status']='paused';row['message']='Ekstern datahentning er slået fra. Tidsplanen er bevaret.'
             row['pending']=self.store.geo_info().get('changes',0)
             if self.job:
                 job=self.downloads.status(self.job)
                 row['progress']={k:job[k] for k in ('completed','total','received_count') if k in job}
         return row
     def busy(self):
-        with self.store.lock:return bool(self.row().get('run'))
+        with self.store.lock:return bool(self.row().get('run')) and (external_data_enabled(self.store) or bool(self.job and self.downloads.status(self.job)['status']=='running'))
     def configure(self,data):
         with self.lock:
             if not self.available:raise ValueError('Automatisk adressekontrol findes på Home Assistant.')
@@ -87,6 +89,7 @@ class AddressSchedule:
         with self.lock:
             current=self.clock()
             with self.store.lock:row=self.row()
+            if not external_data_enabled(self.store):return
             if not row.get('enabled'):
                 if row.get('run'):
                     if self.job and self.downloads.status(self.job)['status']=='running':return
