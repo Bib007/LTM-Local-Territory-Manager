@@ -27,7 +27,9 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-browser-') as folder:
     store=Store(folder)
     store.mutate('geo.import',{'records':[dict(id='fictional-a',entity='address',road='Fiktivvej',number='8',postcode='9999',lng=10,lat=55,count=1)],'source':'Invented test data'})
     card=store.mutate('geo.assign',{'address_ids':['fictional-a'],'number':'901'})['id']
-    store.mutate('revision.approve',{'card_id':card,'side':'front'})
+    # Keep one real, independent follow-up so the navigation badge exists before OCR.
+    # The geographic assignment changes the front; leave its print revision pending.
+    assert store.require('cards',card)['front_revision']
     store.mutate('revision.approve',{'card_id':card,'side':'back'})
     store.mutate('setup.onboarding.save',{'answers':{'mode':'desk','boundary':'later','cards':'numbers','ib':'later'},'tour_completed':True})
     server=Server(('127.0.0.1',0),store,access_host='127.0.0.1',password='Fictional-pass-123')
