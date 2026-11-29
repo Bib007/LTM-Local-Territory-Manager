@@ -45,6 +45,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
   await submit({target:form('historySettingsForm',[['history_years','7']]),preventDefault(){}});
   await submit({target:form('externalDataForm',[['external_data_enabled','on']]),preventDefault(){}});
   await submit({target:form('externalDataForm',[]),preventDefault(){}});
+  await submit({target:form('driveTransparencyForm',[['drive_map_transparency','45']]),preventDefault(){}});
   await submit({target:form('areaForm',[['name','Menighed og mappe <invented>']],{id:'area-1'}),preventDefault(){}});
   payloads[language]=JSON.parse(JSON.stringify(writes.slice(start).map(({action,data})=>({action,data}))));
   const before=writes.length;await run('TransferUI.preview({size:12})');assert.equal(writes.length,before,'Preview must never import data');
@@ -53,7 +54,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
   assert.equal(requests.at(-1).url,'/api/restore/preview');assert.equal(requests.at(-1).options.headers['X-Distrikt-Token'],'INVENTED_TOKEN');
  }
  assert.deepEqual(contracts.en,contracts.da,'Translated labels must keep values, keys, limits and confirmation actions');
- assert.deepEqual(payloads.en,payloads.da);assert.equal(payloads.en[0].data.folder_minimum,30);assert.equal('external_data_enabled' in payloads.en[0].data,false);assert.equal('external_data_enabled' in payloads.en[1].data,false);assert.deepEqual(payloads.en[3].data,{external_data_enabled:true});assert.deepEqual(payloads.en[4].data,{external_data_enabled:false});assert.equal(payloads.en[0].data.require_revision,true);assert.equal(payloads.en[1].data.require_revision,false);assert.equal(payloads.en[1].data.rural_mode,'auto');
+ assert.deepEqual(payloads.en,payloads.da);assert.equal(payloads.en[0].data.folder_minimum,30);assert.equal('external_data_enabled' in payloads.en[0].data,false);assert.equal('external_data_enabled' in payloads.en[1].data,false);assert.deepEqual(payloads.en[3].data,{external_data_enabled:true});assert.deepEqual(payloads.en[4].data,{external_data_enabled:false});assert.deepEqual(payloads.en[5].data,{drive_map_transparency:45});assert.equal(payloads.en[0].data.require_revision,true);assert.equal(payloads.en[1].data.require_revision,false);assert.equal(payloads.en[1].data.rural_mode,'auto');
  assert.equal(payloads.en[2].action,'settings.save');
  assert.equal(payloads.en[2].data.history_years,7);
  assert.deepEqual(payloads.en[0].data.publisher_card_guidance,{member:1,pioneer:2,assistant:3,overseer:4});
