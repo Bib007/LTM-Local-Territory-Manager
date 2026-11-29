@@ -1,0 +1,59 @@
+"""Independent physical S-12 entries; exclusively fictional addresses."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
+from store import Store
+from front_labels import token
+from overture_licenses import check_output, card_notices
+from profile_policy import state_for
+from geography import street_rows
+
+
+class ManualOverturePrint(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.store=Store(self.tmp.name)
+        self.id=self.store.mutate('card.save',{'number':'FICT-101','temporary':True})['id']
+        self.geo={'id':'overture:fictional','entity':'address','source':'Overture Maps','road':'Kildeprøvevej','number':'7','postcode':'99999','country_code':'NO','count':1,'type':'Hus','lng':10.0,'lat':60.0,'provenance':[{'dataset':'no/countrywide','license':'CC-BY-4.0'}]}
+        self.set_geo([self.geo])
+        self.rows=[{'road':'Uafhængig prøvevej','numbers':'1–9','count':5},{'road':'Prøvesti','numbers':'hele vejen','count':None}]
+    def tearDown(self):self.store.close();self.tmp.cleanup()
+    def set_geo(self,rows,ids=None):
+        with self.store.transaction():
+            c=self.store.require('cards',self.id)
+            c.update(geo_addresses=rows,address_ids=ids if ids is not None else [a['id'] for a in rows],addresses=street_rows(rows),temporary=False)
+            self.store.put('cards',c)
+    def view(self):return next(c for c in self.store.state()['cards'] if c['id']==self.id)
+    def save(self,rows,independent=True,expected=None):
+        return self.store.mutate('card.front_labels.save',{'card_id':self.id,'expected_token':expected or token(self.store.require('cards',self.id)),'manual_print_rows':rows,'independent':independent})
+    def test_separate_rows_change_front_token_and_keep_digital_data(self):
+        before=self.view();self.assertTrue(before['overture_print_blocked'])
+        notices=card_notices(self.store.require('cards',self.id));self.assertTrue(notices)
+        self.save(self.rows);after=self.view()
+        self.assertEqual(after['manual_print_rows'][0]['road'],self.rows[0]['road'])
+        self.assertTrue(after['manual_print_rows'][1]['count_unknown'])
+        self.assertEqual(before['front_addresses'],after['front_addresses'])
+        self.assertEqual(before['geo_addresses'],after['geo_addresses'])
+        self.assertEqual(before['addresses'],after['addresses'])
+        self.assertTrue(after['overture_print_blocked']);self.assertTrue(after['front_revision'])
+        self.assertNotEqual(before['front_print_token'],after['front_print_token'])
+        self.assertEqual(before['back_print_token'],after['back_print_token'])
+        self.assertEqual(notices,card_notices(self.store.require('cards',self.id)))
+        with self.assertRaises(ValueError):check_output([self.store.require('cards',self.id)])
+        with self.assertRaises(ValueError):self.save([],expected=before['front_labels_token'])
+        self.set_geo([dict(self.geo,number='17')]);self.assertEqual(self.view()['manual_print_rows'],after['manual_print_rows'])
+        self.save([]);self.assertEqual(self.view()['manual_print_rows'],[]);self.assertTrue(self.view()['overture_print_blocked'])
+    def test_requires_independent_confirmation_and_valid_rows(self):
+        for rows,confirmed in [(self.rows,False),([dict(self.rows[0],count=True)],True),([dict(self.rows[0],count=-1)],True),([dict(self.rows[0],road='bad\nroad')],True),([dict(self.rows[0],source_ids=['x'])],True)]:
+            with self.subTest(rows=rows,confirmed=confirmed),self.assertRaises(ValueError):self.save(rows,confirmed)
+        self.assertFalse(self.view().get('manual_print_rows'))
+    def test_gate_linked_missing_and_mixed_sources_and_profile(self):
+        self.set_geo([],['overture:missing']);self.assertTrue(self.view()['overture_print_blocked'])
+        self.set_geo([self.geo]);self.save(self.rows)
+        user={'id':'fictional','name':'Fictional','permissions':{'cards.view','cards.front_text'},'onboarded':True,'revision':1,'desk_only':True}
+        c=state_for(dict(self.store.state(),beta=False),user)['cards'][0]
+        self.assertTrue(c['overture_print_blocked']);self.assertTrue(c['manual_print_rows']);self.assertNotIn('geo_addresses',c)
+        free=dict(self.geo,id='overture:free',country_code='NL',provenance=[{'dataset':'BAG Light','license':'CC0-1.0'}])
+        self.set_geo([free,self.geo]);self.assertTrue(self.view()['overture_print_blocked'])
+        self.set_geo([free]);self.assertFalse(self.view()['overture_print_blocked'])

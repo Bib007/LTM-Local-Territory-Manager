@@ -192,8 +192,21 @@ function paginateIBSheets(doc){
 }
 function ibOverviewDocument(items){const language=I18n.language(),t=(key,params)=>esc(I18n.format(key,params));return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>${t('IB-overblik')}</title><style>body{margin:0;background:#eee;color:#182b38;font:12px Arial}.bar{background:white;padding:15px;position:sticky;top:0}.page{max-width:180mm;margin:20px auto;background:white;padding:12mm;box-sizing:border-box}.page h1{margin:0 0 3mm}.page p{color:#526976}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #ccd8df;padding:2.5mm 2mm}th{background:#edf3f6;font-size:10px}@page{size:A4 portrait;margin:15mm}@media print{body{background:white}.bar{display:none}.page{max-width:none;margin:0;padding:0}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body><div class="bar"><button id="printIBOverview">${t('Udskriv / gem PDF')}</button><p>${t('A4 · 15 mm margener · listen indeholder private IB-oplysninger.')}</p></div><main class="page"><h1>${t('IB-overblik')}</h1><p>${t('{count} IB · kun lokal udskrift',{count:items.length})}</p><table><thead><tr><th>${t('Kort')}</th><th>${t('Vej, nr.')}</th><th>${t('Dato eller datotekst')}</th></tr></thead><tbody>${items.map(i=>`<tr><td>${esc(card(i.card_id)?.number||'—')}</td><td>${esc(i.road)} ${esc(i.number)}</td><td>${i.date_text?esc(i.date_text):fmt(i.date)}</td></tr>`).join('')}</tbody></table></main></body></html>`;}
 async function printIBOverview(items){if(printIBOverview.busy)return;printIBOverview.busy=true;let win;try{win=PrintPreview.open();if(!win)throw Error('Tillad et nyt vindue til print.');win.document.open();win.document.write(ibOverviewDocument(items));win.document.close();win.document.getElementById('printIBOverview').addEventListener('click',()=>win.print());}catch(error){win?.close();throw error;}finally{printIBOverview.busy=false;}}
-function printDocument(cards,side,cfg){
- if(cards.some(c=>c.overture_print_blocked||(c.geo_addresses||[]).some(a=>a.source==='Overture Maps'&&a.clean_print!==true)))throw Error(I18n.text("Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."));
+function physicalFrontCard(c){
+ const rows=c.manual_print_rows;
+ if(!Array.isArray(rows)||!rows.length)return null;
+ if(rows.length>300||rows.some(r=>!r||typeof r.road!=='string'||!r.road.trim()||typeof r.numbers!=='string'||!r.numbers.trim()||!Number.isInteger(r.count)||r.count<0||r.count>10000||(!r.count_unknown&&r.count<1)))return null;
+ // Only these independently entered rows may reach the physical front renderer.
+ const addresses=rows.map(({road,numbers,count,count_unknown})=>({road,numbers,count,count_unknown}));
+ return {...c,addresses,front_addresses:addresses,geo_addresses:[],address_ids:[],front_line_overrides:[],temporary:false};
+}
+function printDocument(cards,side,cfg,physical=false){
+ cards=cards.map(c=>{
+  const blocked=c.overture_print_blocked||(c.geo_addresses||[]).some(a=>a.source==='Overture Maps'&&a.clean_print!==true);
+  if(physical&&side==='front'&&c.manual_print_rows?.length){const manual=physicalFrontCard(c);if(manual)return manual;}
+  if(blocked)throw Error(I18n.text(physical&&side==='front'?'Opret uafhængige vejlinjer under Manuelle vejlinjer til fysisk print.':'Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret.'));
+  return c;
+ });
  const language=I18n.language(),t=key=>esc(I18n.text(key));
  const {width:w,height:h,x,y,mode,paper}=cfg,formLanguage=cfg.form_language||I18n.language();
  let css=`body{margin:0;background:#eee;font:13px Arial;color:black}.bar{background:white;padding:15px;position:sticky;top:0;z-index:10}.sheet{width:${w}mm;height:${h}mm;background:white;margin:20px auto;outline:1px solid #aaa;break-after:page}.sheet:last-child{break-after:auto}.content{transform:translate(${x}mm,${y}mm)}.cardPreview{position:relative;width:${w}mm;height:${h}mm}.cardPreview>img{position:absolute;inset:0;width:100%;height:100%}${cardQRCss()}.title{position:absolute;left:26%;top:calc(17% - 1mm);font-size:10pt}.number{position:absolute;left:81%;top:calc(17% - 1mm);font-size:10pt}.streets{position:absolute;left:7%;top:30%;width:86%;font-size:9pt}.streets>div{display:flex;justify-content:space-between;gap:2mm;padding:1.5mm 0}.cardPreview[data-form-language=en] .title{left:16.5%;top:17%}.cardPreview[data-form-language=en] .number{left:76.8%;top:17%}.cardPreview[data-form-language=en] .streets{top:25%}.ibPreview{width:${w}mm;height:${h}mm;overflow:hidden;padding:5mm;box-sizing:border-box;font:8pt Arial}.ibHead{display:flex;justify-content:space-between;border-bottom:2px solid black;padding-bottom:3mm;font-size:8pt}.ibCols,.ibRow{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid #999;padding:1.15mm 0}.ibPreview h4{color:black;margin:2.2mm 0 .8mm}.ibPreview section{break-inside:avoid}${mode==='data'?'.cardPreview>img,.ibHead,.ibCols{visibility:hidden}.ibHead,.ibCols,.ibRow{border-color:transparent}':''}@page{size:${paper==='a4'?'A4 portrait':w+'mm '+h+'mm'};margin:${paper==='a4'?'10mm':'0'}}@media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{background:white}.bar{display:none}.sheet{margin:0;outline:0}}`;
@@ -212,8 +225,8 @@ async function printCard(form){
  const language=I18n.language(),t=key=>language==='en'?(I18n.english[key]||key):key;
  const fd=new FormData(form),signature=JSON.stringify([...fd]),cfg=printSettings(Object.fromEntries(fd)),side=form.dataset.side,ids=JSON.parse(form.dataset.ids||JSON.stringify([form.dataset.id])),cards=ids.map(card).filter(Boolean).map(c=>JSON.parse(JSON.stringify(c)));
  if(!cards.length)throw Error('Kortene findes ikke længere.');
+ let markup=printDocument(cards,side,cfg,true);
  const win=PrintPreview.open();if(!win)throw Error('Tillad et nyt vindue til print.');
- let markup=printDocument(cards,side,cfg);
  // Embed print assets before opening the layout: the print view stays self-contained.
  try{
   const sources=[...new Set(Array.from(markup.matchAll(/<img[^>]+src="([^"]+)"/g),m=>m[1]))];

@@ -314,6 +314,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         content={k:c.get(k) for k in fields}
         if side=='front' and c.get('front_line_overrides'):
             content['front_line_overrides']=c['front_line_overrides']
+        if side=='front' and c.get('manual_print_rows'):
+            content['manual_print_rows']=c['manual_print_rows']
         if side=='back':content['ib']=context['ib'].get(c['id'],[])
         else:
             content['area_name']=context['areas'].get(c.get('area_id'),'')
@@ -334,17 +336,14 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             from geography import front_summaries
             maps=self.all('maps');print_context=self.print_context(result['ib'],result['settings'],maps)
             from overture_licenses import address_permissions
+            from front_labels import print_blocked
             for c in result['cards']:
                 c.setdefault('internal_number','')  # Old cards remain valid.
                 c.setdefault('internal_name','')  # Optional local label on legacy cards.
                 for side in ('front','back'):c[side+'_print_token']=self.print_token(c,side,print_context)
                 for address in c.get('geo_addresses', []):
                     address.update(address_permissions(address))
-                embedded_ids = {a.get('id') for a in c.get('geo_addresses', [])}
-                linked = (self.get('geo', ident) or {} for ident in c.get('address_ids', [])
-                          if ident not in embedded_ids and ident.startswith('overture:'))
-                c['overture_print_blocked'] = any(
-                    address_permissions(a).get('clean_print') is not True for a in linked)
+                c['overture_print_blocked'] = print_blocked(self,c)
             histories=self.loan_history_tokens(result['cards'],result['loans'])
             result['loan_delete_tokens']={loan['id']:histories[loan['card_id']] for loan in result['loans']}
             front_summaries(result['cards'],next((x for x in result['settings'] if x['id']=='config'),None))

@@ -146,3 +146,17 @@ export gates remain in place for the attributed sources.
 - Denmark stays with DAR. A public area without an approved match continues to
   show limited coverage. Unknown countries, unknown dataset IDs and mismatched
   or mixed provenance stay gated.
+
+
+### Independent manual S-12 fronts
+
+Attribution-required address memberships remain intact for digital use. A
+separate `manual_print_rows` field may hold independently obtained street
+names, numbers and optional visit counts; the editor does not prefill these
+from source data and requires an explicit independent-source confirmation.
+Only the physical front print path may substitute these rows, including its
+visit total; the original S-12 layout and print revision checks stay intact.
+Removing the rows restores the source-based print gate. This is not a license
+exception for transcription or transformation of protected datasets. The
+existing restrictions on IB backs and mixed-format exports remain pending
+separate provenance review. No new source licenses are approved by this change.
