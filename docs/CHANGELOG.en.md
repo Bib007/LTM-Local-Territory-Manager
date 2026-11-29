@@ -1,5 +1,15 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.8 · 2026-11-29
+
+- Automatic Overture address retrieval expanded to 69 reviewed sources in 20 countries, including partial regional coverage. Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions remain in place.
+- Choose a do-not-call matching threshold between 80 and 99% in Settings (default 95%). Uncertain matches require manual review.
+- Report maps can display area names instead of territory numbers. Redundant explanatory text has been removed.
+- Territory Helper export step one contains KML boundaries only; other data is exported in step two.
+- Persistently disable external data retrieval in Settings; Google Drive sharing is controlled separately. Existing local addresses and boundaries are preserved.
+- Select multiple addresses on the map and save Ignore with one shared note in a single action.
+- Full offline Protomaps packages and automatic history anonymization are not enabled in this beta.
+
 ## 1.15.0-beta.7 · 2026-11-29
 
 - Manual S-12 street lines save with the correct revision check and separate fields.
