@@ -34,7 +34,9 @@ jobs:
   native:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 50
+    env:
+      LTM_OVERTURE_PREVIEW: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +53,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install free packaging dependencies
-        run: python -m pip install pyinstaller==6.22.3 pillow==11.3.0 qrcode==8.2 pypdf==6.21.4 typing_extensions==4.16.0 certifi==2026.11.20
+        run: python -m pip install --only-binary=:all: pyinstaller==6.22.3 pillow==11.3.0 qrcode==8.2 pypdf==6.21.4 typing_extensions==4.16.0 certifi==2026.11.20 overturemaps==2.1.1 pyarrow==26.0.1
       - name: Check native entry and paths
         run: python -m unittest discover -s distrikt/tests -p test_native_desktop.py -v
       - name: Build self-contained LTM

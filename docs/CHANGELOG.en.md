@@ -9,6 +9,8 @@
 - See which CSV row or KML boundary needs review and what LTM found in the export. Match KML using territory ID, territory name and folder type, or one matching known boundary.
 - Automatically select addresses within all saved territory boundaries in one action. Preserve existing address selections and skip new addresses within multiple boundaries. Dismiss all known boundary overlaps together under Follow-ups.
 - Suggest DAR addresses from imported coordinates across all territories. Save only unambiguous, complete matches, preserve saved selections and boundaries, and review uncertain territories individually.
+- International Overture address retrieval (beta): verified sources in selected areas of 12 countries, with attribution and source-specific print restrictions. Coverage may be partial. Coordinate matching, automatic house selection within boundaries, address review without automatic retirement, international do-not-call entries and street-line suggestions from local notes.
+- Physical S-12 fronts with attribution-required addresses can be printed using independently entered street lines without changing the layout. Do-not-call backs and mixed-format exports retain their existing licensing gates. Complete street and postcode coverage is not yet verified.
 
 ## 1.15.0-beta.5 · 2026-11-28
 

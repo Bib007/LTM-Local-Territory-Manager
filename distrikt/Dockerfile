@@ -3,7 +3,7 @@ ARG BUILD_VERSION
 ARG BUILD_ARCH
 LABEL io.hass.version="${BUILD_VERSION}" io.hass.type="app" io.hass.arch="${BUILD_ARCH}"
 RUN apk add --no-cache python3 tesseract-ocr tesseract-ocr-data-dan tesseract-ocr-data-eng
-ARG LTM_OVERTURE_PREVIEW=0
+ARG LTM_OVERTURE_PREVIEW=1
 RUN if [ "$LTM_OVERTURE_PREVIEW" = "1" ]; then \
       apk add --no-cache py3-pip && \
       python3 -m venv /opt/ltm-overture && \
