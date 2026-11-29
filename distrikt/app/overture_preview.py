@@ -124,6 +124,21 @@ def parse_preview(path,bbox):
               {'type':'Feature','id':row['source_id'],'geometry':{'type':'Point','coordinates':[row['lng'],row['lat']]},
                'properties':{k:v for k,v in row.items() if k not in ('lng','lat')}} for row in values]}}
 
+def check_client():
+    import ssl
+
+    import certifi
+    from overturemaps import core
+    from overturemaps.cli import download
+
+    context = ssl.create_default_context(cafile=certifi.where())
+    if not context.cert_store_stats()['x509_ca'] or not any(
+        option.name == 'release' for option in download.params
+    ) or not callable(core.fs.S3FileSystem):
+        raise RuntimeError('Incomplete Overture client bundle.')
+    print('Overture client and CA bundle available.')
+
+
 def worker(args):
     if len(args)!=2:raise ValueError('Invalid Overture worker arguments.')
     bbox=bbox_value(args[0])
@@ -206,5 +221,8 @@ def download_preview(raw_bbox):
             return parse_preview(path,bbox)
     finally:LOCK.release()
 
-if __name__=='__main__' and len(sys.argv)>1 and sys.argv[1]=='--worker':
-    worker(sys.argv[2:])
+if __name__=='__main__':
+    if sys.argv[1:] == ['--check-client']:
+        check_client()
+    elif len(sys.argv)>1 and sys.argv[1]=='--worker':
+        worker(sys.argv[2:])

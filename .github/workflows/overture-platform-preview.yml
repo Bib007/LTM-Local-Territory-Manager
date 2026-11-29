@@ -1,0 +1,95 @@
+name: Overture experimental Windows, Intel Mac and Home Assistant
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/codex/international-overture-probe'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            artifact: Windows-x64-portable
+          - runner: macos-15-intel
+            artifact: macOS-Intel-DMG
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install packaging dependencies
+        run: >-
+          python -m pip install --only-binary=:all: pyinstaller==6.22.3 pillow==11.3.0 qrcode==8.2 pypdf==6.21.4 typing_extensions==4.16.0 certifi==2026.11.20 overturemaps==2.1.1
+      - name: Run tests with fictional addresses
+        run: python -m unittest discover -s distrikt/tests -p "test_overture*.py" -v
+      - name: Build experimental desktop bundle
+        env:
+          LTM_OVERTURE_PREVIEW: '1'
+        run: python scripts/build_native_desktop.py --output dist-native
+      - name: Smoke-test the bundled client and local app
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            executable=dist-native/LTM/LTM.exe
+          else
+            codesign --force --deep --sign - --timestamp=none dist-native/LTM.app
+            codesign --verify --deep --strict dist-native/LTM.app
+            executable=dist-native/LTM.app/Contents/MacOS/LTM
+          fi
+          "$executable" --ltm-check-overture-client
+          python scripts/check_native_desktop.py --executable "$executable"
+      - name: Package the portable Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist-native/LTM -DestinationPath dist-native/LTM-Overture-Windows-x64-experimental.zip
+      - name: Package the Intel Mac disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir dist-native/dmg
+          ditto dist-native/LTM.app 'dist-native/dmg/LTM Beta.app'
+          hdiutil create -volname 'LTM Overture experimental beta' -srcfolder dist-native/dmg -format UDZO dist-native/LTM-Overture-Intel-experimental.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LTM-Overture-experimental-${{ matrix.artifact }}
+          path: |
+            dist-native/*-experimental.zip
+            dist-native/*-experimental.dmg
+          if-no-files-found: error
+
+  home-assistant:
+    if: github.ref == 'refs/heads/codex/international-overture-probe'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build a local experimental add-on image
+        run: docker build --build-arg BUILD_ARCH=${{ matrix.arch }} --build-arg BUILD_VERSION=experimental --build-arg LTM_OVERTURE_PREVIEW=1 --tag ltm-overture-ha:experimental distrikt
+      - name: Smoke-test the client inside the isolated image
+        run: docker run --rm --network none --entrypoint python3 ltm-overture-ha:experimental /opt/distrikt/app/overture_preview.py --check-client
+      - name: Save the image as an Actions artifact
+        run: docker save ltm-overture-ha:experimental | gzip > ltm-overture-ha-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LTM-Overture-experimental-HA-${{ matrix.arch }}
+          path: ltm-overture-ha-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
