@@ -1,4 +1,4 @@
-"""Read-only preview and atomic approval of unique DAR matches above 95% road similarity across active cards.
+"""Read-only preview and atomic approval of unique DAR matches at the configured road similarity threshold across active cards.
 
 Only already recorded IB entries with a unique, unlinked DAR address on their
 own card are eligible. Ambiguities stay manual. No remote lookup is performed.
@@ -6,11 +6,12 @@ own card are eligible. Ambiguities stay manual. No remote lookup is performed.
 from collections import Counter, defaultdict
 
 from admin_store import signature
-from ib_address_suggestions import preview, address_match
+from ib_address_suggestions import preview, address_match, auto_threshold
 from ui_errors import UIError
 
 
 def prepare(store):
+    threshold = auto_threshold(store)
     cards = sorted((c for c in store.all('cards') if not c.get('archived')),
                    key=lambda c: (str(c.get('number', '')).casefold(), c['id']))
     active_ids = {c['id'] for c in cards}
@@ -33,7 +34,7 @@ def prepare(store):
             continue
         per_card, changes = preview(store, card['id'])
         fingerprints.append((card['id'], per_card['expected']))
-        safe_ids = {row['id'] for row in per_card['rows'] if row['match_score'] > 95}
+        safe_ids = {row['id'] for row in per_card['rows'] if row['auto_selected']}
         for row in rows:
             if row.get('address_id') or row['id'] not in changes or row['id'] not in safe_ids:
                 continue
@@ -58,11 +59,11 @@ def prepare(store):
         for card in cards if any(not row.get('address_id')
                                   for row in by_card[card['id']])
     ]
-    expected = signature([fingerprints, sorted((ident, *match)
+    expected = signature([threshold, fingerprints, sorted((ident, *match)
                                                for ident, match in safe.items()),
                           [(row['card_id'], row['id'], row.get('address_id'))
                            for row in sorted(ib, key=lambda x: x['id'])]])
-    result = {'matches': len(safe),
+    result = {'matches': len(safe), 'threshold': threshold,
               'remaining': sum(row['remaining'] for row in summary),
               'cards': summary, 'expected': expected}
     return result, safe

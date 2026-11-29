@@ -147,7 +147,7 @@ class ProfileRoutes:
                     yield False;return
                 if post and path=='/api/login':
                     self.profile_login();yield False;return
-                protected=path.startswith('/api/') and path!='/api/ping' or path in ('/card-qr.svg','/task-image.png')
+                protected=path.startswith('/api/') and path!='/api/ping' or path in ('/card-qr.svg','/task-image.png','/offline-map-tile.svg')
                 if not post and not protected:handed=True;yield True;return
                 token=self.profile_token()
                 try:

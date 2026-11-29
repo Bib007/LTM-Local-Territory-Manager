@@ -1,5 +1,16 @@
 # Ændringslog
 
+## 1.15.0-beta.8 · 2026-11-29
+
+- Automatisk adressehentning med Overture udvidet til 69 gennemgåede datakilder i 20 lande, herunder delvis regional dækning. Danmark bruger fortsat DAR. Kildeangivelser og kildebestemte print- og delingsbegrænsninger bevares.
+- Vælg IB-matchgrænse mellem 80 og 99 % under Indstillinger (standard 95 %). Usikre match kræver manuel kontrol.
+- Rapportkort kan vise områdenavne i stedet for distriktsnumre. Overflødige forklaringstekster er fjernet.
+- Territory Helper-eksportens første trin indeholder kun KML-grænser; øvrige oplysninger eksporteres i andet trin.
+- Deaktivér ekstern datahentning permanent i Indstillinger; Google Drive-deling styres separat. Eksisterende lokale adresser og grænser bevares.
+- Markér flere adresser på kortet og gem Se bort fra med én fælles note i én handling.
+- Hent hele distriktsgrænsens vejkort som en lokal Protomaps-kortpakke. Vis det gemte kortgrundlag uden internet, og vælg efter hentning, om ekstern datahentning skal slås fra. Adresser hentes separat. Dækning kan være delvis.
+- Automatisk anonymisering af historik er ikke aktiveret i denne beta.
+
 ## 1.15.0-beta.7 · 2026-11-29
 
 - Manuelle S-12-vejlinjer gemmes med korrekt revisionskontrol og separate felter.

@@ -116,12 +116,16 @@ def build_files(snapshot, target_type=DEFAULT_TARGET_TYPE, include_boundaries=Tr
     if len(set(normalized_numbers)) != len(normalized_numbers):
         raise ValueError('Flere kort har samme nummer. De kan ikke eksporteres sikkert til én distriktstype.')
     if phase not in (None,'boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
+    if phase=='boundaries':
+        # Step 1 contains geometry only: no personal records or review sidecars.
+        polygons=[c for c in cards if len(c.get('geo_polygon') or [])>=3]
+        return {filename:kml(part,'LTM territories',target_type)
+                for filename,part in split_import('Distrikter.kml',polygons)}
     mapping=None
     if phase=='matched':
         from territory_helper_match import match_destination
         mapping=match_destination(cards,destination,target_type)
         include_boundaries=False
-    elif phase=='boundaries':include_boundaries=True
     people = {p['id']: p for p in snapshot['publishers']}
     by_card = {c['id']: c for c in cards}
     geo = {a['id']: a for a in snapshot['geo'] if a.get('entity') == 'address'}
