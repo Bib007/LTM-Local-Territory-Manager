@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 5
+REGISTRY_VERSION = 6
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -56,6 +56,24 @@ def german_attributed_source(publisher, title, dataset_url):
 
 
 SOURCES = {
+    ("US", "us/ca/san_francisco"): SourcePolicy(
+        "PDDL-1.0", "City and County of San Francisco",
+        "https://data.sf.gov/d/ramy-di5m",
+        "https://opendatacommons.org/licenses/pddl/1-0/", True,
+        "City and County of San Francisco · Enterprise Addressing System · Overture Maps · PDDL 1.0 · https://opendatacommons.org/licenses/pddl/1-0/", True,
+    ),
+    ("US", "us/ca/san_diego"): SourcePolicy(
+        "LicenseRef-Public-Domain-US-CA-Law", "San Diego Geographic Information Source (SanGIS) / SANDAG",
+        "https://data.sandiego.gov/datasets/gis-address-points-apn/",
+        "https://law.justia.com/cases/california/court-of-appeal/2009/h031658/", False,
+        "SanGIS / SANDAG · San Diego County situs address points · Overture Maps · California Public Records Act (County of Santa Clara v. Superior Court, 2009) · data adapted; no warranty of accuracy or completeness · https://data.sandiego.gov/datasets/gis-address-points-apn/", True,
+    ),
+    ("DE", "de/sl/statewide"): SourcePolicy(
+        "DL-DE-BY-2.0", "© GeoBasis DE/LVGL-SL (2026)",
+        "https://www.shop.lvgl.saarland.de/cloud/index.php/s/hauskoordinaten/download",
+        "https://www.govdata.de/dl-de/by-2-0", False,
+        "© GeoBasis DE/LVGL-SL (2026) · Hauskoordinaten Saarland · https://www.shop.lvgl.saarland.de/cloud/index.php/s/hauskoordinaten/download · dl-de/by-2-0 · https://www.govdata.de/dl-de/by-2-0 · Daten bearbeitet / data adapted by LTM · Overture Maps", False,
+    ),
     ("US", "National Address Database"): SourcePolicy(
         "LicenseRef-Public-Domain-US", "U.S. Department of Transportation (USDOT) and contributing state, local and tribal governments",
         "https://www.transportation.gov/gis/national-address-database",

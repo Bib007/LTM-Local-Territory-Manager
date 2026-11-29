@@ -70,3 +70,15 @@ class ReleaseReviewTests(unittest.TestCase):
             row['provenance'].append({'dataset':'unreviewed','license':policy.license_id})
             self.assertFalse(address_permissions(row)['digital_map_allowed'])
         self.assertIn('not intended for mailing lists',SOURCES['US','National Address Database'].digital_notice)
+
+    def test_v6_policy_permissions(self):
+        from overture_licenses import address_permissions
+        for country,dataset,clean,shared in [('US','us/ca/san_francisco',True,True),('US','us/ca/san_diego',False,True),('DE','de/sl/statewide',False,False)]:
+            policy=SOURCES[country,dataset]
+            row={'source':'Overture Maps','country_code':country,'provenance':[{'dataset':dataset,'license':policy.license_id}]}
+            result=address_permissions(row)
+            self.assertTrue(result['digital_map_allowed'])
+            self.assertEqual(result['clean_print'],clean)
+            self.assertEqual(result['share_pdf_allowed'],shared)
+            row['provenance'][0]['license']='LicenseRef-Proprietary'
+            self.assertFalse(address_permissions(row)['digital_map_allowed'])
