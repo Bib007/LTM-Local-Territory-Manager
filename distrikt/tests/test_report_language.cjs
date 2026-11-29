@@ -37,6 +37,7 @@ const formContract=markup=>(markup.match(/(?:name|value|type|max|maxlength|data-
   const oldMapped=language==='en'?/Of which mapped inside the boundary/:/Heraf kortlagt inden for grænsen/;
   for(const html of [boundary,print[language]]){
     assert.match(html,points);assert.match(html,allIB);
+    assert.doesNotMatch(html,/Besøgstallet er summen|IB-tallet omfatter alle aktive|The visit-point total uses|Do-not-call total includes all active/);
     assert.doesNotMatch(html,oldMapped);
     assert.match(html,/<strong>10<\/strong>/);assert.match(html,/<strong>11<\/strong>/);
     assert.doesNotMatch(html,/<strong>91<\/strong>|<strong>7<\/strong>/);
@@ -86,7 +87,7 @@ const formContract=markup=>(markup.match(/(?:name|value|type|max|maxlength|data-
   assert(print[language].indexOf('reportchart')<print[language].indexOf('<section class="report reportMapPage'));assert.match(print[language],/Sidste KTM besøg/);
   assert.match(summary,language==='en'?/>Current territories completed<\//:/>Gennemgåede aktuelle distrikter<\//);
    assert.match(summary,language==='en'?/Territory cards not completed in the period/:/Ikke gennemgåede distriktskort i perioden/);
-   assert.match(summary,/\b102\b/);
+   assert.match(summary,/\b102\b/);assert.doesNotMatch(summary,/Sidste dato kan ligge|Last date may be outside/);
   const service=counts(run("Workspace.reportChart('2026-09-01','2027-08-31')"));assert.equal(service.length,12);assert.equal(service.reduce((a,b)=>a+b,0),3);assert.equal(service[0],2);assert.equal(service[1],1);
   const current=counts(run('Workspace.reportChart(...Workspace.periodBounds("service"))'));assert.equal(current.length,2,'The current service-year report stops at today');assert.equal(current.reduce((a,b)=>a+b,0),3);
   const rolling=run("Workspace.periodBounds('rolling')");assert.equal(rolling[0],'2025-10-16');assert.equal(rolling[1],'2026-10-16');const monthly=counts(run('Workspace.reportChart(...Workspace.periodBounds("rolling"))'));assert.equal(monthly.length,13);assert.equal(monthly.reduce((a,b)=>a+b,0),4);

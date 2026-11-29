@@ -1,7 +1,20 @@
 'use strict';
 const ReportMap={map:null,layer:null,tiles:null,resizeObserver:null,tileTimeout:null,tileTimeoutMs:12000,tileFailed:false,
  completedIds(mode){return typeof Workspace!=='undefined'?Workspace.reportInventory(...Workspace.periodBounds(mode)).completedIds:new Set(eventsInYear().map(e=>e.card_id));},
- showNumbers(){return typeof Workspace==='undefined'||Workspace.reportShowNumbers!==false;},
+ showNumbers(){return !this.showAreas()&&(typeof Workspace==='undefined'||Workspace.reportShowNumbers!==false);},
+ showAreas(){return typeof Workspace!=='undefined'&&Workspace.reportShowAreas===true;},
+ labelCards(cards){
+  if(!this.showAreas())return this.showNumbers()?cards:[];
+  const names=new Map((state.areas||[]).map(a=>[a.id,a.name])),groups=new Map();
+  for(const c of cards){if(!names.get(c.area_id))continue;if(!groups.has(c.area_id))groups.set(c.area_id,[]);groups.get(c.area_id).push(c.points);}
+  return [...groups].map(([id,polygons])=>{
+   const anchors=polygons.map(points=>{const a=this.label(points,names.get(id));let area=0;for(let i=0;i<points.length;i++){const p=points[i],q=points[(i+1)%points.length];area+=p[0]*q[1]-q[0]*p[1];}return {...a,weight:Math.max(.00001,Math.abs(area)),points};});
+   const weight=anchors.reduce((n,a)=>n+a.weight,0),x=anchors.reduce((n,a)=>n+a.x*a.weight,0)/weight,y=anchors.reduce((n,a)=>n+a.y*a.weight,0)/weight;
+   const nearest=anchors.slice().sort((a,b)=>Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y))[0];
+   const centre=polygons.some(p=>this.inside([x,y],p));
+   return {id,number:names.get(id),points:nearest.points,polygons,areaAnchor:{x:centre?x:nearest.x,y:centre?y:nearest.y,size:14,callout:false}};
+  });
+ },
  aspectRatio(){const points=this.points();if(points.length<2)return 1.4;
   // Web Mercator, som kortbaggrunden bruger: breddegrader kan ikke sammenlignes direkte med længdegrader.
   const xs=points.map(p=>p[0]*Math.PI/180),ys=points.map(p=>Math.log(Math.tan(Math.PI/4+Math.max(-85,Math.min(85,p[1]))*Math.PI/360))),width=Math.max(...xs)-Math.min(...xs),height=Math.max(...ys)-Math.min(...ys);
@@ -32,18 +45,18 @@ const ReportMap={map:null,layer:null,tiles:null,resizeObserver:null,tileTimeout:
   return {size:Math.max(11,size),x,y,callout:size<11};},
  inside(p,points){let inside=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const a=points[i],b=points[j];if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;}return inside;},
  labels(cards,width,height,minSize=11,fixedSize=false){const placed=[],boxes=[],padding=3;
-  const entries=cards.map(c=>({...this.label(c.points,c.number),card:c})).sort((a,b)=>Number(b.callout)-Number(a.callout)||String(a.card.number).localeCompare(String(b.card.number),'da',{numeric:true}));
-  for(const anchor of entries){const size=fixedSize?minSize:Math.max(minSize,anchor.size),w=Math.max(size,Array.from(String(anchor.card.number)).reduce((sum,glyph)=>sum+(/[0-9]/.test(glyph)?.7:1.1),0)*size)+6,h=size+6;
+  const entries=cards.map(c=>({...(c.areaAnchor||this.label(c.points,c.number)),card:c})).sort((a,b)=>Number(b.callout)-Number(a.callout)||String(a.card.number).localeCompare(String(b.card.number),'da',{numeric:true}));
+  for(const anchor of entries){const units=Array.from(String(anchor.card.number)).reduce((sum,glyph)=>sum+(/[0-9]/.test(glyph)?.7:1.1),0),base=fixedSize?minSize:Math.max(minSize,anchor.size),size=anchor.card.areaAnchor?Math.max(8,Math.min(base,(width-12)/Math.max(1,units))):base,w=Math.max(size,units*size)+6,h=size+6;
    const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v)),box=(x,y)=>({left:x-w/2,right:x+w/2,top:y-h/2,bottom:y+h/2}),free=b=>b.left>=padding&&b.right<=width-padding&&b.top>=padding&&b.bottom<=height-padding&&!boxes.some(a=>a.left<b.right+padding&&a.right>b.left-padding&&a.top<b.bottom+padding&&a.bottom>b.top-padding);
    let position=null;const centre=box(anchor.x,anchor.y);
-   if(!anchor.callout&&free(centre)&&[[centre.left,centre.top],[centre.right,centre.top],[centre.right,centre.bottom],[centre.left,centre.bottom]].every(p=>this.inside(p,anchor.card.points)))position=[anchor.x,anchor.y];
+   if(!anchor.callout&&free(centre)&&[[centre.left,centre.top],[centre.right,centre.top],[centre.right,centre.bottom],[centre.left,centre.bottom]].every(p=>(anchor.card.polygons||[anchor.card.points]).some(poly=>this.inside(p,poly))))position=[anchor.x,anchor.y];
    for(let radius=anchor.callout?16:0;!position&&radius<=Math.max(width,height)*1.5;radius+=12){for(let step=0;step<16;step++){const angle=step*Math.PI/8,x=clamp(anchor.x+radius*Math.cos(angle),padding+w/2,width-padding-w/2),y=clamp(anchor.y+radius*Math.sin(angle),padding+h/2,height-padding-h/2);if(free(box(x,y))){position=[x,y];break;}}}
    if(!position)for(let y=padding+h/2;y<=height-padding-h/2&&!position;y+=h+padding)for(let x=padding+w/2;x<=width-padding-w/2;x+=w+padding)if(free(box(x,y))){position=[x,y];break;}
    if(!position){placed.push({id:anchor.card.id,number:anchor.card.number,overflow:true});continue;}
    const [x,y]=position;boxes.push(box(x,y));placed.push({id:anchor.card.id,number:anchor.card.number,x,y,size,width:w,height:h,anchorX:anchor.x,anchorY:anchor.y,leader:anchor.callout||Math.hypot(x-anchor.x,y-anchor.y)>3});
   }return placed;
  },
- overlays(to,width,height,done,minSize=11,fixedSize=false){const cards=this.cards().map(c=>({...c,points:c.geo_polygon.map(to)})),labels=this.showNumbers()?this.labels(cards,width,height,minSize,fixedSize):[];
+ overlays(to,width,height,done,minSize=11,fixedSize=false){const cards=this.cards().map(c=>({...c,points:c.geo_polygon.map(to)})),labels=this.labels(this.labelCards(cards),width,height,minSize,fixedSize);
   const polygons=cards.map(c=>`<polygon points="${c.points.map(p=>p.join(',')).join(' ')}" fill="${done.has(c.id)?'#52aa82':cardColor(c)}" fill-opacity="${done.has(c.id)?'.38':'.12'}" stroke="${done.has(c.id)?'#187149':cardColor(c)}" stroke-width="1.5"/>`).join(''),outer=this.boundary().length?`<polygon points="${this.boundary().map(to).map(p=>p.join(',')).join(' ')}" fill="none" stroke="#b83b35" stroke-width="3" stroke-dasharray="8 5"/>`:'';
   const visible=labels.filter(l=>!l.overflow),leaders=visible.filter(l=>l.leader).map(l=>`<line x1="${l.anchorX}" y1="${l.anchorY}" x2="${l.x}" y2="${l.y}" stroke="#536a76" stroke-width=".8"/>`).join('');
   return {markup:polygons+outer+leaders+visible.map(l=>`<rect x="${l.x-l.width/2}" y="${l.y-l.height/2}" width="${l.width}" height="${l.height}" rx="3" fill="white" fill-opacity=".92"/><text x="${l.x}" y="${l.y}" text-anchor="middle" dominant-baseline="central" font-family="Arial" font-size="${l.size.toFixed(1)}" font-weight="bold" fill="#183746">${esc(l.number)}</text>`).join(''),overflow:labels.filter(l=>l.overflow).map(l=>l.number)};
@@ -51,11 +64,11 @@ const ReportMap={map:null,layer:null,tiles:null,resizeObserver:null,tileTimeout:
  draw(){if(!this.map||!this.layer)return;this.layer.clearLayers();const done=this.completedIds(),cards=this.cards(),size=this.map.getSize(),to=p=>{const a=this.map.latLngToContainerPoint([p[1],p[0]]);return [a.x,a.y];};
   for(const c of cards)L.polygon(c.geo_polygon.map(p=>[p[1],p[0]]),{color:done.has(c.id)?'#187149':cardColor(c),weight:1.5,fillColor:done.has(c.id)?'#52aa82':cardColor(c),fillOpacity:done.has(c.id)?.38:.12}).addTo(this.layer).bindTooltip(()=>(this.showNumbers()?ui('Kort')+' '+esc(c.number)+' · ':'')+ui(done.has(c.id)?'gennemgået':'ikke gennemgået'));
   if(this.boundary().length)L.polygon(this.boundary().map(p=>[p[1],p[0]]),{color:'#b83b35',weight:3,fill:false,dashArray:'8 5',interactive:false}).addTo(this.layer);
-  const labels=this.showNumbers()?this.labels(cards.map(c=>({...c,points:c.geo_polygon.map(to)})),size.x,size.y):[];
+  const labels=this.labels(this.labelCards(cards.map(c=>({...c,points:c.geo_polygon.map(to)}))),size.x,size.y);
   for(const label of labels.filter(l=>!l.overflow)){const at=this.map.containerPointToLatLng([label.x,label.y]);if(label.leader)L.polyline([this.map.containerPointToLatLng([label.anchorX,label.anchorY]),at],{color:'#536a76',weight:.8,interactive:false}).addTo(this.layer);L.marker(at,{interactive:false,icon:L.divIcon({className:'reportMapLabel',html:`<span style="font-size:${label.size.toFixed(1)}px">${esc(label.number)}</span>`,iconSize:[0,0]})}).addTo(this.layer);}
   const notice=el('reportMapLabelNotice'),overflow=labels.filter(l=>l.overflow).map(l=>l.number);if(notice){notice.hidden=!overflow.length;notice.textContent=this.overflowText(overflow);}
  },
- overflowText(numbers,localized=true){const key='Kortnumre uden plads på kortet:';return numbers.length?(localized?I18n.text(key):key)+' '+numbers.join(', '):'';},
+ overflowText(numbers,localized=true){const key=this.showAreas()?'Områdenavne uden plads på kortet:':'Kortnumre uden plads på kortet:';return numbers.length?(localized?I18n.text(key):key)+' '+numbers.join(', '):'';},
  printFrame(){
   // Match the map area left by the A4 margins, heading and attribution.
   return this.aspectRatio()>1.25?{width:1068,height:600}:{width:720,height:940};

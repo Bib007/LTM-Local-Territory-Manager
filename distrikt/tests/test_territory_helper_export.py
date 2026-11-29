@@ -141,7 +141,8 @@ class TerritoryHelperExportTests(unittest.TestCase):
               'loans':[{'id':'l','card_id':'c','publisher_id':'p','assigned':'2026-01-02'}],
               'ib':[],'geo':[],'completions':[]}
         first=build_files(snap,phase='boundaries')
-        self.assertIn('Distrikter.kml',first)
+        self.assertEqual(set(first),{'Distrikter.kml'})
+        self.assertNotIn(b'Test Person',first['Distrikter.kml'])
         self.assertNotIn('Tildelinger.csv',first)
         self.assertNotIn('Lokationer.csv',first)
         renamed=[dict(d,number='3'),dict(c,number='17',geo_polygon=list(reversed(c['geo_polygon'])))]

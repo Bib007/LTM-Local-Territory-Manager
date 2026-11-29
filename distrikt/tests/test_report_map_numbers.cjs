@@ -68,6 +68,11 @@ run("Workspace.boundaryReport=()=>'';Workspace.reportSummary=()=>'<section class
  assert.equal(restartedPreference(),true,'Re-enabling must survive restart');
  reset();run('ReportMap.draw()');assert.equal(drawn.markers.length,1,'Re-enabling restores number markers');
  assert.equal(JSON.stringify(state),before,'Report preference must not change stored territory data');
+ state.areas=[{id:'fictional-area',name:'Fiktivt område'}];card.area_id='fictional-area';
+ run('Workspace.setReportShowAreas(true)');assert.equal(run('Workspace.reportShowNumbers'),false);
+ reset();run('ReportMap.draw()');assert.equal(drawn.markers.length,1);assert.match(drawn.markers[0].opts.icon.html,/Fiktivt område/);
+ for(const html of [await run('ReportMap.printable({withoutBackground:true})'),await run('ReportMap.printable()')]){assert.match(html,/Fiktivt område/);assert.doesNotMatch(html,/F-314/);}
+ run('Workspace.setReportShowNumbers(true)');assert.equal(run('Workspace.reportShowAreas'),false);delete state.areas;delete card.area_id;
  // A changed selection during asynchronous print preparation must invalidate that PDF.
  let releasePrint,popup;
  c.pendingPrint=new Promise(resolve=>{releasePrint=resolve;});

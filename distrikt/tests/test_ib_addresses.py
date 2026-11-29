@@ -133,6 +133,25 @@ class IBBulkSuggestionsTests(unittest.TestCase):
         self.assertEqual(self.store.get('ib',typo)['address_id'],'house')
         self.assertEqual(self.store.get('ib',typo)['date_text'],'marts 2024')
 
+    def test_configurable_threshold_and_stale_approval(self):
+        ident=self.manual('1a',road='Prøvevje')
+        self.assertFalse(next(r for r in self.preview()['rows'] if r['id']==ident)['auto_selected'])
+        for invalid in (79,100,True,80.5,'85'):
+            with self.assertRaises(ValueError):
+                self.store.mutate('settings.save',{'ib_auto_match_threshold':invalid})
+        self.store.mutate('settings.save',{'ib_auto_match_threshold':85})
+        plan=self.store.mutate('ib.global.preview',{})
+        self.assertEqual((plan['threshold'],plan['matches']),(85,1))
+        self.assertTrue(next(r for r in self.preview()['rows'] if r['id']==ident)['auto_selected'])
+        self.store.mutate('settings.save',{'ib_auto_match_threshold':99})
+        with self.assertRaises(ValueError):
+            self.store.mutate('ib.global.apply',{'expected':plan['expected'],'count':1,'confirm':'GODKEND SIKRE IB'})
+        self.assertNotIn('address_id',self.store.get('ib',ident))
+        self.store.mutate('settings.save',{'ib_auto_match_threshold':80})
+        plan=self.store.mutate('ib.global.preview',{})
+        self.store.mutate('ib.global.apply',{'expected':plan['expected'],'count':1,'confirm':'GODKEND SIKRE IB'})
+        self.assertEqual(self.store.get('ib',ident)['address_id'],'house')
+
     def test_unique_above_95_percent_approved_in_global_batch(self):
         name='Langfiktivprøvegadenavn'
         self.store.mutate('geo.import',{'source':'DAR / Datafordeleren','records':[
