@@ -166,3 +166,16 @@ An empty IB back does not reproduce address data. A missing independent address
 blocks the entire physical output rather than omitting an IB. Changes to the
 underlying address invalidate a prior print override unless independently
 confirmed again. No new source licenses are approved by this change.
+
+## Registry version 3 — 29 November 2026
+
+The [36 public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372) requested the pinned 2026-11-18.0 release and observed exact source IDs and CC-BY-4.0 values. The following four additional sources are enabled for attributed digital use and shared PDFs only. Clean physical print and uncredited exports remain gated. No countrywide completeness is inferred.
+
+| Source | Valid observed in first public sample | Publisher evidence |
+|---|---:|---|
+| AT / `at/countrywide` | 1086 | [© Österreichisches Adressregister; Datenquelle: BEV](https://www.bev.gv.at/Services/Downloads/Produktbezogene-Downloads/Unentgeltliche-Produkte/Adressregister.html) |
+| LT / `lt/countrywide` | 269 | [Valstybės įmonė Registrų centras](https://www.registrucentras.lt/atviri-duomenys-ir-statistika/adresu-registro-pirminiai-duomenys-raw-data) |
+| PT / `pt/countrywide` | 7033 | [Instituto Nacional de Estatística (INE)](https://dados.gov.pt/en/datasets/base-nacional-de-moradas) |
+| CO / `co/countrywide` | 2058 | [Departamento Administrativo Nacional de Estadística - DANE: www.dane.gov.co](https://geoportal.dane.gov.co/acerca-del-geoportal/licencia-y-condiciones-de-uso/) |
+
+Portugal's publisher describes mainland coverage; the website must not imply that island addresses are verified. Lithuania's [national open data catalogue](https://data.gov.lt/datasets/?selected_facets=category_exact%3A244&selected_facets=organization_exact%3A9) and Overture's [attribution list](https://docs.overturemaps.org/attribution/) corroborate its publisher and licence. Portugal also returned 4,317 valid addresses in Porto. Chile's general publisher terms mention CC BY-SA while the sample reports CC BY; keep it excluded until dataset-specific terms are reconciled. Spain's IGN attribution policy needs product-specific credit and date assessment; France and New Caledonia need the verified source date for Etalab. Poland's public-domain marker needs source-specific legal review. Quebec, the US NAD and German states have positive observations but are not enabled in this batch pending region-specific source/credit and coverage review. No changes to existing stored data.

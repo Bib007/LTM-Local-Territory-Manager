@@ -24,6 +24,10 @@ CATALOG='https://stac.overturemaps.org/catalog.json'
 # Small fixed public city samples; never a user's district or address list.
 # Coordinates deliberately cover only a small area around each city.
 SAMPLES={
+ ("AT","at/countrywide"):(16.37,48.21),
+ ("LT","lt/countrywide"):(25.28,54.69),
+ ("PT","pt/countrywide"):(-9.14,38.72),
+ ("CO","co/countrywide"):(-74.08,4.65),
  ('NL','BAG Light'):(4.890,52.370),
  ('SK','sk/countrywide'):(17.108,48.148),
  ('LU','lu/countrywide'):(6.131,49.611),

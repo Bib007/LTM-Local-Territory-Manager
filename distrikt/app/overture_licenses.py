@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 2
+REGISTRY_VERSION = 3
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -45,6 +45,22 @@ BRANDENBURG_NOTICE = (
 )
 
 SOURCES = {
+    ("AT", "at/countrywide"): attributed_source(
+        "© Österreichisches Adressregister; Datenquelle: BEV", "Adressregister",
+        "https://www.bev.gv.at/Services/Downloads/Produktbezogene-Downloads/Unentgeltliche-Produkte/Adressregister.html",
+    ),
+    ("LT", "lt/countrywide"): attributed_source(
+        "Valstybės įmonė Registrų centras", "Lietuvos Respublikos adresų registras",
+        "https://www.registrucentras.lt/atviri-duomenys-ir-statistika/adresu-registro-pirminiai-duomenys-raw-data",
+    ),
+    ("PT", "pt/countrywide"): attributed_source(
+        "Instituto Nacional de Estatística (INE)", "Base Nacional de Moradas",
+        "https://dados.gov.pt/en/datasets/base-nacional-de-moradas",
+    ),
+    ("CO", "co/countrywide"): attributed_source(
+        "Departamento Administrativo Nacional de Estadística - DANE: www.dane.gov.co", "Direcciones",
+        "https://geoportal.dane.gov.co/acerca-del-geoportal/licencia-y-condiciones-de-uso/",
+    ),
     ('NL', 'BAG Light'): SourcePolicy(
         'CC0-1.0', 'Kadaster',
         'https://data.overheid.nl/dataset/basisregistratie-adressen-en-gebouwen--bag-',
