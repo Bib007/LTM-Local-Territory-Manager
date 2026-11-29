@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 6
+REGISTRY_VERSION = 7
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -56,6 +56,12 @@ def german_attributed_source(publisher, title, dataset_url):
 
 
 SOURCES = {
+    ("ES", "es/countrywide"): SourcePolicy(
+        "CC-BY-4.0", "Sistema Cartográfico Nacional (SCNE)",
+        "https://centrodedescargas.cnig.es/CentroDescargas/cartociudad",
+        "https://www.ign.es/resources/licencia/Condiciones_licenciaUso_IGN.pdf", False,
+        "Obra derivada de CartoCiudad Continua CC-BY 4.0 scne.es · https://www.scne.es/tablaProductos.php · https://creativecommons.org/licenses/by/4.0/ · Overture Maps / LTM", True,
+    ),
     ("US", "us/ca/san_francisco"): SourcePolicy(
         "PDDL-1.0", "City and County of San Francisco",
         "https://data.sf.gov/d/ramy-di5m",

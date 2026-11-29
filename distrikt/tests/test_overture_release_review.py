@@ -82,3 +82,15 @@ class ReleaseReviewTests(unittest.TestCase):
             self.assertEqual(result['share_pdf_allowed'],shared)
             row['provenance'][0]['license']='LicenseRef-Proprietary'
             self.assertFalse(address_permissions(row)['digital_map_allowed'])
+
+    def test_spain_official_continua_attribution(self):
+        from overture_licenses import address_permissions
+        policy=SOURCES['ES','es/countrywide']
+        self.assertIn('Obra derivada de CartoCiudad Continua CC-BY 4.0 scne.es',policy.digital_notice)
+        row={'source':'Overture Maps','country_code':'ES','provenance':[{'dataset':'es/countrywide','license':'CC-BY-4.0'}]}
+        permissions=address_permissions(row)
+        self.assertTrue(permissions['digital_map_allowed'])
+        self.assertTrue(permissions['share_pdf_allowed'])
+        self.assertFalse(permissions['clean_print'])
+        row['provenance'][0]['license']='LicenseRef-Proprietary'
+        self.assertFalse(address_permissions(row)['digital_map_allowed'])
