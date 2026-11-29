@@ -42,7 +42,6 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.add('docs/CHANGELOG.en.md',self.english_changelog)
         self.add('distrikt/CHANGELOG.en.md',self.english_changelog)
         for name in release.BRAND_FILES:self.add('assets/brand/'+name,'invented vector fixture')
-        for name in release.SCREENSHOT_FILES:self.add('assets/screenshots/'+name,'invented screenshot fixture')
         self.add('docs/INSTALL.md','# Fictional installation guide\n')
         self.add('demo/README.md','# Fictional demo guide\n')
         self.add('docs/planning/ROADMAP.md','# Private development plan\n')

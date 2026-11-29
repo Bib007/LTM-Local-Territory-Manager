@@ -17,7 +17,6 @@ BLOCKED_SUFFIXES=('.sqlite','.sqlite3','.db','.pyc','.log','.tmp')
 BLOCKED_NAMES={'drive-auth.json','datafordeler-auth.json','access.json','run.json','launcher.json','profiles.json','profiles.tmp'}
 ROOT_DOCS=('homeassistant/ltm-status.yaml','repository.yaml','README.md','README.da.md','docs/README.en.md','LICENSE','docs/CHANGELOG.md','docs/CHANGELOG.en.md','.github/CONTRIBUTING.md','docs/CONTRIBUTING.en.md','docs/help/Dette-skal-hjaelpes-manuelt.md','docs/help/Dette-skal-hjaelpes-manuelt.en.md')
 BRAND_FILES=('mark.svg','logo-light.svg','logo-dark.svg','README.md')
-SCREENSHOT_FILES=('overblik.png','udlevering.png','distriktskort.png','deling.png','dashboard-en.jpg','cards-en.jpg','report-en.jpg')
 
 def account_backup(raw):
     if not raw.lstrip().startswith(b'{'):return False
@@ -72,10 +71,6 @@ def files():
         p=ROOT/'assets'/'brand'/n
         if not p.is_file() or p.is_symlink():raise ValueError('Missing/unsafe brand asset: '+n)
         result['assets/brand/'+n]=(p.read_bytes(),0o644)
-    for name in SCREENSHOT_FILES:
-        p=ROOT/'assets'/'screenshots'/name
-        if not p.is_file() or p.is_symlink():raise ValueError('Missing/unsafe public screenshot: '+name)
-        result['assets/screenshots/'+name]=(p.read_bytes(),0o644)
     for p in sorted((ROOT/'docs').rglob('*.md')):
         if p.relative_to(ROOT/'docs').parts[0] in ('planning','maintenance'):continue
         if p.is_symlink():raise ValueError('Unsafe documentation symlink: '+str(p))
