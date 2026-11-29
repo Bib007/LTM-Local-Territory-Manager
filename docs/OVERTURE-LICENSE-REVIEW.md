@@ -217,3 +217,35 @@ Saarland: 471 valid records in [original sample](https://github.com/Bib007/LTM-L
 ## Registry v7 — Spain
 
 The [public sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46302326372) observed 2,256 Madrid and 1,503 Barcelona records from the exact es/countrywide dataset, CC-BY-4.0. [Overture's attribution](https://docs.overturemaps.org/attribution/) and [OpenAddresses source configuration](https://github.com/openaddresses/openaddresses/blob/master/sources/es/countrywide.json) identify SCNE/CNIG, 52 regional packages, and CC BY 4.0. The official [SCNE product table](https://www.scne.es/tablaProductos.php) specifies "CartoCiudad Continua CC-BY 4.0 scne.es" as the attribution, with "Continua" in the date field. Section 4 of the [IGN license](https://www.ign.es/resources/licencia/Condiciones_licenciaUso_IGN.pdf) requires the derived-work prefix. Use that specific notice, retain exact provenance and gate clean physical print; digital map and attributed PDF allowed. No guessed source-edition date. Declared national source scope, not verified address completeness. Slovenia and Etalab remain gated until actual publisher date evidence is established.
+
+## Registry v8 — Poland and Taiwan regional expansion
+
+[40 public-area sample audit](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/46305735802) confirms exact source IDs for all 14 remaining Polish voivodeships, with the same Polish Geodesy Law marker as v5. [GUGiK national PRG address data](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze), [the law](https://eli.gov.pl/api/acts/DU/2024/1151/text.html) and [Overture source attribution](https://docs.overturemaps.org/attribution/) support the same credited digital/shared-PDF policy. All 16 Polish regions now have at least one reviewed source, not a guarantee of every address. Taiwan: exact source metadata and the listed regional publisher in Overture's attribution register corroborate each row. [Taiwan Government Open Data License §4(2)](https://data.gov.tw/license) confirms CC BY 4.0 compatibility. Some publisher links could not be fetched during this review; their URLs and licence come from Overture's official source list. Keep physical clean print gated for all newly approved sources. Chiayi, Nantou and Yilan returned no valid addresses, so remain unapproved. Other country candidates had proprietary markers and remain gated. No user data touched.
+
+| Source | Valid sample records | Publisher |
+|---|---:|---|
+| PL / `pl/pomorskie` | 313 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Pomorskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/dolnoslaskie` | 755 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Dolnośląskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/wielkopolskie` | 721 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Wielkopolskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/lodzkie` | 341 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Łódzkie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/slaskie` | 532 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Śląskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/lubelskie` | 407 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Lubelskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/podlaskie` | 235 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Podlaskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/zachodniopomorskie` | 543 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Zachodniopomorskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/swietokrzyskie` | 377 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Świętokrzyskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/podkarpackie` | 429 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Podkarpackie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/opolskie` | 638 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Opolskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/warminsko-mazurskie` | 371 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Warmińsko-Mazurskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/lubuskie` | 899 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Lubuskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| PL / `pl/kujawsko-pomorskie` | 361 | [Główny Urząd Geodezji i Kartografii (GUGiK) / Kujawsko-Pomorskie](https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze) |
+| TW / `tw/nwt/regionwide` | 14585 | [New Taipei City Government Civil Affairs Bureau](https://data.gov.tw/dataset/168887) |
+| TW / `tw/tao/regionwide` | 14681 | [Taoyuan City Government Civil Affairs Bureau](https://data.gov.tw/dataset/157689) |
+| TW / `tw/hsz/regionwide` | 9758 | [Hsinchu City Civil Affairs Office](https://data.gov.tw/dataset/157547) |
+| TW / `tw/tnn/regionwide` | 9605 | [Tainan City Government Civil Affairs Bureau](https://data.gov.tw/dataset/120044) |
+| TW / `tw/khh/regionwide` | 15201 | [Kaohsiung City Government Civil Affairs Bureau](https://data.gov.tw/dataset/172400) |
+| TW / `tw/txg/regionwide` | 12171 | [Taichung City Government Civil Affairs Bureau](https://data.gov.tw/dataset/172808) |
+| TW / `tw/kee/regionwide` | 12383 | [Keelung City Government Civil Affairs Bureau](https://www.klcg.gov.tw/tw/civil/2209-292163.html) |
+| TW / `tw/cha/regionwide` | 7851 | [Changhua County Government Civil Affairs Office](https://data.gov.tw/dataset/170727) |
+| TW / `tw/hua/regionwide` | 7004 | [Hualien County Government](https://data.gov.tw/dataset/175221) |
+| TW / `tw/pif/regionwide` | 5233 | [Pingtung County Government](https://data.gov.tw/dataset/170847) |
+| TW / `tw/mia/regionwide-zh` | 6612 | [Miaoli Civil Affairs Office](https://data.gov.tw/dataset/178083) |

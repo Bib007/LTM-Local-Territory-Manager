@@ -94,3 +94,15 @@ class ReleaseReviewTests(unittest.TestCase):
         self.assertFalse(permissions['clean_print'])
         row['provenance'][0]['license']='LicenseRef-Proprietary'
         self.assertFalse(address_permissions(row)['digital_map_allowed'])
+
+    def test_v8_exact_regional_policies(self):
+        from overture_licenses import address_permissions
+        for country,dataset in [("PL","pl/pomorskie"),("PL","pl/dolnoslaskie"),("PL","pl/wielkopolskie"),("PL","pl/lodzkie"),("PL","pl/slaskie"),("PL","pl/lubelskie"),("PL","pl/podlaskie"),("PL","pl/zachodniopomorskie"),("PL","pl/swietokrzyskie"),("PL","pl/podkarpackie"),("PL","pl/opolskie"),("PL","pl/warminsko-mazurskie"),("PL","pl/lubuskie"),("PL","pl/kujawsko-pomorskie"),("TW","tw/nwt/regionwide"),("TW","tw/tao/regionwide"),("TW","tw/hsz/regionwide"),("TW","tw/tnn/regionwide"),("TW","tw/khh/regionwide"),("TW","tw/txg/regionwide"),("TW","tw/kee/regionwide"),("TW","tw/cha/regionwide"),("TW","tw/hua/regionwide"),("TW","tw/pif/regionwide"),("TW","tw/mia/regionwide-zh")]:
+            policy=SOURCES[country,dataset]
+            row={'source':'Overture Maps','country_code':country,'provenance':[{'dataset':dataset,'license':policy.license_id}]}
+            result=address_permissions(row)
+            self.assertTrue(result['digital_map_allowed'])
+            self.assertTrue(result['share_pdf_allowed'])
+            self.assertFalse(result['clean_print'])
+            row['provenance'][0]['license']='LicenseRef-Proprietary'
+            self.assertFalse(address_permissions(row)['digital_map_allowed'])

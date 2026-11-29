@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 7
+REGISTRY_VERSION = 8
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -56,6 +56,156 @@ def german_attributed_source(publisher, title, dataset_url):
 
 
 SOURCES = {
+    ("PL", "pl/pomorskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Pomorskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Pomorskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/dolnoslaskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Dolnośląskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Dolnośląskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/wielkopolskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Wielkopolskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Wielkopolskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/lodzkie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Łódzkie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Łódzkie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/slaskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Śląskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Śląskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/lubelskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Lubelskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Lubelskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/podlaskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Podlaskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Podlaskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/zachodniopomorskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Zachodniopomorskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Zachodniopomorskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/swietokrzyskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Świętokrzyskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Świętokrzyskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/podkarpackie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Podkarpackie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Podkarpackie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/opolskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Opolskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Opolskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/warminsko-mazurskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Warmińsko-Mazurskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Warmińsko-Mazurskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/lubuskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Lubuskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Lubuskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/kujawsko-pomorskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Kujawsko-Pomorskie",
+        "https://www.gov.pl/web/gugik/dane-adresowe-dostepne-do-pobrania-w-nowej-strukturze",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Kujawsko-Pomorskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("TW", "tw/nwt/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "New Taipei City Government Civil Affairs Bureau",
+        "https://data.gov.tw/dataset/168887",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "New Taipei City Government Civil Affairs Bureau (doorplate locations) · https://data.gov.tw/dataset/168887 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/tao/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Taoyuan City Government Civil Affairs Bureau",
+        "https://data.gov.tw/dataset/157689",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Taoyuan City Government Civil Affairs Bureau (doorplate locations) · https://data.gov.tw/dataset/157689 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/hsz/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Hsinchu City Civil Affairs Office",
+        "https://data.gov.tw/dataset/157547",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Hsinchu City Civil Affairs Office (doorplate locations) · https://data.gov.tw/dataset/157547 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/tnn/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Tainan City Government Civil Affairs Bureau",
+        "https://data.gov.tw/dataset/120044",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Tainan City Government Civil Affairs Bureau (doorplate locations) · https://data.gov.tw/dataset/120044 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/khh/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Kaohsiung City Government Civil Affairs Bureau",
+        "https://data.gov.tw/dataset/172400",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Kaohsiung City Government Civil Affairs Bureau (doorplate locations) · https://data.gov.tw/dataset/172400 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/txg/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Taichung City Government Civil Affairs Bureau",
+        "https://data.gov.tw/dataset/172808",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Taichung City Government Civil Affairs Bureau (doorplate locations) · https://data.gov.tw/dataset/172808 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/kee/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Keelung City Government Civil Affairs Bureau",
+        "https://www.klcg.gov.tw/tw/civil/2209-292163.html",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Keelung City Government Civil Affairs Bureau (doorplate locations) · https://www.klcg.gov.tw/tw/civil/2209-292163.html · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/cha/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Changhua County Government Civil Affairs Office",
+        "https://data.gov.tw/dataset/170727",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Changhua County Government Civil Affairs Office (doorplate locations) · https://data.gov.tw/dataset/170727 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/hua/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Hualien County Government",
+        "https://data.gov.tw/dataset/175221",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Hualien County Government (doorplate locations) · https://data.gov.tw/dataset/175221 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/pif/regionwide"): SourcePolicy(
+        "CC-BY-4.0", "Pingtung County Government",
+        "https://data.gov.tw/dataset/170847",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Pingtung County Government (doorplate locations) · https://data.gov.tw/dataset/170847 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
+    ("TW", "tw/mia/regionwide-zh"): SourcePolicy(
+        "CC-BY-4.0", "Miaoli Civil Affairs Office",
+        "https://data.gov.tw/dataset/178083",
+        "https://creativecommons.org/licenses/by/4.0/", False,
+        "Miaoli Civil Affairs Office (doorplate locations) · https://data.gov.tw/dataset/178083 · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/ · Data adapted by Overture Maps and LTM", True,
+    ),
     ("ES", "es/countrywide"): SourcePolicy(
         "CC-BY-4.0", "Sistema Cartográfico Nacional (SCNE)",
         "https://centrodedescargas.cnig.es/CentroDescargas/cartociudad",
