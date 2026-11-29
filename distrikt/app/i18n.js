@@ -3,6 +3,7 @@
 const I18n={
  current:'en',
  english:{
+  "Overture-adressen mangler den gennemgåede udgivelsesversion.":"The Overture address is missing the reviewed release version.",
   "{count} flere rækker under Ret importerede rækker.":"{count} more rows under Correct imported rows.",
   "Udlån, der overlapper denne række":"Loans that overlap this row",
   "I gendannelse":"In recovery",

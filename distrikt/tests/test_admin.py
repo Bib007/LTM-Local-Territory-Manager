@@ -87,14 +87,14 @@ class AdminTests(unittest.TestCase):
         self.s.mutate('ib.save',{'card_id':a,'road':'Fiktiv vej','number':'1','date':'2026-01-01'})
         with self.s.transaction():
             c=self.s.get('cards',a);c.update(address_ids=['fake-address'],geo_addresses=[{'id':'fake-address'}],geo_polygon=[[1,1],[2,1],[2,2]],future_field='keep');self.s.put('cards',c)
-        before=self.s.state();data={'ids':[a,b],'kind':'Land'}
+        before=self.s.state();stored_before={ident:self.s.get('cards',ident) for ident in (a,b)};data={'ids':[a,b],'kind':'Land'}
         preview=self.s.mutate('card.bulk.edit.preview',data)
         self.assertEqual(len(preview['changes']),2);self.assertEqual(before,self.s.state())
         self.s.mutate('card.bulk.edit',dict(data,expected=preview['expected']))
         after=self.s.state()
         for module in ('loans','ib','publishers','completions'):self.assertEqual(before[module],after[module])
         for c in before['cards']:
-            expected={k:v for k,v in dict(c,kind='Land').items() if k not in ('front_print_token','back_print_token','front_labels_token')};self.assertEqual(expected,self.s.get('cards',c['id']))
+            expected=dict(stored_before[c['id']],kind='Land');self.assertEqual(expected,self.s.get('cards',c['id']))
         self.assertEqual(self.s.active_loan(a)['id'],l)
     def test_bulk_stale_preview_rejected(self):
         c=self.card();data={'ids':[c],'kind':'By'};preview=self.s.mutate('card.bulk.edit.preview',data)
