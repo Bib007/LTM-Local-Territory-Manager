@@ -1,12 +1,15 @@
 """Fictional geographic bounds; no external connections or owner files."""
 from pathlib import Path
 import struct
+import io
+import json
+import urllib.error
 import subprocess
 import sys
 import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from offline_basemap import ARCHIVE, archive_info, build_url, extract, regional_bounds, status
+from offline_basemap import ARCHIVE, archive_info, build_url, extract, regional_bounds, status, latest_build
 
 POINTS = [[10.001,55.001],[10.01,55.001],[10.01,55.01]]
 
@@ -77,3 +80,35 @@ class OfflineBasemapTests(unittest.TestCase):
             if args[1]=='extract':fake_archive(args[3],(11,56,11.1,56.1))
         with self.assertRaises(ValueError):extract(self.root,POINTS,'20260101',self.cli,runner=wrong)
         self.assertEqual(target.read_bytes(),before)
+
+    def test_select_latest_published_build_without_guessing_date(self):
+        rows=[{'key':'20260102.pmtiles'},{'key':'20260101.pmtiles'},
+              {'key':'29990101.pmtiles'},{'key':'https://example.invalid/20260103.pmtiles'},
+              {'key':'20260231.pmtiles'},{'key':'20260103.layerstats.parquet'}]
+        def opener(request,timeout):
+            self.assertEqual(request.full_url,'https://build-metadata.protomaps.dev/builds.json')
+            return io.BytesIO(json.dumps(rows).encode())
+        self.assertEqual(latest_build(opener=opener),'20260102')
+
+    def test_unavailable_build_inventory_has_specific_error(self):
+        def unavailable(*args,**kwargs):
+            raise urllib.error.URLError('private transport details')
+        with self.assertRaisesRegex(ValueError,'Protomaps: listen'):
+            latest_build(opener=unavailable)
+        with self.assertRaisesRegex(ValueError,'Protomaps: listen'):
+            latest_build(opener=lambda *args,**kwargs:io.BytesIO(b'[]'))
+
+    def test_local_tile_renderer_draws_fictional_geometry(self):
+        from offline_tiles import render,tile_id
+        def var(v):
+            out=bytearray()
+            while v>=128:out.append((v&127)|128);v>>=7
+            out.append(v)
+            return bytes(out)
+        def field(n,v):
+            return var(n*8+2)+var(len(v))+v if isinstance(v,bytes) else var(n*8)+var(v)
+        feature=field(3,2)+field(4,b''.join(var(v) for v in [9,0,0,10,100,100]))
+        layer=field(1,b'roads')+field(2,feature)+field(5,256)
+        svg=render(field(3,layer),15)
+        self.assertIn(b'M0.0,0.0 L50.0,50.0',svg)
+        self.assertEqual([tile_id(1,x,y) for x,y in [(0,0),(0,1),(1,1),(1,0)]],[1,2,3,4])
