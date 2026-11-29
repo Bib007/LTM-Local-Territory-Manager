@@ -21,6 +21,10 @@ on:
       - 'scripts/test_build_tracks.py'
   workflow_dispatch:
   workflow_call:
+# Cancel obsolete PR runs only; never cancel release or reusable checks.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ltm-platforms-pr-{0}', github.event.pull_request.number) || format('ltm-platforms-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
