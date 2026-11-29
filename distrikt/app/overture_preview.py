@@ -10,6 +10,8 @@ import re
 import subprocess
 import tempfile
 
+from overture_licenses import REVIEWED_RELEASE, notices
+
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RECORDS = 20000
 
@@ -77,15 +79,11 @@ def normalize(feature, bbox):
     return dict(source='Overture Maps',source_id=ident,country=country,road=street,number=number,
                 postcode=field(props,'postcode',40),city=field(props,'postal_city') or locality(props),
                 unit=field(props,'unit',100),address_levels=props.get('address_levels') or [],
-                lng=lng,lat=lat,provenance=provenance,version=props.get('version'))
+                lng=lng,lat=lat,provenance=provenance,version=props.get('version'),
+                overture_release=REVIEWED_RELEASE)
 
 
-# Only explicit CC0 or a specifically reviewed attributed dataset is accepted.
 LOCK=threading.Lock()
-
-def licensed(row):
-    from overture_licenses import notices
-    return notices(row['provenance'],row['country']) is not None
 
 def parse_preview(path,bbox):
     path=Path(path)
@@ -103,20 +101,20 @@ def parse_preview(path,bbox):
         except (ValueError,TypeError,OverflowError):
             rejected+=1;continue
         ident=row['source_id']
-        if not licensed(row):
+        source_notices = notices(row['provenance'], row['country'])
+        if source_notices is None:
             restricted+=1
             for label in {p.get('license') or 'unknown' for p in row['provenance']} or {'unknown'}:licenses[label]+=1
             # If the same identity has mixed licenses, do not export it.
             conflicts.add(ident);rows.pop(ident,None);continue
-        from overture_licenses import notices
-        row['source_notices']=notices(row['provenance'],row['country'])
+        row['source_notices'] = source_notices
         if ident in conflicts:continue
         if ident in rows and rows[ident]!=row:
             conflicts.add(ident);rows.pop(ident);continue
         rows[ident]=row
     values=list(rows.values())
     keys=collections.Counter(tuple(row[k].casefold() for k in ('country','city','postcode','road','number','unit')) for row in values)
-    return {'received':len(features),'accepted':len(values),'rejected':rejected,
+    return {'overture_release':REVIEWED_RELEASE,'received':len(features),'accepted':len(values),'rejected':rejected,
             'restricted':restricted,'restricted_licenses':dict(licenses),
             'possible_duplicates':sum(v-1 for v in keys.values() if v>1),
             'sources':sorted({p['dataset'] for row in values for p in row['provenance']}),
@@ -153,7 +151,7 @@ def worker(args):
     # Scope the adapter to this dedicated worker and Overture's filesystem usage.
     core.fs=TrustedFilesystem()
     try:
-        cli.main(args=['download','--bbox='+','.join(map(str,bbox)),'-f','geojson','--type=address','-o',str(path)],standalone_mode=False)
+        cli.main(args=['download','--bbox='+','.join(map(str,bbox)),'-f','geojson','--type=address','--release',REVIEWED_RELEASE,'-o',str(path)],standalone_mode=False)
     finally:
         core.fs=native_fs
 

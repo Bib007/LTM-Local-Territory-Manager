@@ -5,11 +5,12 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from store import Store
 from geography import valid_polygon,valid_danish_coordinate,street_rows
+from overture_licenses import REVIEWED_RELEASE
 from overture_download import convert,tiles
 
 def feature(ident='a',number='12-14',lng=4.89):
     return {'type':'Feature','id':ident,'geometry':{'type':'Point','coordinates':[lng,52.37]},
-        'properties':{'source_id':ident,'country':'NL','road':'Fictief','number':number,'postcode':'1234 AB','city':'Teststad','unit':'3B','provenance':[{'dataset':'Test CC0','license':'CC0-1.0'}]}}
+        'properties':{'source_id':ident,'country':'NL','road':'Fictief','number':number,'postcode':'1234 AB','city':'Teststad','overture_release':REVIEWED_RELEASE,'unit':'3B','provenance':[{'dataset':'BAG Light','license':'CC0-1.0'}]}}
 class IntegrationTests(unittest.TestCase):
     def test_world_polygon_and_dar_separation(self):
         polygon=[[4.885,52.365],[4.895,52.365],[4.895,52.375],[4.885,52.375]]
@@ -27,6 +28,10 @@ class IntegrationTests(unittest.TestCase):
                 rows,_=convert({'geojson':{'features':[feature()]}})
                 row=rows[0]
                 store.mutate('geo.import',{'records':rows,'source':'Overture Maps','label':'Test','review_changes':True})
+                with self.assertRaisesRegex(ValueError, 'udgivelsesversion'):
+                    store.mutate('geo.import', {'records':[dict(row, overture_release='unknown')],
+                                               'source':'Overture Maps', 'label':'Test'})
+                self.assertEqual(store.require('geo',row['id'])['overture_release'],REVIEWED_RELEASE)
                 result=store.mutate('geo.assign',{'number':'A1','mode':'ids','address_ids':[row['id']],
                  'polygon':[[4.885,52.365],[4.895,52.365],[4.895,52.375],[4.885,52.375]]})
                 card=store.get('cards',result['id'])

@@ -333,10 +333,18 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             result = {m: self.all(m) for m in MODULES if m not in ('maps','geo','notes')}
             from geography import front_summaries
             maps=self.all('maps');print_context=self.print_context(result['ib'],result['settings'],maps)
+            from overture_licenses import address_permissions
             for c in result['cards']:
                 c.setdefault('internal_number','')  # Old cards remain valid.
                 c.setdefault('internal_name','')  # Optional local label on legacy cards.
                 for side in ('front','back'):c[side+'_print_token']=self.print_token(c,side,print_context)
+                for address in c.get('geo_addresses', []):
+                    address.update(address_permissions(address))
+                embedded_ids = {a.get('id') for a in c.get('geo_addresses', [])}
+                linked = (self.get('geo', ident) or {} for ident in c.get('address_ids', [])
+                          if ident not in embedded_ids and ident.startswith('overture:'))
+                c['overture_print_blocked'] = any(
+                    address_permissions(a).get('clean_print') is not True for a in linked)
             histories=self.loan_history_tokens(result['cards'],result['loans'])
             result['loan_delete_tokens']={loan['id']:histories[loan['card_id']] for loan in result['loans']}
             front_summaries(result['cards'],next((x for x in result['settings'] if x['id']=='config'),None))

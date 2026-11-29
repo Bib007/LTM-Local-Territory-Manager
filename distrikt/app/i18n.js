@@ -1930,7 +1930,7 @@ const I18n={
   "Prøv et lille offentligt kortudsnit. Kun adresser med godkendte licenser medtages. Brandenburg understøttes til lokal test; print og deling af disse kort afventer kildeangivelse. Forhåndsvisningen ændrer ingen kort eller adresseposter i LTM. Kun koordinaterne sendes til datakilden.":"Try a small public map area. Only approved licenses are included. Brandenburg is supported for local testing; printing and sharing these cards await attribution support. The preview does not change any LTM territories or addresses. Only coordinates are sent to the data provider.",
   "Modtaget {received} · godkendte adresser {accepted} · øvrige licenser {restricted}":"Received {received} · approved addresses {accepted} · other licenses {restricted}",
   "Hent godkendte adresser som GeoJSON":"Download approved addresses as GeoJSON",
-  "Print og deling af kort med Brandenburg-adresser er endnu ikke aktiveret i denne beta. Kildeangivelsen skal med i alle udgående formater.":"Printing and sharing cards containing Brandenburg addresses are not enabled in this beta. Attribution must accompany all output formats.",
+  "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret.":"This card contains Overture addresses whose terms for this format have not yet been verified.",
   "International vejliste · gruppering":"International street list · grouping",
   "Vejnavn og lokalitet":"Street and locality",
   "Vejnavn og postnummer":"Street and postcode",

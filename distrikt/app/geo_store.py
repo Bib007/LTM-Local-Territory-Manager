@@ -95,10 +95,11 @@ class GeoStore(MainBoundaryStore):
         # geo_state already decoded this immutable snapshot under the Store lock.
         # Reusing it avoids a second full SQLite read/JSON decode on cold loads.
         if rows is None:rows=self.all('geo')
+        from overture_licenses import address_permissions
         self._info_cache={'addresses':sum(r.get('entity')=='address' for r in rows),'buildings':sum(r.get('entity')=='building' for r in rows),
             'roads':sum(r.get('entity')=='road' for r in rows),'dividers':sum(r.get('entity')=='divider' for r in rows),'changes':sum(r.get('entity')=='address_change' for r in rows),'downloads':[r for r in rows if r.get('entity')=='download'],
             'postcodes':[r for r in rows if r.get('entity')=='postcode_download'],
-            'source_notices':sorted({notice for r in rows if r.get('entity')=='address' for notice in r.get('source_notices',[])}),
+            'source_notices':sorted({notice for r in rows if r.get('entity')=='address' for notice in address_permissions(r).get('source_notices', [])}),
             'token_custom':bool((self.get('geo','config') or {}).get('token'))}
         return self._info_cache
     def geo_state(self):
@@ -116,7 +117,9 @@ class GeoStore(MainBoundaryStore):
                     polygons.append((c,poly,(min(p[0] for p in poly),min(p[1] for p in poly),max(p[0] for p in poly),max(p[1] for p in poly))))
             ignored={i['address_id']:i for i in self.all('ignored')};statuses={}
             tracking={r['address_id']:r['status'] for r in rows if r.get('entity')=='address_tracking' and r.get('status') in ('construction','other')}
+            from overture_licenses import address_permissions
             for a in addresses:
+                a.update(address_permissions(a))
                 owner=owners.get(a['id']) or owners.get(address_key(a));item=dict(owner or {})
                 if a['id'] in ignored:item['ignored_id']=ignored[a['id']]['id']
                 if a['id'] in tracking:item['tracking']=tracking[a['id']]
@@ -183,14 +186,17 @@ class GeoStore(MainBoundaryStore):
                         country=text(raw.get('country_code'),2,True)
                         if not re.fullmatch(r'[A-Z]{2}',country) or country=='DK':raise ValueError('Overture-betaen understøtter foreløbig kun adresser udenfor Danmark.')
                         provenance=raw.get('provenance')
-                        from overture_licenses import notices
+                        from overture_licenses import REVIEWED_RELEASE, notices
+                        if raw.get('overture_release') != REVIEWED_RELEASE:
+                            raise ValueError('Overture-adressen mangler den gennemgåede udgivelsesversion.')
                         source_notices=notices(provenance,country)
                         if source_notices is None:raise ValueError('Overture-adressen mangler godkendt licens.')
                         source_id=text(raw.get('source_id'),160,True)
                         identifier='overture:'+uuid.uuid5(uuid.NAMESPACE_URL,source_id).hex
                         if raw.get('id')!=identifier:raise ValueError('Ugyldigt Overture-adresse-ID.')
                         post=text(raw.get('postcode'),40)
-                        item.update(country_code=country,city=text(raw.get('city'),120),provenance=provenance,source_id=source_id,source_notices=source_notices)
+                        item.update(country_code=country,city=text(raw.get('city'),120),provenance=provenance,source_id=source_id,source_notices=source_notices,
+                                    overture_release=REVIEWED_RELEASE)
                     else:
                         number_key(number)
                         post=text(raw.get('postcode'),4,True)
@@ -234,6 +240,9 @@ class GeoStore(MainBoundaryStore):
                         self.put('geo',{'id':'change:'+item['id'],'entity':'address_change','kind':'changed' if before else 'new','before':before,'after':item,'at':stamp(),**({'check_run':data['check_run']} if data.get('check_run') else {})})
                         imported_ids.add(item['id']);count+=1;continue
                     if old:
+                        if international and old.get('overture_release') != item['overture_release']:
+                            old = dict(old, overture_release=item['overture_release'],
+                                       source_notices=item['source_notices'])
                         item=old
                         if data.get('review_all'):
                             pending=self.get('geo','change:'+item['id'])

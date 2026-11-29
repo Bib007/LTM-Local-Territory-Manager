@@ -30,7 +30,7 @@ def convert(result,polygon=None):
         row=dict(id='overture:'+uuid.uuid5(uuid.NAMESPACE_URL,p['source_id']).hex,
                  entity='address',source='Overture Maps',road=p['road'],number=p['number'],postcode=p['postcode'],
                  floor='',door=p['unit'],city=p['city'],country_code=p['country'],source_id=p['source_id'],
-                 provenance=p['provenance'],lng=lng,lat=lat,label=label,house_id='overture-house:'+house,
+                 provenance=p['provenance'],overture_release=p['overture_release'],lng=lng,lat=lat,label=label,house_id='overture-house:'+house,
                  count=1,type='Lejlighed' if p['unit'] else 'Hus',verified=False)
         candidates.append(row)
     from geo_store import address_key

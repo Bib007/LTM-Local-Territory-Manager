@@ -39,3 +39,52 @@ The following are the documented license families, NOT an approved dataset-ID li
 
 ## Current outcome
 Research grouped all published coverage countries, not every individual source license independently verified. No new source permissions are enabled by this document. Next implementation milestone: reusable attribution rendering and verified source registry, then safe refresh/scheduling, complete geographic lookup, international IB/street notes and cross-platform tests. Preserve experimental output restrictions in the meantime.
+## Implemented source decisions
+
+The registry uses exact country, dataset ID and license combinations. The IDs
+below come from the public Amsterdam and Biesenthal probes recorded in
+[the experiment notes](INTERNATIONAL-ADDRESSES.md). Incoming downloads request
+`2026-11-18.0` explicitly. Changing that release requires checking its source
+metadata. Existing rows keep their original provenance. Rows with no recorded
+release remain legacy rows until re-observed.
+
+| Dataset | Source terms | Digital | Clean physical S-12 |
+|---|---|---|---|
+| NL / `BAG Light` | [Kadaster BAG, CC0](https://data.overheid.nl/dataset/basisregistratie-adressen-en-gebouwen--bag-) | Source shown in local views, map PNG and preview GeoJSON | Allowed under CC0 |
+| DE / `de/bb/statewide` | [LGB dataset metadata](https://geoportal.brandenburg.de/detailansichtdienst/render?url=https%3A%2F%2Fgeoportal.brandenburg.de%2Fgs-json%2Fxml%3Ffileid%3D51600a1d-c7a3-4211-aff8-e94fb7dc166d&view=gdibb), [DL-DE BY 2.0](https://docs.fitko.de/govdata/docs/terms/dl-de-by-20/) | Publisher, license, dataset link and change indication in local views, map PNG and preview GeoJSON. Shared maps and bulk exports are gated pending end-to-end notice handling. | Gated pending written permission or a verified alternative |
+| All other IDs or conflicting metadata | No source-specific approval | Excluded from new imports | Gated for legacy rows |
+
+### S-12 and database extraction
+
+- [EU Database Directive, Article 7](https://eur-lex.europa.eu/eli/dir/1996/9/art_7/oj/eng)
+  treats transfers to another medium as potential extraction. The relevant
+  question is what protected contents are taken, including the cumulative effect
+  of systematic repeated extracts. The size of one printed sheet is insufficient
+  to assess this. A user-edited interval may reproduce less source material, but
+  the preceding download, cache and combined outputs are separate acts.
+- [CC0 §§ 1–3](https://creativecommons.org/publicdomain/zero/1.0/legalcode.en)
+  covers database rights to the extent held by the person applying CC0. The
+  recorded BAG source therefore supports the plain S-12 layout. This decision
+  does not extend to mixed records containing any unreviewed source.
+- [DL-DE BY 2.0 §§ 1–3](https://docs.fitko.de/govdata/docs/terms/dl-de-by-20/)
+  explicitly permits printing, processing and combining data. It requires
+  a source notice and an indication of changes. Deliberately shortening a
+  source-derived address list into ranges does not establish an exemption.
+- [CC BY 4.0 §§ 3–4](https://creativecommons.org/licenses/by/4.0/legalcode.en)
+  permits reasonable attribution for the medium and context and applies
+  attribution when sharing all or a substantial part of licensed database
+  contents. A detached paper card with a credit shown only in the app still
+  needs a source- and output-specific assessment.
+- [Etalab 2.0](https://www.data.gouv.fr/pages/legal/licences/etalab-2-0)
+  covers extracted and transformed information and calls for the source and
+  original update date. [ODbL 1.0 §§ 4.3–4.6](https://opendatacommons.org/licenses/odbl/1-0/)
+  separately addresses Produced Works and Derivative Databases. An address
+  approval does not approve an Overture transportation or map layer.
+
+### Beta integration
+
+GitHub's current comparison of `beta` and `codex/international-overture-probe`
+reports no common ancestor. When ready, use a candidate rooted in the official
+development history and port the reviewed changes with their tests as explicit
+patches. Run the version policy and release checks on the resulting candidate.
+The experimental history must not be joined wholesale to official Beta.

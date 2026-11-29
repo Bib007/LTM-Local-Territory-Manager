@@ -23,10 +23,16 @@ class OverturePreviewTests(unittest.TestCase):
         bb={'dataset':'de/bb/statewide','license':'DL-DE-BY-2.0'}
         self.assertEqual(notices([bb],'DE'),[BRANDENBURG_NOTICE])
         self.assertIsNone(notices([bb],'NL'))
+        self.assertIsNone(notices([{'dataset':'unknown','license':'CC0-1.0'}],'NL'))
+        self.assertIsNone(notices([{'dataset':'BAG Light','license':'CC0-1.0'}],'DE'))
+        with self.assertRaises(ValueError):
+            check_output([{'address_ids':['overture:legacy']}], [
+                {'id':'overture:legacy','source':'Overture Maps','country_code':'NL'}
+            ])
         self.assertIsNone(notices([dict(bb,dataset='de/unknown')],'DE'))
         self.assertIsNone(notices([bb,{'dataset':'unknown','license':'LicenseRef-Proprietary'}],'DE'))
         with self.assertRaises(ValueError):check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[bb],'country_code':'DE'}]}])
-        check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[{'dataset':'BAG','license':'CC0-1.0'}],'country_code':'NL'}]}])
+        check_output([{'geo_addresses':[{'source':'Overture Maps','provenance':[{'dataset':'BAG Light','license':'CC0-1.0'}],'country_code':'NL'}]}])
 
     def test_license_gate(self):
         def feature(ident,licenses):
