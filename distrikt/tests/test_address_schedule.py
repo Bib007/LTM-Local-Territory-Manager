@@ -144,6 +144,51 @@ class AddressScheduleTests(unittest.TestCase):
         self.assertEqual(self.scheduler.status()['status'],'complete')
         self.assertEqual(self.store.get('geo','main-boundary-download')['snapshot'],snapshot)
 
+    def test_overture_scan_resumes_and_never_retires_or_reassigns(self):
+        from overture_download import CHECKPOINT_ID, convert
+        from overture_licenses import REVIEWED_RELEASE
+        from test_overture_integration import feature
+
+        polygon=[[4.88,52.36],[4.898,52.36],[4.898,52.368],[4.88,52.368]]
+        self.store.mutate('geo.main.save', {'points':polygon})
+        self.store.mutate('settings.save', {'address_provider':'overture'})
+
+        def fixture(ident, number, lng):
+            row=feature(ident,number,lng)
+            row['geometry']['coordinates'][1]=52.364
+            return row
+
+        def result(*rows):
+            return {'received':len(rows),'restricted':0,'geojson':{'features':rows}}
+
+        # One ID disappears and another is reissued under a different source ID.
+        initial,_=convert(result(fixture('old','7',4.885),fixture('old-other','8',4.885)))
+        self.store.mutate('geo.import', {'records':initial,'source':'Overture Maps','label':'Fiktiv'})
+        card_id=self.store.mutate('geo.assign', {'number':'X1','address_ids':[initial[0]['id']]})['id']
+        fresh=fixture('new','9',4.885)
+        reissued=fixture('renamed','7',4.885)
+        with patch('overture_preview.available',return_value=True),patch(
+                'overture_download.download_preview',
+                side_effect=[result(fresh,reissued),ValueError('Fiktiv netfejl'),result()]) as fetch:
+            self.due();self.complete()
+            checkpoint=self.store.require('geo',CHECKPOINT_ID)
+            self.assertEqual((checkpoint['completed'],checkpoint['release']),(1,REVIEWED_RELEASE))
+            self.assertEqual(self.scheduler.status()['status'],'waiting')
+            self.now+=timedelta(hours=1,seconds=1)
+            self.complete()
+            status=self.scheduler.status()
+            self.assertEqual(status['status'],'complete')
+            self.assertEqual(status['last_result'],{'new':1,'changed':0,'retired':0})
+            self.assertEqual(status['identity_conflicts'],1)
+            self.assertEqual(fetch.call_count,3)
+            self.assertEqual(fetch.call_args_list[1],fetch.call_args_list[2])
+            self.now+=timedelta(days=8)
+            self.scheduler.tick()
+            self.assertEqual(fetch.call_count,3)
+        self.assertEqual(self.store.require('cards',card_id)['address_ids'],[initial[0]['id']])
+        self.assertTrue(all(not self.store.require('geo',a['id']).get('retired') for a in initial))
+        self.assertEqual([p['kind'] for p in self.store.geo_state()['changes']],['new'])
+
     def test_background_download_yields_at_its_time_budget_without_claiming_completion(self):
         self.downloads.active='budget-job';self.downloads.jobs['budget-job']={'status':'running'}
         with patch.object(self.downloads,'boundary',side_effect=lambda data,progress:self.downloads.check_cancel()),patch('geodata.time.monotonic',side_effect=[100,101]):

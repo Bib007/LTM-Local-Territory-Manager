@@ -173,7 +173,7 @@ class GeoStore(MainBoundaryStore):
             records=data.get('records')
             if not isinstance(records,list) or not 1<=len(records)<=20000:raise ValueError('Importen skal indeholde 1–20.000 objekter.')
             source=text(data.get('source'),80,True);count=0;imported_ids=set();known_addresses={address_key(a):a for a in self.all('geo',deleted=True)+self.all('geo') if a.get('entity')=='address'}
-            review=bool(data.get('review_changes'))
+            review=bool(data.get('review_changes'));identity_conflicts=0
             known_roads={(a.get('road'),a.get('postcode')) for a in known_addresses.values()}
             for raw in records:
                 if not isinstance(raw,dict):raise ValueError('Ugyldig importpost.')
@@ -213,7 +213,8 @@ class GeoStore(MainBoundaryStore):
                     old=self.get('geo',item['id']) or known_addresses.get(address_key(item))
                     if old and old['id']!=item['id']:
                         if international:
-                            # Do not transfer assignments or IB to another source ID.
+                            # A matching address with a new source ID is not proof of identity.
+                            identity_conflicts+=1
                             continue
                         item['source_id']=item['id'];item['id']=old['id']
                     if international and old and old.get('_deleted_at'):continue
@@ -258,7 +259,7 @@ class GeoStore(MainBoundaryStore):
             download={'id':'download:'+uuid.uuid4().hex,'entity':'download','label':text(data.get('label'),160),'source':source,'date':stamp(),'count':count}
             if data.get('complete_road'):download['complete_road']=data['complete_road']
             if data.get('bbox'):download['bbox']=data['bbox']
-            self.put('geo',download);return {'count':count}
+            self.put('geo',download);return {'count':count, **({'identity_conflicts':identity_conflicts} if source=='Overture Maps' else {})}
         if action=='geo.manual':
             record=dict(data,entity='address',source='Manuelt indtastet',verified=False)
             record['id']=data.get('id') or 'manual:'+uuid.uuid4().hex

@@ -7,6 +7,9 @@ import uuid
 from collections import Counter
 from geography import valid_coordinate, valid_polygon, point_in_polygon
 from overture_preview import download_preview
+from overture_licenses import REVIEWED_RELEASE
+
+CHECKPOINT_ID = "overture-address-check"
 
 def tiles(bbox):
     if not isinstance(bbox,list) or len(bbox)!=4:raise ValueError('Vælg et kortudsnit.')
@@ -53,8 +56,22 @@ def download(downloads,kind,data,progress):
     if kind=='road' and (not road or len(road)>120):raise ValueError('Angiv et vejnavn.')
     if kind=='postcode' and (not post or len(post)>40):raise ValueError('Angiv et postnummer.')
     areas=tiles(bbox)
+    check_run=data.get('check_run') if kind=='boundary' else None
+    checkpoint=None
+    if check_run:
+        with store.lock:
+            schedule=store.get('settings','address-check-task') or {}
+            if (schedule.get('provider')!='overture' or (schedule.get('run') or {}).get('id')!=check_run):
+                raise ValueError('Adressekontrollen tilhører ikke den aktive tidsplan.')
+            checkpoint=store.get('geo',CHECKPOINT_ID) or {}
+            if (checkpoint.get('check_run'),checkpoint.get('release'),checkpoint.get('bbox'))!=(check_run,REVIEWED_RELEASE,bbox):
+                checkpoint={'id':CHECKPOINT_ID,'entity':'overture_check','check_run':check_run,
+                            'release':REVIEWED_RELEASE,'bbox':bbox,'completed':0}
     received=set();saved=0;restricted=0;skipped=0;raw_count=0;source_notices=set();licenses=Counter()
-    for index,area in enumerate(areas):
+    start=checkpoint['completed'] if checkpoint else 0
+    identity_conflicts=checkpoint.get('identity_conflicts',0) if checkpoint else 0
+    for index in range(start,len(areas)):
+        area=areas[index]
         downloads.check_cancel()
         progress(completed=index,total=len(areas),message=f'Overture · udsnit {index+1}/{len(areas)}')
         result=download_preview(','.join(map(str,area)))
@@ -67,20 +84,28 @@ def download(downloads,kind,data,progress):
         rows=[row for row in rows if row['id'] not in received]
         received.update(row['id'] for row in rows)
         downloads.received_addresses(row['id'] for row in rows)
-        if rows:
+        if rows or checkpoint:
             with store.lock:
                 if polygon and (store.main_boundary() or {}).get('points')!=polygon:
                     raise ValueError('Grænsen er ændret. Start en ny hentning til den gemte grænse.')
-                value=store.mutate('geo.import',{'records':rows,'source':'Overture Maps',
-                  'label':'Overture · approved licenses','bbox':area,'review_changes':True})
-                saved+=value['count']
+                if rows:
+                    value=store.mutate('geo.import',{'records':rows,'source':'Overture Maps',
+                      'label':'Overture · approved licenses','bbox':area,'review_changes':True,
+                      **({'review_all':True,'check_run':check_run} if check_run else {})})
+                    saved+=value['count']
+                    identity_conflicts+=value['identity_conflicts']
+                if checkpoint:
+                    checkpoint.update(completed=index+1,identity_conflicts=identity_conflicts)
+                    with store.transaction():
+                        store.put('geo',checkpoint)
         progress(completed=index+1,total=len(areas))
     warnings=[]
     if restricted:warnings.append(f'Overture: {restricted} poster med ikke-godkendt licens blev udeladt ({", ".join(sorted(licenses))}).')
+    if identity_conflicts:warnings.append(f'Overture: {identity_conflicts} mulige ID-skift kræver manuel kontrol. Eksisterende adresser er bevaret.')
     if skipped:warnings.append(f'Overture: {skipped} poster blev udeladt (Danmark, tvetydige dubletter eller adresseformat).')
     note=f'Overture: {raw_count} modtaget fra kilden, {saved} behandlet i LTM.'
     if kind in ('road','postcode'):note+=' Kun adresser i det valgte kortudsnit er omfattet.'
     if warnings:note+=' '+' '.join(warnings)
     if not saved:note+=' Ingen adresser gemt. Kontrollér dækning, licens og grænse.'
     return dict(count=saved,received_count=len(received),raw_count=raw_count,warnings=warnings,complete=False,
-                provider='overture',source_notices=sorted(source_notices),note=note)
+                provider='overture',scan_finished=bool(checkpoint),identity_conflicts=identity_conflicts,source_notices=sorted(source_notices),note=note)

@@ -40,3 +40,24 @@ Public Biesenthal probe on 2026-11-28: 495 valid records from de/bb/statewide, a
 
 ## Street list layout and bounded street/postcode downloads
 Settings allow locality or postcode grouping and auto/parity/exact numbering. Missing locality retains postcode separation rather than assuming same street. Auto compresses adjacent explicit numbers on a side only for supported countries; unknown or unusual numbers remain literal. Existing saved Overture cards recompute street rows when preferences change; address IDs and history are not altered. Viewport road/postcode download filters actual records from a user-selected area; it is not proof of a complete street or postcode. Whole-area search would require a reliable geographic index or bounded geocoder and coverage verification. Coordinate matching should use local cached addresses with exact number/unit and unique spatial match; scheduled refresh must never infer retirement from absence.
+
+## Experimental follow-up
+
+Home Assistant can schedule a scan of the saved overall boundary for the
+reviewed Overture release. A paused scan resumes with the first unfinished
+tile. Once it finishes, the same release and boundary are skipped on later
+scheduled runs. New and changed rows require review. An address missing from
+a scan stays active. A new source ID at the same normalized local address
+is counted for manual review and never inherits a card assignment or IB.
+
+Street and postcode downloads still cover the selected map area. A complete
+lookup would need a verified index that maps the selected country, locality
+and street or postcode to all relevant spatial partitions for the reviewed
+release. Overture's spatial file index identifies Parquet files overlapping
+known bounds. It does not establish the full extent of a street or postcode
+from its name or code.
+
+The experimental platform workflow prepares a portable Windows bundle, an
+Intel Mac DMG and Home Assistant images for amd64 and aarch64. Its smoke tests
+run without private records. These packages need successful runs on their
+target platforms before they can be considered verified.
