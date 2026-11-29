@@ -64,6 +64,9 @@ def restore(server,payload,confirmation):
     with server.sharing.lock,server.address_source.lock,server.store.transaction():
         if drive is not None:
             write_private(server.sharing.drive.path,drive);server.sharing.drive.access='';server.sharing.drive.expires=0
-        if datafordeler is not None:write_private(server.address_source.path,datafordeler)
+        if datafordeler is not None:
+            # A restored timestamp describes a different connection check.
+            # Keep the key, but require a fresh verification on this installation.
+            write_private(server.address_source.path,{'api_key':datafordeler['api_key']})
         if picker is not None:server.store.put('geo',{'id':'config',**picker})
     return {'restored':sorted(connections)}

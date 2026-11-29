@@ -120,6 +120,8 @@ def map_kml(cards):
         folder=SubElement(root,'Folder')
         title=card['number']+' · '+item['name'] if item['name'] else card['number']
         SubElement(folder,'name').text=title
+        if card.get('source_notices'):
+            SubElement(folder,'description').text='\n'.join(card['source_notices'])
         polygon=card.get('geo_polygon') or []
         if len(polygon)>=3:
             mark=SubElement(folder,'Placemark')
@@ -140,18 +142,35 @@ def tables(state,geo):
     result={}
     def add(name,headers,rows):result['CSV/'+name+'.csv']=csv_file(headers,rows)
     add('kort',['kort_id','kortnummer','navn','omraade_id','arkiveret','seneste_gennemgang','type','midlertidig','i_mappen','internt_nummer','internt_navn'],[(c['id'],c['number'],c.get('name',''),c.get('area_id',''),bool(c.get('archived')),c.get('last_completed',''),c.get('kind',''),bool(c.get('temporary')),bool(c.get('in_folder')),c.get('internal_number',''),c.get('internal_name','')) for c in cards])
+    from overture_licenses import SOURCES
+    source_rows=set()
+    def record_sources(address):
+        if address.get('source')!='Overture Maps':return
+        for item in address.get('provenance') or []:
+            policy=SOURCES.get((address.get('country_code'),item.get('dataset')))
+            if policy and policy.license_id==item.get('license'):
+                source_rows.add((address['id'],address['country_code'],item['dataset'],policy.license_id,
+                                 policy.publisher,policy.dataset_url,policy.license_url,
+                                 item.get('record_id',''),item.get('update_time',''),address.get('overture_release','')))
     address_rows=[]
     for c in cards:
         members=c.get('geo_addresses') or [addresses[i] for i in c.get('address_ids',[]) if i in addresses]
-        for a in members:address_rows.append((c['id'],c['number'],'præcis',a.get('id',''),*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
+        for a in members:
+            record_sources(a)
+            address_rows.append((c['id'],c['number'],'præcis',a.get('id',''),*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
         if not members:
             for a in c.get('addresses',[]):address_rows.append((c['id'],c['number'],'gemt vejlinje · besøg ukendt' if a.get('count_unknown') else 'gemt vejlinje','',a.get('road',''),a.get('numbers',a.get('from','')),'','','','' if a.get('count_unknown') else a.get('count',''),'',''))
     assigned={a.get('id') for c in cards for a in c.get('geo_addresses',[])}|{i for c in cards for i in c.get('address_ids',[])}
     for a in addresses.values():
-        if a['id'] not in assigned:address_rows.append(('','','præcis · uden kort',a['id'],*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
+        if a['id'] not in assigned:
+            record_sources(a)
+            address_rows.append(('','','præcis · uden kort',a['id'],*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
     statuses={a['id']:a for a in addresses.values()};ignored={i.get('address_id') for i in state.get('ignored',[])}
     address_rows=[(*row,statuses.get(row[3],{}).get('type',''),bool(statuses.get(row[3],{}).get('retired')),row[3] in ignored) for row in address_rows]
     add('adresser',['kort_id','kortnummer','grundlag','adresse_id','vej','husnummer_eller_gemt_vejlinje','etage','doer','postnummer','besoegstal','laengdegrad','breddegrad','type','nedlagt','se_bort_fra'],address_rows)
+    if source_rows:
+        add('adressekilder',['adresse_id','land','dataset_id','licens_id','udgiver','dataset_url','licens_url',
+                             'kildepost_id','kildedato','overture_version'],sorted(source_rows))
     # Keep current DAR values and local display overrides in separate columns.
     # Also export unmatched manual entries for review after a DAR split/merge.
     front_label_rows=[]
@@ -192,6 +211,10 @@ class ReadableExport:
     def prepare(self):
         with self.lock,self.store.lock:
             state=self.store.state();geo=self.store.all('geo');view=SnapshotView(state,geo);cards=[]
+            from overture_licenses import card_notices, check_output
+            # Address CSV includes the complete local address cache.
+            check_output([*state['cards'],*state.get('archived_cards',[]),
+                          {'geo_addresses':[a for a in geo if a.get('entity')=='address']}],geo)
             current={c['id']:c for c in state['cards']};state['public_maps']=[]
             for row in self.store.all('maps'):
                 c=current.get(row.get('card_id'));url=row.get('front_url') or row.get('url')
@@ -199,7 +222,10 @@ class ReadableExport:
                     state['public_maps'].append({'card_id':c['id'],'url':url})
             for c in state['cards']+state.get('archived_cards',[]):
                 members=public_members(view,c)
-                if c.get('geo_polygon') or members:cards.append({'card':{k:c.get(k) for k in ('id','number','geo_polygon','map_color')},'members':members,'name':public_name(view,c)+(' · Arkiveret' if c.get('archived') else '')})
+                if c.get('geo_polygon') or members:
+                    exported={k:c.get(k) for k in ('id','number','geo_polygon','map_color')}
+                    exported['source_notices']=card_notices(c,geo)
+                    cards.append({'card':exported,'members':members,'name':public_name(view,c)+(' · Arkiveret' if c.get('archived') else '')})
             self.clear()
             self.job={'temp':tempfile.TemporaryDirectory(prefix='ltm-readable-'),'token':secrets.token_hex(24),'revision':state['revision'],'state':state,'geo':geo,'cards':cards,'images':{},'front_images':{},'back_images':{},'until':time.monotonic()+3600}
             return {**{k:self.job[k] for k in ('token','revision','cards')},'fronts':[c['id'] for c in state['cards']+state.get('archived_cards',[])]}

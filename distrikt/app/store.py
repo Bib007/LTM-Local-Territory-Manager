@@ -113,13 +113,17 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.migrate_tasks()
             # Repair old lossy labels from their exact geographic membership.
             # Manual/imported lines have no authoritative geographic snapshot.
-            from geography import street_rows
+            from geography import card_street_rows
+            from territory_helper_import import grouped_import_addresses
             for c in self.all('cards'):
                 if c.get('geo_addresses'):
-                    rows=street_rows(c['geo_addresses'])
+                    rows=card_street_rows(c,self.get('settings','config'))
                     if rows!=c.get('addresses'):
                         c['addresses']=rows;c['front_revision']=True
                         self.put('cards',c)
+                elif (rows := grouped_import_addresses(c)) is not None and rows!=c.get('addresses'):
+                    c['addresses']=rows
+                    self.put('cards',c)
             # Remove the credential belonging to the retired aerial-photo feature only.
             self.db.execute("DELETE FROM geo.records WHERE id = ?",('basemap-config',))
             if not self.get('settings', 'config'):
@@ -310,7 +314,15 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         content={k:c.get(k) for k in fields}
         if side=='front' and c.get('front_line_overrides'):
             content['front_line_overrides']=c['front_line_overrides']
-        if side=='back':content['ib']=context['ib'].get(c['id'],[])
+        if side=='front' and c.get('manual_print_rows'):
+            content['manual_print_rows']=c['manual_print_rows']
+        if side=='back':
+            content['ib']=context['ib'].get(c['id'],[])
+            from front_labels import print_blocked
+            from ib_address_suggestions import ib_print_blocked
+            blocked=print_blocked(self,c)
+            restricted=[i['id'] for i in content['ib'] if ib_print_blocked(self,c,i,blocked)]
+            if restricted:content['ib_print_restricted']=restricted
         else:
             content['area_name']=context['areas'].get(c.get('area_id'),'')
             content['links']=context['links'].get(c['id'],[])
@@ -329,13 +341,23 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             result = {m: self.all(m) for m in MODULES if m not in ('maps','geo','notes')}
             from geography import front_summaries
             maps=self.all('maps');print_context=self.print_context(result['ib'],result['settings'],maps)
+            from overture_licenses import address_permissions
+            from front_labels import print_blocked
             for c in result['cards']:
                 c.setdefault('internal_number','')  # Old cards remain valid.
                 c.setdefault('internal_name','')  # Optional local label on legacy cards.
                 for side in ('front','back'):c[side+'_print_token']=self.print_token(c,side,print_context)
+                for address in c.get('geo_addresses', []):
+                    address.update(address_permissions(address))
+                c['overture_print_blocked'] = print_blocked(self,c)
+            from ib_address_suggestions import ib_print_blocked
+            card_lookup={c['id']:c for c in result['cards']}
+            for item in result['ib']:
+                c=card_lookup.get(item['card_id'])
+                if c: item['ib_print_blocked']=ib_print_blocked(self,c,item,c['overture_print_blocked'])
             histories=self.loan_history_tokens(result['cards'],result['loans'])
             result['loan_delete_tokens']={loan['id']:histories[loan['card_id']] for loan in result['loans']}
-            front_summaries(result['cards'])
+            front_summaries(result['cards'],next((x for x in result['settings'] if x['id']=='config'),None))
             from front_labels import token as front_labels_token
             for c in result['cards']:c['front_labels_token']=front_labels_token(c)
             settings_rows=result['settings']
@@ -363,6 +385,12 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 and n['id']=='ib-review:'+n['loan_id']
                 and n.get('followup_key')==json.dumps(['ib-review',n['loan_id']],ensure_ascii=False,separators=(',',':'))]
             result['notes']=[n for n in visible_notes if not is_ib_review(n)]
+            from territory_helper_import import diagnostic
+            for note in result['notes']:
+                pending = note.pop('territory_helper_issues', None)
+                if pending:
+                    note['territory_helper_diagnostics'] = {'total': len(pending),
+                                                            'rows': [diagnostic(entry) for entry in pending[:3]]}
             from redistribution import planning_date
             for c in result['cards']:
                 if c.get('planning_reference'):c['planning_date']=planning_date(c)
@@ -594,8 +622,19 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 raise ValueError('Vejlisten følger de valgte huse. Brug Tegn og vælg adresser for at ændre den.')
             if old and old.get('imported_addresses') and normalized!=old.get('addresses',[]):
                 by_unit={(a['road'],a['numbers']):a for a in normalized}
+                from street_suggestions import includes, ranges
+                specs=[]
+                for line in normalized:
+                    try:specs.append((line, ranges(line['numbers'])))
+                    except ValueError:continue
                 card['imported_addresses']=[]
                 for a in old['imported_addresses']:
+                    if re.fullmatch(r'[a-f0-9]{32}', a.get('id','')):
+                        if any(line['road']==a['road'] and line['type']==a['type'] and
+                               (line['numbers']==a['numbers'] or any(includes(a['number'], part) for part in parts))
+                               for line, parts in specs):
+                            card['imported_addresses'].append(a)
+                        continue
                     edited=by_unit.get((a['road'],a['numbers']))
                     if edited is None:continue
                     updated=dict(a,count=edited['count'],type=edited['type'])
@@ -872,6 +911,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             return {}
         if action == 'settings.save':
             c = dict(self.require('settings', 'config'))
+            if 'address_provider' in data:
+                from address_provider import set_preference
+                set_preference(self,c,data['address_provider'])
+            previous_layout=(c.get('international_street_grouping','locality'),c.get('international_number_style','auto'))
+            for field,allowed in (('international_street_grouping',('locality','postcode')),('international_number_style',('auto','parity','exact'))):
+                if field in data:
+                    if data[field] not in allowed:raise ValueError('Ugyldigt internationalt vejlinjeformat.')
+                    c[field]=data[field]
+            new_layout=(c.get('international_street_grouping','locality'),c.get('international_number_style','auto'))
+            if previous_layout!=new_layout:
+                from geography import card_street_rows
+                for card in self.all('cards'):
+                    if any(a.get('source')=='Overture Maps' for a in card.get('geo_addresses',[])):
+                        rows=card_street_rows(card,c)
+                        if rows!=card.get('addresses'):
+                            card['addresses']=rows;card['front_revision']=True;self.put('cards',card)
             minimum = int(data.get('folder_minimum', c.get('folder_minimum',0)))
             rural = int(data.get('rural_minimum', c.get('rural_minimum',0)))
             mode = data.get('rural_mode', c.get('rural_mode', 'auto'))
@@ -997,7 +1052,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.put('visits', item)
             return {'id': item['id']}
         if action == 'ib.save':
-            from ib_address_suggestions import address_fields, card_addresses
+            from ib_address_suggestions import (address_fields, card_addresses, ib_postcode,
+                                                international_address, international_ib)
             c = self.require('cards', data['card_id'])
             old = self.get('ib', data.get('id')) if data.get('id') else None
             if data.get('id') and not old:
@@ -1007,6 +1063,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             item = dict(old or {'id': new_id(), 'card_id': c['id']})
             payload = dict(data)
             address_id = clean_text(payload.get('address_id'), 160)
+            address = None
             if address_id:
                 addresses = card_addresses(self, c)
                 address = next((a for a in addresses if a and a.get('id') == address_id), None)
@@ -1028,10 +1085,16 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if date_text:item['date_text']=date_text
                 else:item.pop('date_text',None)
             if 'postcode' in payload:
-                postcode=clean_text(payload.get('postcode'),4)
-                if postcode and not re.fullmatch(r'\d{4}',postcode):raise ValueError('Postnummer skal være fire cifre eller stå tomt.')
+                international = (international_address(address) if address else
+                                 international_ib(self, card_addresses(self, c)))
+                # Existing international manual IB can still be edited after a source switch.
+                if old and address is None and payload['postcode'] == old.get('postcode'):
+                    international = True
+                postcode = ib_postcode(payload['postcode'], international)
                 item['postcode']=postcode
                 item['missing_fields']=[] if postcode else ['postcode']
+            from ib_address_suggestions import independent_ib_print
+            independent_ib_print(self,c,old,item,data)
             self.put('ib', item)
             c['back_revision'] = True
             self.put('cards', c)

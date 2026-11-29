@@ -1,5 +1,17 @@
 # Ændringslog
 
+## 1.15.0-beta.6 · 2026-11-28
+
+- Start Territory Helper-importen på opsætningsguidens første trin, godkend alle kort, og fortsæt guiden bagefter. Kontrollér importadvarsler under Opfølgninger.
+- Saml importerede lokationer i vejlisten med de enkelte adresser bevaret. Første import opretter ingen genprintopgaver.
+- Foreslå en redigerbar ydergrænse ud fra distriktskortene, hent DAR-adresser inden for grænsen, og find vejlinjer i kortnotater med hentede DAR-data.
+- Godkend kort med ugyldige rækker, ret de oprindelige værdier i Opfølgninger, og fortsæt guiden under en delvis import. Foreslå DAR-adresser fra importerede koordinater og se, om en distriktsgrænse er gemt.
+- Se hvilken CSV-række eller KML-grænse der kræver kontrol, og hvad LTM fandt i eksporten. Match KML efter kort-id, kortnavn og distriktstype i mappen eller en entydig eksisterende grænse.
+- Vælg automatisk adresser inden for alle gemte kortgrænser med én handling. Bevar eksisterende adressevalg, og spring nye adresser i flere kortgrænser over. Ignorér alle kendte kortoverlap samlet under Opfølgninger.
+- Foreslå DAR-adresser fra importerede koordinater på alle kort samlet. Gem kun entydige, komplette match, bevar gemte valg og grænser, og gennemgå usikre kort enkeltvis.
+- International Overture-adressehentning (beta): verificerede kilder i udvalgte områder i 12 lande, med kildeangivelse og kildebestemt printkontrol. Dækning kan være delvis. Koordinatmatch, Auto huse inden for grænsen, adressekontrol uden automatisk nedlæggelse, internationale IB og vejlinjeforslag fra lokale noter.
+- Fysiske S-12-forsider med kildepligtige adresser kan printes med uafhængigt indtastede vejlinjer og uændret layout. Kildepligtige IB kan printes med særskilt uafhængigt registreret vejnavn og husnummer; blandede eksportformater følger fortsat deres eksisterende licensblokering. Komplet vej- og postnummerdækning er endnu ikke verificeret.
+
 ## 1.15.0-beta.5 · 2026-11-28
 
 - Territory Helper-importen kan læse op til 500 distriktsgrænser fra samme KML-fil.

@@ -7,6 +7,7 @@ import zipfile
 from xml.sax.saxutils import escape
 from card_import import read_rows,norm
 from ui_errors import error_payload
+from ib_address_suggestions import card_addresses, ib_postcode, international_address, international_ib, postal_key
 
 HEADERS=['kortnummer','vejnavn','husnummer','postnummer','etage','dør','dato']
 FIELDS=['card','road','number','postcode','floor','door','date']
@@ -57,9 +58,15 @@ def preview(store,data):
     fallback=data.get('card_id') or ''
     if fallback and fallback not in by_id:raise ValueError('Vælg et eksisterende standardkort.')
     lookup=defaultdict(list)
+    card_formats={}
     for c in cards:
-        for a in c.get('geo_addresses') or c.get('imported_addresses') or [store.get('geo',i) for i in c.get('address_ids',[])]:
-            if a:lookup[(norm(a['road']),norm(a['number']),str(a['postcode']),norm(a.get('floor')),norm(a.get('door')))].append((c,a))
+        addresses=card_addresses(store,c)
+        card_formats[c['id']]=international_ib(store,addresses)
+        for a in filter(None, addresses):
+            international=international_address(a)
+            postcode=str(a.get('postcode') or '')
+            key=(norm(a['road']),norm(a['number']),norm(a.get('floor')),norm(a.get('door')))
+            lookup[(international, postal_key(postcode) if international else postcode, key)].append((c,a))
     existing=store.all('ib');seen=set();rows=[]
     for line,values in source[1:]:
         if len(rows)>=5000:raise ValueError('Importfilen må højst indeholde 5.000 linjer.')
@@ -72,17 +79,24 @@ def preview(store,data):
             road=clean_text(v.get('road'),120,True);number=clean_text(unit({'number':v.get('number',''),'floor':v.get('floor',''),'door':v.get('door','')}),80,True)
             if not v.get('number'):raise ValueError('Husnummer mangler. Ret linjen før import.')
             postcode=v.get('postcode','')
-            if postcode and not re.fullmatch(r'\d{4}',postcode):raise ValueError('Postnummer skal være fire cifre eller stå tomt med en synlig advarsel.')
             requested=norm(v.get('card'))
             if requested and requested not in by_number:raise ValueError('Kortnummeret findes ikke.')
             chosen=by_number[requested] if requested else by_id.get(fallback)
-            candidates=lookup.get((norm(road),norm(v['number']),postcode,norm(v.get('floor')),norm(v.get('door'))),[]) if postcode and address_mode=='local' else []
+            candidates=[]
+            if postcode and address_mode=='local':
+                ib_postcode(postcode, True)
+                key=(norm(road),norm(v['number']),norm(v.get('floor')),norm(v.get('door')))
+                candidates=lookup.get((False,postcode,key),[])+lookup.get((True,postal_key(postcode),key),[])
             if chosen:candidates=[(c,a) for c,a in candidates if c['id']==chosen['id']]
             if len(candidates)==1:
-                c,a=candidates[0];record={'card_id':c['id'],'address_id':a['id'],'road':a['road'],'number':unit(a),'postcode':postcode}
+                c,a=candidates[0]
+                record={'card_id':c['id'],'address_id':a['id'],'road':a['road'],
+                        'number':unit(a),'postcode':ib_postcode(a['postcode'],international_address(a))}
             else:
                 if not chosen:raise ValueError('Intet entydigt adressematch. Angiv kortnummer i filen, eller vælg et standardkort til manuelle linjer.')
-                c=chosen;record={'card_id':c['id'],'road':road,'number':number,'postcode':postcode}
+                c=chosen
+                record={'card_id':c['id'],'road':road,'number':number,
+                        'postcode':ib_postcode(postcode,card_formats[c['id']])}
                 row['warnings'].append('Manuel IB-linje på det valgte kort. Adressen er ikke knyttet til en geografisk adresse; kontrollér vej, husnummer og lejlighed.')
             if not postcode:row['warnings'].append('Postnummer mangler. Der gættes ikke et postnummer.');record['missing_fields']=['postcode']
             entered_date=v.get('date') or default_day

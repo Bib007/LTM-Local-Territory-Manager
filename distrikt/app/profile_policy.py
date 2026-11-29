@@ -54,17 +54,19 @@ POST={
  '/api/restore/preview':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/restore/apply':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/beta/reset':READ_ALL|WRITE_ALL|{'backup.restore'},
+ '/api/export/territory-helper':READ_ALL|{'backup.export'},
  '/api/export/readable/prepare':READ_ALL|{'backup.export'},
  '/api/export/readable/image':READ_ALL|{'backup.export'},
  '/api/export/readable/finish':READ_ALL|{'backup.export'},
  '/api/export/readable/cancel':READ_ALL|{'backup.export'},
  '/api/connections/restore':('connections.manage',),
- '/api/share/connect':('connections.manage',),
+ '/api/share/connect':('connections.manage',), '/api/share/check':('connections.manage',),
  '/api/share/disconnect':('connections.manage',),
  '/api/share/prepare':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/date-preview':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/publish':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
  '/api/share/withdraw':('sharing.manage','cards.view'), '/api/share/retry':('sharing.manage','cards.view'),
+ '/api/address-source/overture-preview':('connections.manage','settings.manage','geo.view'),
  '/api/address-source/connect':('connections.manage',), '/api/address-source/check':('connections.manage',),
  '/api/address-source/diagnose':('connections.manage',), '/api/address-source/disconnect':('connections.manage',),
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),
@@ -82,7 +84,7 @@ def route(permissions,path,post=False):
 GROUPS={
  ('cards.view','cards.edit'):'card.save card.color card.bulk.preview card.bulk.create card.bulk.edit.preview card.bulk.edit card.numbering.preview card.numbering.apply card.numbering.undo.preview card.numbering.undo',
  ('cards.view','geo.view','geo.edit','cards.edit'):'geo.assign geo.boundary geo.preview map.save map.outline card.restructure.preview card.restructure.apply',
- ('geo.view','geo.edit','cards.view','ib.view'):'geo.manual geo.type geo.import geo.import_file geo.postcode.save geo.postcode.road geo.main.save geo.main.prune.preview geo.main.prune address.change.outside.preview address.change.outside.reject geo.main.download.save geo.main.download.tile geo.main.import.preview ignore.save address.change.review',
+ ('geo.view','geo.edit','cards.view','ib.view'):'geo.manual geo.type geo.import geo.import_file geo.postcode.save geo.postcode.road geo.main.save geo.main.prune.preview geo.main.prune address.change.outside.preview address.change.outside.reject geo.main.download.save geo.main.download.tile geo.main.import.preview geo.main.suggest.preview ignore.save address.change.review',
  ('cards.view','geo.view','geo.edit'):'followup.ignore geo.address_tracking',
  ('connections.manage',):'geo.token',
  ('cards.view','loans.view','folder.manage'):'folder.set folder.set_many',
@@ -104,7 +106,7 @@ GROUPS={
  ('backup.export',):'backup.record backup.snooze',
  ('cards.view','cards.edit','geo.view'):'setup.card-import.inspect setup.card-import.preview setup.card-import.apply',
  HISTORY_IMPORT_PERMISSIONS:'setup.history-import.preview setup.history-import.apply',
- HISTORY_IMPORT_PERMISSIONS+('geo.view','geo.edit','ib.view','ib.edit','notes.view','notes.edit','settings.manage'):'setup.territory-helper.preview setup.territory-helper.apply',
+ HISTORY_IMPORT_PERMISSIONS+('geo.view','geo.edit','ib.view','ib.edit','notes.view','notes.edit','settings.manage'):'setup.territory-helper.preview setup.territory-helper.apply setup.territory-helper.review setup.territory-helper.repair',
 }
 ACTIONS={action:frozenset(rights) for rights,actions in GROUPS.items() for action in actions.split()}
 CASCADE=frozenset(('cards.view','cards.edit','loans.view','loans.manage','history.view','history.edit','ib.view','ib.edit','notes.view','notes.edit','geo.view','geo.edit'))
@@ -167,19 +169,19 @@ def mutation(user,action,data,store):
     if (action=='revision.approve' and data.get('side')=='back') or (action=='revision.approve_many' and isinstance(data.get('entries'),list) and any(isinstance(e,dict) and e.get('side')=='back' for e in data['entries'])):require(user['permissions'],('ib.view',))
     if action in ('loan.finish','completion.record') and data.get('note'):require(user['permissions'],('notes.view','notes.edit'))
 
-CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_color temporary planned in_folder archived last_completed created front_revision back_revision front_approved back_approved front_print_token back_print_token front_labels_token front_label_unmatched addresses front_addresses address_ids geo_addresses imported_addresses geo_polygon geo_outline_source geo_updated polygon import_note planning_reference planning_date interim_transfer'.split())
+CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_color temporary planned in_folder archived last_completed created front_revision back_revision front_approved back_approved front_print_token back_print_token front_labels_token front_label_unmatched overture_print_blocked manual_print_rows addresses front_addresses address_ids geo_addresses imported_addresses coordinate_review geo_polygon geo_outline_source geo_updated polygon import_note planning_reference planning_date interim_transfer'.split())
 FIELDS={
  'cards':CARD_FIELDS,'archived_cards':CARD_FIELDS,
  'publishers':{'id','name','group','group_role','pioneer','aliases'},
  'loans':set('id card_id publisher_id assigned cycle_start returned initial'.split()),
- 'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note'.split()),
+ 'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
  'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
  'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown'.split()),
  'visits':{'id','date','note'},
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
               'loans':'loans.view','ib':'ib.view','notes':'notes.view','completions':'history.view','visits':'history.view'}
-CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding'.split())
+CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style'.split())
 
 def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
@@ -194,21 +196,26 @@ def state_for(raw,user):
             card.pop('import_note',None)
     if user.get('desk_only'):
         for card in result['cards']+result['archived_cards']:
-            for field in ('geo_polygon','polygon','geo_addresses','address_ids','planning_reference','interim_transfer'):
+            for field in ('geo_polygon','polygon','geo_addresses','address_ids','imported_addresses','coordinate_review','planning_reference','interim_transfer'):
                 card.pop(field,None)
     if 'cards.front_text' not in p:
         for card in result['cards']+result['archived_cards']:
             card.pop('front_labels_token',None)
     if 'geo.view' not in p:
         for card in result['cards']+result['archived_cards']:
+            card.pop('imported_addresses',None)
+            card.pop('coordinate_review',None)
             for field,key in (('planning_reference','membership'),('interim_transfer','address_ids')):
                 if isinstance(card.get(field),dict):card[field].pop(key,None)
     source_notes={note['id']:note for note in raw['notes']} if result['notes'] else {}
     from workflow_store import task_reply_target
+    import_review = not user.get('desk_only') and set(ACTIONS['setup.territory-helper.review']).issubset(p)
     for note in result['notes']:
         note['assigned']=bool(note.get('assignee_id'))
         note['assignee_self']=note.get('assignee_id')==user['id']
         source=source_notes[note['id']]
+        if import_review and 'territory_helper_diagnostics' in source:
+            note['territory_helper_diagnostics']=deepcopy(source['territory_helper_diagnostics'])
         assigned_by=source.get('assigned_by')
         if assigned_by and note['assigned']:note['assigned_by_name']=assigned_by['name']
         note['reply_target']=task_reply_target(source)

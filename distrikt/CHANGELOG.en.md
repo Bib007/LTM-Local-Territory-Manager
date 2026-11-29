@@ -1,5 +1,17 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.6 · 2026-11-28
+
+- Start the Territory Helper import from the first step of setup, approve all territories, and continue the guide. Review import warnings under Follow-ups.
+- Group imported locations in the road list and keep individual addresses. The first import creates no reprint tasks.
+- Suggest an editable outer boundary from territory cards, download DAR addresses within it, and find road lines in territory notes using downloaded DAR data.
+- Approve cards with invalid rows, correct the original values in Follow-ups, and resume setup during a partial import. Suggest DAR addresses from imported coordinates and see whether a territory boundary is saved.
+- See which CSV row or KML boundary needs review and what LTM found in the export. Match KML using territory ID, territory name and folder type, or one matching known boundary.
+- Automatically select addresses within all saved territory boundaries in one action. Preserve existing address selections and skip new addresses within multiple boundaries. Dismiss all known boundary overlaps together under Follow-ups.
+- Suggest DAR addresses from imported coordinates across all territories. Save only unambiguous, complete matches, preserve saved selections and boundaries, and review uncertain territories individually.
+- International Overture address retrieval (beta): verified sources in selected areas of 12 countries, with attribution and source-specific print restrictions. Coverage may be partial. Coordinate matching, automatic house selection within boundaries, address review without automatic retirement, international do-not-call entries and street-line suggestions from local notes.
+- Physical S-12 fronts with attribution-required addresses can be printed using independently entered street lines without changing the layout. Attribution-required do-not-call entries can be printed using separate independently entered street names and house numbers; mixed-format exports retain their existing licensing gates. Complete street and postcode coverage is not yet verified.
+
 ## 1.15.0-beta.5 · 2026-11-28
 
 - The Territory Helper import supports up to 500 territory boundaries in one KML file.

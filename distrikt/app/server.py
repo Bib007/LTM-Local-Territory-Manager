@@ -20,7 +20,7 @@ import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from pathlib import Path
-from resource_paths import app_dir
+from resource_paths import app_dir, desktop_build_id
 from urllib.parse import parse_qs, urlsplit
 from store import Store, MODULES
 from pdf_export import s13_pdf
@@ -42,11 +42,10 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.0-beta.5'
-# Preview installers can share a version number. Do not reuse a server from
-# an earlier installer when its packaged import screen is different.
-IMPORT_BUILD=(hashlib.sha256((APP/'territory-helper-ui.js').read_bytes()).hexdigest()[:16]
-              if '-beta.' in VERSION and (APP/'territory-helper-ui.js').is_file() else None)
+VERSION='1.15.0-beta.6'
+# Preview installers can share a version number. Do not reuse an older
+# server after any shipped application-code or UI change.
+IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
 DEFAULT_DATA=(Path.home()/'Library'/'Application Support'/'Distrikt' if sys.platform=='darwin' else Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'.local'/'share')))/'Distrikt')
 
 if '-beta.' in VERSION:DEFAULT_DATA=DEFAULT_DATA.with_name('Distrikt-beta')
@@ -246,6 +245,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path in ('/vendor/leaflet.js','/vendor/leaflet.css','/vendor/connection-crypto.js'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
             if path in ('/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg'):return self.send((APP/path[1:]).read_bytes(),'image/svg+xml')
+            if path=='/territory-helper-icon.webp':return self.send((APP/path[1:]).read_bytes(),'image/webp')
             if path=='/apple-touch-icon.png':return self.send((APP/'apple-touch-icon.png').read_bytes(),'image/png')
             if path=='/s12-template-en.png':return self.send((APP.parent/'templates'/'S-12-E-source.png').read_bytes(),'image/png')
             if path=='/s13-background-en.jpg':return self.send((APP.parent/'templates'/'S-13-E-background.jpg').read_bytes(),'image/jpeg')
@@ -393,7 +393,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/mutate' and data.get('action')=='geo.preview':
                 return self.prepare_geo_preview(data.get('data',{}))
             if self.path=='/api/mutate' and data.get('action') in (
-                    'setup.territory-helper.preview','setup.territory-helper.apply'):
+                    'setup.territory-helper.preview','setup.territory-helper.apply',
+                    'setup.territory-helper.review','setup.territory-helper.repair'):
                 if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):
                     raise PermissionError()
                 payload=data.get('data')
@@ -405,6 +406,12 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/runtime/test':return self.send(self.server.runtime_status.test_notification())
             if self.path=='/api/photo/read':return self.send(self.server.photo_ocr.start(data))
             if self.path=='/api/photo/cancel':return self.send(self.server.photo_ocr.cancel(data.get('id')))
+            if self.path=='/api/export/territory-helper':
+                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
+                from territory_helper_export import write_export
+                phase=data.get('phase','boundaries')
+                if phase not in ('boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
+                return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out,data.get('target_type','(Imported)'),phase=phase,destination=data.get('destination')))
             if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare())
             if self.path=='/api/export/readable/cancel':return self.send(self.server.readable.cancel(data.get('token')))
             if self.path=='/api/export/readable/image':return self.send(self.server.readable.image(data))
@@ -433,6 +440,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     with self.server.sharing.lock:
                         result=self.server.restores.apply(data.get('token'));self.server.profiles.bases.clear()
                         return self.send(result)
+            if self.path=='/api/address-source/overture-preview':
+                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
+                from overture_preview import download_preview
+                return self.send(download_preview(data.get('bbox')))
             if self.path=='/api/address-source/connect':return self.send(self.server.address_source.connect(data.get('api_key')))
             if self.path=='/api/connections/restore':return self.send(restore_connections(self.server,data.get('backup'),data.get('confirmation')))
             if self.path=='/api/address-source/check':return self.send(self.server.address_source.check())
@@ -440,6 +451,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 from dar_diagnostic import diagnose
                 return self.send(diagnose(self.server.address_source))
             if self.path=='/api/address-source/disconnect':return self.send(self.server.address_source.disconnect())
+            if self.path=='/api/share/check':return self.send(self.server.sharing.drive.check())
             if self.path=='/api/share/connect':
                 with self.server.sharing.lock:
                     before=self.server.sharing.drive.status();old_auth=json.loads(self.server.sharing.drive.path.read_text()) if self.server.sharing.drive.connected() else None
@@ -458,7 +470,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 with self.server.sharing.lock:self.server.sharing.drive.disconnect()
                 return self.send({'ok':True})
             if self.path=='/api/share/prepare':return self.send(self.server.sharing.prepare(data.get('card_id')))
-            if self.path=='/api/share/date-preview':return self.send(self.server.sharing.date_preview(data))
+            if self.path=='/api/share/date-preview':
+                try:return self.send(self.server.sharing.date_preview(data))
+                except OSError:return self.send({'error':'Kortets lokale datoressourcer kunne ikke læses. Installer den nyeste version af LTM. Der er ikke uploadet noget.'},status=500)
             if self.path=='/api/share/publish':return self.send(self.server.sharing.enqueue(data))
             if self.path=='/api/share/withdraw':return self.send(self.server.sharing.withdraw(data.get('card_id')))
             if self.path=='/api/share/retry':return self.send(self.server.sharing.retry(data.get('card_id')))
@@ -473,6 +487,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if data.get('action') in ('setup.preview','setup.adjust.preview','setup.apply'):
                     raise UIError('Automatisk kortinddeling er sat på pause. Brug korteditoren til at oprette kort.')
                 with self.server.address_schedule.lock:
+                    change=data.get('data',{})
+                    provider_change=(data.get('action')=='settings.save' and isinstance(change,dict) and 'address_provider' in change or data.get('action')=='setup.onboarding.save' and isinstance(change,dict) and isinstance(change.get('answers'),dict) and 'address_provider' in change['answers'])
+                    if provider_change and self.server.downloads.status().get('status')=='running':raise ValueError('Afslut adressehentningen før adressekilden ændres.')
                     if data.get('action') in ('geo.main.prune','geo.main.save','address.change.outside.reject') and self.server.address_schedule.busy():raise ValueError('Vent på den automatiske adressekontrol før grænsen ændres eller adresser ryddes op.')
                     if data.get('action') in ('geo.main.prune','geo.main.save','address.change.outside.reject') and self.server.downloads.status().get('status')=='running':raise ValueError('Sæt hentningen på pause før grænsen gemmes eller adresser ryddes op.')
                     with self.server.store.lock:
