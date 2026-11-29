@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 3
+REGISTRY_VERSION = 4
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -44,7 +44,62 @@ BRANDENBURG_NOTICE = (
     f'{BRANDENBURG_URL} · Daten bearbeitet / data adapted by LTM · Overture Maps'
 )
 
+def german_attributed_source(publisher, title, dataset_url):
+    # Like Brandenburg: local digital maps with source credit; no clean print
+    # or shared PDF until the complete output path has been separately reviewed.
+    url = 'https://www.govdata.de/dl-de/by-2-0'
+    return SourcePolicy(
+        'DL-DE-BY-2.0', publisher, dataset_url, url, False,
+        f'{publisher} ({title}) · {dataset_url} · dl-de/by-2-0 · {url} · '
+        'Daten bearbeitet / data adapted by LTM · Overture Maps',
+    )
+
+
 SOURCES = {
+    ("DE", "de/hb/statewide"): attributed_source(
+        "Landesamt GeoInformation Bremen", "Amtliche Hauskoordinaten",
+        "https://www.geo.bremen.de/produkte/katasterprodukte/hausumringe-und-hauskoordinaten-12289",
+    ),
+    ("DE", "de/ni/statewide"): attributed_source(
+        "Landesamt für Geoinformation und Landesvermessung Niedersachsen (LGLN)", "INSPIRE Adressen / Hauskoordinaten",
+        "https://ni-lgln-opengeodata.hub.arcgis.com/",
+    ),
+    ("DE", "de/sh/statewide"): attributed_source(
+        "©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)", "Amtliche Hauskoordinaten",
+        "https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/lizenz.html",
+    ),
+    ("DE", "de/mv/statewide"): attributed_source(
+        "© GeoBasis-DE/M-V; Landesamt für innere Verwaltung Mecklenburg-Vorpommern", "Amtliche Hauskoordinaten",
+        "https://laiv.geodaten-mv.de/afgvk/Liegenschaftskataster/Beschreibung?produkt=HK",
+    ),
+    ("DE", "de/hh/statewide"): german_attributed_source(
+        "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)", "INSPIRE Adressen Hauskoordinaten",
+        "https://archiv.transparenz.hamburg.de/hmbtgarchive/HMDK/trefferanzeige_48868_snap_23.HTML",
+    ),
+    ("DE", "de/bw/statewide"): german_attributed_source(
+        "LGL Baden-Württemberg (2026, Jahr des Datenbezugs durch Overture)", "ALKIS-Hauskoordinaten",
+        "https://www.daten-bw.de/suche/daten/alkis-hauskoordinaten?ids=3a4ac012-1b25-4145-b81a-dc508da6a534",
+    ),
+    ("DE", "de/sn/statewide"): german_attributed_source(
+        "Landesamt für Geobasisinformation Sachsen (GeoSN)", "Amtliche Hauskoordinaten",
+        "https://www.geodaten.sachsen.de/downloadbereich-hauskoordinaten-4172.html",
+    ),
+    ("DE", "de/th/statewide"): german_attributed_source(
+        "© GDI-Th; Freistaat Thüringen", "Hauskoordinaten",
+        "https://geoportal.thueringen.de/gdi-th/download-offene-geodaten",
+    ),
+    ("DE", "de/rp/statewide"): german_attributed_source(
+        "© GeoBasis-DE / LVermGeoRP (2026, Jahr des Datenbezugs durch Overture); www.lvermgeo.rlp.de", "Hauskoordinaten",
+        "https://lvermgeo.rlp.de/geodaten-geoshop/open-data",
+    ),
+    ("DE", "de/st/statewide"): german_attributed_source(
+        "© GeoBasis-DE / LVermGeo ST (2026, Jahr des Datenbezugs durch Overture)", "Hauskoordinaten",
+        "https://www.geodatenportal.sachsen-anhalt.de/",
+    ),
+    ("CA", "ca/qc/province"): attributed_source(
+        "Gouvernement du Québec – Ministère des Ressources naturelles et des Forêts", "Adresses Québec",
+        "https://www.donneesquebec.ca/recherche/dataset/adresses-quebec",
+    ),
     ("AT", "at/countrywide"): attributed_source(
         "© Österreichisches Adressregister; Datenquelle: BEV", "Adressregister",
         "https://www.bev.gv.at/Services/Downloads/Produktbezogene-Downloads/Unentgeltliche-Produkte/Adressregister.html",

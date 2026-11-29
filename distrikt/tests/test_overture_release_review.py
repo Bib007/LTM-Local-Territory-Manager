@@ -42,3 +42,17 @@ class ReleaseReviewTests(unittest.TestCase):
         self.assertNotIn('Fictional road',json.dumps(report))
         self.assertFalse(summarize([feature('one',[good])],bbox,expected)['needs_review'])
         self.assertTrue(summarize([],bbox,expected)['needs_review'])
+
+    def test_expansion_policies_keep_attribution_and_output_gates(self):
+        from overture_licenses import address_permissions
+        keys=[("DE","de/hb/statewide"),("DE","de/ni/statewide"),("DE","de/sh/statewide"),("DE","de/mv/statewide"),("DE","de/hh/statewide"),("DE","de/bw/statewide"),("DE","de/sn/statewide"),("DE","de/th/statewide"),("DE","de/rp/statewide"),("DE","de/st/statewide"),("CA","ca/qc/province")]
+        for country,dataset in keys:
+            policy=SOURCES[country,dataset]
+            address={'source':'Overture Maps','country_code':country,'provenance':[{'dataset':dataset,'license':policy.license_id}]}
+            permissions=address_permissions(address)
+            self.assertTrue(permissions['digital_map_allowed'])
+            self.assertFalse(permissions['clean_print'])
+            self.assertEqual(permissions['share_pdf_allowed'],policy.license_id=='CC-BY-4.0')
+            self.assertIn(policy.license_url,permissions['source_notices'][0])
+            address['provenance'][0]['license']='CC0-1.0'
+            self.assertFalse(address_permissions(address)['digital_map_allowed'])

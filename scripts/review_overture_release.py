@@ -24,6 +24,17 @@ CATALOG='https://stac.overturemaps.org/catalog.json'
 # Small fixed public city samples; never a user's district or address list.
 # Coordinates deliberately cover only a small area around each city.
 SAMPLES={
+ ("DE","de/hb/statewide"):(8.8,53.08),
+ ("DE","de/ni/statewide"):(9.74,52.37),
+ ("DE","de/sh/statewide"):(10.14,54.32),
+ ("DE","de/mv/statewide"):(12.14,54.09),
+ ("DE","de/hh/statewide"):(10,53.55),
+ ("DE","de/bw/statewide"):(9.18,48.78),
+ ("DE","de/sn/statewide"):(13.74,51.05),
+ ("DE","de/th/statewide"):(11.03,50.98),
+ ("DE","de/rp/statewide"):(8.27,50),
+ ("DE","de/st/statewide"):(11.63,52.13),
+ ("CA","ca/qc/province"):(-73.57,45.5),
  ("AT","at/countrywide"):(16.37,48.21),
  ("LT","lt/countrywide"):(25.28,54.69),
  ("PT","pt/countrywide"):(-9.14,38.72),

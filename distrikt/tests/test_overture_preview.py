@@ -99,7 +99,8 @@ class OverturePreviewTests(unittest.TestCase):
         self.assertEqual(result['restricted'],4)
         self.assertIn({'country':'NL','dataset':'BAG Light','license':'LicenseRef-Proprietary','count':2},
                       result['restricted_sources'])
-        self.assertEqual(result['registry_version'],2)
+        from overture_licenses import REGISTRY_VERSION
+        self.assertEqual(result['registry_version'],REGISTRY_VERSION)
         self.assertEqual(result['database_writes'],0)
         self.assertEqual(result['geojson']['features'][0]['id'],'a')
         self.assertEqual(result['sample'][0]['postcode'],'1234 AB')

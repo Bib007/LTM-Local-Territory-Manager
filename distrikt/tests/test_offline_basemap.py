@@ -116,7 +116,7 @@ class OfflineBasemapTests(unittest.TestCase):
         self.assertEqual(label_anchor([[(0,100),(256,100)]],(32,0,32)),None)
         child=render(field(3,layer),18,(0,0,32))
         self.assertIn(b'viewBox="0 0 32 32"',child)
-        named=field(3,2)+field(2,b'\\x00\\x00')+field(4,b''.join(var(v) for v in [9,0,32,10,512,0]))
+        named=field(3,2)+field(2,bytes([0,0]))+field(4,b''.join(var(v) for v in [9,0,32,10,512,0]))
         named_layer=field(1,b'roads')+field(2,named)+field(3,b'name')+field(4,field(1,b'Test'))+field(5,256)
         full=render(field(3,named_layer),15)
         zoom=render(field(3,named_layer),18,(0,0,32))
