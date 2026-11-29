@@ -56,3 +56,17 @@ class ReleaseReviewTests(unittest.TestCase):
             self.assertIn(policy.license_url,permissions['source_notices'][0])
             address['provenance'][0]['license']='CC0-1.0'
             self.assertFalse(address_permissions(address)['digital_map_allowed'])
+
+    def test_nad_and_poland_scope_and_license(self):
+        from overture_licenses import address_permissions
+        for country,dataset,clean in [('US','National Address Database',True),('PL','pl/mazowieckie',False),('PL','pl/malopolskie',False)]:
+            policy=SOURCES[country,dataset]
+            row={'source':'Overture Maps','country_code':country,'provenance':[{'dataset':dataset,'license':policy.license_id}]}
+            result=address_permissions(row)
+            self.assertTrue(result['digital_map_allowed'])
+            self.assertTrue(result['share_pdf_allowed'])
+            self.assertEqual(result['clean_print'],clean)
+            self.assertIn(policy.license_url,result['source_notices'][0])
+            row['provenance'].append({'dataset':'unreviewed','license':policy.license_id})
+            self.assertFalse(address_permissions(row)['digital_map_allowed'])
+        self.assertIn('not intended for mailing lists',SOURCES['US','National Address Database'].digital_notice)

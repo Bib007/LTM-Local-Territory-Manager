@@ -1,7 +1,7 @@
 """Reviewed Overture address sources and output permissions."""
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 4
+REGISTRY_VERSION = 5
 REVIEWED_RELEASE = "2026-11-18.0"
 OUTPUT_ERROR = "Kortet indeholder Overture-adresser, hvis vilkår for dette format endnu ikke er afklaret."
 
@@ -56,6 +56,24 @@ def german_attributed_source(publisher, title, dataset_url):
 
 
 SOURCES = {
+    ("US", "National Address Database"): SourcePolicy(
+        "LicenseRef-Public-Domain-US", "U.S. Department of Transportation (USDOT) and contributing state, local and tribal governments",
+        "https://www.transportation.gov/gis/national-address-database",
+        "https://www.transportation.gov/mission/open/gis/national-address-database/national-address-database-nad-disclaimer", True,
+        "National Address Database (NAD) · USDOT and contributing governments · Overture Maps · US public domain (17 U.S.C. § 105). Data as is; incomplete coverage; not intended for mailing lists. https://www.transportation.gov/mission/open/gis/national-address-database/national-address-database-nad-disclaimer", True,
+    ),
+    ("PL", "pl/mazowieckie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Mazowieckie",
+        "https://www.gov.pl/web/gugik/adres-uniwersalny-dostepny-w-serwisie-wwwgeoportalgovpl",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Mazowieckie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
+    ("PL", "pl/malopolskie"): SourcePolicy(
+        "LicenseRef-Public-Domain-PL-Geodesy-Law", "Główny Urząd Geodezji i Kartografii (GUGiK) / Małopolskie",
+        "https://www.gov.pl/web/gugik/adres-uniwersalny-dostepny-w-serwisie-wwwgeoportalgovpl",
+        "https://eli.gov.pl/api/acts/DU/2024/1151/text.html", False,
+        "GUGiK / Małopolskie · PRG address points · Overture Maps · Polish Geodesy and Cartography Law, art. 40a(2) and 40c(5); source data adapted · https://eli.gov.pl/api/acts/DU/2024/1151/text.html", True,
+    ),
     ("DE", "de/hb/statewide"): attributed_source(
         "Landesamt GeoInformation Bremen", "Amtliche Hauskoordinaten",
         "https://www.geo.bremen.de/produkte/katasterprodukte/hausumringe-und-hauskoordinaten-12289",

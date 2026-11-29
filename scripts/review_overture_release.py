@@ -24,6 +24,9 @@ CATALOG='https://stac.overturemaps.org/catalog.json'
 # Small fixed public city samples; never a user's district or address list.
 # Coordinates deliberately cover only a small area around each city.
 SAMPLES={
+ ("US","National Address Database"):(-122.33,47.61),
+ ("PL","pl/mazowieckie"):(21.01,52.23),
+ ("PL","pl/malopolskie"):(19.94,50.06),
  ("DE","de/hb/statewide"):(8.8,53.08),
  ("DE","de/ni/statewide"):(9.74,52.37),
  ("DE","de/sh/statewide"):(10.14,54.32),
