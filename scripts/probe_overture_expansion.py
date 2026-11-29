@@ -59,6 +59,30 @@ NEXT_SAMPLES = {
     'LI Vaduz':(9.522,47.142),
 }
 
+# Further candidates: retry previously empty regions and identify explicit
+# open source IDs. This does not change the production licence registry.
+FOLLOWUP_SAMPLES = {
+    'TW Chiayi east':(120.462,23.483), 'TW Nantou north':(120.676,23.919),
+    'TW Yilan east':(121.767,24.756), 'TW Hsinchu county Zhubei':(121.013,24.828),
+    'TW Yunlin Douliu':(120.542,23.711), 'TW Taitung':(121.146,22.755),
+    'TW Kinmen Jincheng':(118.317,24.431), 'TW Penghu Magong':(119.574,23.570),
+    'CL Valparaiso':(-71.616,-33.047), 'CL Concepcion':(-73.049,-36.827),
+    'SI Maribor':(15.646,46.558), 'SI Koper':(13.730,45.545),
+    'FR Marseille':(5.381,43.299), 'FR Lille':(3.063,50.634),
+    'FR Bordeaux':(-0.580,44.837), 'FR Nantes':(-1.553,47.218),
+    'JP Tokyo residential':(139.687,35.705), 'JP Osaka':(135.502,34.693),
+    'JP Sapporo':(141.354,43.061), 'JP Fukuoka':(130.401,33.590),
+    'DE Augsburg':(10.898,48.365), 'DE Nuremberg':(11.081,49.453),
+    'US Austin':(-97.743,30.267), 'US Raleigh':(-78.639,35.780),
+    'US Kansas City':(-94.578,39.100), 'US Pittsburgh':(-79.996,40.441),
+    'US Boise':(-116.203,43.615), 'US Las Vegas':(-115.137,36.170),
+    'US Jacksonville':(-81.655,30.332), 'US Tampa':(-82.457,27.950),
+    'CA Calgary':(-114.071,51.044), 'CA Ottawa':(-75.697,45.421),
+    'BR Rio de Janeiro':(-43.209,-22.903), 'BR Brasilia':(-47.882,-15.794),
+    'EE Tartu':(26.729,58.377), 'IS Akureyri':(-18.091,65.683),
+}
+
+
 def probe(item):
     label,center=item
     bbox=sample_bounds(center)
@@ -89,5 +113,5 @@ def probe(item):
 
 if __name__=='__main__':
     with ThreadPoolExecutor(max_workers=3) as pool:
-        reports=list(pool.map(probe,NEXT_SAMPLES.items()))
+        reports=list(pool.map(probe,FOLLOWUP_SAMPLES.items()))
     print(json.dumps({'release':REVIEWED_RELEASE,'samples':reports,'database_writes':0,'activation_allowed':False},ensure_ascii=False,indent=2))
