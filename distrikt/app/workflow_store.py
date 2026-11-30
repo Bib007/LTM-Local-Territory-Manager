@@ -268,6 +268,9 @@ class WorkflowStore:
             if not rows:raise ValueError('Kortet skal have geografisk valgte adresser før opdeling/sammenlægning.')
             members.extend(rows)
         if len({a['id'] for a in members})!=len(members):raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+        if mode=='split':
+            from ib_address_suggestions import split_ib_matches,split_ib_owners,SPLIT_IB_UNRESOLVED
+            ib_matches,ib_unresolved=split_ib_matches(self.all('ib'),ids[0],members)
         if plan_only:
             from territory_partition import split_editor_plan,split_map_context,overlaps
             source=cards[0];poly=source.get('geo_polygon')
@@ -279,8 +282,12 @@ class WorkflowStore:
             context=split_map_context(poly,self.all('geo'))
             polygons,moving,basis,warnings=split_editor_plan(poly,members,raw,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'])
             blockers=[]
-            if any(i['card_id'] in ids and not i.get('address_id') for i in self.all('ib')):
-                blockers.append('IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.')
+            if ib_unresolved:
+                blockers.append(SPLIT_IB_UNRESOLVED)
+            try:
+                split_ib_owners(ib_matches,{a['id']:int(a['id'] not in moving) for a in members})
+            except ValueError as error:
+                warnings.append(str(error))
             neighbors=[c for c in self.all('cards') if c['id'] not in ids and not c.get('archived')]
             member_ids={a['id'] for a in members}
             if any(set(c.get('address_ids',[]))&member_ids for c in neighbors):
@@ -295,8 +302,7 @@ class WorkflowStore:
         if not moving<={a['id'] for a in members}:raise ValueError('Adressevalget er ikke på kortet.')
         chosen=[a for a in members if a['id'] in moving]
         ib=self.all('ib');notes=[n for n in self.all('notes') if n.get('card_id') in ids]
-        # Text-only IB may refer to several units. Never guess which new card owns it.
-        if mode=='split' and any(i['card_id'] in ids and not i.get('address_id') for i in ib):raise ValueError('IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.')
+        if mode=='split' and ib_unresolved:raise ValueError(SPLIT_IB_UNRESOLVED)
         source=cards[0]
         options={'name':clean_text(data.get('name'),100),'area_id':data.get('area_id',source.get('area_id','')) or '',
                  'kind':data.get('kind',source.get('kind','Ukendt')),'internal_number':clean_text(data.get('internal_number'),30),
@@ -328,6 +334,7 @@ class WorkflowStore:
                 polygons,basis=split_selected(source['geo_polygon'],chosen,[a for a in members if a['id'] not in moving],
                                         neighbor_rings,roads=[r for r in context if r['entity']=='road'],
                                         dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
+        ib_destinations=split_ib_owners(ib_matches,{a['id']:int(a['id'] not in moving) for a in members}) if mode=='split' else {}
         expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
         if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
@@ -344,7 +351,7 @@ class WorkflowStore:
                 c.update(archived=True,in_folder=False,replaced_by=ident)
                 self.put('cards',c)
         for i in ib:
-            if i['card_id'] in ids and (mode=='merge' or i.get('address_id') in moving):i['card_id']=ident;self.put('ib',i)
+            if i['card_id'] in ids and (mode=='merge' or ib_destinations.get(i['id'])==0):i['card_id']=ident;self.put('ib',i)
         if mode=='merge':
             for n in notes:n['card_id']=ident;self.put('notes',n)
         self.put('notes',{'id':uuid.uuid4().hex,'card_id':ident,'date':now()[:10],'created':now(),'text':'Kontrollér den foreslåede grænse og genprint efter '+('opdeling' if mode=='split' else 'sammenlægning')+'. Historik: kort '+', '.join(c['number'] for c in cards)+'.','task':True,'resolved':False})

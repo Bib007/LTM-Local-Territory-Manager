@@ -125,6 +125,63 @@ def address_match(address):
             (house[1], (house[2] or '').strip(), unit) if house else (number, '', ''))
 
 
+SPLIT_IB_UNRESOLVED = 'En eller flere IB-adresser kan ikke placeres entydigt. Kontrollér de umatchede IB-adresser på kortet før opdeling.'
+SPLIT_IB_AMBIGUOUS = 'En IB-adresse passer til flere af de nye kort. Tilpas grænsen eller kontrollér IB-adressen før opdeling.'
+
+
+def split_ib_matches(items, card_id, members):
+    """Match text-only IB to the existing card's exact local address data.
+
+    Never use fuzzy spelling, outside addresses or an assumed postcode. Missing
+    unit information may refer to a whole house, so retain every exact house
+    candidate and require that all candidates remain on one new card.
+    Do not rewrite the IB text, its address link or independent print source.
+    """
+    by_id = {a['id']: a for a in members}
+    exact = defaultdict(list)
+    houses = defaultdict(list)
+    for a in members:
+        if a.get('retired'):
+            continue
+        fields = address_fields(a)
+        road, unit = address_match(fields)
+        postal = postal_key(fields['postcode'])
+        exact[(road, unit)].append((a['id'], postal))
+        if unit[0].isdigit():
+            houses[(road, unit[:2])].append((a['id'], postal))
+    matches = {}
+    unresolved = []
+    for item in items:
+        if item['card_id'] != card_id:
+            continue
+        linked = item.get('address_id')
+        if linked:
+            candidates = [linked] if linked in by_id else []
+        else:
+            road, unit = address_match(item)
+            postal = postal_key(str(item.get('postcode') or ''))
+            candidates = [ident for ident, code in (
+                houses.get((road, unit[:2]), ()) if unit[0].isdigit() and not unit[2]
+                else exact.get((road, unit), ())
+            ) if not postal or postal == code]
+        if candidates:
+            matches[item['id']] = sorted(set(candidates))
+        else:
+            unresolved.append(item['id'])
+    return matches, unresolved
+
+
+def split_ib_owners(matches, owner):
+    """Resolve the destination for each IB without modifying any records."""
+    destinations = {}
+    for ident, candidates in matches.items():
+        regions = {owner.get(a) for a in candidates}
+        if len(regions) != 1 or None in regions:
+            raise ValueError(SPLIT_IB_AMBIGUOUS)
+        destinations[ident] = next(iter(regions))
+    return destinations
+
+
 def label(address):
     return ' '.join([address['road'], address['number']]) + (
         ' · ' + address['postcode'] if address.get('postcode') else ''

@@ -1734,6 +1734,8 @@ const I18n={
   "Kortene indeholder dublerede adresser. Ret kortkontrollen først.":"The cards contain duplicate addresses. Resolve the card check first.",
   "Vælg nogle, men ikke alle, adresser til det nye kort.":"Choose some, but not all, addresses for the new card.",
   "Adressevalget er ikke på kortet.":"The selected addresses are not on the card.",
+  "En eller flere IB-adresser kan ikke placeres entydigt. Kontrollér de umatchede IB-adresser på kortet før opdeling.":"One or more do-not-call addresses cannot be placed unambiguously. Check the unmatched addresses on the card before splitting.",
+  "En IB-adresse passer til flere af de nye kort. Tilpas grænsen eller kontrollér IB-adressen før opdeling.":"A do-not-call address matches more than one new card. Adjust the boundary or check the address before splitting.",
   "IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.":"Do-not-call records without address links must be linked to the card's address list before splitting.",
   "Ugyldig filtervisning.":"Invalid saved view.",
   "Der kan gemmes højst 30 visninger.":"You can save up to 30 views.",

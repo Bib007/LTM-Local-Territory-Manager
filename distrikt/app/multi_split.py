@@ -35,8 +35,9 @@ def restructure_many(store, action, data):
     if any(member_ids.intersection(c.get('address_ids') or []) for c in neighbors):
         raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
     ib=store.all('ib');notes=[n for n in store.all('notes') if n.get('card_id')==source['id']]
-    if any(i.get('card_id')==source['id'] and not i.get('address_id') for i in ib):
-        raise ValueError('IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.')
+    from ib_address_suggestions import split_ib_matches,split_ib_owners,SPLIT_IB_UNRESOLVED
+    ib_matches,ib_unresolved=split_ib_matches(ib,source['id'],members)
+    if ib_unresolved:raise ValueError(SPLIT_IB_UNRESOLVED)
     reserved=cards+store.all('cards',deleted=True)
     numbers={c['number'].casefold() for c in reserved}
     internal_numbers={c.get('internal_number','').casefold() for c in reserved if c.get('internal_number')}
@@ -84,6 +85,7 @@ def restructure_many(store, action, data):
                 raise ValueError('Alle adresser i samme hus skal blive på samme kort.')
             seen.add(a['id']);houses[key]=i;coords[point]=i
     if seen!=member_ids:raise ValueError('Adressevalget er ikke på kortet.')
+    ib_destinations=split_ib_owners(ib_matches,{a['id']:i for i,part in enumerate(parts) for a in part['members']})
     preview_parts=[{'number':opt['number'],'name':opt.get('name',''),'polygon':part['polygon'],'address_ids':sorted(a['id'] for a in part['members']),'visits':part['visits']} for opt,part in zip([source]+options,parts)]
     expected=signature([source,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors],options,preview_parts])
     result={'expected':expected,'mode':'multi_split','numbers':[source['number']],'number':options[0]['number'],'moving':len(members)-len(parts[0]['members']),'remaining':len(parts[0]['members']),'parts':preview_parts,'map_context':context,
@@ -91,7 +93,7 @@ def restructure_many(store, action, data):
     if action.endswith('preview'):return result
     if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':
         raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
-    owner={}
+    card_ids=[]
     stamp=now()
     created=[]
     for i,part in enumerate(parts):
@@ -103,9 +105,10 @@ def restructure_many(store, action, data):
         rows=part['members']
         card.update(address_ids=[a['id'] for a in rows],geo_addresses=rows,addresses=street_rows(rows),geo_polygon=part['polygon'],geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
         store.put('cards',card)
-        for a in rows:owner[a['id']]=card['id']
+        card_ids.append(card['id'])
         store.put('notes',{'id':uuid.uuid4().hex,'card_id':card['id'],'date':stamp[:10],'created':stamp,'text':'Kontrollér den foreslåede grænse og genprint efter opdeling. Historik: kort '+source['number']+'.','task':True,'resolved':False})
     for item in ib:
-        if item.get('card_id')==source['id'] and item.get('address_id') in owner and owner[item['address_id']]!=source['id']:
-            item['card_id']=owner[item['address_id']];store.put('ib',item)
+        region=ib_destinations.get(item['id'])
+        if item.get('card_id')==source['id'] and region is not None and region!=0:
+            item['card_id']=card_ids[region];store.put('ib',item)
     return {'id':created[0],'ids':created,'count':len(created)}
