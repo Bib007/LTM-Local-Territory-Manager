@@ -225,3 +225,102 @@ def partition(poly,addresses,target,roads=(),dividers=()):
         if not success:result.append({'polygon':ring,'members':[a for g in groups for a in g['members']],'visits':weight,**warning_fields(('Området kunne ikke deles yderligere uden at dele et hus eller skabe en tom/usammenhængende grænse. Ret kortet manuelt.',))})
         if len(result)+len(pending)>500:raise ValueError('Forslaget giver over 500 kort. Vælg flere besøg pr. kort eller færre områder ad gangen.')
     return result
+
+
+def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(), *, with_basis=False, manual_line=None):
+    """Split the existing polygon once; never create two independent hulls."""
+    poly=valid_polygon(poly,limit=5000)
+    if not chosen or not remaining:raise ValueError('Vælg adresser på begge kort.')
+    def points(rows):return [(a['lng'],a['lat']) for a in rows]
+    def houses(rows):
+        return {(a.get('country_code',''),a.get('postcode',''),a['road'].casefold(),a['number'].upper()) for a in rows}
+    left,right=points(chosen),points(remaining)
+    if houses(chosen)&houses(remaining) or set(left)&set(right):
+        raise ValueError('Alle adresser i samme hus skal blive på samme kort.')
+    if not all(point_in_polygon(p,poly) for p in left+right):
+        raise ValueError('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
+    scale=max(.01,math.cos(math.radians(sum(p[1] for p in left+right)/(len(left)+len(right)))))
+    def exact_pair(parts):
+        if len(parts)!=2:return None
+        for first,second in (parts,parts[::-1]):
+            if not all(point_in_polygon(q,first) and not point_in_polygon(q,second) for q in left):continue
+            if not all(point_in_polygon(q,second) and not point_in_polygon(q,first) for q in right):continue
+            if overlaps(first,second) or not contained(first,poly) or not contained(second,poly):continue
+            if any(overlaps(part,neighbor) for part in (first,second) for neighbor in neighbors):continue
+            return first,second
+        return None
+    def output(pair,kind,name=''):
+        return (pair,{'kind':kind,'name':name}) if with_basis else pair
+    from territory_paths import divider_paths,road_paths,network_paths,split_polygon_path,MAX_ATTEMPTS,MAX_OWNERSHIP_WORK
+    if manual_line is not None:
+        if (not isinstance(manual_line,dict) or set(manual_line)!= {'angle','position'}
+                or type(manual_line['angle']) is not int or not 0<=manual_line['angle']<360
+                or type(manual_line['position']) is not int or not 0<=manual_line['position']<=1000):
+            raise ValueError('Ugyldig skillelinje.')
+        t=math.radians(manual_line['angle']);normal=(math.cos(t)*scale,math.sin(t))
+        project=lambda q:q[0]*normal[0]+q[1]*normal[1]
+        bounds=[project(q) for q in poly]
+        cut=min(bounds)+(max(bounds)-min(bounds))*manual_line['position']/1000
+        # The new card is always the low-projection side. Server checks the
+        # exact address set rather than trusting browser-supplied membership.
+        if any(project(q)>=cut-1e-10 for q in left) or any(project(q)<=cut+1e-10 for q in right):
+            raise ValueError('Skillelinjen passer ikke med adressevalget. Flyt den lidt og kontrollér igen.')
+        try:parts=split_polygon_line(poly,normal,cut)
+        except ValueError:raise ValueError('Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.')
+        if (len(left)+len(right))*sum(map(len,parts))>MAX_OWNERSHIP_WORK:
+            raise ValueError('Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.')
+        pair=exact_pair(parts)
+        if pair is None:raise ValueError('Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.')
+        return output(pair,'manual')
+    # Prefer actual continuous features when they separate the exact selected
+    # houses. Never extend a dead end or change the address assignment.
+    for kind,paths in (('divider',divider_paths(dividers,poly)),('road',road_paths(roads,poly)),('road',network_paths(roads,poly))):
+        for points,name in paths[:MAX_ATTEMPTS]:
+            try:parts=split_polygon_path(poly,points)
+            except ValueError:continue
+            if (len(left)+len(right))*sum(map(len,parts))>MAX_OWNERSHIP_WORK:continue
+            pair=exact_pair(parts)
+            if pair:return output(pair,kind,name)
+    candidates=[]
+    for angle in range(0,180,5):
+        t=math.radians(angle);normal=(math.cos(t)*scale,math.sin(t))
+        a=[x*normal[0]+y*normal[1] for x,y in left]
+        b=[x*normal[0]+y*normal[1] for x,y in right]
+        if max(a)<min(b):low,high=max(a),min(b)
+        elif max(b)<min(a):low,high=max(b),min(a)
+        else:continue
+        for fraction in (.5,.4,.6):
+            try:parts=split_polygon_line(poly,normal,low+(high-low)*fraction)
+            except ValueError:continue
+            if (len(left)+len(right))*sum(map(len,parts))>MAX_OWNERSHIP_WORK:continue
+            pair=exact_pair(parts)
+            if pair is None:continue
+            first,second=pair
+            shared=set(map(tuple,first))&set(map(tuple,second))
+            if len(shared)<2:continue
+            length=max(math.hypot((a[0]-b[0])*scale,a[1]-b[1]) for a in shared for b in shared)
+            candidates.append((length,angle,fraction,first,second))
+    if not candidates:
+        raise ValueError('Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.')
+    return output(min(candidates,key=lambda row:row[:3])[3:],'geometric')
+
+
+def split_map_context(poly, records):
+    """Bounded local map context; no network and no private metadata."""
+    west,south,east,north=(min(p[0] for p in poly),min(p[1] for p in poly),max(p[0] for p in poly),max(p[1] for p in poly))
+    rows=[];budget=12000
+    for r in records:
+        kind=r.get('entity')
+        if kind not in ('road','divider','building') or r.get('retired'):continue
+        points=r.get('points') or []
+        if not 2<=len(points)<=512:continue
+        if max(p[0] for p in points)<west or min(p[0] for p in points)>east or max(p[1] for p in points)<south or min(p[1] for p in points)>north:continue
+        rows.append(r)
+    result=[]
+    for r in sorted(rows,key=lambda r:(r.get('entity')=='building',r.get('entity',''),str(r.get('id','')))):
+        if len(result)>=500:break
+        points=r['points']
+        if len(points)>budget:continue
+        budget-=len(points)
+        result.append({k:r[k] for k in ('entity','points','name','divider_type','layer','bridge','tunnel','road_type') if k in r})
+    return result

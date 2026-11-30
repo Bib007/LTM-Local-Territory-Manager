@@ -3,7 +3,6 @@
 No migration: use the existing loans/completions/card records. Every write is
 performed inside Store.guarded_mutate's SQLite transaction and audit trail.
 """
-from datetime import date
 from history_loans import overlaps
 
 

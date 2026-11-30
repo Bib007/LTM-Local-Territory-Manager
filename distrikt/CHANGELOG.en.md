@@ -1,5 +1,14 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.9 · 2026-11-30
+
+- Split territories geographically using shared boundaries and alternative proposals, prioritizing continuous roads, waterways and railways. Overlapping or invalid boundaries are rejected.
+- Preview all proposed territories, addresses and visit counts before confirmation. Create 2–8 cards in a single operation with individual card settings.
+- Select houses directly on the map, move the dividing line, add or remove vertices, and slide endpoints along their outer edge. Zoom and pan using local map data, OpenStreetMap or a downloaded Protomaps basemap.
+- Choose which geographical region retains the original territory number, notes and completion history. Address-linked do-not-call entries follow their address; undo the entire split within two minutes if data has not changed.
+- Google Drive map transparency is now grouped with the other Sharing and QR settings. The saved value is preserved.
+- Internal code cleanup and minor improvements. Automatic history anonymization is still not enabled.
+
 ## 1.15.0-beta.8 · 2026-11-29
 
 - Automatic Overture address retrieval expanded to 69 reviewed sources in 20 countries, including partial regional coverage. Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions remain in place.

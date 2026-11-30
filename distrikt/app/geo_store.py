@@ -9,7 +9,6 @@ from collections import defaultdict
 from math import asin, cos, hypot, radians, sin, sqrt
 from geography import valid_coordinate, valid_polygon, point_in_polygon, enclosing_outline, street_rows, in_number_range
 from main_boundary import MainBoundaryStore
-from admin_store import signature
 from territory_outline import suggest_outline
 
 

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 from profile_accounts import ProfileAccounts,PERMISSIONS,PERMISSION_SCHEMA,_name
-from access import write_private
 from profile_features import guide_valid
 
 MAX_ACCOUNT_BACKUP=16*1024*1024
