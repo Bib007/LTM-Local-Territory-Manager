@@ -1,6 +1,17 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Ret adressevalg og indstillinger':'Revise address selection and settings',
+ 'Begge kortgrænser':'Both territory boundaries',
+ 'Kortets foreslåede grænse':'Proposed territory boundary',
+ 'Prikkerne viser de valgte adressers geografiske placering. Intet er gemt endnu.':'Dots show the geographical positions of selected addresses. Nothing has been saved yet.',
+ 'Alle adresser i samme hus skal blive på samme kort.':'All addresses in the same building must stay on the same card.',
+ 'Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.':'The addresses cannot be split with a shared boundary without overlap. Revise the address selection or boundary.',
+ 'Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.':'Revise the original boundary so it contains every address.',
+ 'Tegn en grænse på det eksisterende kort før opdeling.':'Draw a boundary on the existing card before splitting.',
+ 'Vælg adresser på begge kort.':'Select addresses for both cards.',
+ 'Ugyldige kortindstillinger.':'Invalid card settings.',
+ 'Det interne nummer er ugyldigt eller findes allerede.':'The internal number is invalid or already exists.',
  "Flyt adresser til kortet":"Move addresses to this card",
  "Afslut midlertidig flytning":"Finalize interim transfer",
  "Midlertidige flytninger":"Interim transfers",
