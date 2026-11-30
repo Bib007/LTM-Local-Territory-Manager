@@ -117,8 +117,8 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return images.join('');
  },
  splitViewport(svg,frame,background,tiles,update=()=>{}){
-  let view=[0,0,300,300];
-  const set=v=>{const width=Math.max(25,Math.min(300,v[2]));view=[Math.max(-20,Math.min(320-width,v[0])),Math.max(-20,Math.min(320-width,v[1])),width,width];svg.setAttribute('viewBox',view.join(' '));const mode=background?.value||'local';tiles.innerHTML=this.splitTiles(frame,view,mode);update(view);};
+  let view=[0,0,300,300],tileMarkup='';
+  const set=v=>{const width=Math.max(25,Math.min(300,v[2]));view=[Math.max(-20,Math.min(320-width,v[0])),Math.max(-20,Math.min(320-width,v[1])),width,width];svg.setAttribute('viewBox',view.join(' '));const mode=background?.value||'local';const next=this.splitTiles(frame,view,mode);if(next!==tileMarkup){tileMarkup=next;tiles.innerHTML=next;}update(view);};
   const point=e=>{const matrix=svg.getScreenCTM();if(!matrix)return null;const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(matrix.inverse());};
   const zoom=(factor,center=null)=>{const [x,y,w]=view,p=center||{x:x+w/2,y:y+w/2},next=Math.max(25,Math.min(300,w*factor));set([p.x-(p.x-x)*next/w,p.y-(p.y-y)*next/w,next,next]);};
   svg.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?.8:1.25,point(e));},{passive:false});

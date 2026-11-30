@@ -36,3 +36,11 @@ class PartitionEditTests(unittest.TestCase):
         c=[[10.015,55.015],[10.03,55.015],[10.03,55.03],[10.015,55.03]]
         rows=[ROWS[0],dict(ROWS[1],lng=10.025,lat=55.01),ROWS[2]]
         self.assertEqual([p['visits'] for p in edited_partition(P,rows,[a,b,c],3)],[1,1,1])
+
+    def test_slide_endpoints_and_remove_bend_preserves_exterior(self):
+        a=[[10,55],[10.018,55],[10.017,55.03],[10,55.03]]
+        b=[[10.018,55],[10.03,55],[10.03,55.03],[10.017,55.03]]
+        parts=edited_partition(P,ROWS,[a,b],2)
+        self.assertEqual([p['visits'] for p in parts],[2,1])
+        a[1]=b[0]=[10.018,55.0002]
+        with self.assertRaises(ValueError):edited_partition(P,ROWS,[a,b],2)
