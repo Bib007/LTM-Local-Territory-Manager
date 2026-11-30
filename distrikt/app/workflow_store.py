@@ -302,7 +302,7 @@ class WorkflowStore:
         if not moving<={a['id'] for a in members}:raise ValueError('Adressevalget er ikke på kortet.')
         chosen=[a for a in members if a['id'] in moving]
         ib=self.all('ib');notes=[n for n in self.all('notes') if n.get('card_id') in ids]
-        if mode=='split' and ib_unresolved:raise ValueError(SPLIT_IB_UNRESOLVED)
+        if mode=='split' and ib_unresolved:raise ValueError('En eller flere IB-adresser kan ikke placeres entydigt. Kontrollér de umatchede IB-adresser på kortet før opdeling.')
         source=cards[0]
         options={'name':clean_text(data.get('name'),100),'area_id':data.get('area_id',source.get('area_id','')) or '',
                  'kind':data.get('kind',source.get('kind','Ukendt')),'internal_number':clean_text(data.get('internal_number'),30),
