@@ -3,6 +3,13 @@
 const I18n={
  current:'en',
  english:{
+  "Ugyldige kortindstillinger.":"Invalid card settings.",
+  "Det interne nummer er ugyldigt eller findes allerede.":"The internal number is invalid or already exists.",
+  "Tegn en grænse på det eksisterende kort før opdeling.":"Draw a boundary on the existing card before splitting.",
+  "Vælg adresser på begge kort.":"Select addresses for both cards.",
+  "Alle adresser i samme hus skal blive på samme kort.":"All addresses in the same building must stay on the same card.",
+  "Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.":"Revise the original boundary so it contains every address.",
+  "Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.":"The addresses cannot be split with a shared boundary without overlap. Revise the address selection or boundary.",
   "Overture-adressen mangler den gennemgåede udgivelsesversion.":"The Overture address is missing the reviewed release version.",
   "{count} flere rækker under Ret importerede rækker.":"{count} more rows under Correct imported rows.",
   "Udlån, der overlapper denne række":"Loans that overlap this row",
