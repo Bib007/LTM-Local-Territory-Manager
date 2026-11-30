@@ -1,5 +1,10 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.12 · 2026-11-30
+
+- Splitting into 3–8 cards now treats the requested count as a fixed goal. If ordinary geographic planning misses the count, alternative shared dividing lines are tried. Every address must still belong to exactly one card, and households stay together.
+- Do-not-call records without technical address links can follow the correct card when their road, house number and supplied postcode match local card addresses. Apartments may follow an unambiguously located building. The original do-not-call text, date and print information remain unchanged. Only unresolved destinations block splitting.
+
 ## 1.15.0-beta.11 · 2026-11-30
 
 - The map editor opens with an editable alternative dividing line if the initial split proposal cannot be used. The old address form no longer opens automatically.

@@ -125,6 +125,76 @@ def address_match(address):
             (house[1], (house[2] or '').strip(), unit) if house else (number, '', ''))
 
 
+SPLIT_IB_UNRESOLVED = 'En eller flere IB-adresser kan ikke placeres entydigt. Kontrollér de umatchede IB-adresser på kortet før opdeling.'
+SPLIT_IB_AMBIGUOUS = 'En IB-adresse passer til flere af de nye kort. Tilpas grænsen eller kontrollér IB-adressen før opdeling.'
+
+
+def split_ib_matches(items, card_id, members):
+    """Match text-only IB to the existing card's exact local address data.
+
+    Never use fuzzy spelling, outside addresses or an assumed postcode. Missing
+    unit information may refer to a whole house. Even when a unit is given,
+    retain every exact house candidate and require that all candidates remain
+    on one new card; this accommodates building-only address sources.
+    Do not rewrite the IB text, its address link or independent print source.
+    """
+    def match_key(fields):
+        # For an automatic move, use the actual road spelling, not the
+        # looser spelling normalization used in human-reviewed suggestions.
+        road = ' '.join(unicodedata.normalize('NFC', str(fields['road'])).casefold().split())
+        return road, address_match(fields)[1]
+
+    by_id = {a['id']: a for a in members}
+    exact = defaultdict(list)
+    houses = defaultdict(list)
+    for a in members:
+        if a.get('retired'):
+            continue
+        fields = address_fields(a)
+        road, unit = match_key(fields)
+        postal = postal_key(fields['postcode'])
+        exact[(road, unit)].append((a['id'], postal))
+        if unit[0].isdigit():
+            houses[(road, unit[:2])].append((a['id'], postal))
+    matches = {}
+    unresolved = []
+    for item in items:
+        if item['card_id'] != card_id:
+            continue
+        linked = item.get('address_id')
+        if linked:
+            candidates = [linked] if linked in by_id else []
+        else:
+            road, unit = match_key(item)
+            postal = postal_key(str(item.get('postcode') or ''))
+            def compatible(entries):
+                return [ident for ident, code in entries if not postal or postal == code]
+            if unit[0].isdigit():
+                # Apartment details do not change which geographic territory
+                # owns the house. This also handles building-level Overture
+                # addresses when the manually registered IB specifies a unit.
+                # Consider every same-house candidate if the postcode is absent.
+                candidates = compatible(houses.get((road, unit[:2]), ()))
+            else:
+                candidates = compatible(exact.get((road, unit), ()))
+        if candidates:
+            matches[item['id']] = sorted(set(candidates))
+        else:
+            unresolved.append(item['id'])
+    return matches, unresolved
+
+
+def split_ib_owners(matches, owner):
+    """Resolve the destination for each IB without modifying any records."""
+    destinations = {}
+    for ident, candidates in matches.items():
+        regions = {owner.get(a) for a in candidates}
+        if len(regions) != 1 or None in regions:
+            raise ValueError(SPLIT_IB_AMBIGUOUS)
+        destinations[ident] = next(iter(regions))
+    return destinations
+
+
 def label(address):
     return ' '.join([address['road'], address['number']]) + (
         ' · ' + address['postcode'] if address.get('postcode') else ''
