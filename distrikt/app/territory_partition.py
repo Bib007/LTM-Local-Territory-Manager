@@ -305,6 +305,64 @@ def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(),
     return output(min(candidates,key=lambda row:row[:3])[3:],'geometric')
 
 
+def split_editor_plan(poly, members, selected, roads=(), dividers=()):
+    """Read-only starting geometry. Final preview still checks exact ownership."""
+    from territory_paths import MAX_OWNERSHIP_WORK
+    from partition_edit import MAX_EDIT_VERTICES
+    poly=valid_polygon(poly,limit=MAX_EDIT_VERTICES)
+    selected=set(selected)
+    points=[(a['lng'],a['lat']) for a in members]
+    if len(points)<2:raise ValueError('Vælg adresser på begge kort.')
+    chosen=[a for a in members if a['id'] in selected]
+    remaining=[a for a in members if a['id'] not in selected]
+    if chosen and remaining:
+        try:
+            pair,basis=split_selected(poly,chosen,remaining,roads=roads,dividers=dividers,with_basis=True)
+            if len(poly)+sum(map(len,pair))<=MAX_EDIT_VERTICES:
+                return list(pair),[a['id'] for a in chosen],basis,[]
+        except ValueError:
+            pass
+    # The suggested membership can be impossible for a concave outline,
+    # disconnected road layout, or houses sharing a coordinate. Offer a
+    # connected geometric starting point instead of returning to a form.
+    # This is not a confirmation token and never changes card ownership.
+    scale=max(.01,math.cos(math.radians(sum(p[1] for p in points)/len(points))))
+    total=sum(a.get('count',1) for a in members)
+    target=sum(a.get('count',1) for a in chosen) if chosen and remaining else total/2
+    best=None
+    for angle in range(0,180,15):
+        t=math.radians(angle);normal=(math.cos(t)*scale,math.sin(t))
+        project=lambda p:p[0]*normal[0]+p[1]*normal[1]
+        bounds=[project(p) for p in poly];lo,hi=min(bounds),max(bounds)
+        projected=sorted(project(p) for p in points)
+        middle=len(projected)//2
+        cuts=[(lo+hi)/2,lo+(hi-lo)*.4,lo+(hi-lo)*.6,
+              (projected[middle-1]+projected[middle])/2]
+        for cut in dict.fromkeys(cuts):
+            try:parts=split_polygon_line(poly,normal,cut)
+            except ValueError:continue
+            if len(parts)!=2 or len(poly)+sum(map(len,parts))>MAX_EDIT_VERTICES or len(points)*sum(map(len,parts))>MAX_OWNERSHIP_WORK:continue
+            if overlaps(*parts) or any(not contained(p,poly) for p in parts):continue
+            owners=[[],[]];invalid=0
+            houses={};coords={}
+            for a,p in zip(members,points):
+                hits=[i for i,r in enumerate(parts) if point_in_polygon(p,r)]
+                if len(hits)!=1:invalid+=1;continue
+                i=hits[0];owners[i].append(a)
+                house=(a.get('country_code',''),a.get('postcode',''),a['road'].casefold(),a['number'].upper())
+                if houses.get(house,i)!=i or coords.get(p,i)!=i:invalid+=1
+                houses[house]=coords[p]=i
+            for first in (0,1):
+                ids={a['id'] for a in owners[first]}
+                counts=[sum(a.get('count',1) for a in rows) for rows in owners]
+                score=(invalid,sum(n<=0 for n in counts),len(ids^selected) if selected else 0,abs(counts[first]-target))
+                if best is None or score<best[0]:best=(score,[parts[first],parts[1-first]],sorted(ids))
+            if best and best[0]==(0,0,0,0):break
+        if best and best[0]==(0,0,0,0):break
+    if best is None:raise ValueError('Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.')
+    return best[1],best[2],{'kind':'geometric','name':''},['Det første forslag kunne ikke bruges. En alternativ skillelinje er vist; kontrollér adresser og grænser.']
+
+
 def split_map_context(poly, records):
     """Bounded local map context; no network and no private metadata."""
     west,south,east,north=(min(p[0] for p in poly),min(p[1] for p in poly),max(p[0] for p in poly),max(p[1] for p in poly))
