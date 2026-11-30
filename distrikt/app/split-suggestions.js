@@ -1,6 +1,20 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Kortværktøjer':'Map tools',
+ 'Flyt punkter':'Move points',
+ 'Tilføj punkt':'Add point',
+ 'Flyt kort':'Pan map',
+ 'Vælg huse':'Select houses',
+ 'Beregn grænse fra valgte huse':'Calculate boundary from selected houses',
+ 'Annuller adressevalg':'Cancel address selection',
+ 'Adresseliste og alternative forslag':'Address list and alternative proposals',
+ 'Træk et punkt for at flytte grænsen.':'Drag a point to move the boundary.',
+ 'Klik på et plus på den fælles grænse.':'Click a plus on the shared boundary.',
+ 'Klik på et punkt for at fjerne det, hvis grænsen kan bevares.':'Click a point to remove it if the boundary can be preserved.',
+ 'Træk kortet for at flytte udsnittet.':'Drag the map to pan.',
+ 'Klik på huse for at flytte dem mellem de to kort. Beregn derefter en ny grænse.':'Click houses to move them between the two cards. Then calculate a new boundary.',
+ 'Beregn en ny grænse for at bruge det ændrede adressevalg.':'Calculate a new boundary to use the changed address selection.',
  'Beregner opdelingsforslag…':'Calculating split proposal…',
  'Træk punkterne på kortet. Plus tilføjer et punkt, og Fjern punkt sletter et valgt punkt, når grænsen stadig hænger sammen.':'Drag points on the map. Plus adds a point, and Remove point removes a selected point when the boundary remains connected.',
  'Flere kortindstillinger':'More card settings',
