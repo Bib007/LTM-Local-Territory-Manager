@@ -58,7 +58,27 @@ class WorkspaceTests(unittest.TestCase):
   payload={'mode':'split','ids':[c],'number':'2','address_ids':[records[0]['id'],records[1]['id']]};p=self.s.mutate('card.restructure.preview',payload)
   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='yes'))
   new=self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='ÆNDR KORT'))['id']
-  self.assertEqual(len(self.s.get('cards',c)['address_ids']),2);self.assertEqual(self.s.all('ib')[0]['card_id'],new);self.assertEqual(self.s.all('completions')[0]['card_id'],c);self.assertIsNone(self.s.get('cards',new)['last_completed'])
+  self.assertEqual(len(self.s.get('cards',c)['address_ids']),2);self.assertEqual(self.s.all('ib')[0]['card_id'],new);self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,new});self.assertEqual(self.s.get('cards',new)['last_completed'],'2026-01-01')
+ def test_split_copies_dates_without_loans_notes_or_historical_visit_counts(self):
+  c,records=self.geo_card()
+  self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01','note':'Fiktiv note'})
+  self.s.mutate('loan.issue',{'card_id':c,'publisher_name':'Fiktiv person','initial':True,'date':'2026-01-02'})
+  loan=self.s.active_loan(c)
+  self.s.mutate('loan.finish',{'id':loan['id'],'date':'2026-01-03','complete':True})
+  before=sorted(self.s.all('completions'),key=lambda e:e['date'])
+  draft={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]]}
+  preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(sorted(self.s.all('completions'),key=lambda e:e['date']),before)
+  ident=self.s.mutate('card.restructure.apply',dict(draft,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  copied=sorted((e for e in self.s.all('completions') if e['card_id']==ident),key=lambda e:e['date'])
+  self.assertEqual([e['date'] for e in copied],[e['date'] for e in before])
+  self.assertTrue(all(e['source']=='split-history' and e['loan_id'] is None and e['assigned'] is None and e['visits']==0 and e['visits_unknown'] for e in copied))
+  self.assertEqual(self.s.get('cards',ident)['last_completed'],before[-1]['date'])
+  self.assertEqual(sorted((e for e in self.s.all('completions') if e['card_id']==c),key=lambda e:e['date']),before)
+  self.assertTrue(all(l['card_id']==c for l in self.s.all('loans')))
+  self.assertFalse(any(n.get('completion_id') and n['card_id']==ident for n in self.s.all('notes')))
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual(sorted(self.s.all('completions'),key=lambda e:e['date']),before)
  def test_split_plan_without_number_cannot_be_applied(self):
   c,records=self.geo_card()
   draft={'mode':'split','ids':[c],'address_ids':[a['id'] for a in records[:2]],'plan_only':True}
@@ -154,7 +174,8 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(len(self.s.all('cards')),1)
   result=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))
   self.assertEqual(len(result['ids']),2);self.assertEqual(len(self.s.all('cards')),3)
-  self.assertEqual(self.s.all('completions')[0]['card_id'],c)
+  self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,*result['ids']})
+  self.assertTrue(all(self.s.get('cards',i)['last_completed']=='2026-01-01' for i in result['ids']))
   for part in preview['parts']:
    row=next(card for card in self.s.all('cards') if card['number']==part['number'])
    self.assertEqual(row['geo_polygon'],part['polygon'])
@@ -185,7 +206,7 @@ class WorkspaceTests(unittest.TestCase):
   self.assertFalse(overlaps(*preview['polygons']))
   new=self.s.mutate('card.restructure.apply',dict(edited,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
   self.assertEqual(self.s.get('cards',new)['address_ids'],[a['id'] for a in records[2:]])
-  self.assertEqual(self.s.all('completions')[0]['card_id'],c)
+  self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,new})
   self.assertEqual(self.s.get('notes',n)['card_id'],c)
   self.assertTrue(self.s.state()['undo_available'])
   self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})

@@ -25,6 +25,17 @@ def task_reply_target(item):
 
 
 class WorkflowStore:
+    def copy_split_completions(self, source, target_id, events):
+        """Inherit actual completion dates, not loans or historic visit totals."""
+        target=self.require('cards',target_id)
+        for event in events:
+            self.put('completions',{'id':uuid.uuid4().hex,'card_id':target_id,
+                'date':event['date'],'loan_id':None,'assigned':None,
+                'previous_completed':event.get('previous_completed'),
+                'visits':0,'visits_unknown':True,'source':'split-history'})
+        target['last_completed']=max([d for d in [source.get('last_completed')]+[e['date'] for e in events] if d],default=None)
+        self.put('cards',target)
+
     def task_configure(self,item,recurrence):
         if recurrence is None:
             item.pop('recurrence',None);return
@@ -335,8 +346,10 @@ class WorkflowStore:
                                         neighbor_rings,roads=[r for r in context if r['entity']=='road'],
                                         dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
         ib_destinations=split_ib_owners(ib_matches,{a['id']:int(a['id'] not in moving) for a in members}) if mode=='split' else {}
-        expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
+        completions=sorted((e for e in self.all('completions') if e['card_id']==source['id']),key=lambda e:(e['date'],e['id'])) if mode=='split' else []
+        expected=signature([cards,ib,notes,completions,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
+        if mode=='split':result['warning']='Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.'
         if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
@@ -345,7 +358,9 @@ class WorkflowStore:
             c.update(address_ids=[a['id'] for a in addresses],geo_addresses=addresses,addresses=street_rows(addresses),geo_polygon=polygon if polygon is not None else enclosing_outline([[a['lng'],a['lat']] for a in addresses]),geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
             self.put('cards',c)
         assign(self.require('cards',ident),chosen,polygons[0] if polygons else None)
-        if mode=='split':assign(source,[a for a in members if a['id'] not in moving],polygons[1])
+        if mode=='split':
+            assign(source,[a for a in members if a['id'] not in moving],polygons[1])
+            self.copy_split_completions(source,ident,completions)
         else:
             for c in cards:
                 c.update(archived=True,in_folder=False,replaced_by=ident)

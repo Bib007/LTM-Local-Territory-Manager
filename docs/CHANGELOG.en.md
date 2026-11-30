@@ -1,5 +1,9 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.13 · 2026-11-30
+
+- When splitting a territory, all new cards inherit the recorded completion dates. Copied completions are marked in the history; previous assignments, notes and visit counts are not copied.
+
 ## 1.15.0-beta.12 · 2026-11-30
 
 - Splitting into 3–8 cards now treats the requested count as a fixed goal. If ordinary geographic planning misses the count, alternative shared dividing lines are tried. Every address must still belong to exactly one card, and households stay together.
