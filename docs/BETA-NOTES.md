@@ -1,17 +1,13 @@
-# LTM 1.15.0-beta.9
+# LTM 1.15.0-beta.10
 
-- Opdel distriktskort geografisk med fælles grænser, alternative forslag og prioritering af gennemgående veje, vandløb og jernbaner. Overlappende eller ugyldige grænser afvises.
-- Se alle foreslåede kort, adresser og besøgstal før godkendelse. Opret 2–8 kort i én handling med individuelle kortindstillinger.
-- Vælg huse direkte på kortet, flyt skillelinjen, tilføj eller fjern knækpunkter, og flyt endepunkter langs deres yderkant. Zoom og panorér med lokale kortdata, OpenStreetMap eller en hentet Protomaps-kortpakke.
-- Vælg hvilket geografisk område der beholder det oprindelige kortnummer, noter og gennemgangshistorik. Adresseknyttet IB følger adressen; hele opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
-- Google Drive-kortets gennemsigtighed findes nu sammen med de øvrige indstillinger under Deling og QR. Den gemte værdi bevares.
-- Intern kodeoprydning og mindre forbedringer. Automatisk anonymisering af historik er fortsat ikke aktiveret.
+- Opdelingsforslag og almindelig opdeling åbner korteditoren direkte, også ved to kort. Angiv kortnummer og øvrige kortindstillinger i editoren, før den endelige kontrol og godkendelse.
+- Hentet Protomaps-kort vælges automatisk. Uden en lokal kortpakke anvendes lokale kortdata som standard; onlinekort er fortsat valgfrit, når ekstern datahentning er tilladt.
+- Større kort med faste besøgstal og en tydelig værktøjslinje til flytning, tilføjelse og fjernelse af punkter, panorering, adressevalg og fortrydelse. Tilpasset mindre skærme.
+- Vælg huse i samme editor, og beregn en ny fælles grænse uden at ændre databasen. Overflødige punkter på ydergrænsen kan fjernes, når dens form bevares. Ugyldige eller overlappende grænser afvises fortsat.
 
 ## English
 
-- Split territories geographically using shared boundaries and alternative proposals, prioritizing continuous roads, waterways and railways. Overlapping or invalid boundaries are rejected.
-- Preview all proposed territories, addresses and visit counts before confirmation. Create 2–8 cards in a single operation with individual card settings.
-- Select houses directly on the map, move the dividing line, add or remove vertices, and slide endpoints along their outer edge. Zoom and pan using local map data, OpenStreetMap or a downloaded Protomaps basemap.
-- Choose which geographical region retains the original territory number, notes and completion history. Address-linked do-not-call entries follow their address; undo the entire split within two minutes if data has not changed.
-- Google Drive map transparency is now grouped with the other Sharing and QR settings. The saved value is preserved.
-- Internal code cleanup and minor improvements. Automatic history anonymization is still not enabled.
+- Split suggestions and ordinary splits open the map editor directly, including two-card splits. Enter the card number and other card settings in the editor before final review and approval.
+- Downloaded Protomaps basemaps are selected automatically. Without a local map package, local map data remains the default; online maps remain optional when external retrieval is allowed.
+- A larger map with persistent visit counts and a clear toolbar for moving, adding and removing points, panning, address selection and undo. Adapted for smaller screens.
+- Select houses within the same editor and calculate a new shared boundary without changing the database. Redundant exterior vertices can be removed when the original shape is preserved. Invalid or overlapping boundaries are still rejected.

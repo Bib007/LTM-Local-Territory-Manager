@@ -59,6 +59,23 @@ class WorkspaceTests(unittest.TestCase):
   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='yes'))
   new=self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='ÆNDR KORT'))['id']
   self.assertEqual(len(self.s.get('cards',c)['address_ids']),2);self.assertEqual(self.s.all('ib')[0]['card_id'],new);self.assertEqual(self.s.all('completions')[0]['card_id'],c);self.assertIsNone(self.s.get('cards',new)['last_completed'])
+ def test_split_plan_without_number_cannot_be_applied(self):
+  c,records=self.geo_card()
+  draft={'mode':'split','ids':[c],'address_ids':[a['id'] for a in records[:2]],'plan_only':True}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(preview['number'],'')
+  self.assertNotIn('expected',preview)
+  self.assertEqual(len(preview['polygons']),2)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(draft,confirm='ÆNDR KORT'))
+  self.assertEqual(self.s.get('cards',c),before)
+  # The HTTP preview round-trip serializes the tuple of rings as a JSON list.
+  polygons=list(preview['polygons'])
+  final=dict(draft,plan_only=False,number='2',edited_polygons=polygons)
+  checked=self.s.mutate('card.restructure.preview',final)
+  self.assertTrue(checked['expected'])
+  self.assertEqual(checked['polygons'],polygons)
+  self.assertEqual(len(self.s.all('cards')),1)
  def test_split_shared_boundary_and_card_settings(self):
   from territory_partition import overlaps,area
   c,records=self.geo_card()

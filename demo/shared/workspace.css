@@ -500,3 +500,17 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
  .dashboardQuickHeader{flex-wrap:wrap;align-items:center}
  .dashboardQuickActions{justify-content:flex-start}
 }
+
+/* Split planning: keep live counts and tools visible, give the map priority. */
+dialog:has(form[data-work-form="partition-edit"]){width:min(1180px,calc(100vw - 32px))}
+.partitionColumns{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(240px,1fr);gap:20px;align-items:start}
+.partitionCanvas,.partitionSettings{min-width:0}
+.partitionSummary{position:sticky;top:0;z-index:5;background:var(--surface);padding:8px 0 6px;border-bottom:1px solid var(--line);margin-bottom:10px}
+#partitionEditCounts{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:6px;margin-bottom:8px}
+.partitionCount{display:flex;flex-direction:column;border-left:3px solid;padding:4px 8px;min-width:0;overflow-wrap:anywhere}
+.partitionCount b{font-size:1.13rem}.partitionCount small{color:var(--muted)}
+.partitionTools{display:flex;flex-wrap:wrap;gap:6px}.partitionTools button[aria-pressed="true"]{background:var(--accent,#477596);color:#fff;border-color:#759bbd}
+#partitionToolHint{margin:5px 0}
+#partitionEditMap{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+#partitionHouseActions[hidden]{display:none}
+@media(max-width:850px){.partitionColumns{grid-template-columns:minmax(0,1fr);gap:8px}.partitionSummary{padding-top:4px}.partitionCount{padding:2px 6px}.partitionCount b{font-size:1rem}.partitionTools button{font-size:12px;padding:7px 9px}.partitionSummary #partitionToolHint{font-size:12px}}

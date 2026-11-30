@@ -244,6 +244,9 @@ class WorkflowStore:
     def restructure(self,action,data):
         from store import clean_text,now
         mode=data.get('mode');ids=data.get('ids',[])
+        plan_only=data.get('plan_only') is True
+        if plan_only and (mode!='split' or action!='card.restructure.preview'):
+            raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
         if mode=='multi_split':
             from multi_split import restructure_many
             return restructure_many(self,action,data)
@@ -257,8 +260,8 @@ class WorkflowStore:
             raise ValueError('Afslut den midlertidige flytning først.')
         if any(self.active_loan(c['id']) for c in cards) or mode=='split' and cards[0].get('in_folder'):raise ValueError('Aflever kortene før opdeling eller sammenlægning.')
         if any(c.get('archived') or c.get('temporary') for c in cards):raise ValueError('Vælg færdige aktive kort med adresser.')
-        number=clean_text(data.get('number'),30,True)
-        if any(c['number'].casefold()==number.casefold() for c in self.all('cards')+self.all('cards',deleted=True)):raise ValueError('Det nye kortnummer findes allerede.')
+        number='' if plan_only else clean_text(data.get('number'),30,True)
+        if not plan_only and any(c['number'].casefold()==number.casefold() for c in self.all('cards')+self.all('cards',deleted=True)):raise ValueError('Det nye kortnummer findes allerede.')
         members=[]
         for c in cards:
             rows=c.get('geo_addresses') or [self.require('geo',i) for i in c.get('address_ids',[])]
@@ -306,6 +309,9 @@ class WorkflowStore:
         expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
         if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
+        if plan_only:
+            result.pop('expected',None)
+            return result
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
         ident=self._mutate('card.save',dict(number=number,temporary=True,**options))['id']

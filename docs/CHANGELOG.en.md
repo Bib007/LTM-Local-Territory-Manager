@@ -1,5 +1,12 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.10 · 2026-11-30
+
+- Split suggestions and ordinary splits open the map editor directly, including two-card splits. Enter the card number and other card settings in the editor before final review and approval.
+- Downloaded Protomaps basemaps are selected automatically. Without a local map package, local map data remains the default; online maps remain optional when external retrieval is allowed.
+- A larger map with persistent visit counts and a clear toolbar for moving, adding and removing points, panning, address selection and undo. Adapted for smaller screens.
+- Select houses within the same editor and calculate a new shared boundary without changing the database. Redundant exterior vertices can be removed when the original shape is preserved. Invalid or overlapping boundaries are still rejected.
+
 ## 1.15.0-beta.9 · 2026-11-30
 
 - Split territories geographically using shared boundaries and alternative proposals, prioritizing continuous roads, waterways and railways. Overlapping or invalid boundaries are rejected.
