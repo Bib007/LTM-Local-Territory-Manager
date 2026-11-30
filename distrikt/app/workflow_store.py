@@ -245,6 +245,9 @@ class WorkflowStore:
     def restructure(self,action,data):
         from store import clean_text,now
         mode=data.get('mode');ids=data.get('ids',[])
+        if mode=='multi_split':
+            from multi_split import restructure_many
+            return restructure_many(self,action,data)
         if mode in ('transfer','interim','finalize'):
             from redistribution import redistribute
             return redistribute(self,action,data)

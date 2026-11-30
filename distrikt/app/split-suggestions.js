@@ -1,6 +1,12 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Opdel i 3–8 kort':'Split into 3–8 cards',
+ 'Samlet antal kort':'Total number of cards',
+ 'Ret antal og kortindstillinger':'Revise count and card settings',
+ 'Alle foreslåede kort':'All proposed cards',
+ 'Kontrollér alle de foreslåede kort.':'Review all proposed cards.',
+ 'Det største af de foreslåede kort beholder det oprindelige kortnummer og historikken. Angiv numre og indstillinger for de øvrige kort.':'The largest proposed card retains the original number and history. Enter numbers and settings for the other cards.',
  'Flyt skillelinjen på kortet':'Move the dividing line on the map',
  'Træk den stiplede linje eller brug skyderne. Adresser og besøg flyttes i forhåndsvisningen, ikke i databasen.':'Drag the dashed line or use the sliders. Addresses and visits move in the preview, not in the database.',
  'Vinkel på skillelinjen':'Dividing line angle',

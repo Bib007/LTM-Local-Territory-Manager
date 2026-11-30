@@ -86,6 +86,30 @@ class WorkspaceTests(unittest.TestCase):
    with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT',**change))
   new=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
   self.assertEqual(self.s.get('cards',new)['geo_polygon'],preview['polygons'][0])
+ def test_multi_split_atomic_preview_history_and_exact_addresses(self):
+  from territory_partition import overlaps
+  records=[{'entity':'address','id':'multi'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':1} for i in range(9)]
+  self.s.mutate('geo.import',{'records':records,'source':'Fictional local test','label':'Fiktive adresser'})
+  c=self.s.mutate('geo.assign',{'number':'1','address_ids':[a['id'] for a in records]})['id']
+  self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01'})
+  self.s.mutate('ib.save',{'card_id':c,'address_id':records[-1]['id'],'date':'2026-01-01'})
+  payload={'mode':'multi_split','ids':[c],'new_cards':[{'number':'2','kind':'Land'},{'number':'3','internal_number':'T003'}]}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertEqual(len(preview['parts']),3)
+  self.assertEqual(sorted(a for part in preview['parts'] for a in part['address_ids']),sorted(a['id'] for a in records))
+  self.assertFalse(any(overlaps(p['polygon'],q['polygon']) for i,p in enumerate(preview['parts']) for q in preview['parts'][:i]))
+  self.assertEqual(self.s.get('cards',c),before)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='wrong'))
+  self.assertEqual(len(self.s.all('cards')),1)
+  result=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))
+  self.assertEqual(len(result['ids']),2);self.assertEqual(len(self.s.all('cards')),3)
+  self.assertEqual(self.s.all('completions')[0]['card_id'],c)
+  for part in preview['parts']:
+   row=next(card for card in self.s.all('cards') if card['number']==part['number'])
+   self.assertEqual(row['geo_polygon'],part['polygon'])
+   self.assertEqual(sorted(row['address_ids']),part['address_ids'])
+  self.assertIn(records[-1]['id'],self.s.get('cards',self.s.all('ib')[0]['card_id'])['address_ids'])
  def test_split_interleaved_addresses_rejected_without_writes(self):
   c,r=self.geo_card()
   before=self.s.get('cards',c)

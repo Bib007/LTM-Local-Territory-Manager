@@ -3,6 +3,9 @@
 const I18n={
  current:'en',
  english:{
+  "Vælg 3–8 kort i alt.":"Choose 3–8 cards in total.",
+  "Der er for få besøg til det valgte antal kort.":"There are too few visits for the selected number of cards.",
+  "Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.":"The selected number of connected cards could not be created. Try a different number.",
   "Ugyldig skillelinje.":"Invalid dividing line.",
   "Skillelinjen passer ikke med adressevalget. Flyt den lidt og kontrollér igen.":"The dividing line does not match the selected addresses. Move it slightly and review again.",
   "Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.":"The dividing line does not create two connected cards. Move or rotate it.",
