@@ -14,7 +14,7 @@
 - Router-VPN ved adgang udefra: [Installation](../INSTALL.md).
 - Pages ved offentlig webdemo: [Demoudgivelse](../DEMO-HOSTING.md).
 
-Fremtidige repository-opdateringer hentes i HA. Privat backup tages gennem appen. [Kom i gang](../FIRST-STEPS.md).
+Fremtidige repository-opdateringer hentes i HA. Privat backup tages gennem appen. [Kom i gang](https://localterritorymanager.com/da/guide/#first-setup).
 
 ## Ejerprøver efter udviklingskontrol
 
@@ -24,4 +24,4 @@ Fremtidige repository-opdateringer hentes i HA. Privat backup tages gennem appen
 - Egen Datafordeler-konto og adresseopdatering på installationen.
 - Egen skærmlæser/hjælpemidler, hvis de bruges.
 
-Disse lokale prøver markeres ikke som udført af automatiske test. Se [printvejledningen](../PRINT.md) og [slutkontrollen](../SLUTKONTROL.md).
+Disse lokale prøver markeres ikke som udført af automatiske test. Se [printvejledningen](https://localterritorymanager.com/da/print/) og [slutkontrollen](../SLUTKONTROL.md).

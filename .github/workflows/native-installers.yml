@@ -2,6 +2,9 @@ name: Native desktop installers (preview)
 
 # Only test builds. Never publish or replace a Stable release automatically.
 on:
+  push:
+    branches: [develop]
+    paths: ['distrikt/config.yaml']
   pull_request:
     paths:
       - 'distrikt/app/**'
@@ -24,6 +27,10 @@ on:
         required: false
         default: ""
 
+# Cancel obsolete PR runs only; never cancel release or reusable checks.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ltm-native-pr-{0}', github.event.pull_request.number) || format('ltm-native-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 
@@ -34,7 +41,9 @@ jobs:
   native:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 50
+    env:
+      LTM_OVERTURE_PREVIEW: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -50,8 +59,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/workflows/native-installers.yml
       - name: Install free packaging dependencies
-        run: python -m pip install pyinstaller==6.22.3 pillow==11.3.0 qrcode==8.2 pypdf==6.21.4 typing_extensions==4.16.0
+        run: >-
+          python -m pip install --only-binary=:all: pyinstaller==6.22.3 pillow==11.3.0 qrcode==8.2 pypdf==6.21.4 typing_extensions==4.16.0 certifi==2026.11.20 overturemaps==2.1.1 pyarrow==26.0.1
       - name: Check native entry and paths
         run: python -m unittest discover -s distrikt/tests -p test_native_desktop.py -v
       - name: Build self-contained LTM
@@ -62,6 +74,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             python scripts/check_native_desktop.py --executable dist-native/LTM/LTM.exe
           else
+            python -c "import ssl; from pathlib import Path; bundle = next(Path('dist-native/LTM.app/Contents').rglob('certifi/cacert.pem')); assert ssl.create_default_context(cafile=str(bundle)).cert_store_stats()['x509_ca'] > 0"
             python scripts/check_native_desktop.py --executable dist-native/LTM.app/Contents/MacOS/LTM
           fi
       - name: Create styled macOS installer DMG

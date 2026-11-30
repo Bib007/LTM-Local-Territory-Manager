@@ -1,16 +1,13 @@
 """One-time local setup and IB imports; previews in RAM, writes in existing files."""
-import csv
-import io
 import json
 import re
 import time
 import uuid
-from collections import Counter,defaultdict
-from datetime import date
+from collections import Counter
 from admin_store import signature
 from geography import valid_polygon,point_in_polygon
 from territory_partition import partition,contained,overlaps
-from ui_errors import UIError,error_payload
+from ui_errors import UIError
 from ib_import import HEADERS as IB_HEADERS
 
 def ib_template():return ('\ufeff'+';'.join(IB_HEADERS)+'\r\n').encode('utf-8')
@@ -44,6 +41,7 @@ class SetupStore:
             'publisher.save':('publisher',),'setup.publisher-import.apply':('publisher',),
             'card.save':('cards',),'card.bulk.create':('cards',),
             'setup.card-import.apply':('cards',),'setup.apply':('cards',),
+            'setup.territory-helper.apply':('cards','publisher','ib','boundary'),
             'geo.main.save':('boundary',),'setup.ib.apply':('ib',),
             'backup.record':('backup',),
             'setup.onboarding.save':('congregation','folder','printing','publisher','cards','boundary','ib','backup'),
@@ -81,11 +79,13 @@ class SetupStore:
     def setup_remember(self,kind,payload):
         now=time.monotonic();self._setup_previews={k:v for k,v in self._setup_previews.items() if v['until']>now}
         if len(self._setup_previews)>=6:self._setup_previews.pop(next(iter(self._setup_previews)))
-        token=uuid.uuid4().hex;self._setup_previews[token]={'kind':kind,'until':now+1800,'expected':signature(self.all('publishers')) if kind=='publishers' else self.setup_signature(ib=kind=='ib'),'payload':payload}
+        expected=None if kind=='territory-helper' else signature(self.all('publishers')) if kind=='publishers' else self.setup_signature(ib=kind=='ib')
+        token=uuid.uuid4().hex;self._setup_previews[token]={'kind':kind,'until':now+1800,'expected':expected,'payload':payload}
         return token
     def setup_require_preview(self,data,kind):
         p=self._setup_previews.get(data.get('token'))
         if not p or p['kind']!=kind or p['until']<=time.monotonic():raise ValueError('Forhåndsvisningen er udløbet. Lav et nyt forslag.')
+        if kind=='territory-helper':return p['payload']
         if kind=='publishers':
             if signature(self.all('publishers'))!=p['expected']:raise ValueError('Forkynderlisten er ændret. Lav en ny forhåndsvisning før gruppeimport.')
         elif self.setup_signature(ib=kind=='ib')!=p['expected']:raise ValueError('Kort, adresser, veje, områder eller IB er ændret. Lav en ny forhåndsvisning.')
@@ -170,6 +170,15 @@ class SetupStore:
         if action=='setup.publisher-import.apply':
             from publisher_import import apply
             return apply(self,data)
+        if action=='setup.territory-helper.preview':
+            from territory_helper_import import preview
+            return preview(self,data)
+        if action in ('setup.territory-helper.review', 'setup.territory-helper.repair'):
+            from territory_helper_import import review
+            return review(self,data,repair=action.endswith('.repair'))
+        if action=='setup.territory-helper.apply':
+            from territory_helper_import import apply
+            return apply(self,data)
         if action=='setup.history-import.preview':
             from history_import import preview
             return preview(self,data)
@@ -198,11 +207,14 @@ class SetupStore:
         if action=='setup.onboarding.save':
             answers=data.get('answers')
             choices={'mode':('desk','map'),'boundary':('yes','later'),'cards':('numbers','excel','auto','manual'),'ib':('yes','later')}
-            if not isinstance(answers,dict) or set(answers)!=set(choices) or any(answers[k] not in allowed for k,allowed in choices.items()):raise ValueError('Vælg et svar på alle spørgsmål.')
+            if not isinstance(answers,dict) or set(answers)-{'address_provider'}!=set(choices) or any(answers[k] not in allowed for k,allowed in choices.items()):raise ValueError('Vælg et svar på alle spørgsmål.')
             if answers['mode']=='desk' and (answers['boundary']!='later' or answers['cards']=='auto'):raise ValueError('Automatisk inddeling kræver kortfunktion.')
             tour=data.get('tour_completed',False)
             if not isinstance(tour,bool):raise ValueError('Ugyldig status for rundtur.')
             config=dict(self.require('settings','config'));previous=config.get('onboarding') or {}
+            if 'address_provider' in answers:
+                from address_provider import set_preference
+                set_preference(self,config,answers['address_provider'])
             config['onboarding']={**previous,'version':2,'answers':dict(answers),'completed':bool(previous.get('completed')) or tour,'tour_completed':bool(previous.get('tour_completed')) or tour}
             self.put('settings',config);return {}
         if action=='setup.preview':return self.setup_plan(data)

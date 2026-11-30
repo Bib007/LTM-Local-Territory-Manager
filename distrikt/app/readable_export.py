@@ -1,5 +1,4 @@
 """Explicit local export. Fixed allowlists; no credential/config-file discovery."""
-import base64
 import csv
 import hashlib
 import io
@@ -15,9 +14,8 @@ import zipfile
 import zlib
 from datetime import date
 from pathlib import Path
-from resource_paths import templates_dir
-from pdf_export import pdf_document, text, s13_pdf, allocation_rows
-from sharing import public_members, public_name, png_bytes, fingerprint, qrcode
+from pdf_export import pdf_document, text, s13_pdf
+from sharing import public_members, public_name, png_bytes, fingerprint
 
 
 def safe(value):
@@ -120,6 +118,8 @@ def map_kml(cards):
         folder=SubElement(root,'Folder')
         title=card['number']+' · '+item['name'] if item['name'] else card['number']
         SubElement(folder,'name').text=title
+        if card.get('source_notices'):
+            SubElement(folder,'description').text='\n'.join(card['source_notices'])
         polygon=card.get('geo_polygon') or []
         if len(polygon)>=3:
             mark=SubElement(folder,'Placemark')
@@ -140,18 +140,35 @@ def tables(state,geo):
     result={}
     def add(name,headers,rows):result['CSV/'+name+'.csv']=csv_file(headers,rows)
     add('kort',['kort_id','kortnummer','navn','omraade_id','arkiveret','seneste_gennemgang','type','midlertidig','i_mappen','internt_nummer','internt_navn'],[(c['id'],c['number'],c.get('name',''),c.get('area_id',''),bool(c.get('archived')),c.get('last_completed',''),c.get('kind',''),bool(c.get('temporary')),bool(c.get('in_folder')),c.get('internal_number',''),c.get('internal_name','')) for c in cards])
+    from overture_licenses import SOURCES
+    source_rows=set()
+    def record_sources(address):
+        if address.get('source')!='Overture Maps':return
+        for item in address.get('provenance') or []:
+            policy=SOURCES.get((address.get('country_code'),item.get('dataset')))
+            if policy and policy.license_id==item.get('license'):
+                source_rows.add((address['id'],address['country_code'],item['dataset'],policy.license_id,
+                                 policy.publisher,policy.dataset_url,policy.license_url,
+                                 item.get('record_id',''),item.get('update_time',''),address.get('overture_release','')))
     address_rows=[]
     for c in cards:
         members=c.get('geo_addresses') or [addresses[i] for i in c.get('address_ids',[]) if i in addresses]
-        for a in members:address_rows.append((c['id'],c['number'],'præcis',a.get('id',''),*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
+        for a in members:
+            record_sources(a)
+            address_rows.append((c['id'],c['number'],'præcis',a.get('id',''),*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
         if not members:
             for a in c.get('addresses',[]):address_rows.append((c['id'],c['number'],'gemt vejlinje · besøg ukendt' if a.get('count_unknown') else 'gemt vejlinje','',a.get('road',''),a.get('numbers',a.get('from','')),'','','','' if a.get('count_unknown') else a.get('count',''),'',''))
     assigned={a.get('id') for c in cards for a in c.get('geo_addresses',[])}|{i for c in cards for i in c.get('address_ids',[])}
     for a in addresses.values():
-        if a['id'] not in assigned:address_rows.append(('','','præcis · uden kort',a['id'],*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
+        if a['id'] not in assigned:
+            record_sources(a)
+            address_rows.append(('','','præcis · uden kort',a['id'],*[a.get(k,'') for k in ('road','number','floor','door','postcode','count','lng','lat')]))
     statuses={a['id']:a for a in addresses.values()};ignored={i.get('address_id') for i in state.get('ignored',[])}
     address_rows=[(*row,statuses.get(row[3],{}).get('type',''),bool(statuses.get(row[3],{}).get('retired')),row[3] in ignored) for row in address_rows]
     add('adresser',['kort_id','kortnummer','grundlag','adresse_id','vej','husnummer_eller_gemt_vejlinje','etage','doer','postnummer','besoegstal','laengdegrad','breddegrad','type','nedlagt','se_bort_fra'],address_rows)
+    if source_rows:
+        add('adressekilder',['adresse_id','land','dataset_id','licens_id','udgiver','dataset_url','licens_url',
+                             'kildepost_id','kildedato','overture_version'],sorted(source_rows))
     # Keep current DAR values and local display overrides in separate columns.
     # Also export unmatched manual entries for review after a DAR split/merge.
     front_label_rows=[]
@@ -189,9 +206,15 @@ class SnapshotView:
 
 class ReadableExport:
     def __init__(self,store):self.store=store;self.lock=threading.RLock();self.job=None
-    def prepare(self):
+    def prepare(self,editable=False):
         with self.lock,self.store.lock:
             state=self.store.state();geo=self.store.all('geo');view=SnapshotView(state,geo);cards=[]
+            from overture_licenses import card_notices, check_output, OUTPUT_ERROR
+            # Address CSV includes the complete local address cache.
+            check_output([*state['cards'],*state.get('archived_cards',[]),
+                          {'geo_addresses':[a for a in geo if a.get('entity')=='address']}],geo)
+            if editable is True and any(i.get('ib_print_blocked') or i.get('ib_source_restricted') for i in state['ib']):
+                raise ValueError(OUTPUT_ERROR)
             current={c['id']:c for c in state['cards']};state['public_maps']=[]
             for row in self.store.all('maps'):
                 c=current.get(row.get('card_id'));url=row.get('front_url') or row.get('url')
@@ -199,10 +222,13 @@ class ReadableExport:
                     state['public_maps'].append({'card_id':c['id'],'url':url})
             for c in state['cards']+state.get('archived_cards',[]):
                 members=public_members(view,c)
-                if c.get('geo_polygon') or members:cards.append({'card':{k:c.get(k) for k in ('id','number','geo_polygon','map_color')},'members':members,'name':public_name(view,c)+(' · Arkiveret' if c.get('archived') else '')})
+                if c.get('geo_polygon') or members:
+                    exported={k:c.get(k) for k in ('id','number','geo_polygon','map_color')}
+                    exported['source_notices']=card_notices(c,geo)
+                    cards.append({'card':exported,'members':members,'name':public_name(view,c)+(' · Arkiveret' if c.get('archived') else '')})
             self.clear()
-            self.job={'temp':tempfile.TemporaryDirectory(prefix='ltm-readable-'),'token':secrets.token_hex(24),'revision':state['revision'],'state':state,'geo':geo,'cards':cards,'images':{},'front_images':{},'back_images':{},'until':time.monotonic()+3600}
-            return {**{k:self.job[k] for k in ('token','revision','cards')},'fronts':[c['id'] for c in state['cards']+state.get('archived_cards',[])]}
+            self.job={'temp':tempfile.TemporaryDirectory(prefix='ltm-readable-'),'token':secrets.token_hex(24),'revision':state['revision'],'state':state,'geo':geo,'cards':cards,'images':{},'front_images':{},'back_images':{},'editable':editable is True,'until':time.monotonic()+3600}
+            return {**{k:self.job[k] for k in ('token','revision','cards')},'fronts':[] if self.job['editable'] else [c['id'] for c in state['cards']+state.get('archived_cards',[])],'editable':self.job['editable']}
     def clear(self):
         if self.job:
             job,self.job=self.job,None
@@ -242,21 +268,29 @@ class ReadableExport:
             job=self.require(token)
             if len(job['images'])!=len(job['cards']):raise ValueError('Ikke alle digitale kort er dannet. Ingen eksportpakke er hentet.')
             state=job['state'];files=tables(state,job['geo']);cards=state['cards']+state.get('archived_cards',[]);refs={c['id']:c['number'] for c in cards}
-            if len(job['front_images'])!=len(cards):raise ValueError('Ikke alle forsider er dannet. Ingen eksportpakke er hentet.')
-            backs=job['back_images']
-            if len(backs)!=len(cards) or any(c['id'] not in backs or len(backs[c['id']]['images'])!=backs[c['id']]['total'] for c in cards):
-                raise ValueError('Ikke alle IB-bagsider er dannet. Ingen eksportpakke er hentet.')
-            back_pages=[backs[c['id']]['images'][index] for c in cards for index in range(backs[c['id']]['total'])]
-            image_groups=[('PDF/01-alle-forsider.pdf','Forsider',[job['front_images'][c['id']] for c in cards],False),
-                ('PDF/02-alle-IB-bagsider.pdf','IB-bagsider',back_pages,True),
-                ('PDF/03-alle-digitale-kort.pdf','Digitale kort',[job['images'][c['card']['id']] for c in job['cards']],False)]
+            if job['editable']:
+                from archive_forms import front_pdf, ib_pdf
+                files['PDF/01-alle-forsider.pdf']=front_pdf(state)
+                files['PDF/02-alle-IB-bagsider.pdf']=ib_pdf(state)
+                image_groups=[('PDF/03-alle-digitale-kort.pdf','Digitale kort',[job['images'][c['card']['id']] for c in job['cards']],False)]
+            else:
+                if len(job['front_images'])!=len(cards):raise ValueError('Ikke alle forsider er dannet. Ingen eksportpakke er hentet.')
+                backs=job['back_images']
+                if len(backs)!=len(cards) or any(c['id'] not in backs or len(backs[c['id']]['images'])!=backs[c['id']]['total'] for c in cards):
+                    raise ValueError('Ikke alle IB-bagsider er dannet. Ingen eksportpakke er hentet.')
+                back_pages=[backs[c['id']]['images'][index] for c in cards for index in range(backs[c['id']]['total'])]
+                image_groups=[('PDF/01-alle-forsider.pdf','Forsider',[job['front_images'][c['id']] for c in cards],False),
+                    ('PDF/02-alle-IB-bagsider.pdf','IB-bagsider',back_pages,True),
+                    ('PDF/03-alle-digitale-kort.pdf','Digitale kort',[job['images'][c['card']['id']] for c in job['cards']],False)]
             files['PDF/04-alle-opgaver.pdf']=text_pdf('Alle opgaver',[(('Kort '+refs.get(r.get('card_id'),'')+' · ' if r.get('card_id') else '')+('Udført' if r.get('resolved') else 'Åben'),[r.get('text',''),'Oprettet: '+str(r.get('created','')),'Gentagelse: '+json.dumps(r.get('recurrence'),ensure_ascii=False),'Historik: '+json.dumps(r.get('task_history',[]),ensure_ascii=False)]) for r in state['notes']])
             days=[state['today']]
             for kind,keys in [('cards',('last_completed',)),('archived_cards',('last_completed',)),('loans',('assigned','cycle_start','returned')),('completions',('date','previous_completed'))]:
                 days.extend(r.get(k) for r in state.get(kind,[]) for k in keys if r.get(k))
             years=sorted({date.fromisoformat(d).year+(date.fromisoformat(d).month>=9) for d in days})
-            for year in range(min(years),max(years)+1):files['S-13/S-13-%d-%d.pdf'%(year-1,year)]=s13_pdf(state,year)
+            for year in range(min(years),max(years)+1):files['S-13/S-13-%d-%d.pdf'%(year-1,year)]=s13_pdf(state,year,editable=job['editable'])
             files['LAES-MIG.txt']=('LTM · lokalt læsearkiv\n\nIndeholder private navne, udlån, IB og opgaver. Opbevar pakken privat.\nPDF: aktive og arkiverede kort, hvor data findes. Forsider på original blank formular, IB pr. kort, digitale kort med gemte grænser og adressepunkter samt alle opgaver. Store tekstmængder fortsætter på næste side. Kort uden geografi findes i forsider/CSV, ikke som opdigtede digitale kort.\nKML: gemte geografiske kortgrænser og adressepunkter.\nS-13: hvert tjenesteår fra ældste gemte dato til nyeste; aktive og arkiverede kort indgår.\nCSV: UTF-8 med semikolon. Præcise adresser bevares; ældre vejlinjer er mærket som vejlinjer. Ingen intervaller opfindes. Tekst der kan opfattes som regnearksformler får en indledende apostrof. CSV bevarer Unicode; tegn udenfor PDF-fontens tegnsæt angives med U+kode i læse-PDF.\nIngen adgangskoder, API-nøgler, forbindelsesfiler, sessionsnøgler eller rå indstillinger er medtaget. Pakken erstatter ikke LTM-sikkerhedskopien og kan ikke gendannes som en backup. Eksporten godkender ikke genprint og ændrer ikke Google-adgang.\n').encode('utf-8')
+            if job['editable']:
+                files['LAES-MIG.txt']+=('\nS-12, IB og S-13 har redigerbare PDF-felter, også på fortsættelsessider. Ændringer i PDF ændrer ikke LTM. Forsider med lange vejlister fortsætter på nye sider. Arkivets PDF-formularer er læsekopier, ikke godkendt fysisk print; kortgrafik og formularbaggrunde er faste.\n').encode('utf-8')
             files['KML/distriktskort.kml']=map_kml(job['cards'])
             checksums={}
             with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as archive:

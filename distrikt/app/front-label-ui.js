@@ -1,5 +1,5 @@
 'use strict';
-// Front-only DAR label controls. This module intentionally never edits geo_addresses.
+// Front-only label controls. Neither editor changes geo_addresses.
 const FrontLabelsUI={
  rangeDisplay(row){
   const match=String(row.numbers||'').match(/\s*\((lige|ulige|even|odd)\)$/i);
@@ -8,14 +8,15 @@ const FrontLabelsUI={
   return `${row.short_numbers} (${I18n.language()==='en'?side:(side==='odd'?'ulige':'lige')})`;
  },
  canEdit(c){
-  return !!c?.front_labels_token&&c.front_addresses?.some(row=>row.source_ids?.length)&&ProfilesUI.canAction('card.front_labels.save');
+  return !!c?.front_labels_token&&(c.overture_print_blocked||c.manual_print_rows?.length||c.front_addresses?.some(row=>row.source_ids?.length))&&ProfilesUI.canAction('card.front_labels.save');
  },
  button(c){
-  return this.canEdit(c)?`<button type="button" data-action="front-labels" data-id="${esc(c.id)}">${ui('Rediger forsidens vejlinjer')}</button>`:'';
+  return this.canEdit(c)?`<button type="button" data-action="front-labels" data-id="${esc(c.id)}">${ui(c.overture_print_blocked||c.manual_print_rows?.length?'Manuelle vejlinjer til fysisk print':'Rediger forsidens vejlinjer')}</button>`:'';
  },
  open(id){
   const c=card(id);
   if(!this.canEdit(c))return;
+  if(c.overture_print_blocked||c.manual_print_rows?.length)return this.openManual(c);
   const field=(row,key,title,limit)=>{
    return `<div data-front-label-field>
     <p class="hint">DAR · ${esc(row[key])}</p>
@@ -47,6 +48,50 @@ const FrontLabelsUI={
   if(!form)return;
   observeFrontCard(el('frontLabelPreview').querySelector('.cardPreview'));
   form.addEventListener('input',()=>this.preview(c,form));
+ },
+ manualRow(row={}){
+  const count=row.count_unknown?'':(row.count??'');
+  return `<fieldset class="frontLabelRow" data-manual-print-row>
+   <legend>${ui('Vejlinje')}</legend>
+   <label>${ui('Vejnavn')}<input data-manual-field="road" maxlength="120" value="${esc(row.road||'')}"></label>
+   <div class="twocol">
+    <label>${ui('Husnumre til print')}<input data-manual-field="numbers" maxlength="100" value="${esc(row.numbers||'')}"></label>
+    <label>${ui('Antal besøg (valgfrit)')}<input data-manual-field="count" type="number" min="1" max="10000" step="1" value="${esc(count)}"></label>
+   </div>
+   <button type="button" data-manual-remove>${ui('Fjern vejlinje')}</button>
+  </fieldset>`;
+ },
+ openManual(c){
+  const rows=c.manual_print_rows?.length?c.manual_print_rows:[{}];
+  openDialog(`<h2>${ui('Manuelle vejlinjer til fysisk print')} · ${esc(c.number)}</h2>
+   <p>${ui('De automatiske adresser beholdes digitalt med kildeangivelse. Til fysisk print skal du registrere vejlinjer fra en uafhængig kilde, der tillader print uden kildeangivelse. Afskriv ikke de kildepligtige data.')}</p>
+   <form id="frontLabelsForm" data-id="${esc(c.id)}" data-token="${esc(c.front_labels_token)}" data-manual-print="yes">
+    <div data-manual-print-list>${rows.map(row=>this.manualRow(row)).join('')}</div>
+    <button type="button" data-manual-add>${ui('Tilføj vejlinje')}</button>
+    <label class="check"><input type="checkbox" name="independent"> ${ui('Jeg bekræfter, at vejlinjerne kommer fra en uafhængig kilde med tilladelse til print uden kildeangivelse.')}</label>
+    <p class="hint">${ui('Fjern alle vejlinjer for at nulstille det manuelle print. Digitale adresser ændres ikke.')}</p>
+    ${formEnd('Gem forsidetekst')}</form>`,I18n.language());
+  const form=el('frontLabelsForm');
+  if(!form)return;
+  form.addEventListener('click',event=>{
+   const target=event.target.closest('[data-manual-add],[data-manual-remove]');
+   if(!target||form.dataset.saving==='yes')return;
+   if(target.hasAttribute('data-manual-remove')){target.closest('[data-manual-print-row]').remove();return;}
+   const list=form.querySelector('[data-manual-print-list]');
+   if(list.children.length>=300)return;
+   list.insertAdjacentHTML('beforeend',this.manualRow());
+   list.lastElementChild.querySelector('[data-manual-field="road"]').focus();
+  });
+ },
+ manualRows(form){
+  return [...form.querySelectorAll('[data-manual-print-row]')].map(row=>{
+   const read=key=>row.querySelector('[data-manual-field="'+key+'"]').value.trim();
+   const road=read('road'),numbers=read('numbers'),rawCount=read('count');
+   if(!road&&!numbers&&!rawCount)return null;
+   const count=rawCount?Number(rawCount):null;
+   if(!road||!numbers||road.includes('|')||numbers.includes('|')||road.length+numbers.length>180||(rawCount&&(!/^\d+$/.test(rawCount)||!Number.isSafeInteger(count)||count<1||count>10000)))throw Error(I18n.text('Kontrollér de manuelle printvejlinjer.'));
+   return {road,numbers,count};
+  }).filter(Boolean);
  },
  preview(c,form){
   const draft=this.collect(form);
@@ -106,12 +151,11 @@ document.addEventListener('submit',async event=>{
  form.dataset.saving='yes';
  const generation=openDialog.generation,id=form.dataset.id;
  const hadSharedFront=!!state.public_maps?.some(item=>item.card_id===id);
- const controls=[...form.querySelectorAll('input,select,button')].filter(control=>!control.disabled);
+ const controls=[...form.querySelectorAll('input,select,button,textarea')].filter(control=>!control.disabled);
  controls.forEach(control=>{control.disabled=true;});
  try{
-  const rows=FrontLabelsUI.collect(form);
-  await mutate('card.front_labels.save',{card_id:id,expected_token:form.dataset.token,rows,
-   clear_unmatched:!!form.querySelector('input[name="clear_unmatched"]:checked')},
+  const payload=form.dataset.manualPrint==='yes'?{manual_print_rows:FrontLabelsUI.manualRows(form),independent:!!form.querySelector('input[name="independent"]:checked')}:{rows:FrontLabelsUI.collect(form),clear_unmatched:!!form.querySelector('input[name="clear_unmatched"]:checked')};
+  await mutate('card.front_labels.save',{card_id:id,expected_token:form.dataset.token,...payload},
    {close:false,message:I18n.text('Forsidens tekst er gemt')});
   if(openDialog.generation===generation&&el('dialog').open){
    const frontSharingOutdated=hadSharedFront&&!state.public_maps?.some(item=>item.card_id===id)

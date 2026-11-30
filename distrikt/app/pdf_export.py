@@ -1,17 +1,18 @@
 """Small standard-library PDF writer for local S-13 output; no cloud service."""
 import math
 import re
+from textwrap import wrap
 import json
-from pathlib import Path
 from resource_paths import templates_dir
 from datetime import date
 
 def literal(value):
     return str(value or '').encode('cp1252', 'replace').decode('latin1').replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
 
-def pdf_document(pages, width=595.28, height=841.89, image=None, *, page_images=None):
+def pdf_document(pages, width=595.28, height=841.89, image=None, *, page_images=None, page_fields=None):
     objects = [b'<< /Type /Catalog /Pages 2 0 R >>', b'', b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>']
     kids = []
+    form_fields = []
     for source in page_images or ([image] if image else []):
         raw,iw,ih=source[:3]
         png=len(source)>3 and source[3]=='png'
@@ -26,6 +27,31 @@ def pdf_document(pages, width=595.28, height=841.89, image=None, *, page_images=
         objects.append(('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /Font << /F1 3 0 R >> %s >> /Contents %s 0 R >>' % (width, height, resources,content_id)).encode())
         content = '\n'.join(commands).encode('latin1')
         objects.append(('<< /Length %s >>\nstream\n' % len(content)).encode()+content+b'\nendstream')
+        if page_fields is not None:
+            annotations = []
+            for name, value, rect, size in page_fields[index]:
+                left,bottom,right,top = rect
+                if not (0 <= left < right <= width+.01 and 0 <= bottom < top <= height+.01):
+                    raise ValueError('Ugyldig placering af PDF-felt.')
+                value = str(value if value is not None else '')
+                # Store exact Unicode values; explicit printable appearances for WinAnsi.
+                # Unsupported glyphs retain their Unicode value and visible code point.
+                visible = ''.join(c if c.encode('cp1252','replace')!=b'?' or c=='?' else '[U+%04X]'%ord(c) for c in value)
+                w,h=right-left,top-bottom
+                font_size=min(size,h*.72,max(.5,(w-2)/max(1,len(visible))/.95))
+                commands_ap=('q 0 0 %.3f %.3f re W n /Tx BMC BT /F1 %.3f Tf 0 g 1 %.3f Td (%s) Tj ET EMC Q'%(w,h,font_size,max(0,(h-font_size)*.5),literal(visible))).encode('latin1')
+                ap_id=len(objects)+1
+                objects.append(('<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 %.3f %.3f] /Resources << /Font << /F1 3 0 R >> >> /Length %d >>\nstream\n'%(w,h,len(commands_ap))).encode()+commands_ap+b'\nendstream')
+                field_id=len(objects)+1
+                val='<FEFF'+value.encode('utf-16-be').hex().upper()+'>'
+                field=('<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /V %s /DV %s /Rect [%.3f %.3f %.3f %.3f] /P %d 0 R /F 4 /Ff 0 /DA (/F1 0 Tf 0 g) /BS << /W 0 >> /AP << /N %d 0 R >> >>'%(literal('page_%04d_%s'%(index+1,name.replace('.','_'))),val,val,left,bottom,right,top,page_id,ap_id))
+                objects.append(field.encode('latin1'))
+                annotations.append('%d 0 R'%field_id)
+            form_fields.extend(annotations)
+            if annotations:
+                objects[page_id-1]=objects[page_id-1][:-3]+(' /Annots [%s] >>'%(' '.join(annotations))).encode()
+    if form_fields:
+        objects[0]=('<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [%s] /DR << /Font << /F1 3 0 R >> >> /DA (/F1 0 Tf 0 g) /NeedAppearances false >> >>'%(' '.join(form_fields))).encode()
     objects[1] = ('<< /Type /Pages /Kids [%s] /Count %s >>' % (' '.join(kids), len(kids))).encode()
     result = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n'); offsets=[0]
     for i, obj in enumerate(objects, 1):
@@ -35,15 +61,21 @@ def pdf_document(pages, width=595.28, height=841.89, image=None, *, page_images=
     result.extend(('trailer\n<< /Size %s /Root 1 0 R >>\nstartxref\n%s\n%%%%EOF\n' % (len(objects)+1,xref)).encode())
     return bytes(result)
 
-def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name=''):
+def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name='',source_notices=()):
     """Place approved raster pages first, followed by searchable address pages."""
     import zlib
     from publication_dates import png_idat,rgb_pixels
 
     width,height=841.89,595.28
-    scale=min(width/2200,height/1560)
+    source_lines=[line for notice in source_notices for line in wrap(notice,120,break_on_hyphens=False)]
+    footer_height=14+10*len(source_lines) if source_lines else 0
+    if footer_height>height/3:
+        raise ValueError('Kortet har for mange kildeangivelser til dette PDF-format.')
+    scale=min(width/2200,(height-footer_height)/1560)
     w,h=2200*scale,1560*scale
-    draw=['q %.3f 0 0 %.3f %.3f %.3f cm /Im1 Do Q'%(w,h,(width-w)/2,(height-h)/2)]
+    draw=['q %.3f 0 0 %.3f %.3f %.3f cm /Im1 Do Q' % (w,h,(width-w)/2,(height+footer_height-h)/2)]
+    draw.extend(text(42,12+10*index,notice,9,maxchars=135)
+                for index,notice in enumerate(reversed(source_lines)))
     # Reuse the lossless RGB data directly. Convert RGBA only if a browser
     # generated it, flattening transparency onto white.
     images=[(png_idat(raw) if raw[25]==2 else zlib.compress(rgb_pixels(raw)),
@@ -51,7 +83,7 @@ def shared_card_pdf(map_png,front_png,*,address_list=None,number='',name=''):
     pages=[draw,draw]
     if address_list is not None:
         from public_address_list import address_pages
-        pages.extend(address_pages(address_list,number,name,width,height))
+        pages.extend(address_pages(address_list,number,name,width,height,source_notices=source_lines))
     return pdf_document(pages,width,height,page_images=images)
 
 def text(x,y,value,size=8,maxchars=None):
@@ -97,14 +129,14 @@ def allocation_rows(state, year, language='da'):
             rows.append({'number':card['number']+((' cont.' if language=='en' else ' forts.') if i else ''),'previous':prev,'allocations':assignments[i*4:i*4+4]})
     return rows
 
-def s13_pdf(state,year,language='da'):
+def s13_pdf(state,year,language='da',*,editable=False):
     if language not in ('da','en'):raise ValueError('Vælg dansk eller engelsk formular.')
     """Flatten values over the supplied original S-13 image, with safe A4 margins."""
     folder=templates_dir()
     template=json.loads((folder/('S-13-E-fields.json' if language=='en' else 'S-13-fields.json')).read_text())
     width=template['width'];height=template['height'];fields=template['fields']
     rows=allocation_rows(state,year,language);chunks=[rows[i:i+20] for i in range(0,len(rows),20)] or [[]]
-    pages=[]
+    pages=[];form_pages=[]
     for chunk in chunks:
         values={'service_year':f'{year-1}/{year}','territory_type':'Hus til hus'}
         for i,row in enumerate(chunk,1):
@@ -114,9 +146,12 @@ def s13_pdf(state,year,language='da'):
                 for key in ('person','assigned','completed'):
                     values[prefix+f'assignment_{j}.'+key]=item[key] if key=='person' else fmt(item[key])
         commands=['q .88 0 0 .88 %.3f %.3f cm'%(width*.06,height*.06),'q %.3f 0 0 %.3f 0 %.3f cm /Im1 Do Q'%(width,template.get('background_height',800.986),template.get('background_y',20.452)),'0 g']
-        for name,value in values.items():
+        if editable:
+            # Keep even unused rows and all four assignment columns fillable.
+            form_pages.append([(name,values.get(name,''),(width*.06+x*.88,height*.06+(height-bottom)*.88,width*.06+right*.88,height*.06+(height-y)*.88),8 if name in ('service_year','territory_type') else 6.2) for name,(x,y,right,bottom) in fields.items()])
+        for name,value in (() if editable else values.items()):
             if name not in fields:continue
             x,y,right,bottom=fields[name];size=9 if name in ('service_year','territory_type') else 7
             commands.append(text(x+1,height-y-min(bottom-y-2,10),value,size,maxchars=max(1,int((right-x-2)/(size*.8)))))
         commands.append('Q');pages.append(commands)
-    return pdf_document(pages,width,height,image=((folder/('S-13-E-background.jpg' if language=='en' else 'S-13-background.jpg')).read_bytes(),template.get('image_width',926),template.get('image_height',1246)))
+    return pdf_document(pages,width,height,image=((folder/('S-13-E-background.jpg' if language=='en' else 'S-13-background.jpg')).read_bytes(),template.get('image_width',926),template.get('image_height',1246)),page_fields=form_pages if editable else None)

@@ -54,9 +54,15 @@ class MainBoundaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.save(points+points[:1])
     def test_invalid_main_boundary_keeps_previous(self):
         self.save();before=self.s.main_boundary()
-        for poly in ([[10,55],[10.01,55]],[[10,55],[10.02,55.02],[10.02,55],[10,55.02]],[[10,55],[99,55],[10,55.01]]):
+        for poly in ([[10,55],[10.01,55]],[[10,55],[10.02,55.02],[10.02,55],[10,55.02]],[[10,55],[181,55],[10,55.01]]):
             with self.assertRaises(ValueError):self.save(poly)
         self.assertEqual(before,self.s.main_boundary())
+    def test_international_main_boundary_persists(self):
+        polygon=[[4.88,52.36],[4.90,52.36],[4.90,52.38],[4.88,52.38]]
+        self.save(polygon);self.assertEqual(self.s.main_boundary()['points'],polygon)
+        self.s.close();self.s=Store(self.tmp.name)
+        self.assertEqual(self.s.main_boundary()['points'],polygon)
+
     def test_removes_only_unused_outside_preserves_edge_and_supports_recovery(self):
         inside=self.address(1);edge=self.address(2,10.01);outside=self.address(3,10.02)
         self.save();p=self.preview();self.assertEqual(p['count'],1);self.assertEqual(len(self.s.geo_state()['addresses']),3)

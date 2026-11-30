@@ -8,6 +8,7 @@ def token(card):
     """Optimistic concurrency token for one card's source and manual front labels."""
     raw={'geo_addresses':card.get('geo_addresses') or [],
          'front_line_overrides':card.get('front_line_overrides') or []}
+    if card.get('manual_print_rows'):raw['manual_print_rows']=card['manual_print_rows']
     return hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True).encode('utf-8')).hexdigest()
 
 
@@ -78,15 +79,57 @@ def _custom(value, limit):
     return value
 
 
+def print_blocked(store,card):
+    """Fail closed for restricted or unresolved Overture membership."""
+    from overture_licenses import address_permissions
+    embedded=card.get('geo_addresses') or []
+    if any(a.get('source')=='Overture Maps' and address_permissions(a).get('clean_print') is not True for a in embedded):
+        return True
+    reviewed={a.get('id') for a in embedded if a.get('source')=='Overture Maps'}
+    for ident in card.get('address_ids') or []:
+        if not isinstance(ident,str) or not ident.startswith('overture:') or ident in reviewed:continue
+        if address_permissions(store.get('geo',ident) or {}).get('clean_print') is not True:return True
+    return False
+
+
+def manual_print_rows(rows):
+    """Validate independently sourced physical-only text, never geo-derived counts."""
+    if not isinstance(rows,list) or len(rows)>300:
+        raise ValueError('Kontrollér de manuelle printvejlinjer.')
+    result=[]
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={'road','numbers','count'}:
+            raise ValueError('Kontrollér de manuelle printvejlinjer.')
+        road=_custom(row['road'],120);numbers=_custom(row['numbers'],100)
+        count=row['count']
+        if not road or not numbers or '|' in road or '|' in numbers or len(road)+len(numbers)>180 or (count is not None and (type(count) is not int or not 1<=count<=10000)):
+            raise ValueError('Kontrollér de manuelle printvejlinjer.')
+        result.append({'road':road,'numbers':numbers,'count':count or 0,'count_unknown':count is None})
+    return result
+
+
+def save_manual_print(store,card,data):
+    if not print_blocked(store,card) and not card.get('manual_print_rows'):
+        raise ValueError('Manuelle printvejlinjer er kun nødvendige ved kildepligtige kort.')
+    rows=manual_print_rows(data['manual_print_rows'])
+    if rows and data.get('independent') is not True:
+        raise ValueError('Bekræft, at vejlinjerne kommer fra en uafhængig kilde med tilladelse til print uden kildeangivelse.')
+    if rows!=(card.get('manual_print_rows') or []):
+        card['manual_print_rows']=rows
+        card['front_revision']=True
+        store.put('cards',card)
+    return {'id':card['id'],'manual_print':bool(rows)}
+
 def save(store,data):
     card=store.require('cards',data['card_id'])
-    if not card.get('geo_addresses'):
-        raise ValueError('DAR-overstyring kræver et kort med valgte geografiske adresser.')
     if not isinstance(data.get('expected_token'),str) or data['expected_token']!=token(card):
         raise ValueError('DAR-grundlaget eller en anden redigering er ændret. Genåbn vejlinjerne før du gemmer.')
+    if 'manual_print_rows' in data:return save_manual_print(store,card,data)
+    if not card.get('geo_addresses'):
+        raise ValueError('DAR-overstyring kræver et kort med valgte geografiske adresser.')
     from geography import front_summaries
     working={'geo_addresses':card['geo_addresses']}
-    front_summaries([working])
+    front_summaries([working],store.get('settings','config'))
     source_rows=[row for row in working.get('front_addresses',[]) if row['source_ids']]
     submitted=data.get('rows')
     if not isinstance(submitted,list) or len(submitted)!=len(source_rows) or len(submitted)>300:

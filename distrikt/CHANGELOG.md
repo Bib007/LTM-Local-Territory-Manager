@@ -1,5 +1,96 @@
 # Ændringslog
 
+## 1.15.0 · 2026-11-30
+
+- **Territory Helper:** Importér kort, KML-grænser, lokationer, IB og tildelinger fra opsætningsguiden. Godkend kort samlet, håndtér afvigelser under Opfølgninger, og eksportér i to trin med KML-grænser først.
+- **Kort og adresser:** Foreslå ydergrænser, koordinatmatch og vejlinjer; vælg adresser inden for kortgrænser samlet. Markér flere adresser med Se bort fra og én fælles note.
+- **International adressehentning:** Overture med 69 gennemgåede kilder i 20 lande og delvis regional dækning; Danmark bruger fortsat DAR. Kildeangivelser og licensbestemte print- og delingsbegrænsninger bevares.
+- **Offlinekort og privatliv:** Hent en lokal Protomaps-kortpakke, og slå ekstern datahentning fra uden at fjerne eksisterende adresser og grænser. Google Drive-deling styres separat.
+- **Opdeling af kort:** Opret 2–8 kort i én korteditor med redigerbare fælles grænser, alternative forslag, adressevalg og besøgstal. IB følger entydigt matchede adresser, og nye kort arver gennemgangsdatoerne uden at kopiere udleveringer, noter eller historiske besøgstal. Opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
+- **IB, rapporter og læsearkiv:** Juster matchgrænsen for IB (80–99 %, standard 95 %), vis områdenavne på rapportkort, og brug redigerbare S-12-, IB- og S-13-læsekopier. Forbedret revisionskontrol og sideopdeling.
+- **Øvrigt:** Kortindstillinger og Google Drive-gennemsigtighed samlet, forbedret international kortvisning og interne rettelser. Automatisk anonymisering af historik er ikke aktiveret. Den særskilte optimering af IB-gemning i PR #213 er ikke medtaget.
+
+## 1.15.0-beta.14 · 2026-11-30
+
+- Territory Helper-import og -eksport samt forhåndsvisning af Overture Maps er tilgængelige i både Stable og Beta med de gældende adgangsrettigheder.
+
+## 1.15.0-beta.13 · 2026-11-30
+
+- Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
+
+## 1.15.0-beta.12 · 2026-11-30
+
+- Opdeling i 3–8 kort fastholder det valgte antal som et konkret mål. Hvis den almindelige geografiske beregning ikke rammer antallet, afprøves alternative fælles skillelinjer. Alle adresser skal stadig ligge på præcis ét kort, og husstande holdes samlet.
+- IB uden teknisk adressekobling kan følge det korrekte kort, når vejnavn, husnummer og eventuelt postnummer passer til kortets lokale adresser. Lejligheder kan følge en entydigt placeret bygning. IB-tekst, dato og printoplysninger ændres ikke. Kun reelt uafklarede IB-placeringer blokerer opdelingen.
+
+## 1.15.0-beta.11 · 2026-11-30
+
+- Korteditoren åbner med en redigerbar alternativ skillelinje, hvis det første opdelingsforslag ikke kan bruges. Den gamle adresseformular åbnes ikke længere automatisk.
+- Eksisterende kortproblemer, eksempelvis IB uden adressekobling eller overlappende nabokort, vises som advarsler i editoren. De skal stadig afklares før opdelingen kan gennemføres.
+- Hvis korteditoren ikke kan åbnes, vises årsagen og mulighed for at prøve igen. Ingen kort eller adresser ændres før endelig godkendelse.
+
+## 1.15.0-beta.10 · 2026-11-30
+
+- Opdelingsforslag og almindelig opdeling åbner korteditoren direkte, også ved to kort. Angiv kortnummer og øvrige kortindstillinger i editoren, før den endelige kontrol og godkendelse.
+- Hentet Protomaps-kort vælges automatisk. Uden en lokal kortpakke anvendes lokale kortdata som standard; onlinekort er fortsat valgfrit, når ekstern datahentning er tilladt.
+- Større kort med faste besøgstal og en tydelig værktøjslinje til flytning, tilføjelse og fjernelse af punkter, panorering, adressevalg og fortrydelse. Tilpasset mindre skærme.
+- Vælg huse i samme editor, og beregn en ny fælles grænse uden at ændre databasen. Overflødige punkter på ydergrænsen kan fjernes, når dens form bevares. Ugyldige eller overlappende grænser afvises fortsat.
+
+## 1.15.0-beta.9 · 2026-11-30
+
+- Opdel distriktskort geografisk med fælles grænser, alternative forslag og prioritering af gennemgående veje, vandløb og jernbaner. Overlappende eller ugyldige grænser afvises.
+- Se alle foreslåede kort, adresser og besøgstal før godkendelse. Opret 2–8 kort i én handling med individuelle kortindstillinger.
+- Vælg huse direkte på kortet, flyt skillelinjen, tilføj eller fjern knækpunkter, og flyt endepunkter langs deres yderkant. Zoom og panorér med lokale kortdata, OpenStreetMap eller en hentet Protomaps-kortpakke.
+- Vælg hvilket geografisk område der beholder det oprindelige kortnummer, noter og gennemgangshistorik. Adresseknyttet IB følger adressen; hele opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
+- Google Drive-kortets gennemsigtighed findes nu sammen med de øvrige indstillinger under Deling og QR. Den gemte værdi bevares.
+- Intern kodeoprydning og mindre forbedringer. Automatisk anonymisering af historik er fortsat ikke aktiveret.
+
+## 1.15.0-beta.8 · 2026-11-29
+
+- Automatisk adressehentning med Overture udvidet til 69 gennemgåede datakilder i 20 lande, herunder delvis regional dækning. Danmark bruger fortsat DAR. Kildeangivelser og kildebestemte print- og delingsbegrænsninger bevares.
+- Vælg IB-matchgrænse mellem 80 og 99 % under Indstillinger (standard 95 %). Usikre match kræver manuel kontrol.
+- Rapportkort kan vise områdenavne i stedet for distriktsnumre. Overflødige forklaringstekster er fjernet.
+- Territory Helper-eksportens første trin indeholder kun KML-grænser; øvrige oplysninger eksporteres i andet trin.
+- Deaktivér ekstern datahentning permanent i Indstillinger; Google Drive-deling styres separat. Eksisterende lokale adresser og grænser bevares.
+- Markér flere adresser på kortet og gem Se bort fra med én fælles note i én handling.
+- Hent hele distriktsgrænsens vejkort som en lokal Protomaps-kortpakke. Vis det gemte kortgrundlag uden internet, og vælg efter hentning, om ekstern datahentning skal slås fra. Adresser hentes separat. Dækning kan være delvis.
+- Automatisk anonymisering af historik er ikke aktiveret i denne beta.
+
+## 1.15.0-beta.7 · 2026-11-29
+
+- Manuelle S-12-vejlinjer gemmes med korrekt revisionskontrol og separate felter.
+- OpenStreetMap-baggrundskortet forbliver synligt ved international zoom.
+- IB-forslag normaliserer store/små bogstaver, mellemrum, tegnsætning og aa/å. Entydige match over 95 % kan godkendes samlet; øvrige forslag fra 80 % kræver individuel godkendelse. Husnummer, lejlighed og angivet postnummer skal passe.
+- Læsearkivet tåler baggrundsopdateringer med uændret revision. Reelle samtidige dataændringer afbryder fortsat eksporten.
+- Redigerbare S-12-, IB- og S-13-læsekopier, inklusive tomme felter og fortsættelsessider. Lange vejlister pagineres. Fysisk print og licensbegrænsninger er uændrede.
+
+## 1.15.0-beta.6 · 2026-11-28
+
+- Start Territory Helper-importen på opsætningsguidens første trin, godkend alle kort, og fortsæt guiden bagefter. Kontrollér importadvarsler under Opfølgninger.
+- Saml importerede lokationer i vejlisten med de enkelte adresser bevaret. Første import opretter ingen genprintopgaver.
+- Foreslå en redigerbar ydergrænse ud fra distriktskortene, hent DAR-adresser inden for grænsen, og find vejlinjer i kortnotater med hentede DAR-data.
+- Godkend kort med ugyldige rækker, ret de oprindelige værdier i Opfølgninger, og fortsæt guiden under en delvis import. Foreslå DAR-adresser fra importerede koordinater og se, om en distriktsgrænse er gemt.
+- Se hvilken CSV-række eller KML-grænse der kræver kontrol, og hvad LTM fandt i eksporten. Match KML efter kort-id, kortnavn og distriktstype i mappen eller en entydig eksisterende grænse.
+- Vælg automatisk adresser inden for alle gemte kortgrænser med én handling. Bevar eksisterende adressevalg, og spring nye adresser i flere kortgrænser over. Ignorér alle kendte kortoverlap samlet under Opfølgninger.
+- Foreslå DAR-adresser fra importerede koordinater på alle kort samlet. Gem kun entydige, komplette match, bevar gemte valg og grænser, og gennemgå usikre kort enkeltvis.
+- International Overture-adressehentning (beta): verificerede kilder i udvalgte områder i 12 lande, med kildeangivelse og kildebestemt printkontrol. Dækning kan være delvis. Koordinatmatch, Auto huse inden for grænsen, adressekontrol uden automatisk nedlæggelse, internationale IB og vejlinjeforslag fra lokale noter.
+- Fysiske S-12-forsider med kildepligtige adresser kan printes med uafhængigt indtastede vejlinjer og uændret layout. Kildepligtige IB kan printes med særskilt uafhængigt registreret vejnavn og husnummer; blandede eksportformater følger fortsat deres eksisterende licensblokering. Komplet vej- og postnummerdækning er endnu ikke verificeret.
+
+## 1.15.0-beta.5 · 2026-11-28
+
+- Territory Helper-importen kan læse op til 500 distriktsgrænser fra samme KML-fil.
+
+## 1.15.0-beta.4 · 2026-11-28
+
+- Importér Territory Helper-eksporter i opsætningsguiden. Kontrollér og gem hvert kort med grænse, lokationer, IB og tildelinger.
+
+## 1.15.0-beta.3 · 2026-11-27
+
+- Opret distriktskort under opbygning, også med kun en tegnet grænse. Fjern markeringen, når kortet er klar til udlevering.
+- Markér adresser som Under opbygning eller Andet, og redigér markeringen under Adresser → Mere → Markerede adresser.
+- Brug Se bort fra i adressepanelet på kortet, også fra visningen af den samlede distriktsgrænse.
+
+
 ## 1.14.4 · 2026-11-27
 
 - Distriktskort under opbygning udelades fra rapporttal, rapportkort og S-13.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local desktop or authenticated private LAN server. Only approved PNGs leave it."""
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -19,9 +20,9 @@ import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from pathlib import Path
-from resource_paths import app_dir
+from resource_paths import app_dir, desktop_build_id
 from urllib.parse import parse_qs, urlsplit
-from store import Store, MODULES
+from store import Store
 from pdf_export import s13_pdf
 from readable_export import ReadableExport
 from geodata import Downloads
@@ -41,7 +42,10 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.14.4'
+VERSION='1.15.0'
+# Preview installers can share a version number. Do not reuse an older
+# server after any shipped application-code or UI change.
+IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
 DEFAULT_DATA=(Path.home()/'Library'/'Application Support'/'Distrikt' if sys.platform=='darwin' else Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'.local'/'share')))/'Distrikt')
 
 if '-beta.' in VERSION:DEFAULT_DATA=DEFAULT_DATA.with_name('Distrikt-beta')
@@ -110,6 +114,8 @@ class Server(ThreadingHTTPServer):
             result=self.store.state()
             result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links(),address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
+            from offline_basemap import status as offline_status
+            result['offline_basemap']=offline_status(self.store.root,(self.store.main_boundary() or {}).get('points',[]))
             if self.profiles.enabled:
                 if profile_token is None:raise PermissionError('Profile session required')
                 return self.profiles.state(profile_token,result)
@@ -186,7 +192,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         # profile write or state snapshot. Preserve the usual host/LAN checks.
         if path=='/api/ping':
             if self.allowed(public=True):
-                try:self.send({'app':'Distrikt','version':VERSION})
+                try:self.send({'app':'Distrikt','version':VERSION,**({'import_build':IMPORT_BUILD} if IMPORT_BUILD else {})})
                 except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
             return
         # This machine-only route must precede profile_scope (accounts lock).
@@ -222,6 +228,15 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         if not self.allowed(public=public):return
         try:
             if self.profile_get(path):return
+            if path=='/offline-map-tile.svg':
+                from offline_tiles import local_tile
+                try:
+                    z,x,y=(int(q.get(k,[''])[0]) for k in ('z','x','y'))
+                    tile=local_tile(self.server.store.root,z,x,y)
+                except (ValueError,OSError,OverflowError):tile=None
+                if tile is None:
+                    tile=b'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#e9e9e9"/><path d="M0 0L256 256M-128 0L128 256M128 0L384 256" stroke="#d4d4d4"/><text x="128" y="128" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#777">No local coverage</text></svg>'
+                return self.send(tile,'image/svg+xml')
             if path=='/api/photo/status':return self.send(self.server.photo_ocr.available())
             if path=='/api/photo/job':return self.send(self.server.photo_ocr.status(q.get('id',[''])[0]))
             if path=='/api/ping':return self.send({'app':'Distrikt','version':VERSION})
@@ -236,11 +251,12 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if self.server.beta and '<b>LTM</b>' in html:html=html.replace('<b>LTM</b>','<b>LTM Beta</b>').replace('<body>','<body class="betaChannel">')
                 if self.server.access or profile:html=html.replace('<button class="stop" data-action="stop" data-ui="Luk den lokale app">Luk den lokale app</button>','<button class="stop" data-action="logout" data-ui="Log ud">Log ud</button>')
                 return self.send(html.encode(),'text/html')
-            if path in ('/profile-backup-ui.js','/profile-review-ui.js','/profiles-ui.js','/profile-guide.js','/profiles-ui.css','/theme.js','/theme.css','/updates.css','/updates.js','/app.js','/overdue-loans.js','/usage-stats.js','/front-label-ui.js','/i18n.js','/welcome.js','/onboarding.js','/column-import-ui.js','/card-import-ui.js','/publisher-import-ui.js','/photo-import-ui.js','/history-import-ui.js','/history-grid.js','/history-grid.css','/workspace.js','/ktm-report-ui.js','/split-suggestions.js','/setup-ui.js','/overview-map.js','/login.js','/transfer-ui.js','/readable-export-ui.js','/connection-backup-ui.js','/address-source-ui.js','/share-ui.js','/navigation.js','/ib-ui.js','/basemaps.js','/geo.js','/street-suggestions.js','/road-search.js','/publisher-search.js','/map-export.js','/s12-layout.js','/printing.js','/admin.js','/territory-numbering-ui.js','/district-map.js','/main-boundary.js','/boundary-import.js','/s13-template.js','/report-print.js','/report-map.js','/style.css','/workspace.css'):
+            if path in ('/profile-backup-ui.js','/profile-review-ui.js','/profiles-ui.js','/profile-guide.js','/profiles-ui.css','/theme.js','/theme.css','/updates.css','/updates.js','/app.js','/overdue-loans.js','/usage-stats.js','/front-label-ui.js','/i18n.js','/welcome.js','/onboarding.js','/column-import-ui.js','/card-import-ui.js','/territory-helper-ui.js','/publisher-import-ui.js','/photo-import-ui.js','/history-import-ui.js','/history-grid.js','/history-grid.css','/workspace.js','/ktm-report-ui.js','/split-suggestions.js','/setup-ui.js','/overview-map.js','/login.js','/transfer-ui.js','/readable-export-ui.js','/connection-backup-ui.js','/address-source-ui.js','/share-ui.js','/navigation.js','/ib-ui.js','/basemaps.js','/geo.js','/street-suggestions.js','/road-search.js','/publisher-search.js','/map-export.js','/s12-layout.js','/printing.js','/admin.js','/territory-numbering-ui.js','/district-map.js','/main-boundary.js','/boundary-import.js','/s13-template.js','/report-print.js','/report-map.js','/style.css','/workspace.css'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
             if path in ('/vendor/leaflet.js','/vendor/leaflet.css','/vendor/connection-crypto.js'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
             if path in ('/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg'):return self.send((APP/path[1:]).read_bytes(),'image/svg+xml')
+            if path=='/territory-helper-icon.webp':return self.send((APP/path[1:]).read_bytes(),'image/webp')
             if path=='/apple-touch-icon.png':return self.send((APP/'apple-touch-icon.png').read_bytes(),'image/png')
             if path=='/s12-template-en.png':return self.send((APP.parent/'templates'/'S-12-E-source.png').read_bytes(),'image/png')
             if path=='/s13-background-en.jpg':return self.send((APP.parent/'templates'/'S-13-E-background.jpg').read_bytes(),'image/jpeg')
@@ -281,7 +297,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send(self.server.app_state(self.profile_token()))
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
-            if path=='/api/update-check':return self.send(self.server.update_checker.check())
+            if path=='/api/update-check':
+                from address_provider import external_data_enabled
+                return self.send(self.server.update_checker.check() if external_data_enabled(self.server.store) else None)
             if path=='/api/activity':
                 items=self.server.profiles.authors(self.server.store.activity())
                 if self.profile_user:
@@ -387,11 +405,27 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
             if self.path=='/api/mutate' and data.get('action')=='geo.preview':
                 return self.prepare_geo_preview(data.get('data',{}))
+            if self.path=='/api/mutate' and data.get('action') in (
+                    'setup.territory-helper.preview','setup.territory-helper.apply',
+                    'setup.territory-helper.review','setup.territory-helper.repair'):
+                if self.profile_user and self.profile_user.get('desk_only'):
+                    raise PermissionError()
+                payload=data.get('data')
+                if not isinstance(payload,dict):raise ValueError('Ugyldige data.')
+                identity=self.profile_token() if self.server.profiles.enabled else self.headers.get('Cookie','')
+                owner=hmac.new(self.server.token.encode(),identity.encode(),hashlib.sha256).hexdigest()
+                data['data']={**payload,'_owner':owner}
             if self.profile_post(self.path,data):return
             if self.path=='/api/runtime/test':return self.send(self.server.runtime_status.test_notification())
             if self.path=='/api/photo/read':return self.send(self.server.photo_ocr.start(data))
             if self.path=='/api/photo/cancel':return self.send(self.server.photo_ocr.cancel(data.get('id')))
-            if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare())
+            if self.path=='/api/export/territory-helper':
+                if self.profile_user and self.profile_user.get('desk_only'):raise PermissionError()
+                from territory_helper_export import write_export
+                phase=data.get('phase','boundaries')
+                if phase not in ('boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
+                return self.archive_response('LTM-Territory-Helper.zip',lambda out:write_export(self.server.store,out,data.get('target_type','(Imported)'),phase=phase,destination=data.get('destination')))
+            if self.path=='/api/export/readable/prepare':return self.send(self.server.readable.prepare(editable=data.get('editable') is True))
             if self.path=='/api/export/readable/cancel':return self.send(self.server.readable.cancel(data.get('token')))
             if self.path=='/api/export/readable/image':return self.send(self.server.readable.image(data))
             if self.path=='/api/export/readable/finish':return self.archive_response('LTM-laesearkiv.zip',lambda out:self.server.readable.finish(data.get('token'),out))
@@ -419,6 +453,13 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     with self.server.sharing.lock:
                         result=self.server.restores.apply(data.get('token'));self.server.profiles.bases.clear()
                         return self.send(result)
+            if self.path in ('/api/address-source/overture-preview','/api/address-source/connect','/api/address-source/check','/api/address-source/diagnose','/api/geo/download'):
+                from address_provider import require_external_data
+                require_external_data(self.server.store)
+            if self.path=='/api/address-source/overture-preview':
+                if self.profile_user and self.profile_user.get('desk_only'):raise PermissionError()
+                from overture_preview import download_preview
+                return self.send(download_preview(data.get('bbox')))
             if self.path=='/api/address-source/connect':return self.send(self.server.address_source.connect(data.get('api_key')))
             if self.path=='/api/connections/restore':return self.send(restore_connections(self.server,data.get('backup'),data.get('confirmation')))
             if self.path=='/api/address-source/check':return self.send(self.server.address_source.check())
@@ -426,6 +467,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 from dar_diagnostic import diagnose
                 return self.send(diagnose(self.server.address_source))
             if self.path=='/api/address-source/disconnect':return self.send(self.server.address_source.disconnect())
+            if self.path=='/api/share/check':return self.send(self.server.sharing.drive.check())
             if self.path=='/api/share/connect':
                 with self.server.sharing.lock:
                     before=self.server.sharing.drive.status();old_auth=json.loads(self.server.sharing.drive.path.read_text()) if self.server.sharing.drive.connected() else None
@@ -444,7 +486,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 with self.server.sharing.lock:self.server.sharing.drive.disconnect()
                 return self.send({'ok':True})
             if self.path=='/api/share/prepare':return self.send(self.server.sharing.prepare(data.get('card_id')))
-            if self.path=='/api/share/date-preview':return self.send(self.server.sharing.date_preview(data))
+            if self.path=='/api/share/date-preview':
+                try:return self.send(self.server.sharing.date_preview(data))
+                except OSError:return self.send({'error':'Kortets lokale datoressourcer kunne ikke læses. Installer den nyeste version af LTM. Der er ikke uploadet noget.'},status=500)
             if self.path=='/api/share/publish':return self.send(self.server.sharing.enqueue(data))
             if self.path=='/api/share/withdraw':return self.send(self.server.sharing.withdraw(data.get('card_id')))
             if self.path=='/api/share/retry':return self.send(self.server.sharing.retry(data.get('card_id')))
@@ -459,6 +503,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if data.get('action') in ('setup.preview','setup.adjust.preview','setup.apply'):
                     raise UIError('Automatisk kortinddeling er sat på pause. Brug korteditoren til at oprette kort.')
                 with self.server.address_schedule.lock:
+                    change=data.get('data',{})
+                    if data.get('action')=='settings.save' and isinstance(change,dict) and change.get('external_data_enabled') is False and self.server.downloads.status().get('status')=='running':
+                        raise ValueError('Afslut eller sæt den aktuelle hentning på pause, før ekstern datahentning slås fra.')
+                    provider_change=(data.get('action')=='settings.save' and isinstance(change,dict) and 'address_provider' in change or data.get('action')=='setup.onboarding.save' and isinstance(change,dict) and isinstance(change.get('answers'),dict) and 'address_provider' in change['answers'])
+                    if provider_change and self.server.downloads.status().get('status')=='running':raise ValueError('Afslut adressehentningen før adressekilden ændres.')
                     if data.get('action') in ('geo.main.prune','geo.main.save','address.change.outside.reject') and self.server.address_schedule.busy():raise ValueError('Vent på den automatiske adressekontrol før grænsen ændres eller adresser ryddes op.')
                     if data.get('action') in ('geo.main.prune','geo.main.save','address.change.outside.reject') and self.server.downloads.status().get('status')=='running':raise ValueError('Sæt hentningen på pause før grænsen gemmes eller adresser ryddes op.')
                     with self.server.store.lock:
@@ -508,7 +557,7 @@ def running(data):
         req=urllib.request.Request(url+'/api/ping')
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=1) as r:
             ping=json.load(r)
-        if ping.get('app')=='Distrikt':return dict(info,version=ping['version'])
+        if ping.get('app')=='Distrikt':return dict(info,version=ping['version'],import_build=ping.get('import_build'))
     except Exception:pass
     return None
 
@@ -518,6 +567,9 @@ def stop_running(data):
         req=urllib.request.Request(info['url']+'/api/shutdown',data=b'{}',method='POST',headers={'Content-Type':'application/json','X-Distrikt-Token':info['token']})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=3) as r:r.read()
     return bool(info)
+
+def current_desktop_build(info):
+    return bool(info and info['version']==VERSION and (not IMPORT_BUILD or info.get('import_build')==IMPORT_BUILD))
 
 def acquire_lock(path):
     stream=open(path,'a+b')
@@ -551,21 +603,21 @@ def _main(argv=None):
     if args.stop:stop_running(data);return
     info=running(data)
     if not args.serve:
-        if info and info['version']!=VERSION:
+        if info and not current_desktop_build(info):
             stop_running(data)
             for _ in range(30):
                 if not running(data):break
                 time.sleep(.1)
             info=None
         if not info:
-            log=open(data/'start.log','a')
             command=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(APP/'server.py')])
-            subprocess.Popen(command+['--serve','--data-dir',str(data)],cwd=str(APP),stdin=subprocess.DEVNULL,stdout=log,stderr=log,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.DETACHED_PROCESS} if sys.platform=='win32' else {'start_new_session':True}))
+            with open(data/'start.log','a') as log:
+                subprocess.Popen(command+['--serve','--data-dir',str(data)],cwd=str(APP),stdin=subprocess.DEVNULL,stdout=log,stderr=log,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.DETACHED_PROCESS} if sys.platform=='win32' else {'start_new_session':True}))
             for _ in range(60):
                 info=running(data)
-                if info:break
+                if current_desktop_build(info):break
                 time.sleep(.1)
-        if not info:raise RuntimeError('Appen kunne ikke starte. Se start.log i datamappen.')
+        if not current_desktop_build(info):raise RuntimeError('Appen kunne ikke starte. Se start.log i datamappen.')
         if not args.no_browser:webbrowser.open(info['url']+('?ltm_start_language='+args.language if args.language else ''))
         print('Distrikt er startet: '+info['url']);return
     if info:return

@@ -28,15 +28,22 @@ def valid_coordinate(point):
     if not isinstance(point, (list, tuple)) or len(point) != 2:
         raise ValueError('Ugyldigt koordinat.')
     lng, lat = float(point[0]), float(point[1])
-    if not math.isfinite(lng) or not math.isfinite(lat) or not (7 <= lng <= 16 and 54 <= lat <= 58.5):
-        raise ValueError('Kortkoordinatet skal ligge i Danmark.')
+    if not math.isfinite(lng) or not math.isfinite(lat) or not (-180 <= lng <= 180 and -85 <= lat <= 85):
+        raise ValueError('Kortkoordinatet skal ligge indenfor WGS84-kortets gyldige område.')
     return [round(lng, 7), round(lat, 7)]
+
+
+def valid_danish_coordinate(point):
+    lng,lat=valid_coordinate(point)
+    if not (7<=lng<=16 and 54<=lat<=58.5):raise ValueError('Kortkoordinatet skal ligge i Danmark.')
+    return [lng,lat]
 
 
 def valid_polygon(points,limit=250):
     if not isinstance(points, list) or not 3 <= len(points) <= limit:
         raise ValueError(f'Grænsen skal have 3–{limit} hjørner.')
     points = [valid_coordinate(p) for p in points]
+    if max(p[0] for p in points)-min(p[0] for p in points)>180:raise ValueError('Grænser over datolinjen understøttes ikke endnu.')
     if len({tuple(p) for p in points}) < 3:
         raise ValueError('Grænsen skal have mindst tre forskellige hjørner.')
     area = sum(points[i][0]*points[(i+1)%len(points)][1]-points[(i+1)%len(points)][0]*points[i][1] for i in range(len(points)))
@@ -110,9 +117,59 @@ def format_numbers(values):
     return ' & '.join(parts)
 
 
-def street_rows(addresses):
+def international_preferences(settings=None):
+    settings=settings or {}
+    return settings.get('international_street_grouping','locality'),settings.get('international_number_style','auto')
+
+
+def international_rows(addresses,settings=None):
+    grouping,style=international_preferences(settings)
     groups=defaultdict(list)
     for a in addresses:
+        city=a.get('city','')
+        # Missing locality is not permission to merge identical streets in unknown towns.
+        post=a.get('postcode','') if grouping=='postcode' or not city else ''
+        groups[(a['road'],city,post,a.get('country_code',''),a.get('type','Hus'))].append(a)
+    rows=[]
+    road_places=defaultdict(set)
+    for road,city,post,country,typ in groups:
+        road_places[road].add((city,country))
+    for (road,city,post,country,typ),members in sorted(groups.items()):
+        label=road
+        suffix=' · '.join(v for v in ((city if len(road_places[road])>1 else ''),post) if v)
+        if suffix and len(road)+len(suffix)+3<=120:label+=' · '+suffix
+        houses=defaultdict(list)
+        for a in members:houses[a['number']].append(a)
+        def sort_key(value):
+            return tuple((0,int(p)) if p.isdigit() else (1,p.casefold()) for p in re.split(r'(\d+)',value))
+        def format_batch(numbers):
+            if style=='exact' or style=='auto' and country not in ('NL','DE','BE','FR','DK'):
+                return ' & '.join(numbers)
+            # Compress only explicitly present consecutive numbers. Never treat a
+            # non-standard number as an interval or invent missing suffixes.
+            simple=[];other=[]
+            for n in numbers:
+                try:number_key(n)
+                except ValueError:other.append(n)
+                else:simple.append(n)
+            result=format_numbers(simple) if simple else ''
+            return ' & '.join(([result] if result else [])+other)
+        batch=[];labels=[]
+        def emit():
+            rows.append({'road':label,'numbers':format_batch(labels),'count':sum(a.get('count',1) for a in batch),'type':typ,
+                         'source_ids':sorted(a['id'] for a in batch),'postcode':post})
+        for number in sorted(houses,key=sort_key):
+            if labels and len(format_batch(labels+[number]))>100:
+                emit();batch=[];labels=[]
+            labels.append(number);batch.extend(houses[number])
+        if batch:emit()
+    return rows
+
+def street_rows(addresses,settings=None):
+    international=[a for a in addresses if a.get('country_code') and a.get('source')=='Overture Maps']
+    groups=defaultdict(list)
+    for a in addresses:
+        if a.get('country_code') and a.get('source')=='Overture Maps':continue
         groups[(a['road'],a.get('postcode',''),a.get('type','Hus'),number_key(a['number'])[0]%2)].append(a)
     rows=[]
     for (road,post,typ,parity),members in sorted(groups.items(),key=lambda p:(p[0][0].casefold(),p[0][1],p[0][2],p[0][3])):
@@ -126,12 +183,22 @@ def street_rows(addresses):
                 emit();batch=[]
             batch.extend(houses[number])
         if batch:emit()
+    rows.extend({k:v for k,v in row.items() if k not in ('source_ids','postcode')} for row in international_rows(international,settings))
     return rows
+
+
+def card_street_rows(card,settings=None):
+    # Keep unresolved imported locations in the printable street list until
+    # a DAR address has been selected for them; they are not DAR membership.
+    pending={row['id'] for row in card.get('coordinate_review', [])}
+    members=list(card.get('geo_addresses', []))
+    members.extend(a for a in card.get('imported_addresses', []) if a.get('id') in pending)
+    return street_rows(members,settings)
 
 
 def wgs84_to_utm32(lng,lat):
     """ETRS89 / UTM 32N forward projection (GRS80)."""
-    lng,lat=valid_coordinate([lng,lat]);p=math.radians(lat);l=math.radians(lng)
+    lng,lat=valid_danish_coordinate([lng,lat]);p=math.radians(lat);l=math.radians(lng)
     a=6378137.;e2=.00669438002290;ep=e2/(1-e2);k=.9996
     n=a/math.sqrt(1-e2*math.sin(p)**2);t=math.tan(p)**2;c=ep*math.cos(p)**2;d=math.cos(p)*(l-math.radians(9))
     m=a*((1-e2/4-3*e2**2/64-5*e2**3/256)*p-(3*e2/8+3*e2**2/32+45*e2**3/1024)*math.sin(2*p)+(15*e2**2/256+45*e2**3/1024)*math.sin(4*p)-35*e2**3/3072*math.sin(6*p))
@@ -146,7 +213,7 @@ def utm32_to_wgs84(x,y):
     ep=e2/(1-e2); c=ep*math.cos(p)**2; t=math.tan(p)**2; n=a/math.sqrt(1-e2*math.sin(p)**2); r=a*(1-e2)/(1-e2*math.sin(p)**2)**1.5; d=(float(x)-500000)/(n*k)
     lat=p-(n*math.tan(p)/r)*(d*d/2-(5+3*t+10*c-4*c*c-9*ep)*d**4/24+(61+90*t+298*c+45*t*t-252*ep-3*c*c)*d**6/720)
     lon=math.radians(9)+(d-(1+2*t+c)*d**3/6+(5-2*c+28*t-3*c*c+8*ep+24*t*t)*d**5/120)/math.cos(p)
-    return valid_coordinate([math.degrees(lon),math.degrees(lat)])
+    return valid_danish_coordinate([math.degrees(lon),math.degrees(lat)])
 
 
 def decode_dar(items):
@@ -156,7 +223,7 @@ def decode_dar(items):
         h=a.get('husnummer') or {};g=(h.get('adgangspunkt') or {}).get('geometri') or {};coords=g.get('coordinates')
         if not coords:raise ValueError('En DAR-adresse mangler koordinater; hentningen blev ikke gemt som komplet.')
         crs=((g.get('crs') or {}).get('properties') or {}).get('name','EPSG:25832')
-        point=valid_coordinate(coords) if crs.endswith('4326') else utm32_to_wgs84(*coords) if crs.endswith('25832') else None
+        point=valid_danish_coordinate(coords) if crs.endswith('4326') else utm32_to_wgs84(*coords) if crs.endswith('25832') else None
         if not point:raise ValueError('Ukendt koordinatsystem fra adressekilden.')
         floor=a.get('etagebetegnelse') or '';door=a.get('doerbetegnelse') or ''
         output.append({'id':'dar:'+a['id_lokalid'],'entity':'address','source':'DAR / Adressevælger','house_id':h['id_lokalid'],'road':h['vejnavn'],'number':h['husnummertekst'],
@@ -165,11 +232,19 @@ def decode_dar(items):
     return output
 
 
-def front_summaries(cards):
+def front_summaries(cards,settings=None):
     """Numeric display intervals; missing base numbers split, internal letters do not."""
     for card in cards:
         members=card.get('geo_addresses') or []
         if not members:continue
+        if any(a.get('source')=='Overture Maps' for a in members):
+            # Preserve literal international numbers; no invented Danish parity intervals.
+            rows=international_rows([a for a in members if a.get('source')=='Overture Maps'],settings)
+            if any(a.get('source')!='Overture Maps' for a in members):continue
+            card['front_addresses']=rows
+            from front_labels import apply_overrides
+            apply_overrides(card,rows)
+            continue
         # Incomplete legacy snapshots retain their existing street text.
         try:
             groups=defaultdict(list)

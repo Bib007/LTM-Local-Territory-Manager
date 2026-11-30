@@ -1,5 +1,96 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0 · 2026-11-30
+
+- **Territory Helper:** Import cards, KML boundaries, locations, do-not-call records and assignments from setup. Approve cards together, resolve exceptions in Follow-ups, and export in two steps with KML boundaries first.
+- **Maps and addresses:** Suggest outer boundaries, coordinate matches and street lines; select addresses inside saved card boundaries in bulk. Ignore multiple addresses with one shared note.
+- **International address downloads:** Overture with 69 reviewed sources in 20 countries and partial regional coverage; Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions are retained.
+- **Offline maps and privacy:** Download a local Protomaps map package and disable external data retrieval without removing saved addresses and boundaries. Google Drive sharing is controlled separately.
+- **Splitting territories:** Create 2–8 cards in one map editor with editable shared boundaries, alternative suggestions, address selection and visit counts. Unambiguously matched do-not-call records follow their addresses, and new cards inherit completion dates without copying assignments, notes or historic visit counts. Undo is available for two minutes if data has not changed.
+- **Do-not-call, reports and readable archives:** Adjust the do-not-call match threshold (80–99%, default 95%), show area names on report maps, and use editable S-12, do-not-call and S-13 reading copies. Improved revision checks and pagination.
+- **Other changes:** Consolidated card settings and Google Drive opacity, improved international map display and internal fixes. Automatic history anonymisation remains disabled. The separate do-not-call saving optimisation in PR #213 is not included.
+
+## 1.15.0-beta.14 · 2026-11-30
+
+- Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.
+
+## 1.15.0-beta.13 · 2026-11-30
+
+- When splitting a territory, all new cards inherit the recorded completion dates. Copied completions are marked in the history; previous assignments, notes and visit counts are not copied.
+
+## 1.15.0-beta.12 · 2026-11-30
+
+- Splitting into 3–8 cards now treats the requested count as a fixed goal. If ordinary geographic planning misses the count, alternative shared dividing lines are tried. Every address must still belong to exactly one card, and households stay together.
+- Do-not-call records without technical address links can follow the correct card when their road, house number and supplied postcode match local card addresses. Apartments may follow an unambiguously located building. The original do-not-call text, date and print information remain unchanged. Only unresolved destinations block splitting.
+
+## 1.15.0-beta.11 · 2026-11-30
+
+- The map editor opens with an editable alternative dividing line if the initial split proposal cannot be used. The old address form no longer opens automatically.
+- Existing card issues, such as unlinked do-not-call records or overlapping neighbouring territories, appear as warnings in the editor. They must still be resolved before splitting.
+- If the map editor cannot open, the reason and a retry option are shown. No cards or addresses change before final approval.
+
+## 1.15.0-beta.10 · 2026-11-30
+
+- Split suggestions and ordinary splits open the map editor directly, including two-card splits. Enter the card number and other card settings in the editor before final review and approval.
+- Downloaded Protomaps basemaps are selected automatically. Without a local map package, local map data remains the default; online maps remain optional when external retrieval is allowed.
+- A larger map with persistent visit counts and a clear toolbar for moving, adding and removing points, panning, address selection and undo. Adapted for smaller screens.
+- Select houses within the same editor and calculate a new shared boundary without changing the database. Redundant exterior vertices can be removed when the original shape is preserved. Invalid or overlapping boundaries are still rejected.
+
+## 1.15.0-beta.9 · 2026-11-30
+
+- Split territories geographically using shared boundaries and alternative proposals, prioritizing continuous roads, waterways and railways. Overlapping or invalid boundaries are rejected.
+- Preview all proposed territories, addresses and visit counts before confirmation. Create 2–8 cards in a single operation with individual card settings.
+- Select houses directly on the map, move the dividing line, add or remove vertices, and slide endpoints along their outer edge. Zoom and pan using local map data, OpenStreetMap or a downloaded Protomaps basemap.
+- Choose which geographical region retains the original territory number, notes and completion history. Address-linked do-not-call entries follow their address; undo the entire split within two minutes if data has not changed.
+- Google Drive map transparency is now grouped with the other Sharing and QR settings. The saved value is preserved.
+- Internal code cleanup and minor improvements. Automatic history anonymization is still not enabled.
+
+## 1.15.0-beta.8 · 2026-11-29
+
+- Automatic Overture address retrieval expanded to 69 reviewed sources in 20 countries, including partial regional coverage. Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions remain in place.
+- Choose a do-not-call matching threshold between 80 and 99% in Settings (default 95%). Uncertain matches require manual review.
+- Report maps can display area names instead of territory numbers. Redundant explanatory text has been removed.
+- Territory Helper export step one contains KML boundaries only; other data is exported in step two.
+- Persistently disable external data retrieval in Settings; Google Drive sharing is controlled separately. Existing local addresses and boundaries are preserved.
+- Select multiple addresses on the map and save Ignore with one shared note in a single action.
+- Download a local Protomaps basemap package for the entire congregation boundary. View the stored basemap offline and choose whether to disable external data retrieval after downloading. Addresses are downloaded separately. Coverage may be partial.
+- Automatic history anonymization is not enabled in this beta.
+
+## 1.15.0-beta.7 · 2026-11-29
+
+- Manual S-12 street lines save with the correct revision check and separate fields.
+- OpenStreetMap backgrounds remain visible at international zoom levels.
+- Do-not-call suggestions normalize case, spacing, punctuation and aa/å. Unique matches above 95% can be approved in bulk; other suggestions from 80% require individual approval. House number, unit and supplied postcode must match.
+- Reading archive exports tolerate background refreshes with unchanged revisions. Actual concurrent changes still stop the export.
+- Editable S-12, do-not-call and S-13 reading copies, including blank fields and continuation pages. Long street lists paginate. Physical printing and license restrictions are unchanged.
+
+## 1.15.0-beta.6 · 2026-11-28
+
+- Start the Territory Helper import from the first step of setup, approve all territories, and continue the guide. Review import warnings under Follow-ups.
+- Group imported locations in the road list and keep individual addresses. The first import creates no reprint tasks.
+- Suggest an editable outer boundary from territory cards, download DAR addresses within it, and find road lines in territory notes using downloaded DAR data.
+- Approve cards with invalid rows, correct the original values in Follow-ups, and resume setup during a partial import. Suggest DAR addresses from imported coordinates and see whether a territory boundary is saved.
+- See which CSV row or KML boundary needs review and what LTM found in the export. Match KML using territory ID, territory name and folder type, or one matching known boundary.
+- Automatically select addresses within all saved territory boundaries in one action. Preserve existing address selections and skip new addresses within multiple boundaries. Dismiss all known boundary overlaps together under Follow-ups.
+- Suggest DAR addresses from imported coordinates across all territories. Save only unambiguous, complete matches, preserve saved selections and boundaries, and review uncertain territories individually.
+- International Overture address retrieval (beta): verified sources in selected areas of 12 countries, with attribution and source-specific print restrictions. Coverage may be partial. Coordinate matching, automatic house selection within boundaries, address review without automatic retirement, international do-not-call entries and street-line suggestions from local notes.
+- Physical S-12 fronts with attribution-required addresses can be printed using independently entered street lines without changing the layout. Attribution-required do-not-call entries can be printed using separate independently entered street names and house numbers; mixed-format exports retain their existing licensing gates. Complete street and postcode coverage is not yet verified.
+
+## 1.15.0-beta.5 · 2026-11-28
+
+- The Territory Helper import supports up to 500 territory boundaries in one KML file.
+
+## 1.15.0-beta.4 · 2026-11-28
+
+- Import Territory Helper exports in the setup guide. Review and save each territory with its boundary, locations, do-not-call entries and assignments.
+
+## 1.15.0-beta.3 · 2026-11-27
+
+- Create territories under construction, even with just a drawn boundary. Clear the mark when they are ready for assignment.
+- Mark addresses as Under construction or Other and manage them under Addresses → More → Marked addresses.
+- Use Ignore in the map address panel, including on the congregation boundary map.
+
+
 ## 1.14.4 · 2026-11-27
 
 - Territories under construction are excluded from report totals, report maps, and S-13.

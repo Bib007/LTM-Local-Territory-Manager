@@ -21,6 +21,10 @@ on:
       - 'scripts/test_build_tracks.py'
   workflow_dispatch:
   workflow_call:
+# Cancel obsolete PR runs only; never cancel release or reusable checks.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ltm-platforms-pr-{0}', github.event.pull_request.number) || format('ltm-platforms-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -50,12 +54,22 @@ jobs:
         if: runner.os == 'Windows'
         run: python -m unittest discover -s scripts -p test_build_tracks.py -v
   home-assistant:
-    name: Home Assistant amd64
-    runs-on: ubuntu-latest
+    name: Home Assistant ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
       - name: Byg appens Dockerfile
-        run: docker build --build-arg BUILD_VERSION=ci --build-arg BUILD_ARCH=amd64 --tag ltm-ha-smoke distrikt
+        run: docker build --build-arg BUILD_VERSION=ci --build-arg BUILD_ARCH=${{ matrix.arch }} --tag ltm-ha-smoke distrikt
+      - name: Verify bundled Overture client offline
+        run: docker run --rm --network none --entrypoint python3 ltm-ha-smoke /opt/distrikt/app/overture_preview.py --check-client
       - name: Kontrollér programstart
         run: docker run --rm --entrypoint python3 ltm-ha-smoke /opt/distrikt/app/server.py --help
       - name: Kontrollér lokal OCR og danske sprogdata

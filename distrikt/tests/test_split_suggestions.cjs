@@ -11,6 +11,9 @@ state={revision:'before',cards:[source,target,unknown],loans:[],settings:{}};`);
 const before=run('JSON.stringify(state)');let result=run('SplitSuggestions.plan(state.cards,state.loans,4)');
 assert.equal(result.total,1);assert.equal(result.unknown,1);assert.equal(result.suggestions[0].parts,2);assert.equal(result.suggestions[0].split.count,4);assert.equal('moves' in result.suggestions[0],false,'Incomplete transfer alternatives must not be generated');assert.equal(run('JSON.stringify(state)'),before);
 assert.equal(new Set(result.suggestions[0].split.units.map(a=>a.id)).size,4);
+run("const gridUnits=Array.from({length:8},(_,i)=>({...unit('grid'+i,i),lng:10+i%4*.001,lat:55+Math.floor(i/4)*.001}));");
+const alternatives=run('SplitSuggestions.alternatives(gridUnits,4)');assert.ok(alternatives.length>=2);assert.equal(alternatives[0].count,4);assert.equal(new Set(alternatives.map(a=>JSON.stringify(a.units.map(u=>u.id).sort()))).size,alternatives.length);assert.ok(alternatives.every(a=>a.count>0&&a.count<8));
+
 run("state.cards.push(record('folder',10,{in_folder:true}),record('issued',12));state.loans=[{card_id:'issued',returned:null}]");
 assert.equal(run('SplitSuggestions.plan(state.cards,state.loans,4).total'),1);
 result=run('SplitSuggestions.plan(state.cards,state.loans,4,false)');assert.equal(result.total,3);const issued=result.suggestions.find(x=>x.c.id==='issued');assert.equal(issued.issued,true);assert.equal(issued.split,null);assert.equal('moves' in issued,false);

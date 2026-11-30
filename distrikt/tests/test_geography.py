@@ -101,6 +101,62 @@ class GeoStorageTests(unittest.TestCase):
         self.assertEqual(fixed['geo_addresses'],members);self.assertTrue(fixed['front_revision'])
         self.s.close();self.s=Store(self.tmp.name)
         self.assertEqual(self.s.get('cards',ident),fixed)
+    def test_bulk_auto_assign_preserves_selection_and_rejects_stale_card(self):
+        self.add([address('old','1'),address('new','2')])
+        ident=self.s.mutate('geo.assign',{'number':'120','address_ids':['old'],'polygon':POLYGON})['id']
+        before=self.s.get('cards',ident)
+        expected={'polygon':before['geo_polygon'],'address_ids':before['address_ids'],'addresses':before['addresses']}
+        data={'card_id':ident,'polygon':POLYGON,'address_ids':['old','new'],'auto_expected':expected}
+        with self.assertRaisesRegex(ValueError,'Kortet er ændret'):
+            self.s.mutate('geo.assign',dict(data,address_ids=['new']))
+        self.assertEqual(self.s.get('cards',ident),before)
+        self.s.mutate('geo.assign',data)
+        after=self.s.get('cards',ident)
+        self.assertEqual(set(after['address_ids']),{'old','new'})
+        self.assertEqual(after['geo_polygon'],POLYGON)
+        with self.assertRaisesRegex(ValueError,'Kortet er ændret'):
+            self.s.mutate('geo.assign',data)
+        self.assertEqual(self.s.get('cards',ident),after)
+
+    def test_bulk_coordinate_assignment_keeps_original_points_without_creating_boundary(self):
+        self.add([address('dar','1')])
+        ident=self.s.mutate('card.save',{'number':'120','temporary':True})['id']
+        before=self.s.get('cards',ident)
+        original=[dict(address('f'*32,'1'),road='Tidligere vejnavn',numbers='1',type='Hus',count=1)]
+        before['imported_addresses']=original
+        before['addresses']=[{'road':'Tidligere vejnavn','numbers':'1','type':'Hus','count':1}]
+        with self.s.transaction():self.s.put('cards',before)
+        expected={'polygon':[],'address_ids':[],'addresses':before['addresses'],'imported_addresses':original}
+        data={'card_id':ident,'polygon':[],'address_ids':['dar'],'auto_expected':expected}
+        stale=dict(expected,imported_addresses=[])
+        with self.assertRaisesRegex(ValueError,'Kortet er ændret'):
+            self.s.mutate('geo.assign',dict(data,auto_expected=stale))
+        self.s.mutate('geo.assign',data)
+        after=self.s.get('cards',ident)
+        self.assertEqual(after['imported_addresses'],original)
+        self.assertEqual(after['geo_polygon'],[])
+        self.assertEqual(after['address_ids'],['dar'])
+        self.assertEqual(after['addresses'][0]['road'],'Eksempelvej')
+
+    def test_partial_coordinate_assignment_keeps_unmatched_street_rows(self):
+        self.s.mutate('geo.import',{'records':[address('dar','1')],'source':'DAR','label':'Fiktive adresser'})
+        ident=self.s.mutate('card.save',{'number':'120','temporary':True})['id']
+        before=self.s.get('cards',ident)
+        a=dict(address('a'*32,'1'),numbers='1',count=1,type='Hus')
+        b=dict(address('b'*32,'9'),numbers='9',count=1,type='Hus',lng=None,lat=None)
+        before['imported_addresses']=[a,b]
+        before['addresses']=[{'road':'Eksempelvej','numbers':'1 & 9 (ulige)','type':'Hus','count':2}]
+        with self.s.transaction():self.s.put('cards',before)
+        expected={'polygon':[],'address_ids':[],'addresses':before['addresses'],'imported_addresses':[a,b]}
+        self.s.mutate('geo.assign',{'card_id':ident,'polygon':[],'address_ids':['dar'],'auto_expected':expected,'coordinate_bulk':True})
+        after=self.s.get('cards',ident)
+        self.assertEqual(after['address_ids'],['dar'])
+        self.assertEqual(after['imported_addresses'],[a,b])
+        self.assertEqual(after['coordinate_review'],[{'id':b['id'],'reason':'Mangler koordinater'}])
+        self.assertEqual(sum(r['count'] for r in after['addresses']),2)
+        self.s.close();self.s=Store(self.tmp.name)
+        self.assertEqual(self.s.get('cards',ident)['addresses'],after['addresses'])
+
     def test_range_new_card_and_conflict_reservation(self):
         self.add([address('a42','42'),address('a42b','42B'),address('a43','43'),address('a58','58')])
         p=self.s.mutate('geo.preview',{'mode':'range','road':'Eksempelvej','postcode':'9999','from':'42','to':'58','parity':'even'})
@@ -114,6 +170,22 @@ class GeoStorageTests(unittest.TestCase):
     def test_duplicate_import_ids_do_not_inflate_units(self):
         self.add([address('a','1'),address('same-physical-unit','1')]);self.assertEqual(self.s.geo_info()['addresses'],1);result=self.s.mutate('geo.assign',{'number':'120','address_ids':['a','a']})
         self.assertEqual(result['visits'],1)
+    def test_bulk_ignore_has_one_shared_reason_and_is_atomic(self):
+        self.add([address('a','1'),address('b','2'),address('c','3')])
+        self.s.mutate('geo.assign',{'number':'120','address_ids':['c']})
+        for invalid in (['a','c'],['a','missing'],['a','a'],[]):
+            with self.assertRaises((ValueError,KeyError)):
+                self.s.mutate('ignore.save',{'address_ids':invalid,'reason':'Fiktiv fælles note'})
+            self.assertEqual(self.s.all('ignored'),[])
+        result=self.s.mutate('ignore.save',{'address_ids':['a','b'],'reason':'Fiktiv fælles note'})
+        self.assertEqual(result['count'],2)
+        self.assertEqual({i['address_id']:i['reason'] for i in self.s.all('ignored')},{'a':'Fiktiv fælles note','b':'Fiktiv fælles note'})
+        self.assertEqual(len({i['date'] for i in self.s.all('ignored')}),1)
+        self.assertEqual(self.s.mutate('geo.preview',{'address_ids':['a','b']})['ignored'],['a','b'])
+        with self.assertRaises(ValueError):
+            self.s.mutate('ignore.save',{'address_ids':['a','b'],'reason':'Må ikke overskrive'})
+        self.assertTrue(all(i['reason']=='Fiktiv fælles note' for i in self.s.all('ignored')))
+
     def test_ignore_and_recovery_are_local(self):
         self.add([address()]);self.s.mutate('ignore.save',{'address_id':'a','reason':'Transformerstation'})
         preview=self.s.mutate('geo.preview',{'address_ids':['a']});self.assertEqual(preview['ignored'],['a'])

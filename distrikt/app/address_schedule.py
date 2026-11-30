@@ -6,6 +6,8 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from admin_store import signature
+from address_provider import selected, external_data_enabled
+from overture_licenses import REVIEWED_RELEASE
 from runtime_pressure import resource_pressure
 
 RECORD='address-check-task'
@@ -28,13 +30,18 @@ class AddressSchedule:
     def status(self):
         with self.store.lock:
             row=self.row();row['available']=self.available
+            row['selected_provider']=selected(self.store)
+            if row['selected_provider']!=row.get('provider','danish') and row.get('enabled'):
+                row['status']='paused';row['message']='Adressekontrollen er sat på pause efter skift af adressekilde. Gem tidsplanen for den valgte kilde.'
+            if not external_data_enabled(self.store) and row.get('enabled'):
+                row['status']='paused';row['message']='Ekstern datahentning er slået fra. Tidsplanen er bevaret.'
             row['pending']=self.store.geo_info().get('changes',0)
             if self.job:
                 job=self.downloads.status(self.job)
                 row['progress']={k:job[k] for k in ('completed','total','received_count') if k in job}
         return row
     def busy(self):
-        with self.store.lock:return bool(self.row().get('run'))
+        with self.store.lock:return bool(self.row().get('run')) and (external_data_enabled(self.store) or bool(self.job and self.downloads.status(self.job)['status']=='running'))
     def configure(self,data):
         with self.lock:
             if not self.available:raise ValueError('Automatisk adressekontrol findes på Home Assistant.')
@@ -48,9 +55,14 @@ class AddressSchedule:
                     row.update(enabled=False,status='stopping',message='Stopper efter det aktuelle opslag…');self.store.put('settings',row)
                     self.downloads.cancel_event.set()
                     return {'ok':True}
+                provider=selected(self.store)
+                if enabled and provider=='manual':raise ValueError('Vælg en automatisk adressekilde først.')
                 if enabled and not self.store.main_boundary():raise ValueError('Gem den samlede distriktsgrænse før automatisk adressekontrol.')
-                if enabled and not self.downloads.address_source.status().get('configured'):raise ValueError('Forbind Datafordeleren under Kortdata først.')
-                row.update(enabled=enabled,days=days,time=clock,status='scheduled' if enabled else 'idle',next_due=next_night(self.clock(),0,clock))
+                if enabled and provider=='danish' and not self.downloads.address_source.status().get('configured'):raise ValueError('Forbind Datafordeleren under Kortdata først.')
+                if enabled and provider=='overture':
+                    from overture_preview import available
+                    if not available():raise ValueError('Overture-klienten er ikke installeret i denne version.')
+                row.update(provider=provider,enabled=enabled,days=days,time=clock,status='scheduled' if enabled else 'idle',next_due=next_night(self.clock(),0,clock))
                 row.pop('retry_at',None);row.pop('last_problem',None)
                 if row['next_due']<=iso(self.clock()):row['next_due']=next_night(self.clock(),1,clock)
                 self.store.put('settings',row)
@@ -77,6 +89,7 @@ class AddressSchedule:
         with self.lock:
             current=self.clock()
             with self.store.lock:row=self.row()
+            if not external_data_enabled(self.store):return
             if not row.get('enabled'):
                 if row.get('run'):
                     if self.job and self.downloads.status(self.job)['status']=='running':return
@@ -84,25 +97,36 @@ class AddressSchedule:
                     with self.store.transaction():
                         row=self.row();row.pop('run',None);row.update(status='idle',message='Automatisk adressekontrol er slået fra.');self.store.put('settings',row)
                 return
+            provider=row.get('provider','danish')
+            international=provider=='overture'
             if self.job:
                 job=self.downloads.status(self.job)
                 if job['status']=='running':return
                 self.job=None
                 result=job.get('result') or {}
-                if job['status']=='done' and result.get('complete'):
+                finished=result.get('scan_finished') if international else result.get('complete')
+                if job['status']=='done' and finished:
                     with self.store.transaction():
                         row=self.row();run=row.pop('run',{})
                         counts={kind:0 for kind in ('new','changed','retired')}
                         for a in self.store.all('geo'):
                             if a.get('entity')=='address_change' and a.get('check_run')==run.get('id'):counts[a['kind']]+=1
                         row.update(status='complete',completed_at=iso(current),last_result=counts,message=('Adressekontrollen er færdig. Gennemgå og godkend ændringerne.' if sum(counts.values()) else 'Adressekontrollen er færdig. Ingen nye adresseændringer fundet.'),next_due=next_night(current,row['days'],row['time']))
+                        if international:
+                            row.update(last_release=run.get('overture_release'),last_boundary_key=run.get('boundary_key'),
+                                       identity_conflicts=result.get('identity_conflicts',0))
                         for key in ('retry_at','retry_reason','retry_streak','last_problem'):row.pop(key,None)
                         self.store.put('settings',row)
                     return
                 with self.store.transaction():
                     row=self.row();run=row.get('run',{})
-                    manifest=self.store.get('geo','main-boundary-download') or {}
-                    done=sum(t.get('status')=='done' for t in manifest.get('tiles',[]))
+                    if international:
+                        from overture_download import CHECKPOINT_ID
+                        manifest=self.store.get('geo',CHECKPOINT_ID) or {}
+                        done=manifest.get('completed',0) if manifest.get('check_run')==run.get('id') else 0
+                    else:
+                        manifest=self.store.get('geo','main-boundary-download') or {}
+                        done=sum(t.get('status')=='done' for t in manifest.get('tiles',[]))
                     streak=1 if done>run.get('completed_tiles',0) else row.get('retry_streak',0)+1
                     run['completed_tiles']=done
                     retry=result.get('retry') or {}
@@ -120,6 +144,7 @@ class AddressSchedule:
                     row.update(status='waiting',attempt=row.get('attempt',0)+1,retry_streak=streak,retry_reason=reason,retry_at=iso(current+timedelta(seconds=delay)),last_problem=str(problem)[:500],message=message)
                     self.store.put('settings',row)
                 return
+            if provider not in ('danish','overture') or selected(self.store)!=provider:return
             if row.get('retry_at','')>iso(current):return
             if not row.get('run') and row.get('next_due','9999')>iso(current):return
             if self.pressure():
@@ -133,9 +158,16 @@ class AddressSchedule:
                 row=self.row();boundary=self.store.main_boundary()
                 if not boundary:return
                 key=signature(boundary['points']);run=row.get('run')
-                if run and run['boundary_key']!=key:
-                    row.pop('run',None);row.update(status='waiting',next_due=next_night(current,1,row['time']),message='Grænsen er ændret. En ny kontrol køres næste nat.');self.store.put('settings',row);return
-                if not run:run={'id':uuid.uuid4().hex,'boundary_key':key};row.update(run=run,attempt=0,retry_streak=0,started_at=iso(current))
+                if run and (run['boundary_key']!=key or (international and run.get('overture_release')!=REVIEWED_RELEASE)):
+                    row.pop('run',None);row.update(status='waiting',next_due=next_night(current,1,row['time']),message='Grænsen eller kildeversionen er ændret. En ny kontrol køres næste nat.');self.store.put('settings',row);return
+                if not run and international and row.get('last_release')==REVIEWED_RELEASE and row.get('last_boundary_key')==key:
+                    row.update(status='scheduled',next_due=next_night(current,row['days'],row['time']),
+                               message='Området er allerede kontrolleret mod den gennemgåede Overture-version.')
+                    self.store.put('settings',row);return
+                if not run:
+                    run={'id':uuid.uuid4().hex,'boundary_key':key}
+                    if international:run['overture_release']=REVIEWED_RELEASE
+                    row.update(run=run,attempt=0,retry_streak=0,started_at=iso(current))
                 cycle=datetime.fromisoformat(run.get('cycle_started',iso(current)))
                 remaining=10800-(current-cycle).total_seconds()
                 if remaining<=0:
@@ -144,7 +176,7 @@ class AddressSchedule:
                 manifest=self.store.get('geo','main-boundary-download') or {}
                 refresh=manifest.get('check_run')!=run['id']
                 row.update(status='running',message='Kontrollerer adresser indenfor den samlede grænse…');row.pop('retry_at',None);self.store.put('settings',row)
-            try:self.job=self.downloads.start('boundary',{'refresh':refresh,'review_all':True,'check_run':run['id'],'max_seconds':remaining})['job_id']
+            try:self.job=self.downloads.start('boundary',{'refresh':refresh,'review_all':True,'check_run':run['id'],'max_seconds':remaining,'_provider':provider})['job_id']
             except ValueError:
                 with self.store.transaction():
                     row=self.row();row.update(status='waiting',retry_at=iso(current+timedelta(seconds=10)),message='En anden hentning er startet. Kontrollens fremdrift bevares.');self.store.put('settings',row)

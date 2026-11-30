@@ -99,14 +99,23 @@ jobs:
       - run: python -m unittest discover -s distrikt/tests -v
   home-assistant:
     if: github.ref == 'refs/heads/develop'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python scripts/build_beta.py --output /tmp/ha-beta
-      - run: docker build --build-arg BUILD_VERSION=beta-ci --build-arg BUILD_ARCH=amd64 --tag ltm-ha-beta /tmp/ha-beta/distrikt
+      - run: docker build --build-arg BUILD_VERSION=beta-ci --build-arg BUILD_ARCH=${{ matrix.arch }} --tag ltm-ha-beta /tmp/ha-beta/distrikt
+      - run: docker run --rm --network none --entrypoint python3 ltm-ha-beta /opt/distrikt/app/overture_preview.py --check-client
       - run: docker run --rm --entrypoint python3 ltm-ha-beta /opt/distrikt/app/server.py --help
       - name: Kontrollér lokal OCR og danske sprogdata
         run: docker run --rm --entrypoint python3 ltm-ha-beta -c "import sys; sys.path.insert(0, '/opt/distrikt/app'); from photo_ocr import PhotoOCR; status=PhotoOCR().available(); assert status['available'] and set(status['languages'])=={'dan','eng'}, status"
@@ -165,10 +174,3 @@ jobs:
           if ! gh release view "v$BETA_VERSION" >/dev/null 2>&1; then
             gh release create "v$BETA_VERSION" "dist/LTM-HA-v$BETA_VERSION.zip" "dist/LTM-HA-v$BETA_VERSION.zip.sha256" "dist/LTM-v$BETA_VERSION.zip" "dist/LTM-v$BETA_VERSION.zip.sha256" --target "$GITHUB_SHA" --prerelease --latest=false --title "LTM $BETA_VERSION · HA-beta" --notes-file docs/BETA-NOTES.md
           fi
-      - name: Archive reviewed branches after the verified consolidated beta
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python scripts/test_cleanup_beta_branches.py
-          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          python scripts/cleanup_beta_branches.py

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Isolated native-bundle smoke test. Never reads the user's LTM data."""
 import argparse
+import base64
+import struct
+import zlib
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -9,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 
-def request(base, url, token=None, body=None):
+def request(base, url, token=None, body=None, timeout=8):
     headers = {}
     if token:
         headers["X-Distrikt-Token"] = token
@@ -17,7 +21,7 @@ def request(base, url, token=None, body=None):
         headers["Content-Type"] = "application/json"
     payload = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + url, data=payload, headers=headers)
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=8) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -27,7 +31,12 @@ def check(executable):
     with tempfile.TemporaryDirectory(prefix="ltm-native-fake-") as folder:
         data = Path(folder) / "fictional"
         def execute(*args):
-            return subprocess.run([str(executable), *args], capture_output=True, timeout=50)
+            env=os.environ.copy()
+            if env.get('LTM_OVERTURE_PREVIEW')=='1':
+                # Model a Finder launch rather than relying on runner CA env vars.
+                for key in ('SSL_CERT_FILE','SSL_CERT_DIR','AWS_CA_BUNDLE','REQUESTS_CA_BUNDLE','CURL_CA_BUNDLE','PYTHONPATH'):
+                    env.pop(key,None)
+            return subprocess.run([str(executable), *args], capture_output=True, timeout=50,env=env)
         def launch():
             result = execute("--data-dir", str(data), "--no-browser")
             assert result.returncode == 0, result.stderr[:1000]
@@ -42,13 +51,66 @@ def check(executable):
             raise AssertionError("Native LTM never started")
         info = None
         try:
+            resources=execute('--ltm-check-network-resources')
+            assert resources.returncode==0,resources.stderr[:1000]
+            verified=json.loads(resources.stdout)
+            assert verified['ok'] is True
             info = launch()
             assert info["url"].startswith("http://127.0.0.1:")
-            assert request(info["url"], "/api/ping")["app"] == "Distrikt"
+            ping=request(info["url"], "/api/ping")
+            assert ping['app']=='Distrikt'
+            assert ping.get('import_build')==verified['build'], 'Running server has a different build identity'
             saved = request(info["url"], "/api/mutate", info["token"], {
                 "action": "card.save", "data": {"number": "990", "temporary": True}
             })
             assert saved.get("result", {}).get("id"), saved
+            # Render a public date preview in the actual frozen executable,
+            # without OAuth credentials, network calls or any real district data.
+            manual=request(info["url"],"/api/mutate",info["token"],{
+                "action":"card.save","data":{"number":"991","addresses":[{"road":"Fiktivvej","numbers":"1","count":1,"type":"Hus"}]}
+            })["result"]["id"]
+            recipe=request(info["url"],"/api/share/prepare",info["token"],{"card_id":manual})
+            def chunk(kind,payload):
+                return struct.pack(">I",len(payload))+kind+payload+struct.pack(">I",zlib.crc32(kind+payload)&0xffffffff)
+            pixels=(b"\x00"+b"\xff"*(2200*3))*1560
+            png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",2200,1560,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b"")
+            result=request(info["url"],"/api/share/date-preview",info["token"],{
+                "card_id":manual,"fingerprint":recipe["fingerprint"],"date_fingerprint":recipe["date_fingerprint"],
+                "png":"data:image/png;base64,"+base64.b64encode(png).decode()
+            },timeout=30)
+            assert result["png"].startswith("data:image/png;base64,"), "Native public date preview failed"
+            if os.environ.get('LTM_OVERTURE_PREVIEW')=='1':
+                before=request(info['url'],'/api/state',info['token'])
+                result=request(info['url'],'/api/address-source/overture-preview',info['token'],
+                               {'bbox':'4.885,52.365,4.895,52.375'},timeout=150)
+                assert result['accepted']>0 and result['database_writes']==0
+                assert result['geojson']['features']
+                after=request(info['url'],'/api/state',info['token'])
+                assert before['cards']==after['cards'] and before['revision']==after['revision']
+                print('PASS: real local-server Overture route, licensed records: '+str(result['accepted']))
+                request(info['url'],'/api/mutate',info['token'],{'action':'settings.save','data':{'address_provider':'overture'}})
+                boundary=[[4.885,52.365],[4.895,52.365],[4.895,52.375],[4.885,52.375]]
+                request(info['url'],'/api/mutate',info['token'],{'action':'geo.main.save','data':{'points':boundary}})
+                job=request(info['url'],'/api/geo/download',info['token'],{'kind':'boundary','data':{}})['job_id']
+                for _ in range(240):
+                    result=request(info['url'],'/api/geo/job?id='+job,info['token'])
+                    if result.get('status')!='running':break
+                    time.sleep(1)
+                assert result['status']=='done',result
+                assert result['result']['count']>0,result
+                print('PASS: Overture boundary download through the local server')
+                boundary=[[13.625,52.762],[13.645,52.762],[13.645,52.778],[13.625,52.778]]
+                request(info['url'],'/api/mutate',info['token'],{'action':'geo.main.save','data':{'points':boundary}})
+                job=request(info['url'],'/api/geo/download',info['token'],{'kind':'boundary','data':{}})['job_id']
+                for _ in range(240):
+                    result=request(info['url'],'/api/geo/job?id='+job,info['token'])
+                    if result.get('status')!='running':break
+                    time.sleep(1)
+                assert result['status']=='done' and result['result']['count']>0,result
+                geo=request(info['url'],'/api/geo',info['token'])
+                assert any(a.get('country_code')=='DE' and a.get('source_notices') for a in geo['addresses'])
+                assert geo['info']['source_notices']
+                print('PASS: Biesenthal addresses saved with explicit attribution: '+str(result['result']['count']))
             # The same executable must also support the isolated PDF worker.
             worker = execute("--ltm-read-s13")
             assert worker.returncode == 0, worker.stderr[:1000]

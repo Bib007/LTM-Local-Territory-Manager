@@ -58,10 +58,203 @@ class WorkspaceTests(unittest.TestCase):
   payload={'mode':'split','ids':[c],'number':'2','address_ids':[records[0]['id'],records[1]['id']]};p=self.s.mutate('card.restructure.preview',payload)
   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='yes'))
   new=self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='ÆNDR KORT'))['id']
-  self.assertEqual(len(self.s.get('cards',c)['address_ids']),2);self.assertEqual(self.s.all('ib')[0]['card_id'],new);self.assertEqual(self.s.all('completions')[0]['card_id'],c);self.assertIsNone(self.s.get('cards',new)['last_completed'])
+  self.assertEqual(len(self.s.get('cards',c)['address_ids']),2);self.assertEqual(self.s.all('ib')[0]['card_id'],new);self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,new});self.assertEqual(self.s.get('cards',new)['last_completed'],'2026-01-01')
+ def test_split_copies_dates_without_loans_notes_or_historical_visit_counts(self):
+  c,records=self.geo_card()
+  self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01','note':'Fiktiv note'})
+  self.s.mutate('loan.issue',{'card_id':c,'publisher_name':'Fiktiv person','initial':True,'date':'2026-01-02'})
+  loan=self.s.active_loan(c)
+  self.s.mutate('loan.finish',{'id':loan['id'],'date':'2026-01-03','complete':True})
+  before=sorted(self.s.all('completions'),key=lambda e:e['date'])
+  draft={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]]}
+  preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(sorted(self.s.all('completions'),key=lambda e:e['date']),before)
+  ident=self.s.mutate('card.restructure.apply',dict(draft,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  copied=sorted((e for e in self.s.all('completions') if e['card_id']==ident),key=lambda e:e['date'])
+  self.assertEqual([e['date'] for e in copied],[e['date'] for e in before])
+  self.assertTrue(all(e['source']=='split-history' and e['loan_id'] is None and e['assigned'] is None and e['visits']==0 and e['visits_unknown'] for e in copied))
+  self.assertEqual(self.s.get('cards',ident)['last_completed'],before[-1]['date'])
+  self.assertEqual(sorted((e for e in self.s.all('completions') if e['card_id']==c),key=lambda e:e['date']),before)
+  self.assertTrue(all(l['card_id']==c for l in self.s.all('loans')))
+  self.assertFalse(any(n.get('completion_id') and n['card_id']==ident for n in self.s.all('notes')))
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual(sorted(self.s.all('completions'),key=lambda e:e['date']),before)
+ def test_split_plan_without_number_cannot_be_applied(self):
+  c,records=self.geo_card()
+  draft={'mode':'split','ids':[c],'address_ids':[a['id'] for a in records[:2]],'plan_only':True}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(preview['number'],'')
+  self.assertNotIn('expected',preview)
+  self.assertEqual(len(preview['polygons']),2)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(draft,confirm='ÆNDR KORT'))
+  self.assertEqual(self.s.get('cards',c),before)
+  # The HTTP preview round-trip serializes the tuple of rings as a JSON list.
+  polygons=list(preview['polygons'])
+  final=dict(draft,plan_only=False,number='2',edited_polygons=polygons)
+  checked=self.s.mutate('card.restructure.preview',final)
+  self.assertTrue(checked['expected'])
+  self.assertEqual(checked['polygons'],polygons)
+  self.assertEqual(len(self.s.all('cards')),1)
+ def test_split_editor_opens_with_alternative_and_unlinked_ib(self):
+  c,records=self.geo_card()
+  self.s.mutate('ib.save',{'card_id':c,'road':'Fiktiv vej','number':'1','date':'2026-01-01'})
+  draft={'mode':'split','ids':[c],'address_ids':[records[0]['id'],records[2]['id']],'plan_only':True}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(len(preview['polygons']),2)
+  self.assertTrue(preview['plan_warnings'])
+  self.assertTrue(any('IB-adresser kan ikke placeres' in message for message in preview['plan_blockers']))
+  self.assertNotIn('expected',preview)
+  self.assertEqual(before,self.s.get('cards',c))
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.preview',dict(draft,plan_only=False,number='2',address_ids=preview['address_ids'],edited_polygons=preview['polygons']))
+  self.assertEqual(len(self.s.all('cards')),1)
+ def test_split_shared_boundary_and_card_settings(self):
+  from territory_partition import overlaps,area
+  c,records=self.geo_card()
+  original=self.s.get('cards',c)['geo_polygon']
+  payload={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]],'kind':'Land','internal_number':'T002','internal_name':'Fiktivt internt navn','map_color':'#123456','planned':True}
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertFalse(overlaps(*preview['polygons']))
+  self.assertAlmostEqual(sum(abs(area(p)) for p in preview['polygons']),abs(area(original)),places=8)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,kind='By',expected=preview['expected'],confirm='ÆNDR KORT'))
+  new=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  result=self.s.get('cards',new)
+  self.assertEqual(result['kind'],'Land');self.assertEqual(result['internal_number'],'T002');self.assertEqual(result['map_color'],'#123456');self.assertTrue(result['planned'])
+  self.assertEqual(result['geo_polygon'],preview['polygons'][0])
+  self.assertEqual(self.s.get('cards',c)['geo_polygon'],preview['polygons'][1])
+ def test_manual_split_preview_exact_membership_and_stale_line(self):
+  from territory_partition import overlaps
+  c,records=self.geo_card()
+  payload={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]],'split_line':{'angle':0,'position':500}}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertEqual(preview['split_basis']['kind'],'manual')
+  self.assertFalse(overlaps(*preview['polygons']))
+  self.assertEqual(self.s.get('cards',c),before)
+  for change in ({'address_ids':[records[0]['id']]},{'split_line':{'angle':0,'position':501}},{'split_line':{'angle':True,'position':500}}):
+   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT',**change))
+  new=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  self.assertEqual(self.s.get('cards',new)['geo_polygon'],preview['polygons'][0])
+ def test_multi_split_exact_count_with_uneven_house_weights(self):
+  from territory_partition import partition
+  records=[{'entity':'address','id':'quota'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':weight} for i,weight in enumerate([8,1,1])]
+  self.s.mutate('geo.import',{'records':records,'source':'Fictional local test','label':'Fiktive adresser'})
+  c=self.s.mutate('geo.assign',{'number':'1','address_ids':[a['id'] for a in records]})['id']
+  before=self.s.get('cards',c)
+  self.assertNotEqual(len(partition(before['geo_polygon'],before['geo_addresses'],10/3)),3)
+  payload={'mode':'multi_split','ids':[c],'new_cards':[{'number':'2'},{'number':'3'}]}
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertEqual(len(preview['parts']),3)
+  self.assertEqual(sorted(p['visits'] for p in preview['parts']),[1,1,8])
+  self.assertEqual(self.s.get('cards',c),before)
+  final=dict(payload,edited_polygons=[p['polygon'] for p in preview['parts']])
+  checked=self.s.mutate('card.restructure.preview',final)
+  self.assertEqual(checked['parts'],preview['parts'])
+  self.s.mutate('card.restructure.apply',dict(final,expected=checked['expected'],confirm='ÆNDR KORT'))
+  self.assertEqual(len(self.s.all('cards')),3)
+  self.assertEqual(sorted(a for card in self.s.all('cards') for a in card['address_ids']),sorted(a['id'] for a in records))
+ def test_multi_split_atomic_preview_history_and_exact_addresses(self):
+  from territory_partition import overlaps
+  records=[{'entity':'address','id':'multi'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':1} for i in range(9)]
+  self.s.mutate('geo.import',{'records':records,'source':'Fictional local test','label':'Fiktive adresser'})
+  c=self.s.mutate('geo.assign',{'number':'1','address_ids':[a['id'] for a in records]})['id']
+  self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01'})
+  self.s.mutate('ib.save',{'card_id':c,'address_id':records[-1]['id'],'date':'2026-01-01'})
+  text_ib=self.s.mutate('ib.save',{'card_id':c,'road':records[1]['road'],'number':records[1]['number'],'date':'2026-01-01'})['id']
+  text_before=self.s.get('ib',text_ib)
+  payload={'mode':'multi_split','ids':[c],'new_cards':[{'number':'2','kind':'Land'},{'number':'3','internal_number':'T003'}]}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertEqual(len(preview['parts']),3)
+  self.assertEqual(sorted(a for part in preview['parts'] for a in part['address_ids']),sorted(a['id'] for a in records))
+  self.assertFalse(any(overlaps(p['polygon'],q['polygon']) for i,p in enumerate(preview['parts']) for q in preview['parts'][:i]))
+  self.assertEqual(self.s.get('cards',c),before)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='wrong'))
+  self.assertEqual(len(self.s.all('cards')),1)
+  result=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))
+  self.assertEqual(len(result['ids']),2);self.assertEqual(len(self.s.all('cards')),3)
+  self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,*result['ids']})
+  self.assertTrue(all(self.s.get('cards',i)['last_completed']=='2026-01-01' for i in result['ids']))
+  for part in preview['parts']:
+   row=next(card for card in self.s.all('cards') if card['number']==part['number'])
+   self.assertEqual(row['geo_polygon'],part['polygon'])
+   self.assertEqual(sorted(row['address_ids']),part['address_ids'])
+  linked=next(i for i in self.s.all('ib') if i.get('address_id')==records[-1]['id'])
+  self.assertIn(records[-1]['id'],self.s.get('cards',linked['card_id'])['address_ids'])
+  text_after=self.s.get('ib',text_ib)
+  self.assertIn(records[1]['id'],self.s.get('cards',text_after['card_id'])['address_ids'])
+  self.assertEqual(text_after,dict(text_before,card_id=text_after['card_id']))
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual(self.s.all('cards'),[before])
+  self.assertTrue(all(i['card_id']==c for i in self.s.all('ib')))
+  self.assertEqual(self.s.get('ib',text_ib),text_before)
+  self.assertEqual(self.s.all('completions')[0]['card_id'],c)
+ def test_edited_split_reassigns_and_undo_restores_every_record(self):
+  from territory_partition import overlaps
+  c,records=self.geo_card()
+  self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01'})
+  self.s.mutate('ib.save',{'card_id':c,'address_id':records[0]['id'],'date':'2026-01-01'})
+  n=self.s.mutate('note.save',{'card_id':c,'text':'Fiktiv note'})['id']
+  before={module:sorted((r for r in self.s.all(module) if r.get('entity')!='activity'),key=lambda r:r['id']) for module in ('cards','ib','notes','completions')}
+  payload={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]]}
+  initial=self.s.mutate('card.restructure.preview',payload)
+  # Reversing the proposed regions changes which geographical part keeps history.
+  edited=dict(payload,edited_polygons=list(reversed(initial['polygons'])))
+  preview=self.s.mutate('card.restructure.preview',edited)
+  self.assertEqual(preview['address_ids'],sorted(a['id'] for a in records[2:]))
+  self.assertFalse(overlaps(*preview['polygons']))
+  new=self.s.mutate('card.restructure.apply',dict(edited,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  self.assertEqual(self.s.get('cards',new)['address_ids'],[a['id'] for a in records[2:]])
+  self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,new})
+  self.assertEqual(self.s.get('notes',n)['card_id'],c)
+  self.assertTrue(self.s.state()['undo_available'])
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual({module:sorted((r for r in self.s.all(module) if r.get('entity')!='activity'),key=lambda r:r['id']) for module in before},before)
+  self.assertFalse(self.s.state()['undo_available'])
+ def test_split_interleaved_addresses_rejected_without_writes(self):
+  c,r=self.geo_card()
+  before=self.s.get('cards',c)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.preview',{'mode':'split','ids':[c],'number':'2','address_ids':[r[0]['id'],r[2]['id']]})
+  self.assertEqual(self.s.get('cards',c),before);self.assertEqual(len(self.s.all('cards')),1)
  def test_split_refuses_unlinked_ib(self):
   c,r=self.geo_card();self.s.mutate('ib.save',{'card_id':c,'road':'Fiktiv vej','number':'1','date':'2026-01-01'})
-  with self.assertRaisesRegex(ValueError,'adressekobling'):self.s.mutate('card.restructure.preview',{'mode':'split','ids':[c],'number':'2','address_ids':[r[0]['id']]})
+  with self.assertRaisesRegex(ValueError,'IB-adresser kan ikke placeres'):self.s.mutate('card.restructure.preview',{'mode':'split','ids':[c],'number':'2','address_ids':[r[0]['id']]})
+ def test_split_moves_exact_text_ib_without_rewriting(self):
+  c,r=self.geo_card()
+  ident=self.s.mutate('ib.save',{'card_id':c,'road':r[0]['road'],'number':r[0]['number'],'date':'2026-01-01'})['id']
+  before=self.s.get('ib',ident)
+  draft={'mode':'split','ids':[c],'address_ids':[a['id'] for a in r[:2]]}
+  plan=self.s.mutate('card.restructure.preview',dict(draft,plan_only=True))
+  self.assertFalse(plan['plan_blockers'])
+  self.assertEqual(self.s.get('ib',ident),before)
+  final=dict(draft,number='2')
+  preview=self.s.mutate('card.restructure.preview',final)
+  new=self.s.mutate('card.restructure.apply',dict(final,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  self.assertEqual(self.s.get('ib',ident),dict(before,card_id=new))
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual(self.s.get('ib',ident),before)
+ def test_split_ib_same_house_and_ambiguous_postcodes(self):
+  from ib_address_suggestions import split_ib_matches,split_ib_owners
+  members=[{'id':'one','road':'Fiktiv vej','number':'1','postcode':'9999','floor':'1','door':'tv'},
+           {'id':'two','road':'Fiktiv vej','number':'1','postcode':'9999','floor':'2','door':'th'},
+           {'id':'three','road':'Fiktiv vej','number':'1','postcode':'8888'}]
+  item={'id':'ib','card_id':'c','road':'Fiktiv vej','number':'1'}
+  matches,unresolved=split_ib_matches([item],'c',members)
+  self.assertFalse(unresolved);self.assertEqual(matches,{'ib':['one','three','two']})
+  with self.assertRaises(ValueError):split_ib_owners(matches,{'one':0,'two':0,'three':1})
+  matches,unresolved=split_ib_matches([dict(item,postcode='9999')],'c',members)
+  self.assertFalse(unresolved);self.assertEqual(split_ib_owners(matches,{'one':1,'two':1,'three':0}),{'ib':1})
+  matches,unresolved=split_ib_matches([dict(item,number='1, 2. th',postcode='9999')],'c',members)
+  self.assertEqual(matches,{'ib':['one','two']})
+  self.assertFalse(unresolved)
+  self.assertEqual(split_ib_owners(matches,{'one':1,'two':1,'three':0}),{'ib':1})
+  matches,unresolved=split_ib_matches([dict(item,number='1, 3. tv',postcode='9999')],'c',members)
+  self.assertEqual(matches,{'ib':['one','two']})
+  self.assertFalse(unresolved)
+  matches,unresolved=split_ib_matches([dict(item,number='1A',postcode='9999')],'c',members)
+  self.assertEqual(matches,{})
+  self.assertEqual(unresolved,['ib'])
  def test_merge_archives_sources_without_stealing_history(self):
   a,ra=self.geo_card('1');b,rb=self.geo_card('2',.02);self.s.mutate('completion.record',{'card_id':a,'date':'2026-01-01'})
   oldfp=fingerprint(self.s,self.s.get('cards',a));data={'mode':'merge','ids':[a,b],'number':'3'};p=self.s.mutate('card.restructure.preview',data)

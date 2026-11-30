@@ -1,5 +1,4 @@
 """Local workflow tools. Activity stores summaries only; undo payloads stay in RAM."""
-import copy
 import json
 import re
 import time
@@ -26,6 +25,17 @@ def task_reply_target(item):
 
 
 class WorkflowStore:
+    def copy_split_completions(self, source, target_id, events):
+        """Inherit actual completion dates, not loans or historic visit totals."""
+        target=self.require('cards',target_id)
+        for event in events:
+            self.put('completions',{'id':uuid.uuid4().hex,'card_id':target_id,
+                'date':event['date'],'loan_id':None,'assigned':None,
+                'previous_completed':event.get('previous_completed'),
+                'visits':0,'visits_unknown':True,'source':'split-history'})
+        target['last_completed']=max([d for d in [source.get('last_completed')]+[e['date'] for e in events] if d],default=None)
+        self.put('cards',target)
+
     def task_configure(self,item,recurrence):
         if recurrence is None:
             item.pop('recurrence',None);return
@@ -245,6 +255,12 @@ class WorkflowStore:
     def restructure(self,action,data):
         from store import clean_text,now
         mode=data.get('mode');ids=data.get('ids',[])
+        plan_only=data.get('plan_only') is True
+        if plan_only and (mode!='split' or action!='card.restructure.preview'):
+            raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
+        if mode=='multi_split':
+            from multi_split import restructure_many
+            return restructure_many(self,action,data)
         if mode in ('transfer','interim','finalize'):
             from redistribution import redistribute
             return redistribute(self,action,data)
@@ -253,39 +269,104 @@ class WorkflowStore:
         cards=[self.require('cards',i) for i in ids]
         if any(c.get('interim_transfer') for c in cards) or any((c.get('interim_transfer') or {}).get('status')=='pending' and c['interim_transfer'].get('target_id') in ids for c in self.all('cards')):
             raise ValueError('Afslut den midlertidige flytning først.')
-        if any(self.active_loan(c['id']) for c in cards):raise ValueError('Aflever kortene før opdeling eller sammenlægning.')
+        if any(self.active_loan(c['id']) for c in cards) or mode=='split' and cards[0].get('in_folder'):raise ValueError('Aflever kortene før opdeling eller sammenlægning.')
         if any(c.get('archived') or c.get('temporary') for c in cards):raise ValueError('Vælg færdige aktive kort med adresser.')
-        number=clean_text(data.get('number'),30,True)
-        if any(c['number'].casefold()==number.casefold() for c in self.all('cards')+self.all('cards',deleted=True)):raise ValueError('Det nye kortnummer findes allerede.')
+        number='' if plan_only else clean_text(data.get('number'),30,True)
+        if not plan_only and any(c['number'].casefold()==number.casefold() for c in self.all('cards')+self.all('cards',deleted=True)):raise ValueError('Det nye kortnummer findes allerede.')
         members=[]
         for c in cards:
             rows=c.get('geo_addresses') or [self.require('geo',i) for i in c.get('address_ids',[])]
             if not rows:raise ValueError('Kortet skal have geografisk valgte adresser før opdeling/sammenlægning.')
             members.extend(rows)
         if len({a['id'] for a in members})!=len(members):raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+        if mode=='split':
+            from ib_address_suggestions import split_ib_matches,split_ib_owners,SPLIT_IB_UNRESOLVED
+            ib_matches,ib_unresolved=split_ib_matches(self.all('ib'),ids[0],members)
+        if plan_only:
+            from territory_partition import split_editor_plan,split_map_context,overlaps
+            source=cards[0];poly=source.get('geo_polygon')
+            if not poly:raise ValueError('Tegn en grænse på det eksisterende kort før opdeling.')
+            raw=data.get('address_ids',[])
+            if not isinstance(raw,list) or not all(isinstance(i,str) for i in raw) or not set(raw)<={a['id'] for a in members}:
+                raise ValueError('Adressevalget er ikke på kortet.')
+            if len(members)>10000:raise ValueError('For mange adresser. Vælg et mindre område.')
+            context=split_map_context(poly,self.all('geo'))
+            polygons,moving,basis,warnings=split_editor_plan(poly,members,raw,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'])
+            blockers=[]
+            if ib_unresolved:
+                blockers.append(SPLIT_IB_UNRESOLVED)
+            try:
+                split_ib_owners(ib_matches,{a['id']:int(a['id'] not in moving) for a in members})
+            except ValueError as error:
+                warnings.append(str(error))
+            neighbors=[c for c in self.all('cards') if c['id'] not in ids and not c.get('archived')]
+            member_ids={a['id'] for a in members}
+            if any(set(c.get('address_ids',[]))&member_ids for c in neighbors):
+                blockers.append('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+            if any(overlaps(r,c['geo_polygon']) for r in polygons for c in neighbors if len(c.get('geo_polygon') or [])>=3):
+                blockers.append('De redigerede grænser skal dække det oprindelige kort uden overlap eller huller.')
+            if any(not point_in_polygon([a['lng'],a['lat']],poly) for a in members):
+                blockers.append('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
+            return {'mode':'split','number':'','numbers':[source['number']],'polygons':polygons,'address_ids':moving,'split_basis':basis,'map_context':context,'plan_warnings':warnings,'plan_blockers':blockers}
         moving=set(data.get('address_ids',[])) if mode=='split' else {a['id'] for a in members}
         if not moving or not moving<{a['id'] for a in members} and mode=='split':raise ValueError('Vælg nogle, men ikke alle, adresser til det nye kort.')
         if not moving<={a['id'] for a in members}:raise ValueError('Adressevalget er ikke på kortet.')
         chosen=[a for a in members if a['id'] in moving]
         ib=self.all('ib');notes=[n for n in self.all('notes') if n.get('card_id') in ids]
-        # Text-only IB may refer to several units. Never guess which new card owns it.
-        if mode=='split' and any(i['card_id'] in ids and not i.get('address_id') for i in ib):raise ValueError('IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.')
-        expected=signature([cards,ib,notes,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number,'name':clean_text(data.get('name'),100)}])
+        if mode=='split' and ib_unresolved:raise ValueError('En eller flere IB-adresser kan ikke placeres entydigt. Kontrollér de umatchede IB-adresser på kortet før opdeling.')
+        source=cards[0]
+        options={'name':clean_text(data.get('name'),100),'area_id':data.get('area_id',source.get('area_id','')) or '',
+                 'kind':data.get('kind',source.get('kind','Ukendt')),'internal_number':clean_text(data.get('internal_number'),30),
+                 'internal_name':clean_text(data.get('internal_name'),160),'planned':data.get('planned',False)}
+        if options['kind'] not in ('By','Land','Ukendt') or type(options['planned']) is not bool:raise ValueError('Ugyldige kortindstillinger.')
+        area=self.get('settings',options['area_id']) if options['area_id'] else None
+        if options['area_id'] and not area:raise ValueError('Området findes ikke.')
+        options['map_color']=data.get('map_color',(area or {}).get('map_color','#477596'))
+        if not isinstance(options['map_color'],str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',options['map_color']):raise ValueError('Vælg en gyldig kortfarve.')
+        internal=options['internal_number']
+        if internal and (not re.fullmatch(r'[A-Za-z0-9]+',internal) or any(c.get('internal_number','').casefold()==internal.casefold() for c in self.all('cards')+self.all('cards',deleted=True))):
+            raise ValueError('Det interne nummer er ugyldigt eller findes allerede.')
+        neighbors=[c for c in self.all('cards') if c['id'] not in ids and not c.get('archived')]
+        polygons=None;basis=None;context=[]
+        if mode=='split':
+            from territory_partition import split_selected,split_map_context
+            if not source.get('geo_polygon'):raise ValueError('Tegn en grænse på det eksisterende kort før opdeling.')
+            member_ids={a['id'] for a in members}
+            if any(set(c.get('address_ids',[]))&member_ids for c in neighbors):
+                raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+            context=split_map_context(source['geo_polygon'],self.all('geo'))
+            neighbor_rings=[c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3]
+            if 'edited_polygons' in data:
+                from partition_edit import edited_partition
+                parts=edited_partition(source['geo_polygon'],members,data['edited_polygons'],2,neighbor_rings)
+                polygons=[p['polygon'] for p in parts];basis={'kind':'edited','name':''}
+                chosen=parts[0]['members'];moving={a['id'] for a in chosen}
+            else:
+                polygons,basis=split_selected(source['geo_polygon'],chosen,[a for a in members if a['id'] not in moving],
+                                        neighbor_rings,roads=[r for r in context if r['entity']=='road'],
+                                        dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
+        ib_destinations=split_ib_owners(ib_matches,{a['id']:int(a['id'] not in moving) for a in members}) if mode=='split' else {}
+        completions=sorted((e for e in self.all('completions') if e['card_id']==source['id']),key=lambda e:(e['date'],e['id'])) if mode=='split' else []
+        expected=signature([cards,ib,notes,completions,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
+        if mode=='split':result['warning']='Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.'
+        if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
-        source=cards[0];ident=self._mutate('card.save',dict(number=number,name=clean_text(data.get('name'),100),area_id=source.get('area_id',''),kind=source.get('kind','Ukendt'),temporary=True))['id']
-        def assign(c,addresses):
-            c.update(address_ids=[a['id'] for a in addresses],geo_addresses=addresses,addresses=street_rows(addresses),geo_polygon=enclosing_outline([[a['lng'],a['lat']] for a in addresses]),geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
+        ident=self._mutate('card.save',dict(number=number,temporary=True,**options))['id']
+        def assign(c,addresses,polygon=None):
+            c.update(address_ids=[a['id'] for a in addresses],geo_addresses=addresses,addresses=street_rows(addresses),geo_polygon=polygon if polygon is not None else enclosing_outline([[a['lng'],a['lat']] for a in addresses]),geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
             self.put('cards',c)
-        assign(self.require('cards',ident),chosen)
-        if mode=='split':assign(source,[a for a in members if a['id'] not in moving])
+        assign(self.require('cards',ident),chosen,polygons[0] if polygons else None)
+        if mode=='split':
+            assign(source,[a for a in members if a['id'] not in moving],polygons[1])
+            self.copy_split_completions(source,ident,completions)
         else:
             for c in cards:
                 c.update(archived=True,in_folder=False,replaced_by=ident)
                 self.put('cards',c)
         for i in ib:
-            if i['card_id'] in ids and (mode=='merge' or i.get('address_id') in moving):i['card_id']=ident;self.put('ib',i)
+            if i['card_id'] in ids and (mode=='merge' or ib_destinations.get(i['id'])==0):i['card_id']=ident;self.put('ib',i)
         if mode=='merge':
             for n in notes:n['card_id']=ident;self.put('notes',n)
         self.put('notes',{'id':uuid.uuid4().hex,'card_id':ident,'date':now()[:10],'created':now(),'text':'Kontrollér den foreslåede grænse og genprint efter '+('opdeling' if mode=='split' else 'sammenlægning')+'. Historik: kort '+', '.join(c['number'] for c in cards)+'.','task':True,'resolved':False})

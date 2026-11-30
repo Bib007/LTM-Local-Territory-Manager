@@ -169,9 +169,10 @@ run("query='';addressTab='Mangler på kort';addressPostcode='';addressPage=0;");
 run("addressTab='Inden for kortgrænse'");assert(run("addressesPage().includes('Grænse for kort 3')"));
 run("addressTab='IB'");assert(run("addressesPage().includes('Tilføj IB')"));
 run("page='Opfølgninger';Workspace.followupFilter='reprint'");assert(run("Workspace.followups().includes('Print ændrede forsider')"));
-assert.equal(run("elapsedSince('2026-01-31','2026-02-28')"),'1 måned og 0 dage siden');
-assert.equal(run("elapsedSince('2025-09-06','2026-10-06')"),'13 måneder og 0 dage siden');
-assert.equal(run("elapsedSince(null)"),'Ingen dato registreret');
+assert.equal(run("JSON.stringify(elapsedParts('2026-01-31','2026-02-28'))"),'{"months":1,"days":0}');
+assert.equal(run("JSON.stringify(elapsedParts('2025-09-06','2026-10-06'))"),'{"months":13,"days":0}');
+assert.equal(run("elapsedParts(null)"),null);
+assert.match(run("elapsedLabel(null)"),/>Ingen dato registreret<\//);
 assert(!run("home().includes('Længst tid siden gennemgang')"));assert(run("territories().includes('Længst tid siden gennemgang')"));assert.equal(run("position(state.cards[1])"),'Udleverede distriktskort');
 run(`state.cards[3].geo_addresses=GeoUI.data.addresses.slice(0,2);state.ib=[{card_id:'c3',road:'PRIVATE_IB_SENTINEL',number:'PRIVATE_NR'}];state.publishers.push({id:'private',name:'PRIVATE_PERSON_SENTINEL'});state.loans.push({card_id:'c3',publisher_id:'private',assigned:'PRIVATE_HISTORY_SENTINEL'});`);
 const svg=run("MapExport.svg('c3')");assert(svg.includes('width="2200"'));assert(svg.includes('2 besøg'));assert.equal((svg.match(/<circle /g)||[]).length,2);assert(!svg.includes('PRIVATE_'));assert(!svg.includes('Gl. Fiktivvej 3'));
@@ -201,8 +202,8 @@ console.log('Postcode/search/address-list/time-label/export-privacy tests passed
 if(process.env.DISTRIKT_EXPORT_TEST_SVG)fs.writeFileSync(process.env.DISTRIKT_EXPORT_TEST_SVG,svg);
 // Desk work, calendar-day correctness and printable profiles.
 assert.equal(run("dayDiff('2026-03-29','2026-03-28')"),1);
-assert.equal(run("elapsedSince('2026-09-14','2026-10-06')"),'0 måneder og 22 dage siden');
-assert.equal(run("elapsedSince('2026-08-14','2026-10-06')"),'1 måned og 22 dage siden');
+assert.equal(run("JSON.stringify(elapsedParts('2026-09-14','2026-10-06'))"),'{"months":0,"days":22}');
+assert.equal(run("JSON.stringify(elapsedParts('2026-08-14','2026-10-06'))"),'{"months":1,"days":22}');
 run("query='';deskTab='Aflever';");assert(run("home().includes('Aflever til kassen')"));assert(run("deskReturns().includes('Eksempelperson')"));
 run("query='nonexistent-person'");assert(!run("deskReturns().includes('data-action=\"return\"')"));
 run("query='';detail('c3')");assert(!get('dialog').innerHTML.includes('PRIVATE_IB_SENTINEL'));assert(get('dialog').innerHTML.includes('cardDisplay'));
@@ -212,6 +213,26 @@ run("state.settings.print_profiles={front:{orientation:'landscape',paper:'a4',mo
 const printHTML=run("printDocument([state.cards[1],state.cards[2]],'front',defaultPrintProfile('front'))");
 assert.equal((printHTML.match(/class="sheet"/g)||[]).length,2);assert(printHTML.includes('146mm 94mm'));assert(!printHTML.includes('PRIVATE_'));
 assert(run("printDocument([state.cards[1]],'back',defaultPrintProfile('back')).includes('94mm 146mm')"));
+// A restricted Overture source may reach a physical front only through independent rows.
+run(`var restrictedPrintCard={id:'fictional-overture',number:'F101',name:'Fiktivt kort',overture_print_blocked:true,addresses:[{road:'SOURCE_ONLY_SENTINEL',numbers:'123',count:999}],front_addresses:[{road:'SOURCE_ONLY_SENTINEL',numbers:'123',count:999}],geo_addresses:[{source:'Overture Maps',clean_print:false,road:'SOURCE_ONLY_SENTINEL'}]}`);
+assert.throws(()=>run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'),true)"),/Manuelle vejlinjer/);
+run(`restrictedPrintCard.manual_print_rows=[{road:'Uafhængig prøvevej',numbers:'1–9',count:5,count_unknown:false}]`);
+const independentPrint=run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'),true)");
+assert(independentPrint.includes('Uafhængig prøvevej'));assert(independentPrint.includes('5 besøg'));assert(!independentPrint.includes('SOURCE_ONLY_SENTINEL'));assert(!independentPrint.includes('999 besøg'));
+assert.throws(()=>run("printDocument([restrictedPrintCard],'front',defaultPrintProfile('front'))"));
+assert(run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)").includes('ØNSKER IKKE BESØG'));
+run(`var savedIB=state.ib;state.ib=[{id:'fict-ib',card_id:restrictedPrintCard.id,road:'SOURCE_IB_SENTINEL',number:'88',date:'2026-10-01',ib_print_blocked:true}]`);
+assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)"),/manuel printadresse/);
+run(`state.ib[0].manual_ib_print={road:'Fiktiv IB-vej',number:'7B'}`);
+const manualIB=run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'),true)");
+assert(manualIB.includes('Fiktiv IB-vej'));assert(manualIB.includes('7B'));assert(!manualIB.includes('SOURCE_IB_SENTINEL'));
+assert.throws(()=>run("printDocument([restrictedPrintCard],'back',defaultPrintProfile('back'))"));
+assert(run('ibOverviewDocument(state.ib)').includes('Fiktiv IB-vej'));assert(!run('ibOverviewDocument(state.ib)').includes('SOURCE_IB_SENTINEL'));
+assert(run('IBUI.manualPrintFields(restrictedPrintCard,state.ib[0])').includes('Fiktiv IB-vej'));assert(!run('IBUI.manualPrintFields(restrictedPrintCard,state.ib[0])').includes('SOURCE_IB_SENTINEL'));
+assert.equal(run('IBUI.manualPrintFields({overture_print_blocked:false},null)'),'');
+run('state.ib=savedIB');
+assert.throws(()=>run("printDocument([restrictedPrintCard,{...restrictedPrintCard,manual_print_rows:[]}],'front',defaultPrintProfile('front'),true)"));
+assert.equal(run('restrictedPrintCard.addresses[0].count'),999);
 // The A4 preview is real-size paper, not a scaled pre-cut card; template offsets are shared with PDF output.
 const s12Page=run("printDocument([state.cards[1]],'front',{...defaultPrintProfile('front'),paper:'a4',form_language:'da',s12_layout:{da:{title:{x:1.5,y:-1,scale:1.05},number:{x:0,y:0,scale:1},streets:{x:0,y:0,scale:1},qr:{x:0,y:0,scale:1}}}})");
 assert(s12Page.includes('class="paperPage"'));assert(s12Page.includes('width:210mm;height:297mm'));
@@ -349,8 +370,9 @@ assert(run("GeoUI.postcodeList().includes('mindst 30 dage gamle')"));assert(run(
  run("window.confirm=()=>true;state.notes=[]");await run("Navigation.go('0:0')");assert.equal(run('page'),'Forside');
  // An ordinary local mount cannot cause a tile request; road mode preserves zoom.
  run("MapBackground.mode='local';tileCalls=[];fitCalls=0;L={tileLayer:(url,options)=>{tileCalls.push({url,options});return {on(){return this;},addTo(){return this;}}}};fakeMap={removeLayer(){}};MapBackground.attach('testMap',fakeMap,()=>{},()=>{fitCalls++})");assert.equal(run('tileCalls.length'),0);
- await run("MapBackground.change('testMap','road')");assert.equal(run('tileCalls.length'),1);assert.equal(run('fitCalls'),0);assert(run("tileCalls[0].url.startsWith('https://tile.openstreetmap.org/')"));assert(!run("tileCalls[0].url.includes('TEST')"));
+ await run("MapBackground.change('testMap','road')");assert.equal(run('tileCalls.length'),1);assert.equal(run('fitCalls'),0);assert.equal(run('tileCalls[0].options.minZoom'),0,'Shared OSM tiles must cover international editor and overview zoom levels below 8');assert.equal(run('tileCalls[0].options.maxNativeZoom'),19);assert(run("tileCalls[0].url.startsWith('https://tile.openstreetmap.org/')"));assert(!run("tileCalls[0].url.includes('TEST')"));
  await run("MapBackground.change('testMap','satellite')");assert.equal(run('MapBackground.mode'),'road');assert.equal(run('tileCalls.length'),1);assert(!run("MapBackground.toolbar('testMap').includes('data-map-key')"));assert(!run("MapBackground.toolbar('testMap').includes('value=\"hybrid\"')"));
+ run("state.settings.external_data_enabled=false");await run("MapBackground.change('testMap','road')");assert.equal(run('tileCalls.length'),1);assert.equal(run('MapBackground.mode'),'local');assert.match(run("MapBackground.toolbar('testMap')"),/value=\"road\" disabled/);run("delete state.settings.external_data_enabled");await run("MapBackground.change('testMap','road')");assert.equal(run('tileCalls.length'),2);
  run("MapBackground.detach('testMap');MapBackground.mode='local';delete L;api=originalApi");
  assert(run("MainBoundaryUI.page().includes('data-main=\"import\"')"));
  console.log('Grouped navigation, draft protection, whole-row selection and explicit online-map choice passed.');

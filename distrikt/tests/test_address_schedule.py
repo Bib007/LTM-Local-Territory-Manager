@@ -57,6 +57,17 @@ class AddressScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.configure()
         self.scheduler.available=True;self.configure();self.scheduler.tick()
         self.assertFalse(self.calls);self.assertEqual(self.scheduler.status()['status'],'scheduled')
+    def test_offline_pauses_schedule_without_losing_preferences(self):
+        self.due()
+        self.store.mutate('settings.save',{'external_data_enabled':False})
+        self.complete()
+        self.assertFalse(self.calls)
+        self.assertEqual(self.scheduler.status()['status'],'paused')
+        self.assertTrue(self.scheduler.status()['enabled'])
+        self.store.mutate('settings.save',{'external_data_enabled':True})
+        self.complete()
+        self.assertEqual(self.scheduler.status()['status'],'complete')
+
     def test_new_street_is_staged_and_requires_explicit_review(self):
         self.due();self.complete();status=self.scheduler.status()
         self.assertEqual(status['status'],'complete');self.assertEqual(status['last_result'],{'new':1,'changed':0,'retired':0})
@@ -144,6 +155,51 @@ class AddressScheduleTests(unittest.TestCase):
         self.assertEqual(self.scheduler.status()['status'],'complete')
         self.assertEqual(self.store.get('geo','main-boundary-download')['snapshot'],snapshot)
 
+    def test_overture_scan_resumes_and_never_retires_or_reassigns(self):
+        from overture_download import CHECKPOINT_ID, convert
+        from overture_licenses import REVIEWED_RELEASE
+        from test_overture_integration import feature
+
+        polygon=[[4.88,52.36],[4.898,52.36],[4.898,52.368],[4.88,52.368]]
+        self.store.mutate('geo.main.save', {'points':polygon})
+        self.store.mutate('settings.save', {'address_provider':'overture'})
+
+        def fixture(ident, number, lng):
+            row=feature(ident,number,lng)
+            row['geometry']['coordinates'][1]=52.364
+            return row
+
+        def result(*rows):
+            return {'received':len(rows),'restricted':0,'geojson':{'features':rows}}
+
+        # One ID disappears and another is reissued under a different source ID.
+        initial,_=convert(result(fixture('old','7',4.885),fixture('old-other','8',4.885)))
+        self.store.mutate('geo.import', {'records':initial,'source':'Overture Maps','label':'Fiktiv'})
+        card_id=self.store.mutate('geo.assign', {'number':'X1','address_ids':[initial[0]['id']]})['id']
+        fresh=fixture('new','9',4.885)
+        reissued=fixture('renamed','7',4.885)
+        with patch('overture_preview.available',return_value=True),patch(
+                'overture_download.download_preview',
+                side_effect=[result(fresh,reissued),ValueError('Fiktiv netfejl'),result()]) as fetch:
+            self.due();self.complete()
+            checkpoint=self.store.require('geo',CHECKPOINT_ID)
+            self.assertEqual((checkpoint['completed'],checkpoint['release']),(1,REVIEWED_RELEASE))
+            self.assertEqual(self.scheduler.status()['status'],'waiting')
+            self.now+=timedelta(hours=1,seconds=1)
+            self.complete()
+            status=self.scheduler.status()
+            self.assertEqual(status['status'],'complete')
+            self.assertEqual(status['last_result'],{'new':1,'changed':0,'retired':0})
+            self.assertEqual(status['identity_conflicts'],1)
+            self.assertEqual(fetch.call_count,3)
+            self.assertEqual(fetch.call_args_list[1],fetch.call_args_list[2])
+            self.now+=timedelta(days=8)
+            self.scheduler.tick()
+            self.assertEqual(fetch.call_count,3)
+        self.assertEqual(self.store.require('cards',card_id)['address_ids'],[initial[0]['id']])
+        self.assertTrue(all(not self.store.require('geo',a['id']).get('retired') for a in initial))
+        self.assertEqual([p['kind'] for p in self.store.geo_state()['changes']],['new'])
+
     def test_background_download_yields_at_its_time_budget_without_claiming_completion(self):
         self.downloads.active='budget-job';self.downloads.jobs['budget-job']={'status':'running'}
         with patch.object(self.downloads,'boundary',side_effect=lambda data,progress:self.downloads.check_cancel()),patch('geodata.time.monotonic',side_effect=[100,101]):
@@ -167,6 +223,21 @@ class AddressTaskHTTPTests(unittest.TestCase):
         raw=json.dumps(data).encode() if data is not None else None
         if raw is not None:headers['Content-Type']='application/json'
         with urllib.request.urlopen(urllib.request.Request(self.server.origin+path,raw,headers),timeout=3) as response:return json.load(response)
+    def test_offline_blocks_external_endpoints_and_preserves_local_data(self):
+        self.server.update_checker.check=Mock(side_effect=AssertionError('Network forbidden'))
+        self.server.address_source.check=Mock(side_effect=AssertionError('Network forbidden'))
+        before=self.api('/api/geo')
+        self.api('/api/mutate',{'action':'settings.save','data':{'external_data_enabled':False}})
+        self.assertFalse(self.api('/api/state')['settings']['external_data_enabled'])
+        self.assertIsNone(self.api('/api/update-check'))
+        self.assertEqual(self.api('/api/geo/suggest?road=Fiktiv'),{'suggestions':[]})
+        for path,body in [('/api/geo/download',{'kind':'osm','data':{}}),('/api/address-source/check',{}),('/api/address-source/diagnose',{}),('/api/address-source/overture-preview',{'bbox':'4.88,52.36,4.89,52.37'})]:
+            with self.assertRaises(urllib.error.HTTPError) as error:self.api(path,body)
+            self.assertEqual(error.exception.code,400)
+        self.assertEqual(before,self.api('/api/geo'))
+        self.api('/api/mutate',{'action':'settings.save','data':{'external_data_enabled':True}})
+        self.assertTrue(self.api('/api/state')['settings']['external_data_enabled'])
+
     def test_real_task_api_preserves_revision_and_server_only_contract(self):
         state=self.api('/api/state');self.assertTrue(state['address_task']['available'])
         data={'action':'address.task.configure','data':{'enabled':True,'days':3,'time':'02:15','_revision':state['revision']}}

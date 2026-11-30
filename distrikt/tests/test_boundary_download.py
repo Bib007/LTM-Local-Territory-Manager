@@ -169,8 +169,14 @@ class BoundaryDownloadTests(unittest.TestCase):
     def test_geojson_import_is_preview_only_and_rejects_invalid_geometry(self):
         before=self.s.main_boundary();content=json.dumps({'type':'Feature','geometry':{'type':'Polygon','coordinates':[POLY+POLY[:1]]}})
         result=self.s.mutate('geo.main.import.preview',{'content':content});self.assertEqual(result['points'],POLY);self.assertEqual(self.s.main_boundary(),before)
-        for geom in ({'type':'MultiPolygon','coordinates':[[POLY]]},{'type':'Polygon','coordinates':[POLY,POLY]},{'type':'Polygon','coordinates':[[[10,55],[100,55],[10,56]]]}):
+        for geom in ({'type':'MultiPolygon','coordinates':[[POLY]]},{'type':'Polygon','coordinates':[POLY,POLY]},{'type':'Polygon','coordinates':[[[10,55],[181,55],[10,56]]]}):
             with self.assertRaises(ValueError):self.s.mutate('geo.main.import.preview',{'content':json.dumps(geom)})
+
+    def test_international_geojson_boundary_preview_preserves_world_coordinates(self):
+        polygon=[[4.88,52.36],[4.90,52.36],[4.90,52.38],[4.88,52.38]]
+        before=self.s.main_boundary()
+        result=self.s.mutate('geo.main.import.preview',{'content':json.dumps({'type':'Polygon','coordinates':[polygon+polygon[:1]]})})
+        self.assertEqual(result['points'],polygon);self.assertEqual(self.s.main_boundary(),before)
 
     def test_complete_refresh_retires_missing_dar_units_but_not_manual_or_outside(self):
         from postcode import rest_addresses
