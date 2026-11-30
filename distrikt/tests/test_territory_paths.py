@@ -37,6 +37,15 @@ class PathGeometryTests(unittest.TestCase):
         self.assertEqual(CURVE,original)
         for poly in (POLY,list(reversed(POLY))):
             self.assertEqual(canonical(parts),canonical(split_polygon_path(poly,list(reversed(CURVE)))))
+    def test_selected_addresses_prefer_actual_curved_road(self):
+        from territory_partition import split_selected
+        chosen=[{'id':'one','road':'Fiktiv A','number':'1','lng':10.005,'lat':55.005}]
+        remaining=[{'id':'two','road':'Fiktiv B','number':'2','lng':10.025,'lat':55.035}]
+        parts,basis=split_selected(POLY,chosen,remaining,roads=[{'name':'Fiktiv Kurvevej','points':CURVE}],with_basis=True)
+        self.assertEqual(basis,{'kind':'road','name':'Fiktiv Kurvevej'})
+        self.assert_partition(POLY,parts)
+        self.assertTrue(set(map(tuple,CURVE[1:-1])).issubset(set(map(tuple,parts[0]))&set(map(tuple,parts[1]))))
+        self.assertTrue(point_in_polygon([chosen[0]['lng'],chosen[0]['lat']],parts[0]))
     def test_curved_path_can_split_a_concave_parent(self):
         path=[[10.005,54.99],[10.007,55.005],[10.004,55.02],[10.006,55.035],[10.005,55.05]]
         self.assert_partition(CONCAVE,split_polygon_path(CONCAVE,path))
