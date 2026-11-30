@@ -46,7 +46,25 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  setReportShowNumbers(enabled){this.reportShowNumbers=!!enabled;if(enabled)this.setReportShowAreas(false);try{localStorage.setItem(REPORT_MAP_NUMBERS_KEY,String(this.reportShowNumbers));}catch{}},
  setReportShowAreas(enabled){this.reportShowAreas=!!enabled;if(enabled)this.setReportShowNumbers(false);try{localStorage.setItem(REPORT_MAP_AREAS_KEY,String(this.reportShowAreas));}catch{}},
  restructureStamp(form){return JSON.stringify([form.dataset.mode,form.dataset.source,[...new FormData(form)]]);},
- async previewRestructure(form,payload){
+ async startSplitEditor(id,addressIds=null){
+  const source=card(id);
+  if(!source||source.temporary||source.archived||loanFor(id)||source.in_folder)throw Error('Aflever kortene før opdeling eller sammenlægning.');
+  const rows=source.geo_addresses||[],limit=Math.max(1,Math.round(rows.reduce((n,a)=>n+(a.count||0),0)/2));
+  const selected=addressIds||SplitSuggestions.alternatives(rows,limit)[0]?.units.map(a=>a.id)||[];
+  const draft={mode:'split',ids:[id],address_ids:selected,number:'',name:'',internal_number:'',internal_name:'',area_id:source.area_id||'',kind:source.kind||'Ukendt',map_color:cardColor(source),planned:false};
+  if(!source.geo_polygon?.length||!selected.length||selected.length>=rows.length){this.restructureForm('split',id,draft);return;}
+  this.restructure=null;this.restructureContext=null;
+  openDialog(`<h2>${ui('Opdel distriktskort')}</h2><p role="status">${ui('Beregner opdelingsforslag…')}</p><button type="button" data-action="close">${ui('Annuller')}</button>`,I18n.language());
+  const sequence=++this.restructureSequence,context={page,generation:openDialog.generation,revision:state.revision};
+  const current=()=>sequence===this.restructureSequence&&page===context.page&&openDialog.generation===context.generation&&state.revision===context.revision&&el('dialog').open;
+  let result;
+  try{result=(await(await api('/api/mutate',{action:'card.restructure.preview',data:{...draft,plan_only:true}})).json()).result;}
+  catch(error){if(!current())return;this.restructureForm('split',id,draft);I18n.errorContent(el('formError'),error);return;}
+  if(!current())return;
+  this.restructure={...draft,address_ids:result.address_ids||draft.address_ids};this.splitPreviewResult=result;this.restructureContext=context;
+  try{this.partitionEditForm();}catch(error){if(!current())return;this.restructureForm('split',id,draft);I18n.errorContent(el('formError'),error);}
+ },
+ async previewRestructure(form,payload,editFirst=false){
   payload=JSON.parse(JSON.stringify(payload));
   const sequence=++this.restructureSequence,context={page,generation:openDialog.generation,revision:state.revision,open:!!el('dialog').open},stamp=this.restructureStamp(form);
   const current=()=>sequence===this.restructureSequence&&page===context.page&&openDialog.generation===context.generation&&state.revision===context.revision&&(!context.open||el('dialog').open)&&form.isConnected!==false&&this.restructureStamp(form)===stamp;
@@ -56,6 +74,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const moving=['transfer','interim','finalize'].includes(payload.mode);
   const geometry=['split','multi_split'].includes(payload.mode)?this.splitPreviewHTML(preview.result,payload):'';
   this.splitPreviewResult=['split','multi_split'].includes(payload.mode)?preview.result:null;
+  if(editFirst&&this.splitPreviewResult&&(Array.isArray(preview.result.polygons)||Array.isArray(preview.result.parts))){
+   this.restructureContext=context;
+   this.partitionEditForm();return;
+  }
   openDialog(`<h2>${ui(['split','multi_split'].includes(payload.mode)?'Bekræft opdeling':payload.mode==='interim'?'Bekræft midlertidigt kort':moving?'Bekræft flytning':'Bekræft sammenlægning')}</h2><p>${ui('Kort')} ${preview.result.numbers.map(esc).join(', ')} → ${ui(moving&&payload.mode!=='interim'?'Kort':'nyt kort')} <b>${esc(preview.result.number||payload.number)}</b></p><p>${ui('{moving} adresser flyttes. {remaining} bliver tilbage.',{moving:preview.result.moving,remaining:preview.result.remaining})}</p>${geometry}${moving?`<p>${ui('Besøg efter ændringen: {source} på kilden og {target} på modtageren.',{source:preview.result.source_visits,target:preview.result.target_visits})}</p><p>${preview.result.reference_date?ui('Planlægningsdato: {date}',{date:fmt(preview.result.reference_date)}):ui('Ukendt planlægningsdato')}</p><p class="notice">${ui(payload.mode==='interim'?'Kortet får sit eget nummer og kan udleveres. Modtagerkortet ændres først efter aflevering og særskilt afslutning.':'Datoen styrer kortets alder i planlægningen. Gennemgange og S-13-historik ændres ikke.')}</p><p class="notice">${ui('Gennemgangshistorikken bevares. Kontrollér grænserne og genprint begge ændrede sider.')}</p>`:`<p class="notice">${ui(preview.result.warning)}</p>`}<label for="restructureConfirm">${ui('Skriv ÆNDR KORT for at fortsætte')}</label><input id="restructureConfirm" autocomplete="off"><div class="actions">${['split','multi_split'].includes(payload.mode)?`<button type="button" data-work="edit-partition">${ui('Redigér fælles grænser og historikkort')}</button>`:''}${payload.mode==='split'?`<button type="button" data-work="manual-split">${ui('Flyt skillelinjen på kortet')}</button><button type="button" data-work="revise-split">${ui('Ret adressevalg og indstillinger')}</button>`:payload.mode==='multi_split'?`<button type="button" data-work="revise-multi-split">${ui('Ret antal og kortindstillinger')}</button>`:''}<button data-work="apply-restructure" class="danger">${ui('Bekræft ændringen')}</button><button data-action="close">${ui('Annuller')}</button></div>`,I18n.language());
   this.restructureContext={page,generation:openDialog.generation,revision:state.revision};
   if(['split','multi_split'].includes(payload.mode))this.wireSplitPreviewMap(preview.result);
@@ -73,7 +95,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(!Array.isArray(polygons)||polygons.length<2||!source)return '';
   const selected=new Set(payload.address_ids||[]),members=(source.geo_addresses||[]).filter(a=>Number.isFinite(a.lng)&&Number.isFinite(a.lat));
   const groups=multi?result.parts.map(p=>{const ids=new Set(p.address_ids);return members.filter(a=>ids.has(a.id));}):[members.filter(a=>selected.has(a.id)),members.filter(a=>!selected.has(a.id))];
-  const colors=multi?['#658ca7','#d18b35','#3c9677','#a26db3','#c75656','#5479b7','#8d923d','#bb678e']:['#d18b35','#658ca7'],names=multi?result.parts.map(p=>p.number):[result.number,source.number];
+  const colors=multi?['#658ca7','#d18b35','#3c9677','#a26db3','#c75656','#5479b7','#8d923d','#bb678e']:['#d18b35','#658ca7'],names=multi?result.parts.map(p=>p.number):[result.number||I18n.text('Nyt kort'),source.number];
   const all=polygons.map((_,i)=>i),combined=multi?'Alle foreslåede kort':'Begge kortgrænser';
   const label=a=>a.label||[a.road,a.number,a.floor,a.door].filter(Boolean).join(' ');
   const map=(indices)=>{
@@ -101,7 +123,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  splitBackgroundOptions(id){
   const offline=state.settings?.external_data_enabled===false,available=!!state.offline_basemap?.available;
-  return `<label for="${id}">${ui('Kortbaggrund')}</label><select id="${id}"><option value="local">${ui('Lokale kortdata')}</option>${available?`<option value="protomaps">${ui('Offline vejkort · Protomaps')}</option>`:''}${offline?'':`<option value="road">${ui('Vejkort · OpenStreetMap')}</option>`}</select>`;
+  return `<label for="${id}">${ui('Kortbaggrund')}</label><select id="${id}"><option value="local" ${available?'':'selected'}>${ui('Lokale kortdata')}</option>${available?`<option value="protomaps" selected>${ui('Offline vejkort · Protomaps')}</option>`:''}${offline?'':`<option value="road">${ui('Vejkort · OpenStreetMap')}</option>`}</select>`;
  },
  splitTiles(frame,view,mode){
   if(mode==='local'||mode==='road'&&state.settings?.external_data_enabled===false||mode==='protomaps'&&!state.offline_basemap?.available)return '';
@@ -127,7 +149,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   let pan=null;svg.addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('[data-part-vertex],[data-part-edge],[data-split-house]'))return;pan={id:e.pointerId,x:e.clientX,y:e.clientY,view:view.slice()};svg.setPointerCapture(e.pointerId);e.preventDefault();});
   svg.addEventListener('pointermove',e=>{if(pan?.id!==e.pointerId)return;const m=svg.getScreenCTM();if(!m)return;const scale=Math.hypot(m.a,m.b);set([pan.view[0]-(e.clientX-pan.x)/scale,pan.view[1]-(e.clientY-pan.y)/scale,pan.view[2]]);});
   for(const type of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(type,e=>{if(pan?.id===e.pointerId)pan=null;});
-  background?.addEventListener('change',()=>set(view));
+  background?.addEventListener('change',()=>set(view));set(view);
   return {zoom,reset:()=>set([0,0,300,300]),point};
  },
  splitMapControls(prefix){return `<div class="toolbar"><button type="button" id="${prefix}In" aria-label="${esc(I18n.text('Zoom ind'))}">+</button><button type="button" id="${prefix}Out" aria-label="${esc(I18n.text('Zoom ud'))}">−</button><button type="button" id="${prefix}Fit">${ui('Vis hele området')}</button></div>`;},
@@ -145,7 +167,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const movable=p=>!fixed(p)||onEdge(p)>=0&&!parent.some(q=>key(p)===key(q));
   // Normalize shared T junctions before editing: a moved junction must be
   // represented by the same vertex in every ring that touches it.
-  const vertices=[...new Map([...parent,...rings.flat()].map(p=>[key(p),p])).values()];
+  const vertices=[...new Map(rings.flat().map(p=>[key(p),p])).values()];
   rings=rings.map(ring=>ring.flatMap((a,i)=>{
    const b=ring[(i+1)%ring.length],dx=b[0]-a[0],dy=b[1]-a[1],den=dx*dx+dy*dy;
    return [a,...vertices.filter(p=>key(p)!==key(a)&&key(p)!==key(b)&&dist(p,a,b)<=1e-7).map(p=>({p,t:((p[0]-a[0])*dx+(p[1]-a[1])*dy)/den})).filter(q=>q.t>0&&q.t<1).sort((a,b)=>a.t-b.t).map(q=>q.p)];
@@ -156,26 +178,28 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const contains=(p,r)=>{let inside=false;for(let i=0;i<r.length;i++){const a=r[i],b=r[(i+1)%r.length],cross=(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0]);if(Math.abs(cross)<1e-12&&dist(p,a,b)<=1e-7)return true;if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;}return inside;};
   const roads=(result.map_context||[]).map(r=>r.entity==='building'?`<polygon points="${shape(r.points)}" fill="#b9c3c4" fill-opacity=".4"/>`:`<polyline points="${shape(r.points)}" fill="none" stroke="${r.entity==='divider'?'#82b5d3':'#b4bdc4'}" stroke-width="2"/>`).join('');
   const {expected,confirm,split_line,edited_polygons,...draft}=pending;
-  openDialog(`<h2>${ui('Redigér fælles grænser og historikkort')}</h2><p>${ui('Træk knækpunkter og endepunkter langs ydergrænsen. Tilføj med plus, eller vælg et indre knækpunkt og fjern det. Ydergrænsens form er låst.')}</p><form data-work-form="partition-edit" data-mode="${pending.mode}" data-source="${esc(source.id)}"><input type="hidden" name="geometry"><svg id="partitionEditMap" viewBox="0 0 300 300" width="100%" style="max-height:420px;display:block;touch-action:none" role="group" aria-label="${esc(I18n.text('Redigér fælles grænser og historikkort'))}"><g id="partitionEditTiles"></g><g id="partitionEditOverlay"></g></svg>${this.splitMapControls('partitionZoom')}${this.splitBackgroundOptions('partitionBackground')}<p class="hint">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p><div class="toolbar"><button type="button" id="partitionEditRemove" disabled>${ui('Fjern knækpunkt')}</button><button type="button" id="partitionEditUndo">${ui('Fortryd knækpunkt')}</button><button type="button" id="partitionEditReset">${ui('Nulstil grænser')}</button></div><label for="partitionOriginal">${ui('Område der skal beholde det oprindelige kortnummer og historikken')}</label><select id="partitionOriginal" name="original">${names.map((n,i)=>`<option value="${i}" ${i===original?'selected':''}>${ui('Område {number}',{number:i+1})} · ${esc(n)}</option>`).join('')}</select><div id="partitionEditCounts" role="status"></div><p id="partitionEditError" role="alert"></p><p class="hint">${ui('Serveren kontrollerer grænser og adresser igen. Ingen kort ændres før endelig godkendelse.')}</p>${formEnd('Vis ændringen først')}</form>`,I18n.language());
+  const settings=multi?'':`<section class="settingsSection"><label>${ui('Nyt kortnummer')}</label><input name="number" maxlength="30" required value="${esc(draft.number||'')}"><label>${ui('Navn på det nye kort')}</label><input name="name" maxlength="100" value="${esc(draft.name||'')}"><details><summary>${ui('Flere kortindstillinger')}</summary><label>${ui('Internt nummer · bogstaver og tal (valgfrit)')}</label><input name="internal_number" maxlength="30" pattern="[A-Za-z0-9]*" value="${esc(draft.internal_number||'')}"><label>${ui('Internt distriktskortnavn · valgfrit')}</label><input name="internal_name" maxlength="160" value="${esc(draft.internal_name||'')}"><div class="twocol"><div><label>${ui('Område')}</label><select name="area_id">${areaOptions(draft.area_id||'')}</select></div><div><label>${ui('Distriktstype')}</label><select name="kind">${['Ukendt','By','Land'].map(v=>`<option value="${v}" ${draft.kind===v?'selected':''}>${esc(I18n.text(v))}</option>`).join('')}</select></div></div><label>${ui('Farve på kortets grænse')}</label><input type="color" name="map_color" value="${esc(draft.map_color||cardColor(source))}"><label class="check"><input name="planned" type="checkbox" ${draft.planned?'checked':''}> ${ui('Distriktskort under opbygning')}</label></details></section>`;
+  openDialog(`<h2>${ui('Opdel distriktskort')}</h2><p class="hint">${ui('Træk punkterne på kortet. Plus tilføjer et punkt, og Fjern punkt sletter et valgt punkt, når grænsen stadig hænger sammen.')}</p><form data-work-form="partition-edit" data-mode="${pending.mode}" data-source="${esc(source.id)}"><input type="hidden" name="geometry"><div id="partitionEditCounts" role="status"></div><svg id="partitionEditMap" viewBox="0 0 300 300" width="100%" style="max-height:62vh;display:block;touch-action:none" role="group" aria-label="${esc(I18n.text('Redigér fælles grænser og historikkort'))}"><g id="partitionEditTiles"></g><g id="partitionEditOverlay"></g></svg>${this.splitMapControls('partitionZoom')}${this.splitBackgroundOptions('partitionBackground')}<p class="hint">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p><div class="toolbar"><button type="button" id="partitionEditRemove" disabled>${ui('Fjern punkt')}</button><button type="button" id="partitionEditUndo">${ui('Fortryd')}</button><button type="button" id="partitionEditReset">${ui('Nulstil grænser')}</button></div><label for="partitionOriginal">${ui('Område der skal beholde det oprindelige kortnummer og historikken')}</label><select id="partitionOriginal" name="original">${names.map((n,i)=>`<option value="${i}" ${i===original?'selected':''}>${ui('Område {number}',{number:i+1})} · ${esc(n)}</option>`).join('')}</select><p id="partitionEditError" role="alert"></p>${settings}${multi?'':`<div class="toolbar"><button type="button" data-work="partition-addresses">${ui('Vælg adresser manuelt')}</button><button type="button" data-work="open-multi-split" data-id="${esc(source.id)}">${ui('Opdel i 3–8 kort')}</button></div>`}<p class="hint">${ui('Serveren kontrollerer grænser og adresser igen. Ingen kort ændres før endelig godkendelse.')}</p>${formEnd('Vis ændringen først')}</form>`,I18n.language());
   const form=el('dialog').querySelector('[data-work-form=partition-edit]'),svg=el('partitionEditMap'),keep=el('partitionOriginal'),entry={form,draft,revision:state.revision,generation:openDialog.generation,page,valid:false,rings:null};
   this.partitionEdit=entry;this.restructure=null;this.restructureContext=null;
   const owners=()=>{const counts=rings.map(()=>0),ids=rings.map(()=>[]),houses=new Map(),coords=new Map();let valid=true;
    for(const a of rows){const p=[a.lng,a.lat],hits=rings.map((r,i)=>contains(p,r)?i:-1).filter(i=>i>=0);if(hits.length!==1){valid=false;continue;}const i=hits[0],house=SplitSuggestions.houseKey(a),coord=key(p);if(houses.has(house)&&houses.get(house)!==i||coords.has(coord)&&coords.get(coord)!==i)valid=false;houses.set(house,i);coords.set(coord,i);counts[i]+=a.count;ids[i].push(a.id);}
    return {counts,ids,valid:valid&&counts.every(n=>n>0)};
   };
+  const outerRedundant=(p,r)=>{if(!fixed(p))return false;const i=r.findIndex(q=>key(q)===key(p));if(i<0||r.length<=3)return false;const a=r[(i+r.length-1)%r.length],b=r[(i+1)%r.length];return fixed(a)&&fixed(b)&&dist(p,a,b)<=1e-10;};
   const topology=()=>{const vertices=new Map(),edges=new Map();
    rings.forEach((r,ri)=>r.forEach((p,i)=>{const k=key(p),q=r[(i+1)%r.length],ek=JSON.stringify([k,key(q)].sort());if(!vertices.has(k))vertices.set(k,{p,rings:new Set()});vertices.get(k).rings.add(ri);if(!edges.has(ek))edges.set(ek,{a:p,b:q,refs:[]});edges.get(ek).refs.push([ri,i]);}));
-   return {vertices:[...vertices.values()].filter(v=>v.rings.size>=2&&movable(v.p)),edges:[...edges.values()].filter(e=>e.refs.length===2&&e.refs[0][0]!==e.refs[1][0])};
+   return {vertices:[...vertices.values()].filter(v=>v.rings.size>=2&&movable(v.p)||v.rings.size===1&&outerRedundant(v.p,rings[[...v.rings][0]])),edges:[...edges.values()].filter(e=>e.refs.length===2&&e.refs[0][0]!==e.refs[1][0])};
   };
   let handles=topology(),selectedVertex=null;
-  const removable=k=>{if(!k)return false;const matches=rings.filter(r=>r.some(p=>key(p)===k));if(matches.length!==2||matches.some(r=>r.length<=3)||fixed(matches[0].find(p=>key(p)===k)))return false;const ends=matches.map(r=>{const i=r.findIndex(p=>key(p)===k);return [key(r[(i+r.length-1)%r.length]),key(r[(i+1)%r.length])].sort().join('|');});return ends[0]===ends[1];};
+  const removable=k=>{if(!k)return false;const matches=rings.filter(r=>r.some(p=>key(p)===k));if(matches.length===1)return outerRedundant(matches[0].find(p=>key(p)===k),matches[0]);if(matches.length!==2||matches.some(r=>r.length<=3)||fixed(matches[0].find(p=>key(p)===k)))return false;const ends=matches.map(r=>{const i=r.findIndex(p=>key(p)===k);return [key(r[(i+r.length-1)%r.length]),key(r[(i+1)%r.length])].sort().join('|');});return ends[0]===ends[1];};
   const paint=()=>{
-   const owner=owners(),labels=names.slice(),chosen=Number(keep.value);[labels[original],labels[chosen]]=[labels[chosen],labels[original]];
+   const owner=owners(),labels=names.slice(),chosen=Number(keep.value);if(!multi)labels[0]=form.elements.number.value.trim()||I18n.text('Nyt kort');[labels[original],labels[chosen]]=[labels[chosen],labels[original]];
    handles=topology();
    const shapes=rings.map((r,i)=>`<polygon points="${shape(r)}" fill="${colors[i]}" fill-opacity=".18" stroke="${colors[i]}" stroke-width="2"/>`).join('');
    const dots=rows.map(a=>{const p=[a.lng,a.lat],i=owner.ids.findIndex(ids=>ids.includes(a.id));return `<circle cx="${x(p)}" cy="${y(p)}" r="3" fill="${i<0?'#d64c4c':colors[i]}"><title>${esc(a.label||a.road+' '+a.number)}</title></circle>`;}).join('');
    const mids=handles.edges.map((e,i)=>{const p=round([(e.a[0]+e.b[0])/2,(e.a[1]+e.b[1])/2]);if(fixed(p)||key(p)===key(e.a)||key(p)===key(e.b))return '';return `<g data-part-edge="${i}" tabindex="0" role="button" aria-label="${esc(I18n.text('Tilføj knækpunkt'))}" style="cursor:copy"><circle cx="${x(p)}" cy="${y(p)}" r="6" fill="#fff" stroke="#477596" stroke-width="1.5"/><path d="M${x(p)-3} ${y(p)}h6 M${x(p)} ${y(p)-3}v6" stroke="#477596" stroke-width="1.5"/></g>`;}).join('');
-   const nodes=handles.vertices.map((v,i)=>`<circle data-part-vertex="${i}" cx="${x(v.p)}" cy="${y(v.p)}" r="6" fill="${key(v.p)===selectedVertex?'#d64c4c':fixed(v.p)?'#477596':'#d18b35'}" stroke="white" stroke-width="1.5" tabindex="0" role="button" aria-label="${esc(I18n.text(fixed(v.p)?'Flyt endepunkt langs ydergrænsen':'Flyt knækpunkt'))}" style="cursor:move"/>`).join('');
+   const nodes=handles.vertices.map((v,i)=>`<circle data-part-vertex="${i}" cx="${x(v.p)}" cy="${y(v.p)}" r="6" fill="${key(v.p)===selectedVertex?'#d64c4c':fixed(v.p)?'#477596':'#d18b35'}" stroke="white" stroke-width="1.5" tabindex="0" role="button" aria-label="${esc(I18n.text(v.rings.size===1?'Vælg punkt på ydergrænsen':fixed(v.p)?'Flyt endepunkt langs ydergrænsen':'Flyt knækpunkt'))}" style="cursor:move"/>`).join('');
    el('partitionEditOverlay').innerHTML=roads+shapes+dots+mids+nodes;
    el('partitionEditRemove').disabled=!removable(selectedVertex);
    el('partitionEditCounts').innerHTML=owner.counts.map((n,i)=>`<p><b style="color:${colors[i]}">${ui('Område {number}',{number:i+1})} · ${esc(labels[i])}</b> · ${ui('{count} besøg',{count:n})}${i===chosen?' · '+ui('Beholder historikken'):''}</p>`).join('');
@@ -188,7 +212,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const insert=i=>{const e=handles.edges[i];if(!e)return null;const p=round([(e.a[0]+e.b[0])/2,(e.a[1]+e.b[1])/2]);if(fixed(p)||key(p)===key(e.a)||key(p)===key(e.b))return null;snapshot();for(const [ri,j] of e.refs)rings[ri].splice(j+1,0,p.slice());paint();return key(p);};
   const remove=k=>{if(!removable(k))return;snapshot();rings=rings.map(r=>r.filter(p=>key(p)!==k));selectedVertex=null;paint();};
   const move=(old,p)=>{
-   const previous=rings.flat().find(q=>key(q)===old);if(!previous)return old;
+   const previous=rings.flat().find(q=>key(q)===old);if(!previous||rings.filter(r=>r.some(q=>key(q)===old)).length<2)return old;
    if(fixed(previous)){
     const edge=onEdge(previous);if(edge<0)return old;
     const a=parent[edge],b=parent[(edge+1)%parent.length],dx=b[0]-a[0],dy=b[1]-a[1],den=dx*dx+dy*dy,t=q=>((q[0]-a[0])*dx+(q[1]-a[1])*dy)/den,at=t(previous);
@@ -208,7 +232,12 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   el('partitionEditRemove').addEventListener('click',()=>remove(selectedVertex));
   el('partitionEditUndo').addEventListener('click',()=>{if(history.length){rings=history.pop();selectedVertex=null;paint();}});
   el('partitionEditReset').addEventListener('click',()=>{snapshot();rings=copy(start);selectedVertex=null;keep.value=String(original);paint();});
-  keep.addEventListener('change',paint);paint();
+  keep.addEventListener('change',paint);if(!multi)form.elements.number.addEventListener('input',paint);paint();
+ },
+ partitionEditPayload(entry){
+  const payload={...entry.draft,edited_polygons:entry.rings};
+  if(payload.mode==='split'){const fields=new FormData(entry.form);for(const key of ['number','name','internal_number','internal_name','area_id','kind','map_color'])payload[key]=fields.get(key);payload.planned=fields.has('planned');}
+  return payload;
  },
  manualSplitForm(){
   const pending=this.restructure,context=this.restructureContext,result=this.splitPreviewResult;
@@ -1133,7 +1162,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'missing':if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed('Adresser'))break;closeDialog();page='Adresser';addressTab='Mangler på kort';render();break;
   case 'accept-address':case 'reject-address':if(window.confirm(I18n.text(action==='accept-address'?'Godkend denne ændring i adresseregisteret? Eksisterende kort skal kontrolleres særskilt.':'Afvis denne adresseændring?'))){const generation=openDialog.generation,origin=page;await mutate('address.change.review',{id:d.id,decision:action==='accept-address'?'accept':'reject'});if(generation===openDialog.generation&&origin===page&&page!=='Opfølgninger')openDialog(this.addressChanges(),I18n.language());}break;
   case 'activity':{const generation=openDialog.generation,origin=page,section=Navigation.settingsSection,result=await(await api('/api/activity')).json();if(openDialog.generation!==generation||page!==origin||Navigation.settingsSection!==section)return;this.activityData=result.items;openDialog(this.activity(),I18n.language());break;}
-  case 'split':this.restructureForm('split',d.id);break;case 'merge':this.restructureForm('merge',d.id||'');break;
+  case 'split':await this.startSplitEditor(d.id);break;case 'merge':this.restructureForm('merge',d.id||'');break;
   case 'save-view':openDialog(`<h2>${ui('Gem visning')}</h2><form data-work-form="save-view"><label>${ui('Navn')}</label><input name="name" maxlength="60" required>${formEnd('Gem visning')}</form>`,I18n.language());break;
   case 'delete-view':await mutate('filter.delete',{id:d.id});break;
   case 'split-alternatives':this.findSplitAlternatives();break;
@@ -1141,6 +1170,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'open-multi-split':this.multiSplitForm(d.id);break;
   case 'revise-multi-split':this.reviseMultiSplit();break;
   case 'edit-partition':this.partitionEditForm();break;
+  case 'partition-addresses':{const e=this.partitionEdit;if(!e||e.draft.mode!=='split'||e.revision!==state.revision||e.generation!==openDialog.generation||e.page!==page||!el('dialog').open)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');this.restructureForm('split',e.draft.ids[0],this.partitionEditPayload(e));break;}
   case 'manual-split':this.manualSplitForm();break;
   case 'manual-split-back':{const f=el('dialog').querySelector('[data-work-form=manual-split]'),entry=this.manualSplitEntry(f);this.restructureForm('split',entry.draft.ids[0],{...entry.draft,address_ids:entry.ids});break;}
   case 'revise-split':this.reviseSplit();break;
@@ -1166,10 +1196,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   case 'save-view':await mutate('filter.save',{name:data.name,view:{page,query,area,status,addressTab,addressPostcode,...(page==='Kortoversigt'?{filters:OverviewMap.filters}:{})}});break;
   case 'redistribute':{if(!['latest','interim','finalize'].includes(data.policy))throw Error('Vælg et forløb');const payload={mode:data.policy==='latest'?'transfer':data.policy,ids:fd.getAll('ids'),address_ids:fd.getAll('address_ids'),number:data.policy==='interim'?data.interim_number:data.target_number,name:data.policy==='interim'?data.interim_name:''};await this.previewRestructure(form,payload);break;}
-  case 'partition-edit':{const entry=this.partitionEdit;if(!entry||entry.form!==form||entry.generation!==openDialog.generation||entry.revision!==state.revision||entry.page!==page||!el('dialog').open||!entry.valid)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');await this.previewRestructure(form,{...entry.draft,edited_polygons:entry.rings});break;}
-  case 'multi-split':{const fields=[...form.querySelectorAll('[data-multi-card]:not([disabled])')];const new_cards=fields.map(f=>Object.fromEntries([...f.querySelectorAll('input,select')].map(n=>[n.name,n.type==='checkbox'?n.checked:n.value])));await this.previewRestructure(form,{mode:'multi_split',ids:[form.dataset.source],new_cards});break;}
+  case 'partition-edit':{const entry=this.partitionEdit;if(!entry||entry.form!==form||entry.generation!==openDialog.generation||entry.revision!==state.revision||entry.page!==page||!el('dialog').open||!entry.valid)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');await this.previewRestructure(form,this.partitionEditPayload(entry));break;}
+  case 'multi-split':{const fields=[...form.querySelectorAll('[data-multi-card]:not([disabled])')];const new_cards=fields.map(f=>Object.fromEntries([...f.querySelectorAll('input,select')].map(n=>[n.name,n.type==='checkbox'?n.checked:n.value])));await this.previewRestructure(form,{mode:'multi_split',ids:[form.dataset.source],new_cards},true);break;}
   case 'manual-split':{const entry=this.manualSplitEntry(form);if(!entry.valid)throw Error('Flyt linjen, så begge kort får adresser, og ingen huse deles.');await this.previewRestructure(form,{...entry.draft,address_ids:entry.ids,split_line:entry.line});break;}
-  case 'restructure':{const payload={mode:form.dataset.mode,ids:form.dataset.mode==='split'?[form.dataset.source]:fd.getAll('ids'),number:data.number,name:data.name,internal_number:data.internal_number,internal_name:data.internal_name,area_id:data.area_id,kind:data.kind,map_color:data.map_color,planned:fd.has('planned'),address_ids:fd.getAll('address_ids')};await this.previewRestructure(form,payload);break;}
+  case 'restructure':{const payload={mode:form.dataset.mode,ids:form.dataset.mode==='split'?[form.dataset.source]:fd.getAll('ids'),number:data.number,name:data.name,internal_number:data.internal_number,internal_name:data.internal_name,area_id:data.area_id,kind:data.kind,map_color:data.map_color,planned:fd.has('planned'),address_ids:fd.getAll('address_ids')};await this.previewRestructure(form,payload,payload.mode==='split');break;}
  }},
  applyView(id){const item=(state.settings.saved_views||[]).find(v=>v.id===id);if(!item)return;this.remember();const v=item.view;page=['Distrikter','Kortoversigt','Adresser'].includes(v.page)?v.page:'Distrikter';query=v.query||'';area=v.area||'';status=v.status||'Alle';addressTab=v.addressTab||'Mangler på kort';addressPostcode=v.addressPostcode||'';if(page==='Kortoversigt'&&v.filters)OverviewMap.filters={...OverviewMap.filters,...v.filters};render();toast('Visning: '+item.name);},
  boot(){if(typeof window.addEventListener!=='function')return;window.addEventListener('offline',()=>this.connectionChanged('offline'));window.addEventListener('online',()=>{this.checkConnection(true);});this.connectionBooted=true;this.scheduleConnection(this.connectionState==='connected'?30000:2000);

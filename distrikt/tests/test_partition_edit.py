@@ -44,3 +44,7 @@ class PartitionEditTests(unittest.TestCase):
         self.assertEqual([p['visits'] for p in parts],[2,1])
         a[1]=b[0]=[10.018,55.0002]
         with self.assertRaises(ValueError):edited_partition(P,ROWS,[a,b],2)
+
+    def test_removing_redundant_exterior_point_preserves_original_shape(self):
+        parent=[[10,55],[10.005,55],[10.03,55],[10.03,55.03],[10,55.03]]
+        self.assertEqual([p['visits'] for p in edited_partition(parent,ROWS,[A,B],2)],[1,2])

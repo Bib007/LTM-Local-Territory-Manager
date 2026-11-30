@@ -1,6 +1,12 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Beregner opdelingsforslag…':'Calculating split proposal…',
+ 'Træk punkterne på kortet. Plus tilføjer et punkt, og Fjern punkt sletter et valgt punkt, når grænsen stadig hænger sammen.':'Drag points on the map. Plus adds a point, and Remove point removes a selected point when the boundary remains connected.',
+ 'Flere kortindstillinger':'More card settings',
+ 'Fjern punkt':'Remove point',
+ 'Vælg adresser manuelt':'Select addresses manually',
+ 'Vælg punkt på ydergrænsen':'Select point on the outer boundary',
  'Træk knækpunkter og endepunkter langs ydergrænsen. Tilføj med plus, eller vælg et indre knækpunkt og fjern det. Ydergrænsens form er låst.':'Drag vertices and endpoints along the outer boundary. Add a bend using plus, or select and remove an internal vertex. The outer boundary shape is locked.',
  'Fjern knækpunkt':'Remove boundary vertex',
  'Flyt endepunkt langs ydergrænsen':'Move endpoint along the outer boundary',
@@ -258,11 +264,7 @@ const SplitSuggestions={
   if(action==='finalize'){const source=card(id),target=card(source?.interim_transfer?.target_id);if(!state.profile||ProfilesUI.canAction('card.restructure.preview'))this.transferForm(source,target,source?.geo_addresses||[],true);return;}
   const proposal=this.current?.suggestions.find(m=>m.c.id===id);
   if(action!=='split'||!proposal?.split||loanFor(id)||card(id)?.in_folder||state.profile&&!ProfilesUI.canAction('card.restructure.preview'))return;
-  Workspace.restructureForm('split',id);
-  const chosen=new Set(proposal.split.units.map(a=>a.id)),form=el('dialog').querySelector('[data-work-form=restructure]');
-  for(const input of form.querySelectorAll('input[name=address_ids]'))input.checked=chosen.has(input.value);
-  Workspace.splitCounts?.(form);
-  if(typeof FormDrafts!=='undefined')FormDrafts.capture(form);
+  await Workspace.startSplitEditor(id,proposal.split.units.map(a=>a.id));
  }
 };
 document.addEventListener('click',event=>{const b=event.target.closest('[data-split-suggestions]');if(!b)return;event.preventDefault();SplitSuggestions.handle(b.dataset.splitSuggestions,b.dataset.id,b.dataset.target).catch(error=>toast(error));});
