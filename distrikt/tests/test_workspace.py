@@ -73,6 +73,19 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(result['kind'],'Land');self.assertEqual(result['internal_number'],'T002');self.assertEqual(result['map_color'],'#123456');self.assertTrue(result['planned'])
   self.assertEqual(result['geo_polygon'],preview['polygons'][0])
   self.assertEqual(self.s.get('cards',c)['geo_polygon'],preview['polygons'][1])
+ def test_manual_split_preview_exact_membership_and_stale_line(self):
+  from territory_partition import overlaps
+  c,records=self.geo_card()
+  payload={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]],'split_line':{'angle':0,'position':500}}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertEqual(preview['split_basis']['kind'],'manual')
+  self.assertFalse(overlaps(*preview['polygons']))
+  self.assertEqual(self.s.get('cards',c),before)
+  for change in ({'address_ids':[records[0]['id']]},{'split_line':{'angle':0,'position':501}},{'split_line':{'angle':True,'position':500}}):
+   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT',**change))
+  new=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  self.assertEqual(self.s.get('cards',new)['geo_polygon'],preview['polygons'][0])
  def test_split_interleaved_addresses_rejected_without_writes(self):
   c,r=self.geo_card()
   before=self.s.get('cards',c)

@@ -3,6 +3,9 @@
 const I18n={
  current:'en',
  english:{
+  "Ugyldig skillelinje.":"Invalid dividing line.",
+  "Skillelinjen passer ikke med adressevalget. Flyt den lidt og kontrollér igen.":"The dividing line does not match the selected addresses. Move it slightly and review again.",
+  "Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.":"The dividing line does not create two connected cards. Move or rotate it.",
   "Ugyldige kortindstillinger.":"Invalid card settings.",
   "Det interne nummer er ugyldigt eller findes allerede.":"The internal number is invalid or already exists.",
   "Tegn en grænse på det eksisterende kort før opdeling.":"Draw a boundary on the existing card before splitting.",

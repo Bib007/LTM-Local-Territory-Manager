@@ -294,8 +294,8 @@ class WorkflowStore:
             polygons,basis=split_selected(source['geo_polygon'],chosen,[a for a in members if a['id'] not in moving],
                                     [c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3],
                                     roads=[r for r in context if r['entity']=='road'],
-                                    dividers=[r for r in context if r['entity']=='divider'],with_basis=True)
-        expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
+                                    dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
+        expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
         if polygons:result.update(polygons=polygons,split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
         if action.endswith('preview'):return result

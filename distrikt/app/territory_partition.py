@@ -227,7 +227,7 @@ def partition(poly,addresses,target,roads=(),dividers=()):
     return result
 
 
-def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(), *, with_basis=False):
+def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(), *, with_basis=False, manual_line=None):
     """Split the existing polygon once; never create two independent hulls."""
     poly=valid_polygon(poly,limit=5000)
     if not chosen or not remaining:raise ValueError('Vælg adresser på begge kort.')
@@ -252,6 +252,26 @@ def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(),
     def output(pair,kind,name=''):
         return (pair,{'kind':kind,'name':name}) if with_basis else pair
     from territory_paths import divider_paths,road_paths,network_paths,split_polygon_path,MAX_ATTEMPTS,MAX_OWNERSHIP_WORK
+    if manual_line is not None:
+        if (not isinstance(manual_line,dict) or set(manual_line)!= {'angle','position'}
+                or type(manual_line['angle']) is not int or not 0<=manual_line['angle']<360
+                or type(manual_line['position']) is not int or not 0<=manual_line['position']<=1000):
+            raise ValueError('Ugyldig skillelinje.')
+        t=math.radians(manual_line['angle']);normal=(math.cos(t)*scale,math.sin(t))
+        project=lambda q:q[0]*normal[0]+q[1]*normal[1]
+        bounds=[project(q) for q in poly]
+        cut=min(bounds)+(max(bounds)-min(bounds))*manual_line['position']/1000
+        # The new card is always the low-projection side. Server checks the
+        # exact address set rather than trusting browser-supplied membership.
+        if any(project(q)>=cut-1e-10 for q in left) or any(project(q)<=cut+1e-10 for q in right):
+            raise ValueError('Skillelinjen passer ikke med adressevalget. Flyt den lidt og kontrollér igen.')
+        try:parts=split_polygon_line(poly,normal,cut)
+        except ValueError:raise ValueError('Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.')
+        if (len(left)+len(right))*sum(map(len,parts))>MAX_OWNERSHIP_WORK:
+            raise ValueError('Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.')
+        pair=exact_pair(parts)
+        if pair is None:raise ValueError('Skillelinjen giver ikke to sammenhængende kort. Flyt eller drej den.')
+        return output(pair,'manual')
     # Prefer actual continuous features when they separate the exact selected
     # houses. Never extend a dead end or change the address assignment.
     for kind,paths in (('divider',divider_paths(dividers,poly)),('road',road_paths(roads,poly)),('road',network_paths(roads,poly))):

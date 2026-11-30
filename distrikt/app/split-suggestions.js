@@ -1,6 +1,12 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Flyt skillelinjen på kortet':'Move the dividing line on the map',
+ 'Træk den stiplede linje eller brug skyderne. Adresser og besøg flyttes i forhåndsvisningen, ikke i databasen.':'Drag the dashed line or use the sliders. Addresses and visits move in the preview, not in the database.',
+ 'Vinkel på skillelinjen':'Dividing line angle',
+ 'Placering af skillelinjen':'Dividing line position',
+ 'Flyt linjen, så begge kort får adresser, og ingen huse deles.':'Move the line so both cards have addresses and no buildings are split.',
+ 'Manuelt valgt skillelinje.':'Manually selected dividing line.',
  'Ønsket antal besøg på det nye kort':'Desired visits on the new card',
  'Find alternative opdelinger':'Find alternative splits',
  'Forslag {number}: {count} / {remaining} besøg':'Option {number}: {count} / {remaining} visits',
