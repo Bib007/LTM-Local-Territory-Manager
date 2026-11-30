@@ -408,7 +408,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/mutate' and data.get('action') in (
                     'setup.territory-helper.preview','setup.territory-helper.apply',
                     'setup.territory-helper.review','setup.territory-helper.repair'):
-                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):
+                if self.profile_user and self.profile_user.get('desk_only'):
                     raise PermissionError()
                 payload=data.get('data')
                 if not isinstance(payload,dict):raise ValueError('Ugyldige data.')
@@ -420,7 +420,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/photo/read':return self.send(self.server.photo_ocr.start(data))
             if self.path=='/api/photo/cancel':return self.send(self.server.photo_ocr.cancel(data.get('id')))
             if self.path=='/api/export/territory-helper':
-                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
+                if self.profile_user and self.profile_user.get('desk_only'):raise PermissionError()
                 from territory_helper_export import write_export
                 phase=data.get('phase','boundaries')
                 if phase not in ('boundaries','matched'):raise ValueError('Vælg et eksporttrin.')
@@ -457,7 +457,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 from address_provider import require_external_data
                 require_external_data(self.server.store)
             if self.path=='/api/address-source/overture-preview':
-                if not self.server.beta or (self.profile_user and self.profile_user.get('desk_only')):raise PermissionError()
+                if self.profile_user and self.profile_user.get('desk_only'):raise PermissionError()
                 from overture_preview import download_preview
                 return self.send(download_preview(data.get('bbox')))
             if self.path=='/api/address-source/connect':return self.send(self.server.address_source.connect(data.get('api_key')))

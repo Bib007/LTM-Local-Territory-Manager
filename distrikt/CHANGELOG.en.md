@@ -10,6 +10,10 @@
 - **Do-not-call, reports and readable archives:** Adjust the do-not-call match threshold (80–99%, default 95%), show area names on report maps, and use editable S-12, do-not-call and S-13 reading copies. Improved revision checks and pagination.
 - **Other changes:** Consolidated card settings and Google Drive opacity, improved international map display and internal fixes. Automatic history anonymisation remains disabled. The separate do-not-call saving optimisation in PR #213 is not included.
 
+## 1.15.0-beta.14 · 2026-11-30
+
+- Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.
+
 ## 1.15.0-beta.13 · 2026-11-30
 
 - When splitting a territory, all new cards inherit the recorded completion dates. Copied completions are marked in the history; previous assignments, notes and visit counts are not copied.

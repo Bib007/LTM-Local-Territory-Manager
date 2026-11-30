@@ -10,6 +10,10 @@
 - **IB, rapporter og læsearkiv:** Juster matchgrænsen for IB (80–99 %, standard 95 %), vis områdenavne på rapportkort, og brug redigerbare S-12-, IB- og S-13-læsekopier. Forbedret revisionskontrol og sideopdeling.
 - **Øvrigt:** Kortindstillinger og Google Drive-gennemsigtighed samlet, forbedret international kortvisning og interne rettelser. Automatisk anonymisering af historik er ikke aktiveret. Den særskilte optimering af IB-gemning i PR #213 er ikke medtaget.
 
+## 1.15.0-beta.14 · 2026-11-30
+
+- Territory Helper-import og -eksport samt forhåndsvisning af Overture Maps er tilgængelige i både Stable og Beta med de gældende adgangsrettigheder.
+
 ## 1.15.0-beta.13 · 2026-11-30
 
 - Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
