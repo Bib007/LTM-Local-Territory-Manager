@@ -1,6 +1,13 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Træk knækpunkter og endepunkter langs ydergrænsen. Tilføj med plus, eller vælg et indre knækpunkt og fjern det. Ydergrænsens form er låst.':'Drag vertices and endpoints along the outer boundary. Add a bend using plus, or select and remove an internal vertex. The outer boundary shape is locked.',
+ 'Fjern knækpunkt':'Remove boundary vertex',
+ 'Flyt endepunkt langs ydergrænsen':'Move endpoint along the outer boundary',
+ 'Klik på et hus for at vælge eller fravælge det på det nye kort.':'Click a house to select or deselect it for the new card.',
+ 'Vælg adresser på kortet':'Select addresses on the map',
+ 'Zoom ind':'Zoom in',
+ 'Zoom ud':'Zoom out',
  'Redigér fælles grænser og historikkort':'Edit shared boundaries and retained history',
  'Træk indre knækpunkter. Klik på et plus på en fælles kant for at tilføje et knæk. Ydergrænsen er låst.':'Drag internal vertices. Click a plus on a shared edge to add a bend. The outer boundary is locked.',
  'Tilføj knækpunkt':'Add boundary vertex',

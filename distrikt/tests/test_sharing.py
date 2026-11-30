@@ -155,6 +155,29 @@ class SharingTests(unittest.TestCase):
         self.assertEqual(self.row()['status'],'published');self.assertEqual(self.p.drive.withdrawals,[])
         self.finish();self.s.mutate('workflow.undo',{});self.p.process_one()
         self.assertEqual(self.row()['status'],'published')
+    def test_split_invalidates_old_shared_map_without_publishing_new_card(self):
+        # Fictional addresses and fake Drive only. Simulate a return not yet
+        # reconciled by the background publication worker.
+        with self.s.transaction():
+            c=self.s.require('cards',self.c)
+            a=[{'id':'split-a'+str(i),'road':'Fiktiv vej','number':str(i+1),'postcode':'9999','lng':10.002+i*.004,'lat':55.01,'count':1} for i in range(4)]
+            c.update(temporary=False,geo_addresses=a,address_ids=[r['id'] for r in a],geo_polygon=[[10,55],[10.02,55],[10.02,55.02],[10,55.02]])
+            self.s.put('cards',c)
+        self.enqueue();self.p.process_one()
+        self.assertEqual(self.row()['status'],'published')
+        self.finish()
+        payload={'mode':'split','ids':[self.c],'number':'121','address_ids':[a[0]['id'],a[1]['id']]}
+        preview=self.s.mutate('card.restructure.preview',payload)
+        self.assertTrue(self.p.current(self.row()))
+        result=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))
+        self.assertFalse(self.p.current(self.row()))
+        self.assertIsNone(self.s.get('maps',self.p.key(result['id'])))
+        self.assertEqual(self.p.front_links(),[])
+        self.p.process_one()
+        self.assertIn('TEST_FILE_12345',self.p.drive.withdrawals)
+        self.assertFalse(self.row()['possibly_public'])
+        self.assertEqual(len(self.p.drive.shares),1)
+        self.assertEqual(len(self.p.drive.uploads),1)
     def test_closed_card_is_not_reopened_after_ib_change(self):
         self.enqueue();self.p.process_one();self.finish();self.p.process_one()
         self.s.mutate('ib.save',{'card_id':self.c,'road':'Fiktiv vej','number':'3','date':'2026-01-02'})
