@@ -116,6 +116,24 @@ class WorkspaceTests(unittest.TestCase):
    with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT',**change))
   new=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
   self.assertEqual(self.s.get('cards',new)['geo_polygon'],preview['polygons'][0])
+ def test_multi_split_exact_count_with_uneven_house_weights(self):
+  from territory_partition import partition
+  records=[{'entity':'address','id':'quota'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':weight} for i,weight in enumerate([8,1,1])]
+  self.s.mutate('geo.import',{'records':records,'source':'Fictional local test','label':'Fiktive adresser'})
+  c=self.s.mutate('geo.assign',{'number':'1','address_ids':[a['id'] for a in records]})['id']
+  before=self.s.get('cards',c)
+  self.assertNotEqual(len(partition(before['geo_polygon'],before['geo_addresses'],10/3)),3)
+  payload={'mode':'multi_split','ids':[c],'new_cards':[{'number':'2'},{'number':'3'}]}
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertEqual(len(preview['parts']),3)
+  self.assertEqual(sorted(p['visits'] for p in preview['parts']),[1,1,8])
+  self.assertEqual(self.s.get('cards',c),before)
+  final=dict(payload,edited_polygons=[p['polygon'] for p in preview['parts']])
+  checked=self.s.mutate('card.restructure.preview',final)
+  self.assertEqual(checked['parts'],preview['parts'])
+  self.s.mutate('card.restructure.apply',dict(final,expected=checked['expected'],confirm='ÆNDR KORT'))
+  self.assertEqual(len(self.s.all('cards')),3)
+  self.assertEqual(sorted(a for card in self.s.all('cards') for a in card['address_ids']),sorted(a['id'] for a in records))
  def test_multi_split_atomic_preview_history_and_exact_addresses(self):
   from territory_partition import overlaps
   records=[{'entity':'address','id':'multi'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':1} for i in range(9)]

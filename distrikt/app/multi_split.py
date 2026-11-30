@@ -8,7 +8,7 @@ import re
 import uuid
 from admin_store import signature
 from geography import valid_polygon, point_in_polygon, street_rows
-from territory_partition import partition, area, contained, overlaps, split_map_context
+from territory_partition import partition_exact, area, contained, overlaps, split_map_context
 
 
 def restructure_many(store, action, data):
@@ -67,8 +67,7 @@ def restructure_many(store, action, data):
         from partition_edit import edited_partition
         parts=edited_partition(poly,members,data['edited_polygons'],wanted,[c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3])
     else:
-        parts=partition(poly,members,total/wanted,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'])
-        if len(parts)!=wanted:raise ValueError('Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.')
+        parts=partition_exact(poly,members,wanted,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'],neighbors=[c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3])
         # Default only: users can choose the original region in the editor.
         parts.sort(key=lambda p:(-p['visits'],min(a['id'] for a in p['members'])))
     rings=[p['polygon'] for p in parts]
