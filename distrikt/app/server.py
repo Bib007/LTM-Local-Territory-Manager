@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.0-beta.12'
+VERSION='1.15.0-beta.13'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
