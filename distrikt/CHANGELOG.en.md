@@ -1,5 +1,9 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.14 · 2026-11-30
+
+- Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.
+
 ## 1.15.0-beta.13 · 2026-11-30
 
 - When splitting a territory, all new cards inherit the recorded completion dates. Copied completions are marked in the history; previous assignments, notes and visit counts are not copied.

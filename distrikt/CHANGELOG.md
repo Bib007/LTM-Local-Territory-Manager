@@ -1,5 +1,9 @@
 # Ændringslog
 
+## 1.15.0-beta.14 · 2026-11-30
+
+- Territory Helper-import og -eksport samt forhåndsvisning af Overture Maps er tilgængelige i både Stable og Beta med de gældende adgangsrettigheder.
+
 ## 1.15.0-beta.13 · 2026-11-30
 
 - Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
