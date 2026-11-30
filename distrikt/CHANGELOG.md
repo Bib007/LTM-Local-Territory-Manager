@@ -1,5 +1,12 @@
 # Ændringslog
 
+## 1.15.0-beta.10 · 2026-11-30
+
+- Opdelingsforslag og almindelig opdeling åbner korteditoren direkte, også ved to kort. Angiv kortnummer og øvrige kortindstillinger i editoren, før den endelige kontrol og godkendelse.
+- Hentet Protomaps-kort vælges automatisk. Uden en lokal kortpakke anvendes lokale kortdata som standard; onlinekort er fortsat valgfrit, når ekstern datahentning er tilladt.
+- Større kort med faste besøgstal og en tydelig værktøjslinje til flytning, tilføjelse og fjernelse af punkter, panorering, adressevalg og fortrydelse. Tilpasset mindre skærme.
+- Vælg huse i samme editor, og beregn en ny fælles grænse uden at ændre databasen. Overflødige punkter på ydergrænsen kan fjernes, når dens form bevares. Ugyldige eller overlappende grænser afvises fortsat.
+
 ## 1.15.0-beta.9 · 2026-11-30
 
 - Opdel distriktskort geografisk med fælles grænser, alternative forslag og prioritering af gennemgående veje, vandløb og jernbaner. Overlappende eller ugyldige grænser afvises.
