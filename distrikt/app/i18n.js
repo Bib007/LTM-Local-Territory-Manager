@@ -3,6 +3,11 @@
 const I18n={
  current:'en',
  english:{
+  "Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.":"Completion dates are copied to the new cards. Assignments and notes remain on the original card. Check the boundaries and reprint both sides.",
+  "Område der skal beholde det oprindelige kortnummer":"Area that keeps the original card number",
+  "Beholder kortnummer og udleveringer":"Keeps card number and assignments",
+  "Det største af de foreslåede kort beholder som udgangspunkt det oprindelige kortnummer. Gennemgangsdatoer kopieres til alle nye kort. Angiv numre og indstillinger for de øvrige kort.":"By default, the largest proposed card keeps the original card number. Completion dates are copied to all new cards. Enter numbers and settings for the other cards.",
+  "Kopieret ved opdeling":"Copied when splitting",
   "De redigerede grænser skal dække det oprindelige kort uden overlap eller huller.":"Edited boundaries must cover the original card without overlaps or gaps.",
   "Hver adresse skal ligge på præcis ét kort, og alle adresser i samme hus skal blive samlet.":"Each address must belong to exactly one card, and all addresses in a building must stay together.",
   "For mange hjørner til manuel opdeling, eller ugyldigt antal kort.":"Too many vertices for manual splitting, or an invalid card count.",

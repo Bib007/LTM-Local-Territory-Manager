@@ -1,5 +1,9 @@
 # Ændringslog
 
+## 1.15.0-beta.13 · 2026-11-30
+
+- Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
+
 ## 1.15.0-beta.12 · 2026-11-30
 
 - Opdeling i 3–8 kort fastholder det valgte antal som et konkret mål. Hvis den almindelige geografiske beregning ikke rammer antallet, afprøves alternative fælles skillelinjer. Alle adresser skal stadig ligge på præcis ét kort, og husstande holdes samlet.

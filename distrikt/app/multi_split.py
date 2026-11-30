@@ -87,9 +87,10 @@ def restructure_many(store, action, data):
     if seen!=member_ids:raise ValueError('Adressevalget er ikke på kortet.')
     ib_destinations=split_ib_owners(ib_matches,{a['id']:i for i,part in enumerate(parts) for a in part['members']})
     preview_parts=[{'number':opt['number'],'name':opt.get('name',''),'polygon':part['polygon'],'address_ids':sorted(a['id'] for a in part['members']),'visits':part['visits']} for opt,part in zip([source]+options,parts)]
-    expected=signature([source,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors],options,preview_parts])
+    completions=sorted((e for e in store.all('completions') if e['card_id']==source['id']),key=lambda e:(e['date'],e['id']))
+    expected=signature([source,ib,notes,completions,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors],options,preview_parts])
     result={'expected':expected,'mode':'multi_split','numbers':[source['number']],'number':options[0]['number'],'moving':len(members)-len(parts[0]['members']),'remaining':len(parts[0]['members']),'parts':preview_parts,'map_context':context,
-            'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
+            'warning':'Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.'}
     if action.endswith('preview'):return result
     if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':
         raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
@@ -105,6 +106,7 @@ def restructure_many(store, action, data):
         rows=part['members']
         card.update(address_ids=[a['id'] for a in rows],geo_addresses=rows,addresses=street_rows(rows),geo_polygon=part['polygon'],geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
         store.put('cards',card)
+        if i:store.copy_split_completions(source,card['id'],completions)
         card_ids.append(card['id'])
         store.put('notes',{'id':uuid.uuid4().hex,'card_id':card['id'],'date':stamp[:10],'created':stamp,'text':'Kontrollér den foreslåede grænse og genprint efter opdeling. Historik: kort '+source['number']+'.','task':True,'resolved':False})
     for item in ib:
