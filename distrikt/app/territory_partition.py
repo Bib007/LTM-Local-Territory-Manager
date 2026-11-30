@@ -227,7 +227,7 @@ def partition(poly,addresses,target,roads=(),dividers=()):
     return result
 
 
-def split_selected(poly, chosen, remaining, neighbors=()):
+def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(), *, with_basis=False):
     """Split the existing polygon once; never create two independent hulls."""
     poly=valid_polygon(poly,limit=5000)
     if not chosen or not remaining:raise ValueError('Vælg adresser på begge kort.')
@@ -240,6 +240,27 @@ def split_selected(poly, chosen, remaining, neighbors=()):
     if not all(point_in_polygon(p,poly) for p in left+right):
         raise ValueError('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
     scale=max(.01,math.cos(math.radians(sum(p[1] for p in left+right)/(len(left)+len(right)))))
+    def exact_pair(parts):
+        if len(parts)!=2:return None
+        for first,second in (parts,parts[::-1]):
+            if not all(point_in_polygon(q,first) and not point_in_polygon(q,second) for q in left):continue
+            if not all(point_in_polygon(q,second) and not point_in_polygon(q,first) for q in right):continue
+            if overlaps(first,second) or not contained(first,poly) or not contained(second,poly):continue
+            if any(overlaps(part,neighbor) for part in (first,second) for neighbor in neighbors):continue
+            return first,second
+        return None
+    def output(pair,kind,name=''):
+        return (pair,{'kind':kind,'name':name}) if with_basis else pair
+    from territory_paths import divider_paths,road_paths,network_paths,split_polygon_path,MAX_ATTEMPTS,MAX_OWNERSHIP_WORK
+    # Prefer actual continuous features when they separate the exact selected
+    # houses. Never extend a dead end or change the address assignment.
+    for kind,paths in (('divider',divider_paths(dividers,poly)),('road',road_paths(roads,poly)),('road',network_paths(roads,poly))):
+        for points,name in paths[:MAX_ATTEMPTS]:
+            try:parts=split_polygon_path(poly,points)
+            except ValueError:continue
+            if (len(left)+len(right))*sum(map(len,parts))>MAX_OWNERSHIP_WORK:continue
+            pair=exact_pair(parts)
+            if pair:return output(pair,kind,name)
     candidates=[]
     for angle in range(0,180,5):
         t=math.radians(angle);normal=(math.cos(t)*scale,math.sin(t))
@@ -251,16 +272,35 @@ def split_selected(poly, chosen, remaining, neighbors=()):
         for fraction in (.5,.4,.6):
             try:parts=split_polygon_line(poly,normal,low+(high-low)*fraction)
             except ValueError:continue
-            if len(parts)!=2:continue
-            for first,second in (parts,parts[::-1]):
-                if not all(point_in_polygon(q,first) and not point_in_polygon(q,second) for q in left):continue
-                if not all(point_in_polygon(q,second) and not point_in_polygon(q,first) for q in right):continue
-                if overlaps(first,second) or not contained(first,poly) or not contained(second,poly):continue
-                if any(overlaps(part,neighbor) for part in (first,second) for neighbor in neighbors):continue
-                shared=set(map(tuple,first))&set(map(tuple,second))
-                if len(shared)<2:continue
-                length=max(math.hypot((a[0]-b[0])*scale,a[1]-b[1]) for a in shared for b in shared)
-                candidates.append((length,angle,fraction,first,second))
+            if (len(left)+len(right))*sum(map(len,parts))>MAX_OWNERSHIP_WORK:continue
+            pair=exact_pair(parts)
+            if pair is None:continue
+            first,second=pair
+            shared=set(map(tuple,first))&set(map(tuple,second))
+            if len(shared)<2:continue
+            length=max(math.hypot((a[0]-b[0])*scale,a[1]-b[1]) for a in shared for b in shared)
+            candidates.append((length,angle,fraction,first,second))
     if not candidates:
         raise ValueError('Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.')
-    return min(candidates,key=lambda row:row[:3])[3:]
+    return output(min(candidates,key=lambda row:row[:3])[3:],'geometric')
+
+
+def split_map_context(poly, records):
+    """Bounded local map context; no network and no private metadata."""
+    west,south,east,north=(min(p[0] for p in poly),min(p[1] for p in poly),max(p[0] for p in poly),max(p[1] for p in poly))
+    rows=[];budget=12000
+    for r in records:
+        kind=r.get('entity')
+        if kind not in ('road','divider','building') or r.get('retired'):continue
+        points=r.get('points') or []
+        if not 2<=len(points)<=512:continue
+        if max(p[0] for p in points)<west or min(p[0] for p in points)>east or max(p[1] for p in points)<south or min(p[1] for p in points)>north:continue
+        rows.append(r)
+    result=[]
+    for r in sorted(rows,key=lambda r:(r.get('entity')=='building',r.get('entity',''),str(r.get('id','')))):
+        if len(result)>=500:break
+        points=r['points']
+        if len(points)>budget:continue
+        budget-=len(points)
+        result.append({k:r[k] for k in ('entity','points','name','divider_type','layer','bridge','tunnel','road_type') if k in r})
+    return result

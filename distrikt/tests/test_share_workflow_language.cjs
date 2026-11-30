@@ -14,7 +14,7 @@ const contract=html=>(html.match(/(?:data-share|data-id|href|download|id)="[^"]*
  assert.match(run('ShareUI.html()'),/id="driveTransparencyForm"/);
  assert.match(run('ShareUI.html()'),/id="driveMapTransparency"[^>]*value="45"/);
  assert.doesNotMatch(run('ShareUI.connectionHTML()'),/driveTransparencyForm/);
- run("state.profile={};ProfilesUI={has:()=>false}");assert.doesNotMatch(run('ShareUI.html()'),/driveTransparencyForm/);run("state.profile=null");
+ run("state.profile={};ProfilesUI={has:()=>false}");assert.doesNotMatch(run('ShareUI.html()'),/driveTransparencyForm/);run("state.profile=null;delete globalThis.ProfilesUI");
  const contracts={};for(const lang of ['da','en']){run(`I18n.set('${lang}');ShareUI.data=shareFixture`);assert.match(run('ShareUI.html()'),lang==='en'?/page 3 onward the address list/:/side 3 og videre viser adresselisten/);contracts[lang]=[];for(const status of statuses){run(`ShareUI.data={...shareFixture,cards:[{...shareFixture.cards[0],status:'${status}'}]}`);const html=run('ShareUI.content()');contracts[lang].push(contract(html));assert.doesNotMatch(html,/PRIVATE_|<fictional>/);assert.match(html,/Kort &lt;fictional&gt;/);}run('ShareUI.data={...shareFixture,cards:[{...shareFixture.cards[0],status:"access_retry",access_pending:true,issued:false}]}');assert.match(run('ShareUI.content()'),lang==='en'?/Waiting for Google to close access/:/Afventer lukning hos Google/);assert.doesNotMatch(run('ShareUI.content()'),/data-share="update"[^]*?Open preview/);}
  assert.deepEqual(contracts.en,contracts.da);
  // Out-of-order polling cannot replace newer access status or restore a stale public QR link.

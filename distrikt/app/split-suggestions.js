@@ -1,6 +1,15 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Ønsket antal besøg på det nye kort':'Desired visits on the new card',
+ 'Find alternative opdelinger':'Find alternative splits',
+ 'Forslag {number}: {count} / {remaining} besøg':'Option {number}: {count} / {remaining} visits',
+ 'Ingen yderligere opdelinger fundet.':'No alternative splits found.',
+ 'Valgt: {count} besøg · tilbage: {remaining}':'Selected: {count} visits · remaining: {remaining}',
+ 'Skel følger {name}.':'Boundary follows {name}.',
+ 'Geometrisk deling – kontrollér passage og lokale forhold.':'Geometric split – review access and local conditions.',
+ 'Lokalt kortgrundlag · © OpenStreetMap-bidragsydere':'Local basemap · © OpenStreetMap contributors',
+ 'Der er ikke hentet vejkortdata for dette område.':'No local road map data has been downloaded for this area.',
  'Nyt kort':'New card',
  'Internt nummer · bogstaver og tal (valgfrit)':'Internal number · letters and numbers (optional)',
  'Ret adressevalg og indstillinger':'Revise address selection and settings',
@@ -107,6 +116,28 @@ const SplitSuggestions={
  fingerprint(c,target){return JSON.stringify([c.id,c.number,this.count(c),target,[...(c.address_ids||[])].sort()]);},
  ignored(){return state?.settings?.split_suggestion_ignored||{};},
  visitLimit(){const n=state?.settings?.split_visit_limit;return Number.isInteger(n)&&n>=1&&n<=1000?n:50;},
+ houseKey(a){return JSON.stringify([a.country_code||'',a.postcode||'',String(a.road||'').toLocaleLowerCase(),String(a.number).toUpperCase()]);},
+ alternatives(units,limit){
+   const groups=new Map();
+   for(const a of units){const key=this.houseKey(a);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);}
+   const rows=[...groups.values()].map(m=>({units:m,count:m.reduce((s,a)=>s+a.count,0)})),total=rows.reduce((s,r)=>s+r.count,0);
+   if(rows.length<2||!Number.isFinite(limit)||limit<1)return [];
+   if(!units.every(a=>Number.isFinite(a.lng)&&Number.isFinite(a.lat))){const chosen=[];let count=0;for(const r of rows.sort((a,b)=>cmp(a.units[0].road,b.units[0].road)||cmp(a.units[0].number,b.units[0].number)))if(r.count>0&&count+r.count<=limit){chosen.push(...r.units);count+=r.count;}return count>0&&count<total?[{units:chosen,count}]:[];}
+   const scale=Math.max(.01,Math.cos(units.reduce((s,a)=>s+a.lat,0)/units.length*Math.PI/180)),candidates=[];
+   for(let deg=0;deg<180;deg+=5){
+    const t=deg*Math.PI/180,project=a=>a.lng*scale*Math.cos(t)+a.lat*Math.sin(t);
+    const sorted=rows.map(r=>({...r,low:Math.min(...r.units.map(project)),high:Math.max(...r.units.map(project))})).sort((a,b)=>a.low-b.low);
+    let count=0,max=-Infinity,best=null,reverse=null;
+    for(let i=0;i<sorted.length-1;i++){const r=sorted[i];count+=r.count;max=Math.max(max,r.high);if(sorted[i+1].low-max<1e-7||count<=0||count>=total)continue;
+     const score=Math.abs(count-limit),other=Math.abs(total-count-limit);if(!best||score<best.score)best={score,index:i,count};if(!reverse||other<reverse.score)reverse={score:other,index:i,count:total-count};
+    }
+    if(best)candidates.push({...best,units:sorted.slice(0,best.index+1).flatMap(r=>r.units)});
+    if(reverse)candidates.push({...reverse,units:sorted.slice(reverse.index+1).flatMap(r=>r.units)});
+   }
+   const seen=new Set(),result=[];
+   for(const c of candidates.sort((a,b)=>a.score-b.score)){const key=JSON.stringify(c.units.map(a=>a.id).sort());if(seen.has(key))continue;seen.add(key);result.push({units:c.units,count:c.count});if(result.length===6)break;}
+   return result;
+ },
  plan(cards,loans,target,boxOnly=true,ignored={}){
   if(!Number.isInteger(target)||target<1||target>1000)throw Error('Vælg et helt antal fra 1 til 1.000.');
   const active=new Set(loans.filter(l=>!l.returned).map(l=>l.card_id));
@@ -123,26 +154,10 @@ const SplitSuggestions={
   const pool=[...metadata.values()].filter(m=>!m.c.interim_transfer&&(!boxOnly||inBox(m.c)));
   const candidates=pool.filter(m=>m.count!==null&&m.count>target);
   const oversized=candidates.filter(m=>ignored[m.c.id]?.fingerprint!==this.fingerprint(m.c,target)).sort((a,b)=>b.count-a.count||cmp(a.c.number,b.c.number));
-  const choose=(units,limit)=>{
-   const groups=new Map();
-   for(const a of units){const key=JSON.stringify([a.country_code||'',a.postcode||'',a.road.toLocaleLowerCase(),String(a.number).toUpperCase()]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);}
-   const rows=[...groups.values()].map(m=>({units:m,count:m.reduce((s,a)=>s+a.count,0)}));
-   if(!units.every(a=>Number.isFinite(a.lng)&&Number.isFinite(a.lat))){const chosen=[];let count=0;for(const r of rows.sort((a,b)=>cmp(a.units[0].road,b.units[0].road)||cmp(a.units[0].number,b.units[0].number)))if(r.count>0&&count+r.count<=limit){chosen.push(...r.units);count+=r.count;}return {units:chosen,count};}
-   const scale=Math.max(.01,Math.cos(units.reduce((s,a)=>s+a.lat,0)/units.length*Math.PI/180));let best=null;
-   for(let deg=0;deg<180;deg+=5){
-    const t=deg*Math.PI/180,project=a=>a.lng*scale*Math.cos(t)+a.lat*Math.sin(t);
-    const sorted=rows.map(r=>({...r,low:Math.min(...r.units.map(project)),high:Math.max(...r.units.map(project))})).sort((a,b)=>a.low-b.low);
-    let count=0,max=-Infinity;
-    for(let i=0;i<sorted.length-1;i++){const r=sorted[i];count+=r.count;max=Math.max(max,r.high);if(sorted[i+1].low-max<1e-7||count<=0)continue;
-     const score=Math.abs(count-limit);if(!best||score<best.score)best={score,units:sorted.slice(0,i+1).flatMap(r=>r.units),count};
-    }
-   }
-   return best||{units:[],count:0};
-  };
   const suggestions=oversized.slice(0,100).map(m=>{
    const parts=Math.max(1,Math.round(m.count/target)),issued=active.has(m.c.id),result={...m,parts,issued,split:null};
    if(issued||m.c.in_folder||!m.exact||m.duplicate||m.c.temporary)return result;
-   if(parts>1){const selected=choose(m.units,Math.round(m.count/parts));if(selected.count&&selected.units.length<m.units.length)result.split=selected;}
+   if(parts>1){const selected=this.alternatives(m.units,Math.round(m.count/parts))[0];if(selected?.count&&selected.units.length<m.units.length)result.split=selected;}
    return result;
   });
   return {suggestions,total:oversized.length,ignored:candidates.length-oversized.length,unknown:pool.filter(m=>m.count===null).length};
@@ -223,6 +238,7 @@ const SplitSuggestions={
   Workspace.restructureForm('split',id);
   const chosen=new Set(proposal.split.units.map(a=>a.id)),form=el('dialog').querySelector('[data-work-form=restructure]');
   for(const input of form.querySelectorAll('input[name=address_ids]'))input.checked=chosen.has(input.value);
+  Workspace.splitCounts?.(form);
   if(typeof FormDrafts!=='undefined')FormDrafts.capture(form);
  }
 };
