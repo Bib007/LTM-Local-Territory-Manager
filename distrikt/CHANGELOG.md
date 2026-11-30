@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.15.0-beta.12 · 2026-11-30
+
+- Opdeling i 3–8 kort fastholder det valgte antal som et konkret mål. Hvis den almindelige geografiske beregning ikke rammer antallet, afprøves alternative fælles skillelinjer. Alle adresser skal stadig ligge på præcis ét kort, og husstande holdes samlet.
+- IB uden teknisk adressekobling kan følge det korrekte kort, når vejnavn, husnummer og eventuelt postnummer passer til kortets lokale adresser. Lejligheder kan følge en entydigt placeret bygning. IB-tekst, dato og printoplysninger ændres ikke. Kun reelt uafklarede IB-placeringer blokerer opdelingen.
+
 ## 1.15.0-beta.11 · 2026-11-30
 
 - Korteditoren åbner med en redigerbar alternativ skillelinje, hvis det første opdelingsforslag ikke kan bruges. Den gamle adresseformular åbnes ikke længere automatisk.

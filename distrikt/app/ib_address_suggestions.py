@@ -133,10 +133,17 @@ def split_ib_matches(items, card_id, members):
     """Match text-only IB to the existing card's exact local address data.
 
     Never use fuzzy spelling, outside addresses or an assumed postcode. Missing
-    unit information may refer to a whole house, so retain every exact house
-    candidate and require that all candidates remain on one new card.
+    unit information may refer to a whole house. Even when a unit is given,
+    retain every exact house candidate and require that all candidates remain
+    on one new card; this accommodates building-only address sources.
     Do not rewrite the IB text, its address link or independent print source.
     """
+    def match_key(fields):
+        # For an automatic move, use the actual road spelling, not the
+        # looser spelling normalization used in human-reviewed suggestions.
+        road = ' '.join(unicodedata.normalize('NFC', str(fields['road'])).casefold().split())
+        return road, address_match(fields)[1]
+
     by_id = {a['id']: a for a in members}
     exact = defaultdict(list)
     houses = defaultdict(list)
@@ -144,7 +151,7 @@ def split_ib_matches(items, card_id, members):
         if a.get('retired'):
             continue
         fields = address_fields(a)
-        road, unit = address_match(fields)
+        road, unit = match_key(fields)
         postal = postal_key(fields['postcode'])
         exact[(road, unit)].append((a['id'], postal))
         if unit[0].isdigit():
@@ -158,12 +165,18 @@ def split_ib_matches(items, card_id, members):
         if linked:
             candidates = [linked] if linked in by_id else []
         else:
-            road, unit = address_match(item)
+            road, unit = match_key(item)
             postal = postal_key(str(item.get('postcode') or ''))
-            candidates = [ident for ident, code in (
-                houses.get((road, unit[:2]), ()) if unit[0].isdigit() and not unit[2]
-                else exact.get((road, unit), ())
-            ) if not postal or postal == code]
+            def compatible(entries):
+                return [ident for ident, code in entries if not postal or postal == code]
+            if unit[0].isdigit():
+                # Apartment details do not change which geographic territory
+                # owns the house. This also handles building-level Overture
+                # addresses when the manually registered IB specifies a unit.
+                # Consider every same-house candidate if the postcode is absent.
+                candidates = compatible(houses.get((road, unit[:2]), ()))
+            else:
+                candidates = compatible(exact.get((road, unit), ()))
         if candidates:
             matches[item['id']] = sorted(set(candidates))
         else:

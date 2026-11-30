@@ -166,7 +166,8 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(text_after,dict(text_before,card_id=text_after['card_id']))
   self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
   self.assertEqual(self.s.all('cards'),[before])
-  self.assertEqual(self.s.all('ib')[0]['card_id'],c)
+  self.assertTrue(all(i['card_id']==c for i in self.s.all('ib')))
+  self.assertEqual(self.s.get('ib',text_ib),text_before)
   self.assertEqual(self.s.all('completions')[0]['card_id'],c)
  def test_edited_split_reassigns_and_undo_restores_every_record(self):
   from territory_partition import overlaps
@@ -224,8 +225,15 @@ class WorkspaceTests(unittest.TestCase):
   matches,unresolved=split_ib_matches([dict(item,postcode='9999')],'c',members)
   self.assertFalse(unresolved);self.assertEqual(split_ib_owners(matches,{'one':1,'two':1,'three':0}),{'ib':1})
   matches,unresolved=split_ib_matches([dict(item,number='1, 2. th',postcode='9999')],'c',members)
-  self.assertEqual(matches,{'ib':['two']})
+  self.assertEqual(matches,{'ib':['one','two']})
   self.assertFalse(unresolved)
+  self.assertEqual(split_ib_owners(matches,{'one':1,'two':1,'three':0}),{'ib':1})
+  matches,unresolved=split_ib_matches([dict(item,number='1, 3. tv',postcode='9999')],'c',members)
+  self.assertEqual(matches,{'ib':['one','two']})
+  self.assertFalse(unresolved)
+  matches,unresolved=split_ib_matches([dict(item,number='1A',postcode='9999')],'c',members)
+  self.assertEqual(matches,{})
+  self.assertEqual(unresolved,['ib'])
  def test_merge_archives_sources_without_stealing_history(self):
   a,ra=self.geo_card('1');b,rb=self.geo_card('2',.02);self.s.mutate('completion.record',{'card_id':a,'date':'2026-01-01'})
   oldfp=fingerprint(self.s,self.s.get('cards',a));data={'mode':'merge','ids':[a,b],'number':'3'};p=self.s.mutate('card.restructure.preview',data)
