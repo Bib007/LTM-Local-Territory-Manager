@@ -44,7 +44,10 @@ assert.match(run('publishersPage()'),/Forkynder &lt;fictional&gt;/);
 assert.equal(run('publisherGroupFilter'),'','Removing the last member of a group must not leave a hidden active filter');
 assert.match(run("I18n.label('{count} kort',{count:'<script> & test'})"),/&lt;script&gt; &amp; test cards/);
 assert.equal(run("I18n.format('Unknown <fictional>')"),'Unknown <fictional>');
-assert.equal(run("elapsedSince('2026-09-15')"),'1 måned og 1 dag siden');
+assert.equal(run("JSON.stringify(elapsedParts('2026-09-15'))"),'{"months":1,"days":1}');
+run("I18n.set('da')");
+assert.match(run("elapsedLabel('2026-09-15')"),/>1 måned og 1 dag siden<\//);
+run("I18n.set('en')");
 assert.match(run("elapsedLabel('2026-09-15')"),/>1 month and 1 day ago<\//);
 // Reuse tagged nodes when switching language, without touching their neighbours or form values.
 const label={dataset:{ui:'{count} kort',uiParams:'{"count":2}'},textContent:'',lang:''};tagged.push(label);

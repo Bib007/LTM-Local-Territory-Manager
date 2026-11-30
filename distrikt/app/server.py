@@ -22,7 +22,7 @@ from socketserver import TCPServer
 from pathlib import Path
 from resource_paths import app_dir, desktop_build_id
 from urllib.parse import parse_qs, urlsplit
-from store import Store, MODULES
+from store import Store
 from pdf_export import s13_pdf
 from readable_export import ReadableExport
 from geodata import Downloads
@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.0-beta.8'
+VERSION='1.15.0-beta.9'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None

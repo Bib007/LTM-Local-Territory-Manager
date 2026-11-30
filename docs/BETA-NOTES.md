@@ -1,21 +1,17 @@
-# LTM 1.15.0-beta.8
+# LTM 1.15.0-beta.9
 
-- Automatisk adressehentning med Overture udvidet til 69 gennemgåede datakilder i 20 lande, herunder delvis regional dækning. Danmark bruger fortsat DAR. Kildeangivelser og kildebestemte print- og delingsbegrænsninger bevares.
-- Vælg IB-matchgrænse mellem 80 og 99 % under Indstillinger (standard 95 %). Usikre match kræver manuel kontrol.
-- Rapportkort kan vise områdenavne i stedet for distriktsnumre. Overflødige forklaringstekster er fjernet.
-- Territory Helper-eksportens første trin indeholder kun KML-grænser; øvrige oplysninger eksporteres i andet trin.
-- Deaktivér ekstern datahentning permanent i Indstillinger; Google Drive-deling styres separat. Eksisterende lokale adresser og grænser bevares.
-- Markér flere adresser på kortet og gem Se bort fra med én fælles note i én handling.
-- Hent hele distriktsgrænsens vejkort som en lokal Protomaps-kortpakke. Vis det gemte kortgrundlag uden internet, og vælg efter hentning, om ekstern datahentning skal slås fra. Adresser hentes separat. Dækning kan være delvis.
-- Automatisk anonymisering af historik er ikke aktiveret i denne beta.
+- Opdel distriktskort geografisk med fælles grænser, alternative forslag og prioritering af gennemgående veje, vandløb og jernbaner. Overlappende eller ugyldige grænser afvises.
+- Se alle foreslåede kort, adresser og besøgstal før godkendelse. Opret 2–8 kort i én handling med individuelle kortindstillinger.
+- Vælg huse direkte på kortet, flyt skillelinjen, tilføj eller fjern knækpunkter, og flyt endepunkter langs deres yderkant. Zoom og panorér med lokale kortdata, OpenStreetMap eller en hentet Protomaps-kortpakke.
+- Vælg hvilket geografisk område der beholder det oprindelige kortnummer, noter og gennemgangshistorik. Adresseknyttet IB følger adressen; hele opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
+- Google Drive-kortets gennemsigtighed findes nu sammen med de øvrige indstillinger under Deling og QR. Den gemte værdi bevares.
+- Intern kodeoprydning og mindre forbedringer. Automatisk anonymisering af historik er fortsat ikke aktiveret.
 
 ## English
 
-- Automatic Overture address retrieval expanded to 69 reviewed sources in 20 countries, including partial regional coverage. Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions remain in place.
-- Choose a do-not-call matching threshold between 80 and 99% in Settings (default 95%). Uncertain matches require manual review.
-- Report maps can display area names instead of territory numbers. Redundant explanatory text has been removed.
-- Territory Helper export step one contains KML boundaries only; other data is exported in step two.
-- Persistently disable external data retrieval in Settings; Google Drive sharing is controlled separately. Existing local addresses and boundaries are preserved.
-- Select multiple addresses on the map and save Ignore with one shared note in a single action.
-- Download a local Protomaps basemap package for the entire congregation boundary. View the stored basemap offline and choose whether to disable external data retrieval after downloading. Addresses are downloaded separately. Coverage may be partial.
-- Automatic history anonymization is not enabled in this beta.
+- Split territories geographically using shared boundaries and alternative proposals, prioritizing continuous roads, waterways and railways. Overlapping or invalid boundaries are rejected.
+- Preview all proposed territories, addresses and visit counts before confirmation. Create 2–8 cards in a single operation with individual card settings.
+- Select houses directly on the map, move the dividing line, add or remove vertices, and slide endpoints along their outer edge. Zoom and pan using local map data, OpenStreetMap or a downloaded Protomaps basemap.
+- Choose which geographical region retains the original territory number, notes and completion history. Address-linked do-not-call entries follow their address; undo the entire split within two minutes if data has not changed.
+- Google Drive map transparency is now grouped with the other Sharing and QR settings. The saved value is preserved.
+- Internal code cleanup and minor improvements. Automatic history anonymization is still not enabled.

@@ -1,5 +1,4 @@
 """Local workflow tools. Activity stores summaries only; undo payloads stay in RAM."""
-import copy
 import json
 import re
 import time

@@ -61,9 +61,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(['split','multi_split'].includes(payload.mode))this.wireSplitPreviewMap(preview.result);
  },
  wireSplitPreviewMap(result){
+  const polygons=Array.isArray(result.parts)?result.parts.map(p=>p.polygon):result.polygons;
+  if(!Array.isArray(polygons)||polygons.length<2||!polygons.every(p=>Array.isArray(p)&&p.length>=3))return;
   const svg=el('splitCombinedMap'),background=el('splitPreviewBackground'),tiles=el('splitPreviewTiles');
   if(!svg||!tiles||!background)return;
-  const frame=this.splitMapFrame((result.parts?result.parts.map(p=>p.polygon):result.polygons).flat());
+  const frame=this.splitMapFrame(polygons.flat());
   const viewport=this.splitViewport(svg,frame,background,tiles);this.wireSplitControls('splitPreviewZoom',viewport);
  },
  splitPreviewHTML(result,payload){

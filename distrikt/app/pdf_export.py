@@ -3,7 +3,6 @@ import math
 import re
 from textwrap import wrap
 import json
-from pathlib import Path
 from resource_paths import templates_dir
 from datetime import date
 

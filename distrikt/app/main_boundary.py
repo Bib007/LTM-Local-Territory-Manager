@@ -1,6 +1,5 @@
 """Whole congregation boundary and reversible cleanup of unused public addresses."""
 from collections import Counter
-import json
 import re
 import uuid
 from admin_store import signature
