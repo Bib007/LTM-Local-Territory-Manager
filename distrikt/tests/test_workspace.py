@@ -76,6 +76,19 @@ class WorkspaceTests(unittest.TestCase):
   self.assertTrue(checked['expected'])
   self.assertEqual(checked['polygons'],polygons)
   self.assertEqual(len(self.s.all('cards')),1)
+ def test_split_editor_opens_with_alternative_and_unlinked_ib(self):
+  c,records=self.geo_card()
+  self.s.mutate('ib.save',{'card_id':c,'address':'Fiktiv vej 1 1','date':'2026-01-01'})
+  draft={'mode':'split','ids':[c],'address_ids':[records[0]['id'],records[2]['id']],'plan_only':True}
+  before=self.s.get('cards',c)
+  preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(len(preview['polygons']),2)
+  self.assertTrue(preview['plan_warnings'])
+  self.assertTrue(any('IB uden adressekobling' in message for message in preview['plan_blockers']))
+  self.assertNotIn('expected',preview)
+  self.assertEqual(before,self.s.get('cards',c))
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.preview',dict(draft,plan_only=False,number='2',address_ids=preview['address_ids'],edited_polygons=preview['polygons']))
+  self.assertEqual(len(self.s.all('cards')),1)
  def test_split_shared_boundary_and_card_settings(self):
   from territory_partition import overlaps,area
   c,records=self.geo_card()

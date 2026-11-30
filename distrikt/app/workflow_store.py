@@ -268,6 +268,28 @@ class WorkflowStore:
             if not rows:raise ValueError('Kortet skal have geografisk valgte adresser før opdeling/sammenlægning.')
             members.extend(rows)
         if len({a['id'] for a in members})!=len(members):raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+        if plan_only:
+            from territory_partition import split_editor_plan,split_map_context,overlaps
+            source=cards[0];poly=source.get('geo_polygon')
+            if not poly:raise ValueError('Tegn en grænse på det eksisterende kort før opdeling.')
+            raw=data.get('address_ids',[])
+            if not isinstance(raw,list) or not all(isinstance(i,str) for i in raw) or not set(raw)<={a['id'] for a in members}:
+                raise ValueError('Adressevalget er ikke på kortet.')
+            if len(members)>10000:raise ValueError('For mange adresser. Vælg et mindre område.')
+            context=split_map_context(poly,self.all('geo'))
+            polygons,moving,basis,warnings=split_editor_plan(poly,members,raw,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'])
+            blockers=[]
+            if any(i['card_id'] in ids and not i.get('address_id') for i in self.all('ib')):
+                blockers.append('IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.')
+            neighbors=[c for c in self.all('cards') if c['id'] not in ids and not c.get('archived')]
+            member_ids={a['id'] for a in members}
+            if any(set(c.get('address_ids',[]))&member_ids for c in neighbors):
+                blockers.append('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+            if any(overlaps(r,c['geo_polygon']) for r in polygons for c in neighbors if len(c.get('geo_polygon') or [])>=3):
+                blockers.append('De redigerede grænser skal dække det oprindelige kort uden overlap eller huller.')
+            if any(not point_in_polygon([a['lng'],a['lat']],poly) for a in members):
+                blockers.append('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
+            return {'mode':'split','number':'','numbers':[source['number']],'polygons':polygons,'address_ids':moving,'split_basis':basis,'map_context':context,'plan_warnings':warnings,'plan_blockers':blockers}
         moving=set(data.get('address_ids',[])) if mode=='split' else {a['id'] for a in members}
         if not moving or not moving<{a['id'] for a in members} and mode=='split':raise ValueError('Vælg nogle, men ikke alle, adresser til det nye kort.')
         if not moving<={a['id'] for a in members}:raise ValueError('Adressevalget er ikke på kortet.')
@@ -309,9 +331,6 @@ class WorkflowStore:
         expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
         if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
-        if plan_only:
-            result.pop('expected',None)
-            return result
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
         ident=self._mutate('card.save',dict(number=number,temporary=True,**options))['id']
