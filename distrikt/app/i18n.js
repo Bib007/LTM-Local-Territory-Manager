@@ -3,6 +3,9 @@
 const I18n={
  current:'en',
  english:{
+  "De redigerede grænser skal dække det oprindelige kort uden overlap eller huller.":"Edited boundaries must cover the original card without overlaps or gaps.",
+  "Hver adresse skal ligge på præcis ét kort, og alle adresser i samme hus skal blive samlet.":"Each address must belong to exactly one card, and all addresses in a building must stay together.",
+  "For mange hjørner til manuel opdeling, eller ugyldigt antal kort.":"Too many vertices for manual splitting, or an invalid card count.",
   "Vælg 3–8 kort i alt.":"Choose 3–8 cards in total.",
   "Der er for få besøg til det valgte antal kort.":"There are too few visits for the selected number of cards.",
   "Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.":"The selected number of connected cards could not be created. Try a different number.",

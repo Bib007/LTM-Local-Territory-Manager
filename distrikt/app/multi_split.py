@@ -63,10 +63,14 @@ def restructure_many(store, action, data):
     if any(not point_in_polygon([a['lng'],a['lat']],poly) for a in members):
         raise ValueError('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
     context=split_map_context(poly,store.all('geo'))
-    parts=partition(poly,members,total/wanted,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'])
-    if len(parts)!=wanted:raise ValueError('Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.')
-    # Keep the largest resulting card as the original; stable geographic tie-break.
-    parts.sort(key=lambda p:(-p['visits'],min(a['id'] for a in p['members'])))
+    if 'edited_polygons' in data:
+        from partition_edit import edited_partition
+        parts=edited_partition(poly,members,data['edited_polygons'],wanted,[c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3])
+    else:
+        parts=partition(poly,members,total/wanted,roads=[r for r in context if r['entity']=='road'],dividers=[r for r in context if r['entity']=='divider'])
+        if len(parts)!=wanted:raise ValueError('Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.')
+        # Default only: users can choose the original region in the editor.
+        parts.sort(key=lambda p:(-p['visits'],min(a['id'] for a in p['members'])))
     rings=[p['polygon'] for p in parts]
     if abs(sum(abs(area(r)) for r in rings)-abs(area(poly)))>max(1e-9,abs(area(poly))*1e-5):
         raise ValueError('Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.')

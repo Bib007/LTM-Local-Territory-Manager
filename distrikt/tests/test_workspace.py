@@ -110,6 +110,32 @@ class WorkspaceTests(unittest.TestCase):
    self.assertEqual(row['geo_polygon'],part['polygon'])
    self.assertEqual(sorted(row['address_ids']),part['address_ids'])
   self.assertIn(records[-1]['id'],self.s.get('cards',self.s.all('ib')[0]['card_id'])['address_ids'])
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual(self.s.all('cards'),[before])
+  self.assertEqual(self.s.all('ib')[0]['card_id'],c)
+  self.assertEqual(self.s.all('completions')[0]['card_id'],c)
+ def test_edited_split_reassigns_and_undo_restores_every_record(self):
+  from territory_partition import overlaps
+  c,records=self.geo_card()
+  self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01'})
+  self.s.mutate('ib.save',{'card_id':c,'address_id':records[0]['id'],'date':'2026-01-01'})
+  n=self.s.mutate('note.save',{'card_id':c,'text':'Fiktiv note'})['id']
+  before={module:sorted((r for r in self.s.all(module) if r.get('entity')!='activity'),key=lambda r:r['id']) for module in ('cards','ib','notes','completions')}
+  payload={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]]}
+  initial=self.s.mutate('card.restructure.preview',payload)
+  # Reversing the proposed regions changes which geographical part keeps history.
+  edited=dict(payload,edited_polygons=list(reversed(initial['polygons'])))
+  preview=self.s.mutate('card.restructure.preview',edited)
+  self.assertEqual(preview['address_ids'],sorted(a['id'] for a in records[2:]))
+  self.assertFalse(overlaps(*preview['polygons']))
+  new=self.s.mutate('card.restructure.apply',dict(edited,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  self.assertEqual(self.s.get('cards',new)['address_ids'],[a['id'] for a in records[2:]])
+  self.assertEqual(self.s.all('completions')[0]['card_id'],c)
+  self.assertEqual(self.s.get('notes',n)['card_id'],c)
+  self.assertTrue(self.s.state()['undo_available'])
+  self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
+  self.assertEqual({module:sorted((r for r in self.s.all(module) if r.get('entity')!='activity'),key=lambda r:r['id']) for module in before},before)
+  self.assertFalse(self.s.state()['undo_available'])
  def test_split_interleaved_addresses_rejected_without_writes(self):
   c,r=self.geo_card()
   before=self.s.get('cards',c)

@@ -256,7 +256,7 @@ class WorkflowStore:
         cards=[self.require('cards',i) for i in ids]
         if any(c.get('interim_transfer') for c in cards) or any((c.get('interim_transfer') or {}).get('status')=='pending' and c['interim_transfer'].get('target_id') in ids for c in self.all('cards')):
             raise ValueError('Afslut den midlertidige flytning først.')
-        if any(self.active_loan(c['id']) for c in cards):raise ValueError('Aflever kortene før opdeling eller sammenlægning.')
+        if any(self.active_loan(c['id']) for c in cards) or mode=='split' and cards[0].get('in_folder'):raise ValueError('Aflever kortene før opdeling eller sammenlægning.')
         if any(c.get('archived') or c.get('temporary') for c in cards):raise ValueError('Vælg færdige aktive kort med adresser.')
         number=clean_text(data.get('number'),30,True)
         if any(c['number'].casefold()==number.casefold() for c in self.all('cards')+self.all('cards',deleted=True)):raise ValueError('Det nye kortnummer findes allerede.')
@@ -294,13 +294,19 @@ class WorkflowStore:
             if any(set(c.get('address_ids',[]))&member_ids for c in neighbors):
                 raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
             context=split_map_context(source['geo_polygon'],self.all('geo'))
-            polygons,basis=split_selected(source['geo_polygon'],chosen,[a for a in members if a['id'] not in moving],
-                                    [c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3],
-                                    roads=[r for r in context if r['entity']=='road'],
-                                    dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
+            neighbor_rings=[c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3]
+            if 'edited_polygons' in data:
+                from partition_edit import edited_partition
+                parts=edited_partition(source['geo_polygon'],members,data['edited_polygons'],2,neighbor_rings)
+                polygons=[p['polygon'] for p in parts];basis={'kind':'edited','name':''}
+                chosen=parts[0]['members'];moving={a['id'] for a in chosen}
+            else:
+                polygons,basis=split_selected(source['geo_polygon'],chosen,[a for a in members if a['id'] not in moving],
+                                        neighbor_rings,roads=[r for r in context if r['entity']=='road'],
+                                        dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
         expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
-        if polygons:result.update(polygons=polygons,split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
+        if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
         ident=self._mutate('card.save',dict(number=number,temporary=True,**options))['id']
