@@ -270,16 +270,39 @@ class WorkflowStore:
         ib=self.all('ib');notes=[n for n in self.all('notes') if n.get('card_id') in ids]
         # Text-only IB may refer to several units. Never guess which new card owns it.
         if mode=='split' and any(i['card_id'] in ids and not i.get('address_id') for i in ib):raise ValueError('IB uden adressekobling skal knyttes til kortets adresseliste før opdeling.')
-        expected=signature([cards,ib,notes,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number,'name':clean_text(data.get('name'),100)}])
+        source=cards[0]
+        options={'name':clean_text(data.get('name'),100),'area_id':data.get('area_id',source.get('area_id','')) or '',
+                 'kind':data.get('kind',source.get('kind','Ukendt')),'internal_number':clean_text(data.get('internal_number'),30),
+                 'internal_name':clean_text(data.get('internal_name'),160),'planned':data.get('planned',False)}
+        if options['kind'] not in ('By','Land','Ukendt') or type(options['planned']) is not bool:raise ValueError('Ugyldige kortindstillinger.')
+        area=self.get('settings',options['area_id']) if options['area_id'] else None
+        if options['area_id'] and not area:raise ValueError('Området findes ikke.')
+        options['map_color']=data.get('map_color',(area or {}).get('map_color','#477596'))
+        if not isinstance(options['map_color'],str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',options['map_color']):raise ValueError('Vælg en gyldig kortfarve.')
+        internal=options['internal_number']
+        if internal and (not re.fullmatch(r'[A-Za-z0-9]+',internal) or any(c.get('internal_number','').casefold()==internal.casefold() for c in self.all('cards')+self.all('cards',deleted=True))):
+            raise ValueError('Det interne nummer er ugyldigt eller findes allerede.')
+        neighbors=[c for c in self.all('cards') if c['id'] not in ids and not c.get('archived')]
+        polygons=None
+        if mode=='split':
+            from territory_partition import split_selected
+            if not source.get('geo_polygon'):raise ValueError('Tegn en grænse på det eksisterende kort før opdeling.')
+            member_ids={a['id'] for a in members}
+            if any(set(c.get('address_ids',[]))&member_ids for c in neighbors):
+                raise ValueError('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
+            polygons=split_selected(source['geo_polygon'],chosen,[a for a in members if a['id'] not in moving],
+                                    [c['geo_polygon'] for c in neighbors if len(c.get('geo_polygon') or [])>=3])
+        expected=signature([cards,ib,notes,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,options,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
+        if polygons:result.update(polygons=polygons,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
-        source=cards[0];ident=self._mutate('card.save',dict(number=number,name=clean_text(data.get('name'),100),area_id=source.get('area_id',''),kind=source.get('kind','Ukendt'),temporary=True))['id']
-        def assign(c,addresses):
-            c.update(address_ids=[a['id'] for a in addresses],geo_addresses=addresses,addresses=street_rows(addresses),geo_polygon=enclosing_outline([[a['lng'],a['lat']] for a in addresses]),geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
+        ident=self._mutate('card.save',dict(number=number,temporary=True,**options))['id']
+        def assign(c,addresses,polygon=None):
+            c.update(address_ids=[a['id'] for a in addresses],geo_addresses=addresses,addresses=street_rows(addresses),geo_polygon=polygon if polygon is not None else enclosing_outline([[a['lng'],a['lat']] for a in addresses]),geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
             self.put('cards',c)
-        assign(self.require('cards',ident),chosen)
-        if mode=='split':assign(source,[a for a in members if a['id'] not in moving])
+        assign(self.require('cards',ident),chosen,polygons[0] if polygons else None)
+        if mode=='split':assign(source,[a for a in members if a['id'] not in moving],polygons[1])
         else:
             for c in cards:
                 c.update(archived=True,in_folder=False,replaced_by=ident)

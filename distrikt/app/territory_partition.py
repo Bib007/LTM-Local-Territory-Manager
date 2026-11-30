@@ -225,3 +225,42 @@ def partition(poly,addresses,target,roads=(),dividers=()):
         if not success:result.append({'polygon':ring,'members':[a for g in groups for a in g['members']],'visits':weight,**warning_fields(('Området kunne ikke deles yderligere uden at dele et hus eller skabe en tom/usammenhængende grænse. Ret kortet manuelt.',))})
         if len(result)+len(pending)>500:raise ValueError('Forslaget giver over 500 kort. Vælg flere besøg pr. kort eller færre områder ad gangen.')
     return result
+
+
+def split_selected(poly, chosen, remaining, neighbors=()):
+    """Split the existing polygon once; never create two independent hulls."""
+    poly=valid_polygon(poly,limit=5000)
+    if not chosen or not remaining:raise ValueError('Vælg adresser på begge kort.')
+    def points(rows):return [(a['lng'],a['lat']) for a in rows]
+    def houses(rows):
+        return {(a.get('country_code',''),a.get('postcode',''),a['road'].casefold(),a['number'].upper()) for a in rows}
+    left,right=points(chosen),points(remaining)
+    if houses(chosen)&houses(remaining) or set(left)&set(right):
+        raise ValueError('Alle adresser i samme hus skal blive på samme kort.')
+    if not all(point_in_polygon(p,poly) for p in left+right):
+        raise ValueError('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
+    scale=max(.01,math.cos(math.radians(sum(p[1] for p in left+right)/(len(left)+len(right)))))
+    candidates=[]
+    for angle in range(0,180,5):
+        t=math.radians(angle);normal=(math.cos(t)*scale,math.sin(t))
+        a=[x*normal[0]+y*normal[1] for x,y in left]
+        b=[x*normal[0]+y*normal[1] for x,y in right]
+        if max(a)<min(b):low,high=max(a),min(b)
+        elif max(b)<min(a):low,high=max(b),min(a)
+        else:continue
+        for fraction in (.5,.4,.6):
+            try:parts=split_polygon_line(poly,normal,low+(high-low)*fraction)
+            except ValueError:continue
+            if len(parts)!=2:continue
+            for first,second in (parts,parts[::-1]):
+                if not all(point_in_polygon(q,first) and not point_in_polygon(q,second) for q in left):continue
+                if not all(point_in_polygon(q,second) and not point_in_polygon(q,first) for q in right):continue
+                if overlaps(first,second) or not contained(first,poly) or not contained(second,poly):continue
+                if any(overlaps(part,neighbor) for part in (first,second) for neighbor in neighbors):continue
+                shared=set(map(tuple,first))&set(map(tuple,second))
+                if len(shared)<2:continue
+                length=max(math.hypot((a[0]-b[0])*scale,a[1]-b[1]) for a in shared for b in shared)
+                candidates.append((length,angle,fraction,first,second))
+    if not candidates:
+        raise ValueError('Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.')
+    return min(candidates,key=lambda row:row[:3])[3:]

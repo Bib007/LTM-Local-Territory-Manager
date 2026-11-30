@@ -59,6 +59,25 @@ class WorkspaceTests(unittest.TestCase):
   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='yes'))
   new=self.s.mutate('card.restructure.apply',dict(payload,expected=p['expected'],confirm='ÆNDR KORT'))['id']
   self.assertEqual(len(self.s.get('cards',c)['address_ids']),2);self.assertEqual(self.s.all('ib')[0]['card_id'],new);self.assertEqual(self.s.all('completions')[0]['card_id'],c);self.assertIsNone(self.s.get('cards',new)['last_completed'])
+ def test_split_shared_boundary_and_card_settings(self):
+  from territory_partition import overlaps,area
+  c,records=self.geo_card()
+  original=self.s.get('cards',c)['geo_polygon']
+  payload={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]],'kind':'Land','internal_number':'T002','internal_name':'Fiktivt internt navn','map_color':'#123456','planned':True}
+  preview=self.s.mutate('card.restructure.preview',payload)
+  self.assertFalse(overlaps(*preview['polygons']))
+  self.assertAlmostEqual(sum(abs(area(p)) for p in preview['polygons']),abs(area(original)),places=8)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,kind='By',expected=preview['expected'],confirm='ÆNDR KORT'))
+  new=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  result=self.s.get('cards',new)
+  self.assertEqual(result['kind'],'Land');self.assertEqual(result['internal_number'],'T002');self.assertEqual(result['map_color'],'#123456');self.assertTrue(result['planned'])
+  self.assertEqual(result['geo_polygon'],preview['polygons'][0])
+  self.assertEqual(self.s.get('cards',c)['geo_polygon'],preview['polygons'][1])
+ def test_split_interleaved_addresses_rejected_without_writes(self):
+  c,r=self.geo_card()
+  before=self.s.get('cards',c)
+  with self.assertRaises(ValueError):self.s.mutate('card.restructure.preview',{'mode':'split','ids':[c],'number':'2','address_ids':[r[0]['id'],r[2]['id']]})
+  self.assertEqual(self.s.get('cards',c),before);self.assertEqual(len(self.s.all('cards')),1)
  def test_split_refuses_unlinked_ib(self):
   c,r=self.geo_card();self.s.mutate('ib.save',{'card_id':c,'road':'Fiktiv vej','number':'1','date':'2026-01-01'})
   with self.assertRaisesRegex(ValueError,'adressekobling'):self.s.mutate('card.restructure.preview',{'mode':'split','ids':[c],'number':'2','address_ids':[r[0]['id']]})

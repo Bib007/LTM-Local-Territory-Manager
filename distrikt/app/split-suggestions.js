@@ -111,9 +111,20 @@ const SplitSuggestions={
   const candidates=pool.filter(m=>m.count!==null&&m.count>target);
   const oversized=candidates.filter(m=>ignored[m.c.id]?.fingerprint!==this.fingerprint(m.c,target)).sort((a,b)=>b.count-a.count||cmp(a.c.number,b.c.number));
   const choose=(units,limit)=>{
-   const chosen=[];let count=0;
-   for(const a of [...units].sort((a,b)=>cmp(a.road,b.road)||cmp(a.number,b.number)||cmp(a.id,b.id)))if(a.count>0&&count+a.count<=limit){chosen.push(a);count+=a.count;}
-   return {units:chosen,count};
+   const groups=new Map();
+   for(const a of units){const key=JSON.stringify([a.country_code||'',a.postcode||'',a.road.toLocaleLowerCase(),String(a.number).toUpperCase()]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);}
+   const rows=[...groups.values()].map(m=>({units:m,count:m.reduce((s,a)=>s+a.count,0)}));
+   if(!units.every(a=>Number.isFinite(a.lng)&&Number.isFinite(a.lat))){const chosen=[];let count=0;for(const r of rows.sort((a,b)=>cmp(a.units[0].road,b.units[0].road)||cmp(a.units[0].number,b.units[0].number)))if(r.count>0&&count+r.count<=limit){chosen.push(...r.units);count+=r.count;}return {units:chosen,count};}
+   const scale=Math.max(.01,Math.cos(units.reduce((s,a)=>s+a.lat,0)/units.length*Math.PI/180));let best=null;
+   for(let deg=0;deg<180;deg+=5){
+    const t=deg*Math.PI/180,project=a=>a.lng*scale*Math.cos(t)+a.lat*Math.sin(t);
+    const sorted=rows.map(r=>({...r,low:Math.min(...r.units.map(project)),high:Math.max(...r.units.map(project))})).sort((a,b)=>a.low-b.low);
+    let count=0,max=-Infinity;
+    for(let i=0;i<sorted.length-1;i++){const r=sorted[i];count+=r.count;max=Math.max(max,r.high);if(sorted[i+1].low-max<1e-7||count<=0)continue;
+     const score=Math.abs(count-limit);if(!best||score<best.score)best={score,units:sorted.slice(0,i+1).flatMap(r=>r.units),count};
+    }
+   }
+   return best||{units:[],count:0};
   };
   const suggestions=oversized.slice(0,100).map(m=>{
    const parts=Math.max(1,Math.round(m.count/target)),issued=active.has(m.c.id),result={...m,parts,issued,split:null};
