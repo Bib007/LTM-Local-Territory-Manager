@@ -1,5 +1,11 @@
 # Ændringslog
 
+## 1.15.0-beta.11 · 2026-11-30
+
+- Korteditoren åbner med en redigerbar alternativ skillelinje, hvis det første opdelingsforslag ikke kan bruges. Den gamle adresseformular åbnes ikke længere automatisk.
+- Eksisterende kortproblemer, eksempelvis IB uden adressekobling eller overlappende nabokort, vises som advarsler i editoren. De skal stadig afklares før opdelingen kan gennemføres.
+- Hvis korteditoren ikke kan åbnes, vises årsagen og mulighed for at prøve igen. Ingen kort eller adresser ændres før endelig godkendelse.
+
 ## 1.15.0-beta.10 · 2026-11-30
 
 - Opdelingsforslag og almindelig opdeling åbner korteditoren direkte, også ved to kort. Angiv kortnummer og øvrige kortindstillinger i editoren, før den endelige kontrol og godkendelse.

@@ -41,6 +41,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await p.locator('[data-work=edit-partition]').click();await editor.waitFor();await p.locator('#partitionOriginal').selectOption('0');const endpoint=p.locator('[data-part-vertex][aria-label="Move endpoint along the outer boundary"]').first(),geometryBefore=await p.locator('[name=geometry]').inputValue();await endpoint.press('ArrowRight');assert.notEqual(await p.locator('[name=geometry]').inputValue(),geometryBefore);await p.locator('#partitionEditUndo').click();assert.equal(await p.locator('[name=geometry]').inputValue(),geometryBefore);await p.locator('[data-part-edge]').first().press('Enter');assert.ok(await p.locator('[data-part-vertex]').count()>=3);await p.locator('[data-part-vertex][aria-label="Move boundary vertex"]').first().press('Delete');assert.equal(await p.locator('[data-part-vertex][aria-label="Move boundary vertex"]').count(),0);await p.locator('[data-part-edge]').first().press('Enter');
    await editor.locator('button.primary').click();await p.locator('#splitMapPreview').waitFor();assert.equal(requests.length,6);assert.equal(requests[5].data.edited_polygons.length,2);assert.equal(await p.locator('[data-split-preview-card]').count(),2);
    assert.equal(await p.evaluate(()=>JSON.stringify([state.cards,state.loans,state.completions,state.notes])),before);assert.ok(requests.every(r=>r.action==='card.restructure.preview'));
+   // Alternating addresses on a straight street cannot be separated by one
+   // straight cut. Planning must still open the editable map, not the old form.
+   await p.evaluate(id=>Workspace.startSplitEditor(id,card(id).geo_addresses.filter((_,i)=>i%2===0).map(a=>a.id)),fixture.cards.source);
+   await editor.waitFor();assert.equal(await form.count(),0);assert.equal(await p.locator('#partitionEditMap').count(),1);
+   assert.match(await p.locator('#partitionPlanWarnings').innerText(),/initial proposal could not be used/);
+   assert.equal(await p.locator('#restructureConfirm').count(),0);
+   assert.equal(requests.length,7);assert.equal(requests[6].data.plan_only,true);
+   assert.equal(await p.evaluate(()=>JSON.stringify([state.cards,state.loans,state.completions,state.notes])),before);
    await p.locator('#dialog .dialogClose').click();await p.locator('[data-split-suggestions=open]').click();assert.equal(await p.locator('#splitTarget').inputValue(),'50','Temporary trial target resets to congregation limit when reopening');assert.equal(await p.locator('#splitBoxOnly').isChecked(),true);assert.deepEqual(errors,[]);await context.close();
    console.log('PASS actual split planner '+width+'px: local-only calculation, language and preferences, box/issued guard, exact proposed addresses and explicit server preview without apply.');
   }

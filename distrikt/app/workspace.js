@@ -63,7 +63,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   catch(error){if(!current())return;this.splitStartError(id,draft,error);return;}
   if(!current())return;
   this.restructure={...draft,address_ids:result.address_ids||draft.address_ids};this.splitPreviewResult=result;this.restructureContext=context;
-  try{this.partitionEditForm();}catch(error){if(current())this.splitStartError(id,draft,error);else throw error;}
+  try{this.partitionEditForm();}catch(error){this.splitStartError(id,draft,error);}
  },
  splitStartError(id,draft,error){
   this.restructure=null;this.restructureContext=null;

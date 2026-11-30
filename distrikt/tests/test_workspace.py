@@ -78,7 +78,7 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(len(self.s.all('cards')),1)
  def test_split_editor_opens_with_alternative_and_unlinked_ib(self):
   c,records=self.geo_card()
-  self.s.mutate('ib.save',{'card_id':c,'address':'Fiktiv vej 1 1','date':'2026-01-01'})
+  self.s.mutate('ib.save',{'card_id':c,'road':'Fiktiv vej','number':'1','date':'2026-01-01'})
   draft={'mode':'split','ids':[c],'address_ids':[records[0]['id'],records[2]['id']],'plan_only':True}
   before=self.s.get('cards',c)
   preview=self.s.mutate('card.restructure.preview',draft)
