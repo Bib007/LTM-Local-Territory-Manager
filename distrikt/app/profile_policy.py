@@ -176,7 +176,7 @@ FIELDS={
  'loans':set('id card_id publisher_id assigned cycle_start returned initial'.split()),
  'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
  'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
- 'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown'.split()),
+ 'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown source'.split()),
  'visits':{'id','date','note'},
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
