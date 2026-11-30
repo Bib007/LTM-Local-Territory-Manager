@@ -81,20 +81,34 @@ class ProfilesIntegrationTests(unittest.TestCase):
     def change(self,session,base,action,data):
         return self.value('/api/mutate',{'action':action,'data':data,'profile_snapshot':base['profile']['snapshot'],'include_state':True},session)
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
-        reader, _, _ = self.reader(['cards.view'])
+        reader, role, account = self.reader(['cards.view'])
+        desk_role = self.value('/api/profiles/roles/save', {
+            'name': 'Fiktiv udlevering', 'permissions': [], 'desk_only': True,
+        }, self.admin)['id']
+        admin_role = next(row['id'] for row in self.value('/api/profiles/admin', session=self.admin)['roles']
+                          if 'users.manage' in row['permissions'])
         calls = (
             ('/api/mutate', {'action': 'setup.territory-helper.preview', 'data': {'uploads': []}}),
             ('/api/export/territory-helper', {'phase': 'boundaries'}),
             ('/api/address-source/overture-preview', {'bbox': [1, 2, 3, 4]}),
         )
+        self.value('/api/profiles/users/save', {
+            'id': account, 'name': 'Fiktiv bruger', 'roles': [role, admin_role, desk_role],
+        }, self.admin)
+        self.assertTrue(self.state(reader)['profile']['desk_only'])
+        self.value('/api/profiles/users/save', {
+            'name': 'Fiktiv læser', 'password': 'Fiktiv-password-789', 'roles': [role],
+        }, self.admin)
+        restricted = self.login('Fiktiv læser', 'Fiktiv-password-789')
         with patch('overture_preview.download_preview', return_value={'addresses': []}) as preview:
             for beta in (False, True):
                 self.server.beta = beta
                 with self.subTest(beta=beta):
                     for path, data in calls:
-                        with self.assertRaises(urllib.error.HTTPError) as denied:
-                            self.value(path, data, reader)
-                        self.assertEqual(denied.exception.code, 403)
+                        for session in (reader, restricted):
+                            with self.assertRaises(urllib.error.HTTPError) as denied:
+                                self.value(path, data, session)
+                            self.assertEqual(denied.exception.code, 403)
                     with self.assertRaises(urllib.error.HTTPError) as invalid_import:
                         self.value(*calls[0], self.admin)
                     self.assertEqual(invalid_import.exception.code, 400)
