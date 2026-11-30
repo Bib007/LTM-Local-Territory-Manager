@@ -69,10 +69,12 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(len(preview['polygons']),2)
   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(draft,confirm='ÆNDR KORT'))
   self.assertEqual(self.s.get('cards',c),before)
-  final=dict(draft,plan_only=False,number='2',edited_polygons=preview['polygons'])
+  # The HTTP preview round-trip serializes the tuple of rings as a JSON list.
+  polygons=list(preview['polygons'])
+  final=dict(draft,plan_only=False,number='2',edited_polygons=polygons)
   checked=self.s.mutate('card.restructure.preview',final)
   self.assertTrue(checked['expected'])
-  self.assertEqual(checked['polygons'],preview['polygons'])
+  self.assertEqual(checked['polygons'],polygons)
   self.assertEqual(len(self.s.all('cards')),1)
  def test_split_shared_boundary_and_card_settings(self):
   from territory_partition import overlaps,area
