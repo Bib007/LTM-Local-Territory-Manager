@@ -18,6 +18,8 @@ const I18n={
   "Vælg adresser på begge kort.":"Select addresses for both cards.",
   "Alle adresser i samme hus skal blive på samme kort.":"All addresses in the same building must stay on the same card.",
   "Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.":"Revise the original boundary so it contains every address.",
+  "Det første forslag kunne ikke bruges. En alternativ skillelinje er vist; kontrollér adresser og grænser.":"The initial proposal could not be used. An alternative dividing line is shown; check addresses and boundaries.",
+  "Korteditoren kunne ikke åbnes":"The map editor could not be opened",
   "Adresserne kan ikke deles med en fælles grænse uden overlap. Ret adressevalget eller kortgrænsen.":"The addresses cannot be split with a shared boundary without overlap. Revise the address selection or boundary.",
   "Overture-adressen mangler den gennemgåede udgivelsesversion.":"The Overture address is missing the reviewed release version.",
   "{count} flere rækker under Ret importerede rækker.":"{count} more rows under Correct imported rows.",

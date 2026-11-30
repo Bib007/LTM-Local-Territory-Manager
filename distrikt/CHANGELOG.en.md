@@ -1,5 +1,11 @@
 # Changelog (English and original historical notes)
 
+## 1.15.0-beta.11 · 2026-11-30
+
+- The map editor opens with an editable alternative dividing line if the initial split proposal cannot be used. The old address form no longer opens automatically.
+- Existing card issues, such as unlinked do-not-call records or overlapping neighbouring territories, appear as warnings in the editor. They must still be resolved before splitting.
+- If the map editor cannot open, the reason and a retry option are shown. No cards or addresses change before final approval.
+
 ## 1.15.0-beta.10 · 2026-11-30
 
 - Split suggestions and ordinary splits open the map editor directly, including two-card splits. Enter the card number and other card settings in the editor before final review and approval.
