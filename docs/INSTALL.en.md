@@ -77,7 +77,7 @@ Keep the previous program ZIP for rollback. Do not downgrade after a future inco
 - [Home Assistant local apps/tutorial](https://developers.home-assistant.io/docs/apps/tutorial/)
 - [Google Drive and QR setup — English](GOOGLE-DRIVE.en.md)
 - [Google Drive — dansk](../distrikt/GOOGLE-DRIVE-OPSAETNING.md)
-- [First session with LTM](FIRST-STEPS.en.md)
+- [First session with LTM](https://localterritorymanager.com/en/guide/#first-setup)
 
 ### Local do-not-call photo import (beta)
 

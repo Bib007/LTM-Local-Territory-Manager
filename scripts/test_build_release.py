@@ -42,9 +42,9 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.add('docs/CHANGELOG.en.md',self.english_changelog)
         self.add('distrikt/CHANGELOG.en.md',self.english_changelog)
         for name in release.BRAND_FILES:self.add('assets/brand/'+name,'invented vector fixture')
-        for name in release.SCREENSHOT_FILES:self.add('assets/screenshots/'+name,'invented screenshot fixture')
         self.add('docs/INSTALL.md','# Fictional installation guide\n')
         self.add('demo/README.md','# Fictional demo guide\n')
+        self.add('docs/planning/ROADMAP.md','# Private development plan\n')
         self.add('data/kort.sqlite3','DO_NOT_PACKAGE_PRIVATE_TEST_RECORD')
 
     def tearDown(self):
@@ -68,7 +68,7 @@ class ReleaseArchiveTests(unittest.TestCase):
             self.assertIn('repository.yaml',names)
             self.assertIn('README.da.md',names)
             self.assertIn('docs/README.en.md',names)
-            self.assertIn('docs/planning/ROADMAP.md',names)
+            self.assertNotIn('docs/planning/ROADMAP.md',names)
             self.assertIn('.github/CONTRIBUTING.md',names)
             self.assertIn('assets/brand/logo-light.svg',names)
             self.assertEqual( archive.read('Home-Assistant/distrikt/icon.png'),b'FICTIONAL_ICON')

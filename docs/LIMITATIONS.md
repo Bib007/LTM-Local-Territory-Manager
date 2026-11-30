@@ -2,7 +2,7 @@
 
 [English](LIMITATIONS.en.md)
 
-- Automatisk forslag til distriktsgrænser og kortinddeling er sat på pause fra beta.61 (W81). Koden er bevaret; brug den manuelle korteditor. Se [arkivet](AUTOMATISK-INDDELING.md).
+- Automatisk forslag til distriktsgrænser og kortinddeling er sat på pause fra beta.61 (W81). Koden er bevaret; brug den manuelle korteditor. Se [arkivet](https://localterritorymanager.com/da/guide/).
 - Dansk er standardsprog. Den videre engelske oversættelse følger [sprogoversigten](TRANSLATION.md).
 - Automatiske prøver bruger opdigtede data. Egen Google-publicering, fysisk printtilpasning og den konkrete HA-/netværksinstallation kræver kontrol på stedet.
 - Adresseimport er rettet mod Danmark. Fra beta.8 bruges DAR GraphQL med egen gemte nøgle; uden nøgle bruges den hidtidige kilde. DAR REST er varslet udfaset 15. januar 2027. Egen Datafordeler-/HA-prøve og Adressevælgerens særskilte adgangsændring står fortsat åbne. Gemte lokale data forbliver tilgængelige.

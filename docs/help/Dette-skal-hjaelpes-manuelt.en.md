@@ -14,4 +14,4 @@ The fixed development plan does not include performing these checks on your beha
 - Verify the configured Datafordeler account and address refresh on your own installation.
 - Check assistive technology on your own device if used.
 
-See [final verification](../SLUTKONTROL.en.md), [printing](../PRINT.en.md) and [Google Drive](../GOOGLE-DRIVE.en.md). These remaining local checks do not authorize publication of private data.
+See [final verification](../SLUTKONTROL.en.md), [printing](https://localterritorymanager.com/en/print/) and [Google Drive](../GOOGLE-DRIVE.en.md). These remaining local checks do not authorize publication of private data.

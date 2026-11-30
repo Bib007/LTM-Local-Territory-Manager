@@ -15,9 +15,8 @@ REQUIRED=('S-12-E.pdf','S-13-E.pdf','S-12-E-source.png','S-13-E-background.jpg',
 PDF_DEPENDENCIES=('pypdf-6.21.4.zip','PYPDF-LICENSE','PYPDF.md','typing_extensions.py','TYPING-EXTENSIONS-LICENSE')
 BLOCKED_SUFFIXES=('.sqlite','.sqlite3','.db','.pyc','.log','.tmp')
 BLOCKED_NAMES={'drive-auth.json','datafordeler-auth.json','access.json','run.json','launcher.json','profiles.json','profiles.tmp'}
-ROOT_DOCS=('homeassistant/ltm-status.yaml','repository.yaml','README.md','README.da.md','docs/README.en.md','LICENSE','docs/CHANGELOG.md','docs/CHANGELOG.en.md','docs/planning/ROADMAP.md','.github/CONTRIBUTING.md','docs/CONTRIBUTING.en.md','docs/help/Dette-skal-hjaelpes-manuelt.md','docs/help/Dette-skal-hjaelpes-manuelt.en.md')
+ROOT_DOCS=('homeassistant/ltm-status.yaml','repository.yaml','README.md','README.da.md','docs/README.en.md','LICENSE','docs/CHANGELOG.md','docs/CHANGELOG.en.md','.github/CONTRIBUTING.md','docs/CONTRIBUTING.en.md','docs/help/Dette-skal-hjaelpes-manuelt.md','docs/help/Dette-skal-hjaelpes-manuelt.en.md')
 BRAND_FILES=('mark.svg','logo-light.svg','logo-dark.svg','README.md')
-SCREENSHOT_FILES=('overblik.png','udlevering.png','distriktskort.png','deling.png','dashboard-en.jpg','cards-en.jpg','report-en.jpg')
 
 def account_backup(raw):
     if not raw.lstrip().startswith(b'{'):return False
@@ -72,11 +71,8 @@ def files():
         p=ROOT/'assets'/'brand'/n
         if not p.is_file() or p.is_symlink():raise ValueError('Missing/unsafe brand asset: '+n)
         result['assets/brand/'+n]=(p.read_bytes(),0o644)
-    for name in SCREENSHOT_FILES:
-        p=ROOT/'assets'/'screenshots'/name
-        if not p.is_file() or p.is_symlink():raise ValueError('Missing/unsafe public screenshot: '+name)
-        result['assets/screenshots/'+name]=(p.read_bytes(),0o644)
     for p in sorted((ROOT/'docs').rglob('*.md')):
+        if p.relative_to(ROOT/'docs').parts[0] in ('planning','maintenance'):continue
         if p.is_symlink():raise ValueError('Unsafe documentation symlink: '+str(p))
         result[p.relative_to(ROOT).as_posix()]=(p.read_bytes(),0o644)
     p=ROOT/'demo'/'README.md'
