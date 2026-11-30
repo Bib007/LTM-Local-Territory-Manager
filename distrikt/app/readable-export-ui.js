@@ -43,7 +43,8 @@ const ReadableExportUI={busy:false,
 document.addEventListener('click',event=>{if(event.target.closest('[data-action="readable-export"]'))ReadableExportUI.open();const start=event.target.closest('#readableExportStart,#readableExportSave');if(start)ReadableExportUI.start(start.id==='readableExportSave');});
 
 const TerritoryHelperExportUI={busy:false,
- open(){if(!state.beta||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canRoute('post','/api/export/territory-helper')))return;
+ allowed(){return !state.profile?.desk_only&&(typeof ProfilesUI==='undefined'||ProfilesUI.canRoute('post','/api/export/territory-helper'));},
+ open(){if(!this.allowed())return;
   openDialog(`<h2><img src="/territory-helper-icon.webp" width="32" height="32" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui('Eksportér til Territory Helper')}</h2>
   <p>${ui('Trin 1 henter kun KML-kortgrænser. Trin 2 henter forkyndere, tildelinger, lokationer og IB-status efter match af de importerede kort.')}</p>
   <p class="hint">${ui('Filerne opdeles automatisk efter Territory Helpers importgrænser: 500 distrikter, 200 forkyndere, 500 tildelingsrækker og 1.000 lokationer pr. fil. Importér alle nummererede delfiler i den angivne rækkefølge.')}</p>

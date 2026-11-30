@@ -1,7 +1,7 @@
-# LTM 1.15.0-beta.13
+# LTM 1.15.0-beta.14
 
-- Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
+- Territory Helper-import og -eksport samt forhåndsvisning af Overture Maps er tilgængelige i både Stable og Beta med de gældende adgangsrettigheder.
 
 ## English
 
-- When splitting a territory, all new cards inherit the recorded completion dates. Copied completions are marked in the history; previous assignments, notes and visit counts are not copied.
+- Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.

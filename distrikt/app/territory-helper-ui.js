@@ -2,7 +2,7 @@
 
 const TerritoryHelperUI = {
   allowed() {
-    return !!state?.beta && (!state.profile || (!state.profile.desk_only &&
+    return !!state && (!state.profile || (!state.profile.desk_only &&
       ProfilesUI.canAction('setup.territory-helper.preview')));
   },
   button(fromGuide = false) {
@@ -90,7 +90,7 @@ const TerritoryHelperUI = {
       this.show();
     } catch (error) {
       if (active()) I18n.errorContent(el('formError'), error.status === 404
-        ? 'Denne server har ikke filimporten. Luk LTM Beta helt, og start den nye beta igen.' : error);
+        ? 'Denne server har ikke filimporten. Opdatér LTM til den nyeste version, og prøv igen.' : error);
     } finally {
       if (active()) button.disabled = false;
     }
