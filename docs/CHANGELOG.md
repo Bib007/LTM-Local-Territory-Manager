@@ -1,5 +1,15 @@
 # Ændringslog
 
+## 1.15.0 · 2026-11-30
+
+- **Territory Helper:** Importér kort, KML-grænser, lokationer, IB og tildelinger fra opsætningsguiden. Godkend kort samlet, håndtér afvigelser under Opfølgninger, og eksportér i to trin med KML-grænser først.
+- **Kort og adresser:** Foreslå ydergrænser, koordinatmatch og vejlinjer; vælg adresser inden for kortgrænser samlet. Markér flere adresser med Se bort fra og én fælles note.
+- **International adressehentning:** Overture med 69 gennemgåede kilder i 20 lande og delvis regional dækning; Danmark bruger fortsat DAR. Kildeangivelser og licensbestemte print- og delingsbegrænsninger bevares.
+- **Offlinekort og privatliv:** Hent en lokal Protomaps-kortpakke, og slå ekstern datahentning fra uden at fjerne eksisterende adresser og grænser. Google Drive-deling styres separat.
+- **Opdeling af kort:** Opret 2–8 kort i én korteditor med redigerbare fælles grænser, alternative forslag, adressevalg og besøgstal. IB følger entydigt matchede adresser, og nye kort arver gennemgangsdatoerne uden at kopiere udleveringer, noter eller historiske besøgstal. Opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
+- **IB, rapporter og læsearkiv:** Juster matchgrænsen for IB (80–99 %, standard 95 %), vis områdenavne på rapportkort, og brug redigerbare S-12-, IB- og S-13-læsekopier. Forbedret revisionskontrol og sideopdeling.
+- **Øvrigt:** Kortindstillinger og Google Drive-gennemsigtighed samlet, forbedret international kortvisning og interne rettelser. Automatisk anonymisering af historik er ikke aktiveret. Den særskilte optimering af IB-gemning i PR #213 er ikke medtaget.
+
 ## 1.15.0-beta.13 · 2026-11-30
 
 - Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
