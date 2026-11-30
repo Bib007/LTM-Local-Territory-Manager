@@ -1,6 +1,8 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Nyt kort':'New card',
+ 'Internt nummer · bogstaver og tal (valgfrit)':'Internal number · letters and numbers (optional)',
  'Ret adressevalg og indstillinger':'Revise address selection and settings',
  'Begge kortgrænser':'Both territory boundaries',
  'Kortets foreslåede grænse':'Proposed territory boundary',
