@@ -1,5 +1,4 @@
 """Explicit local export. Fixed allowlists; no credential/config-file discovery."""
-import base64
 import csv
 import hashlib
 import io
@@ -15,9 +14,8 @@ import zipfile
 import zlib
 from datetime import date
 from pathlib import Path
-from resource_paths import templates_dir
-from pdf_export import pdf_document, text, s13_pdf, allocation_rows
-from sharing import public_members, public_name, png_bytes, fingerprint, qrcode
+from pdf_export import pdf_document, text, s13_pdf
+from sharing import public_members, public_name, png_bytes, fingerprint
 
 
 def safe(value):

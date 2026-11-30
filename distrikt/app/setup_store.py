@@ -1,16 +1,13 @@
 """One-time local setup and IB imports; previews in RAM, writes in existing files."""
-import csv
-import io
 import json
 import re
 import time
 import uuid
-from collections import Counter,defaultdict
-from datetime import date
+from collections import Counter
 from admin_store import signature
 from geography import valid_polygon,point_in_polygon
 from territory_partition import partition,contained,overlaps
-from ui_errors import UIError,error_payload
+from ui_errors import UIError
 from ib_import import HEADERS as IB_HEADERS
 
 def ib_template():return ('\ufeff'+';'.join(IB_HEADERS)+'\r\n').encode('utf-8')

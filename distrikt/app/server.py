@@ -22,7 +22,7 @@ from socketserver import TCPServer
 from pathlib import Path
 from resource_paths import app_dir, desktop_build_id
 from urllib.parse import parse_qs, urlsplit
-from store import Store, MODULES
+from store import Store
 from pdf_export import s13_pdf
 from readable_export import ReadableExport
 from geodata import Downloads

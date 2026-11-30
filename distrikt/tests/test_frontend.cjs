@@ -169,9 +169,10 @@ run("query='';addressTab='Mangler på kort';addressPostcode='';addressPage=0;");
 run("addressTab='Inden for kortgrænse'");assert(run("addressesPage().includes('Grænse for kort 3')"));
 run("addressTab='IB'");assert(run("addressesPage().includes('Tilføj IB')"));
 run("page='Opfølgninger';Workspace.followupFilter='reprint'");assert(run("Workspace.followups().includes('Print ændrede forsider')"));
-assert.equal(run("elapsedSince('2026-01-31','2026-02-28')"),'1 måned og 0 dage siden');
-assert.equal(run("elapsedSince('2025-09-06','2026-10-06')"),'13 måneder og 0 dage siden');
-assert.equal(run("elapsedSince(null)"),'Ingen dato registreret');
+assert.equal(run("JSON.stringify(elapsedParts('2026-01-31','2026-02-28'))"),'{"months":1,"days":0}');
+assert.equal(run("JSON.stringify(elapsedParts('2025-09-06','2026-10-06'))"),'{"months":13,"days":0}');
+assert.equal(run("elapsedParts(null)"),null);
+assert.match(run("elapsedLabel(null)"),/>Ingen dato registreret<\//);
 assert(!run("home().includes('Længst tid siden gennemgang')"));assert(run("territories().includes('Længst tid siden gennemgang')"));assert.equal(run("position(state.cards[1])"),'Udleverede distriktskort');
 run(`state.cards[3].geo_addresses=GeoUI.data.addresses.slice(0,2);state.ib=[{card_id:'c3',road:'PRIVATE_IB_SENTINEL',number:'PRIVATE_NR'}];state.publishers.push({id:'private',name:'PRIVATE_PERSON_SENTINEL'});state.loans.push({card_id:'c3',publisher_id:'private',assigned:'PRIVATE_HISTORY_SENTINEL'});`);
 const svg=run("MapExport.svg('c3')");assert(svg.includes('width="2200"'));assert(svg.includes('2 besøg'));assert.equal((svg.match(/<circle /g)||[]).length,2);assert(!svg.includes('PRIVATE_'));assert(!svg.includes('Gl. Fiktivvej 3'));
@@ -201,8 +202,8 @@ console.log('Postcode/search/address-list/time-label/export-privacy tests passed
 if(process.env.DISTRIKT_EXPORT_TEST_SVG)fs.writeFileSync(process.env.DISTRIKT_EXPORT_TEST_SVG,svg);
 // Desk work, calendar-day correctness and printable profiles.
 assert.equal(run("dayDiff('2026-03-29','2026-03-28')"),1);
-assert.equal(run("elapsedSince('2026-09-14','2026-10-06')"),'0 måneder og 22 dage siden');
-assert.equal(run("elapsedSince('2026-08-14','2026-10-06')"),'1 måned og 22 dage siden');
+assert.equal(run("JSON.stringify(elapsedParts('2026-09-14','2026-10-06'))"),'{"months":0,"days":22}');
+assert.equal(run("JSON.stringify(elapsedParts('2026-08-14','2026-10-06'))"),'{"months":1,"days":22}');
 run("query='';deskTab='Aflever';");assert(run("home().includes('Aflever til kassen')"));assert(run("deskReturns().includes('Eksempelperson')"));
 run("query='nonexistent-person'");assert(!run("deskReturns().includes('data-action=\"return\"')"));
 run("query='';detail('c3')");assert(!get('dialog').innerHTML.includes('PRIVATE_IB_SENTINEL'));assert(get('dialog').innerHTML.includes('cardDisplay'));

@@ -1,7 +1,6 @@
 """Only explicitly prepared public files are sent to Google Drive; never the database."""
 import base64
 import hashlib
-import io
 import json
 import os
 import re
