@@ -1,6 +1,17 @@
 'use strict';
 // Local planning only. Existing explicit preview/confirmation owns any later split.
 Object.assign(I18n.english,{
+ 'Redigér fælles grænser og historikkort':'Edit shared boundaries and retained history',
+ 'Træk indre knækpunkter. Klik på et plus på en fælles kant for at tilføje et knæk. Ydergrænsen er låst.':'Drag internal vertices. Click a plus on a shared edge to add a bend. The outer boundary is locked.',
+ 'Tilføj knækpunkt':'Add boundary vertex',
+ 'Flyt knækpunkt':'Move boundary vertex',
+ 'Fortryd knækpunkt':'Undo vertex edit',
+ 'Nulstil grænser':'Reset boundaries',
+ 'Område der skal beholde det oprindelige kortnummer og historikken':'Region retaining the original card number and history',
+ 'Område {number}':'Region {number}',
+ 'Beholder historikken':'Retains history',
+ 'Serveren kontrollerer grænser og adresser igen. Ingen kort ændres før endelig godkendelse.':'The server checks boundaries and addresses again. No cards change before final confirmation.',
+ 'Fortryd hele opdelingen':'Undo the entire split',
  'Opdel i 3–8 kort':'Split into 3–8 cards',
  'Samlet antal kort':'Total number of cards',
  'Ret antal og kortindstillinger':'Revise count and card settings',
