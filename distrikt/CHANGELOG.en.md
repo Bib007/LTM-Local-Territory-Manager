@@ -1,5 +1,12 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.1 · 2026-12-03
+
+- If a connection backup cannot be fully restored, existing connections are restored after a file write or database error.
+- Data restore stops if a card might still be publicly shared through Google Drive.
+- Backup preview rejects multiple active assignments of the same card and active assignments of inactive cards.
+- The automatic safety backup before data import or Beta reset is private and is saved only after the file has been fully written.
+
 ## 1.15.1 · 2026-12-03
 
 - Issuance lists an exact card number first when you search.

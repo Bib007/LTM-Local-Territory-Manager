@@ -132,6 +132,40 @@ class PortableTests(unittest.TestCase):
         row=self.t.get('maps','publication:'+self.card);self.assertEqual(row['status'],'review');self.assertNotIn('queued_png',row)
 
     def test_active_public_links_block_import_to_avoid_orphans(self):
-        with self.t.transaction():self.t.put('maps',{'id':'publication:old','entity':'publication','card_id':'old','file_id':'OLD_FILE','status':'published','url':'https://drive.google.com/file/d/OLD_FILE/view'})
+        row={'id':'publication:old','entity':'publication','card_id':'old','file_id':'FICTIONAL_FILE'}
+        for status,extra in (
+            ('published',{}),
+            ('private',{'possibly_public':True}),
+            ('private',{'url':'https://drive.google.com/file/d/FICTIONAL_FILE/view'}),
+        ):
+            with self.subTest(status=status,extra=extra):
+                with self.t.transaction():self.t.put('maps',{**row,'status':status,**extra})
+                p=self.restore.preview(self.backup)
+                before=digest(self.t)
+                with self.assertRaisesRegex(ValueError,'offentlig adgang'):self.restore.apply(p['token'])
+                self.assertEqual(digest(self.t),before)
+        with self.t.transaction():
+            self.t.mark_deleted('maps',row['id'],'fictional-batch','2026-01-03T00:00:00Z')
         p=self.restore.preview(self.backup)
         with self.assertRaisesRegex(ValueError,'offentlig adgang'):self.restore.apply(p['token'])
+
+    def test_backup_cannot_restore_duplicate_active_assignments(self):
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan)
+            self.s.put('loans',{**loan,'id':'fictional-duplicate-loan'})
+        before=digest(self.t)
+        with self.assertRaisesRegex(ValueError,'flere aktive udlån'):
+            self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(digest(self.t),before)
+
+    def test_backup_cannot_restore_active_assignment_for_inactive_card(self):
+        original=self.s.require('cards',self.card)
+        for inactive in ('planned','archived','deleted'):
+            with self.subTest(inactive=inactive):
+                with self.s.transaction():
+                    if inactive=='deleted':
+                        self.s.mark_deleted('cards',self.card,'fictional-batch','2026-01-03T00:00:00Z')
+                    else:
+                        self.s.put('cards',{**original,inactive:True})
+                with self.assertRaisesRegex(ValueError,'aktivt udlån uden et aktivt kort'):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))

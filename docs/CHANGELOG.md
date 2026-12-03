@@ -1,5 +1,12 @@
 # Ændringslog
 
+## 1.15.2-beta.1 · 2026-12-03
+
+- Hvis en forbindelsesbackup ikke kan gendannes helt, rulles allerede opdaterede forbindelser tilbage ved en skrive- eller databasefejl.
+- Gendannelse af en data-backup stopper, hvis et kort stadig kan være offentligt delt via Google Drive.
+- Forhåndsvisning af en backup afviser flere aktive udlån af samme kort og aktive udlån på inaktive kort.
+- Den automatiske sikkerhedskopi før dataimport eller Beta-nulstilling gemmes privat og først, når filen er skrevet færdig.
+
 ## 1.15.1 · 2026-12-03
 
 - Udlevering viser et præcist kortnummer øverst, når du søger.

@@ -96,6 +96,62 @@ class StorageTests(unittest.TestCase):
         self.assertIn(winner_name, names)
         self.assertNotIn(loser_name, names)
 
+    def test_interrupted_batch_recovers_cleanly_and_can_be_retried_after_restart(self):
+        import json
+        import subprocess
+        import textwrap
+
+        with tempfile.TemporaryDirectory(prefix='ltm-interrupted-issue-') as folder:
+            store = Store(folder)
+            first, second = [store.mutate('card.save', {
+                'number': str(number), 'temporary': True,
+            })['id'] for number in (401, 402)]
+            store.mutate('folder.set', {'ids': [first, second], 'in_folder': True})
+            store.close()
+            request = {
+                'card_id': first, 'additional_card_ids': [second],
+                'publisher_name': 'Fiktiv aktuel forkynder', 'date': date.today().isoformat(),
+            }
+            worker = textwrap.dedent('''
+                import json
+                import os
+                import sys
+                sys.path.insert(0, sys.argv[1])
+                from store import Store
+
+                store = Store(sys.argv[2])
+                request = json.loads(sys.argv[3])
+                save = store.put
+                def interrupt_after_first_assignment(module, item):
+                    result = save(module, item)
+                    if module == 'cards' and item['id'] == request['card_id']:
+                        # The publisher, loan and card have been written in SQLite,
+                        # but the full batch has not committed.
+                        os._exit(79)
+                    return result
+
+                store.put = interrupt_after_first_assignment
+                store.mutate('loan.issue', request)
+            ''')
+            app = Path(__file__).resolve().parents[1] / 'app'
+            process = subprocess.run(
+                [sys.executable, '-c', worker, str(app), folder, json.dumps(request)],
+                capture_output=True, timeout=15,
+            )
+            self.assertEqual(process.returncode, 79, process.stderr.decode(errors='replace'))
+
+            restarted = Store(folder)
+            try:
+                self.assertEqual(restarted.all('loans'), [])
+                self.assertEqual(restarted.all('publishers'), [])
+                self.assertTrue(all(restarted.require('cards', ident)['in_folder'] for ident in (first, second)))
+                result = restarted.mutate('loan.issue', request)
+                self.assertEqual(len(result['ids']), 2)
+                self.assertEqual(len(restarted.all('loans')), 2)
+                self.assertEqual(len(restarted.all('publishers')), 1)
+            finally:
+                restarted.close()
+
     def test_empty_recovery_skips_activity_log_scan(self):
         from unittest.mock import patch
         with patch.object(self.s,'activity',side_effect=AssertionError('unnecessary activity read')):

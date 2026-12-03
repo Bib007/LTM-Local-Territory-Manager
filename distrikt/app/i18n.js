@@ -1844,6 +1844,8 @@ const I18n={
   "Sikkerhedskopiens format understøttes ikke.":"The backup format is not supported.",
   "Sikkerhedskopien har historik uden tilhørende kort.":"The backup contains history without a corresponding card.",
   "Sikkerhedskopien har udlån uden tilhørende forkynder.":"The backup contains assignments without a corresponding publisher.",
+  "Sikkerhedskopien har et aktivt udlån uden et aktivt kort.":"The backup contains an active assignment without an active territory card.",
+  "Sikkerhedskopien har flere aktive udlån for samme kort.":"The backup contains multiple active assignments for the same territory card.",
   "Servertilstand kræver --serve --lan --access-host med en lokal IP-adresse.":"Server mode requires --serve --lan --access-host with a local IP address.",
   "Angiv kun HA-maskinens lokale IP-adresse eller værtsnavn, uden port eller http://.":"Enter only the HA machine's local IP address or hostname, without a port or http://.",
   "Ugyldigt lokalt værtsnavn.":"Invalid local hostname.",

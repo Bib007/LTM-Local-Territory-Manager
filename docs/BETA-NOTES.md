@@ -1,9 +1,13 @@
-# LTM 1.15.1-beta.1
+# LTM 1.15.2-beta.1
 
-- Udlevering viser et præcist kortnummer øverst, når du søger.
-- IB-bagsiden på blankt papir har en smallere og tættere liste med vejnavn, husnummer og dato på samme linje.
+- Hvis en forbindelsesbackup ikke kan gendannes helt, rulles allerede opdaterede forbindelser tilbage ved en skrive- eller databasefejl.
+- Gendannelse af en data-backup stopper, hvis et kort stadig kan være offentligt delt via Google Drive.
+- Forhåndsvisning af en backup afviser flere aktive udlån af samme kort og aktive udlån på inaktive kort.
+- Den automatiske sikkerhedskopi før dataimport eller Beta-nulstilling gemmes privat og først, når filen er skrevet færdig.
 
 ## English
 
-- Issuance lists an exact card number first when you search.
-- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
+- If a connection backup cannot be fully restored, existing connections are restored after a file write or database error.
+- Data restore stops if a card might still be publicly shared through Google Drive.
+- Backup preview rejects multiple active assignments of the same card and active assignments of inactive cards.
+- The automatic safety backup before data import or Beta reset is private and is saved only after the file has been fully written.
