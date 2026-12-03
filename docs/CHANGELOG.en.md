@@ -6,6 +6,7 @@
 - Data restore stops if a card might still be publicly shared through Google Drive.
 - Backup preview rejects multiple active assignments of the same card and active assignments of inactive cards.
 - The automatic safety backup before data import or Beta reset is private and is saved only after the file has been fully written.
+- Backup validation now rejects assignments with invalid or out-of-order dates, and active assignments to deleted publishers.
 
 ## 1.15.1 · 2026-12-03
 

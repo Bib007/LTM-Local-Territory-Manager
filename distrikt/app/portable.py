@@ -11,7 +11,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from access import write_private_bytes
-from store import MODULES
+from store import MODULES,valid_day
 from task_images import validate_backup
 from ui_errors import UIError
 
@@ -112,6 +112,7 @@ class Restores:
                 if len(settings)!=1:raise ValueError('Sikkerhedskopien mangler indstillinger.')
                 cards={ident:json.loads(payload) for ident,payload,_,_ in rows['cards']}
                 publishers={r[0] for r in rows['publishers']}
+                active_publishers={r[0] for r in rows['publishers'] if r[2] is None}
                 active_cards={r[0] for r in rows['cards'] if r[2] is None
                               and not (cards[r[0]].get('archived') or cards[r[0]].get('planned'))}
                 active_loans=set()
@@ -125,7 +126,20 @@ class Restores:
                         if module!='loans':continue
                         if item.get('publisher_id') not in publishers:
                             raise ValueError('Sikkerhedskopien har udlån uden tilhørende forkynder.')
-                        if item.get('returned'):continue
+                        assigned=item.get('assigned')
+                        cycle_start=item.get('cycle_start') or assigned
+                        returned=item.get('returned')
+                        dates=(assigned,cycle_start,returned) if returned else (assigned,cycle_start)
+                        try:
+                            if any(valid_day(day,future=True)!=day for day in dates):
+                                raise ValueError()
+                        except ValueError:
+                            raise ValueError('Sikkerhedskopien har udlån med ugyldige datoer.') from None
+                        if cycle_start<assigned or (returned and returned<cycle_start):
+                            raise ValueError('Sikkerhedskopien har udlån med datoer i forkert rækkefølge.')
+                        if returned:continue
+                        if item['publisher_id'] not in active_publishers:
+                            raise ValueError('Sikkerhedskopien har et aktivt udlån til en slettet forkynder.')
                         if card_id not in active_cards:
                             raise ValueError('Sikkerhedskopien har et aktivt udlån uden et aktivt kort.')
                         if card_id in active_loans:

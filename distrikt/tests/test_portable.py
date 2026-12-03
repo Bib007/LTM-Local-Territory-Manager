@@ -169,3 +169,35 @@ class PortableTests(unittest.TestCase):
                         self.s.put('cards',{**original,inactive:True})
                 with self.assertRaisesRegex(ValueError,'aktivt udlån uden et aktivt kort'):
                     self.restore.preview(snapshot(self.s,'1.9.0'))
+
+    def test_backup_cannot_restore_an_active_assignment_to_a_deleted_publisher(self):
+        with self.s.transaction():
+            self.s.mark_deleted('publishers',self.publisher,'fictional-batch','2026-01-03T00:00:00Z')
+        before=digest(self.t)
+        with self.assertRaisesRegex(ValueError,'aktivt udlån til en slettet forkynder'):
+            self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(digest(self.t),before)
+
+    def test_backup_rejects_bad_assignment_dates_without_writing(self):
+        loan=self.s.require('loans',self.loan)
+        before=digest(self.t)
+        for changed,expected in (
+            ({'assigned':'2026-02-31'},'ugyldige datoer'),
+            ({'cycle_start':'20260102'},'ugyldige datoer'),
+            ({'cycle_start':'2025-12-31'},'forkert rækkefølge'),
+            ({'cycle_start':'2026-01-03','returned':'2026-01-02'},'forkert rækkefølge'),
+        ):
+            with self.subTest(changed=changed):
+                with self.s.transaction():self.s.put('loans',{**loan,**changed})
+                with self.assertRaisesRegex(ValueError,expected):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+                self.assertEqual(digest(self.t),before)
+
+    def test_backup_accepts_legacy_assignment_without_a_cycle_start(self):
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan)
+            loan.pop('cycle_start')
+            self.s.put('loans',loan)
+        preview=self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.restore.apply(preview['token'])
+        self.assertEqual(self.t.active_loan(self.card),loan)

@@ -6,6 +6,7 @@
 - Gendannelse af en data-backup stopper, hvis et kort stadig kan være offentligt delt via Google Drive.
 - Forhåndsvisning af en backup afviser flere aktive udlån af samme kort og aktive udlån på inaktive kort.
 - Den automatiske sikkerhedskopi før dataimport eller Beta-nulstilling gemmes privat og først, når filen er skrevet færdig.
+- Backupkontrollen afviser nu udlån med ugyldige datoer eller datoer i forkert rækkefølge samt aktive udlån til slettede forkyndere.
 
 ## 1.15.1 · 2026-12-03
 

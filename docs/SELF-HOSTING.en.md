@@ -1,12 +1,17 @@
 # Run LTM on your own computer
 
-Download the complete **LTM-v…zip** package from [the latest stable release](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest), then extract it into a normal local folder. Install Python 3.9+ with SQLite. No runtime pip installation is needed. For ordinary local use, Mac/Windows [native installers](NATIVE-INSTALLERS.md) include Python. This guide covers legacy Python packages and private servers.
+Download the package for your platform from the [latest Stable release](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest) and extract the complete ZIP. The Python packages require Python 3.9 or newer with SQLite. If the release offers a [DMG or Setup.exe](NATIVE-INSTALLERS.md) for your Mac or Windows PC, that installer includes Python.
 
 ## New installation
 
-In the extracted **Distrikt-lokal** directory, open `Start-LTM.cmd` on Windows, `Start-LTM.command` on macOS, or run `sh Start-LTM.sh` on Linux. From a source checkout the folder is called `distrikt` instead.
+Open the launcher in the **Distrikt** folder of the extracted app or server package.
 
-The startup menu offers local computer use or a private-network server. Some launcher prompts remain Danish; the browser app defaults to English for a new browser and also offers Danish. The original printed forms remain Danish.
+| Platform | Local app | Private server |
+| --- | --- | --- |
+| Windows | `Start-LTM-App.cmd` | `Start-LTM-Server.cmd` |
+| Mac | `Start-LTM-App.command` | `Start-LTM-Server.command` |
+
+On Linux, download the source archive from the release and run `sh Start-LTM.sh` from its `distrikt` directory. Older combined packages put the general launchers in `Distrikt-lokal`. Those launchers offer a menu for local or private-server use.
 
 Local mode binds to this computer. Private-server mode needs your private address and a local password. It has its own data directory and must remain on your home/congregation network or your own VPN. Do not expose the application directly to the public internet.
 
