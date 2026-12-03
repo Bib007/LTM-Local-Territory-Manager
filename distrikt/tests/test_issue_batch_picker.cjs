@@ -3,6 +3,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const source=fs.readFileSync(path.join(__dirname,'../app/app.js'),'utf8');
 const start=source.indexOf('function issueCardLabel('),end=source.indexOf("function issue(id='',initial=false)",start);
 assert(start>=0&&end>start);
+const rankStart=source.indexOf('function issueSearchRank('),rankEnd=source.indexOf('function internalCardName(',rankStart);
+assert(rankStart>=0&&rankEnd>rankStart);
 const cards=[
  {id:'a',number:'101',name:'Fiktiv Nord',in_folder:true},
  {id:'b',number:'102',name:'Fiktiv Syd',in_folder:true},
@@ -14,7 +16,7 @@ const cards=[
  {id:'h',number:'108',name:'Fiktiv Kasse',in_folder:false},
  {id:'i',number:'109',name:'Fiktiv Print',in_folder:true,front_revision:true},
  {id:'j',number:'110',name:'Fiktiv Arkiv',in_folder:true,archived:true},
- {id:'k',number:'111',name:'Fiktiv <test>',in_folder:true}
+ {id:'k',number:'0102',name:'Fiktiv <test>',in_folder:true}
 ];
 const state={cards,settings:{require_revision:true},loans:[{card_id:'g'}]};
 function node(value=''){
@@ -34,7 +36,7 @@ const fixture={state,areaName:()=> 'Fiktiv område',loanFor:id=>state.loans.find
  esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
  ui:s=>s,cmp:(a,b)=>a.localeCompare(b),I18n:{format:(s,o)=>s.replace('{count}',o.count),attribute:()=>''},
  taskWarning:id=>id==='b'?'Fiktiv opgave':''};
-const functions=new Function('f','const {state,areaName,loanFor,folderEnabled,el,esc,ui,cmp,I18n,taskWarning}=f;'+source.slice(start,end)+';return {issueBatchPicker,issueCardOptions};')(fixture);
+const functions=new Function('f','const {state,areaName,loanFor,folderEnabled,el,esc,ui,cmp,I18n,taskWarning}=f;'+source.slice(rankStart,rankEnd)+source.slice(start,end)+';return {issueBatchPicker,issueCardOptions};')(fixture);
 functions.issueBatchPicker(form,search,false);
 const includes=id=>picker.innerHTML.includes('data-issue-add="'+id+'"');
 const extras=()=>[...selected.innerHTML.matchAll(/name="additional_card_id" value="([^"]+)"/g)].map(m=>m[1]);
@@ -47,6 +49,7 @@ find('   ');assert(picker.hidden);
 find('Fiktiv');assert(!picker.hidden&&includes('b')&&includes('f')&&includes('k'));
 assert(!['a','g','h','i','j'].some(includes));
 assert(picker.innerHTML.includes('&lt;test&gt;'));
+find('102');assert(includes('b')&&includes('k')&&picker.innerHTML.indexOf('data-issue-add="b"')<picker.innerHTML.indexOf('data-issue-add="k"'));
 assert(picker.innerHTML.includes('<button type="button"'),'Results are native non-submit buttons');
 assert(functions.issueCardOptions([cards[1]]).includes('<option'),'Primary select is unchanged');
 find('no-match');assert(!picker.hidden&&picker.innerHTML.includes('Ingen ledige kort matcher.'));

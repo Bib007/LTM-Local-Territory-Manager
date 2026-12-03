@@ -24,7 +24,7 @@ async function run(){
   const creator=await browser.newPage();
   await creator.addScriptTag({content:setup+'\n'+renderer+'\n'+printing});
   for(const paper of ['cut','a4']){
-   for(const [name,count] of [['few',4],['medium',19],['very-long',130],['long-fields',42]]){
+   for(const [name,count] of [['few',4],['medium',19],['very-long',130],['long-fields',42],['compact',9],['compact-long',130]]){
     const fixture=await creator.evaluate(({paper,count,name})=>{
      const card={id:'fake-card',number:'9'};
      state.ib=Array.from({length:count},(_,index)=>({
@@ -34,8 +34,9 @@ async function run(){
       date_text:name==='long-fields'&&index%5===0?'cirka i efteråret 2024':'1.5.2026'
      }));
      const cfg={...defaultPrintProfile('back'),paper,mode:'full'};
-     const source=document.createElement('div');source.innerHTML=backHTML(card);
-     return {html:printDocument([card],'back',cfg),cfg,
+     const compact=name.startsWith('compact');
+     const source=document.createElement('div');source.innerHTML=backHTML(card,null,false,compact);
+     return {html:printDocument([card],'back',cfg,compact),cfg,
       expected:[...source.querySelectorAll('.ibRow')].map(node=>node.textContent)};
     },{paper,count,name});
     const page=await browser.newPage();
@@ -60,13 +61,27 @@ async function run(){
       }
       if(sheet.querySelectorAll('.ibPrintColumn').length>2)issues.push('More than two columns');
      }
-     return {failures,sheets:sheets.length,actual,issues,columns:sheets[0]?.querySelectorAll('.ibPrintColumn').length};
+     const compact=sheets[0]?.querySelector('.ibCompact');
+     if(compact){
+      const bounds=compact.getBoundingClientRect();
+      for(const row of compact.querySelectorAll('.ibRow')){
+       const box=row.getBoundingClientRect();
+       if((box.left-bounds.left)/3.779527559<6.9||(bounds.right-box.right)/3.779527559<13.9)issues.push('Missing trim or punch margin');
+       if(row.children.length!==3||!row.firstElementChild.textContent.startsWith('Fiktiv'))issues.push('Street, number and date must share a row');
+      }
+     }
+     return {failures,sheets:sheets.length,actual,issues,compact:!!compact,columns:sheets[0]?.querySelectorAll('.ibPrintColumn').length};
     });
     assert.deepEqual(check.failures,[],name+' '+paper+' must fit');
     assert.deepEqual(check.issues,[],name+' '+paper+' clipping');
     assert.deepEqual(check.actual,fixture.expected,name+' '+paper+' retains order and every value');
     assert.deepEqual(pageErrors,[],name+' '+paper+' browser exceptions');
     if(name==='few')assert.equal(check.columns,1,'Short IB lists use the full width');
+    if(name.startsWith('compact')){
+     assert.equal(check.compact,true,'Blank physical prints use the compact layout');
+     assert.equal(check.columns,1,'Compact IB lists use a single inset column');
+     assert.equal(check.sheets===1,name==='compact','Compact IB lists paginate when needed');
+    }
     if(name==='medium')assert.equal(check.sheets,1,'19 ordinary IB entries fit on one physical card');
     if(name==='very-long')assert(check.sheets>1,'Very long IB list has continuation cards');
     const pdf=await page.pdf({preferCSSPageSize:true,printBackground:true});

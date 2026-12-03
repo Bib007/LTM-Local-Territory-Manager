@@ -183,6 +183,10 @@ function paginateIBSheets(doc){
    return {pages:pageNo,added,failed};
   }
   const single=render(1);
+  if(preview.classList.contains('ibCompact')){
+   failures.push(...single.failed);
+   continue;
+  }
   if(single.pages===1&&!single.failed.length)continue;
   single.added.forEach(sheet=>sheet.remove());
   const double=render(2);
@@ -224,7 +228,15 @@ function printDocument(cards,side,cfg,physical=false){
  if(side==='front')css+=S12Layout.css(cfg,formLanguage);
  if(paper==='a4')css+=`@page{size:A4 portrait;margin:0}.paperPage{width:210mm;height:297mm;padding:10mm 0 0;box-sizing:border-box;background:white;margin:20px auto;break-after:page;display:flex;justify-content:center;align-items:flex-start;outline:1px solid #aaa}.paperPage:last-child{break-after:auto}.paperPage>.sheet{margin:0;outline:0;break-after:auto}@media print{.paperPage{margin:0;outline:0}}`;
  if(side==='back')css+=`.sheet.ibSheet .content{width:100%;height:100%}.sheet.ibSheet .ibPreview{display:flex;flex-direction:column;overflow:hidden;padding:4mm;font:8pt/1.25 Arial,sans-serif}.sheet.ibSheet .ibHead{flex:none;gap:2mm;align-items:center;padding-bottom:2mm;margin-bottom:1.5mm;font-size:8pt}.sheet.ibSheet .ibHead b{overflow-wrap:anywhere}.sheet.ibSheet .ibBody{display:grid;grid-template-columns:minmax(0,1fr);column-gap:2.5mm;flex:1 1 auto;min-height:0}.sheet.ibSheet .ibPreview[data-columns="2"] .ibBody{grid-template-columns:repeat(2,minmax(0,1fr))}.sheet.ibSheet .ibPrintColumn{flex:1 1 0;min-width:0;min-height:0;height:100%}.sheet.ibSheet .ibCols,.sheet.ibSheet .ibRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2mm;line-height:1.2;padding:.55mm 0}.sheet.ibSheet .ibCols{flex:none;font-size:7.8pt;margin-bottom:.7mm}.sheet.ibSheet .ibRow{font-size:8pt;break-inside:avoid}.sheet.ibSheet .ibRow span,.sheet.ibSheet h4{min-width:0;white-space:normal;overflow-wrap:anywhere}.sheet.ibSheet h4{font-size:8pt;line-height:1.2;margin:1.4mm 0 .45mm}.sheet.ibSheet section{break-inside:auto}`;
- const sheets=cards.flatMap(c=>side==='front'?[`<section class="sheet" data-width-mm="${w}" data-number="${esc(c.number)}"><div class="content">${frontHTML({...c,form_language:formLanguage})}</div></section>`]:[`<section class="sheet ibSheet" data-width-mm="${w}" data-number="${esc(c.number)}" data-page="1"><div class="content">${backHTML({...c,form_language:formLanguage},physical?physicalIBItems(c,state.ib.filter(i=>i.card_id===c.id)).sort((a,b)=>cmp(a.road,b.road)||cmp(a.number,b.number)):null)}</div></section>`]);
+ if(side==='back'&&physical&&mode==='full')css+=`
+  .sheet.ibSheet .ibCompact{padding:6mm clamp(8mm,15%,14mm) 4mm 7mm}
+  .sheet.ibSheet .ibCompact .ibHead{border:0;padding:0;margin-bottom:2mm}
+  .sheet.ibSheet .ibCompact .ibHead b:first-child{order:1;text-align:right}
+  .sheet.ibSheet .ibCompact .ibCols,.sheet.ibSheet .ibCompact .ibRow{grid-template-columns:minmax(0,5fr) minmax(0,2fr) minmax(0,3fr);gap:1.5mm;padding:.4mm 0}
+  .sheet.ibSheet .ibCompact .ibCols{background:#e8e8e8;margin:0}
+  .sheet.ibSheet .ibCompact .ibCols b{overflow-wrap:anywhere}
+ `;
+ const sheets=cards.flatMap(c=>side==='front'?[`<section class="sheet" data-width-mm="${w}" data-number="${esc(c.number)}"><div class="content">${frontHTML({...c,form_language:formLanguage})}</div></section>`]:[`<section class="sheet ibSheet" data-width-mm="${w}" data-number="${esc(c.number)}" data-page="1"><div class="content">${backHTML({...c,form_language:formLanguage},physical?physicalIBItems(c,state.ib.filter(i=>i.card_id===c.id)).sort((a,b)=>cmp(a.road,b.road)||cmp(a.number,b.number)):null,false,physical&&mode==='full')}</div></section>`]);
  const pages=paper==='a4'?sheets.map(markup=>`<div class="paperPage">${markup}</div>`):sheets;
  return `<!doctype html><html lang="${formLanguage}"><head><meta charset="utf-8"><title>${language==='en'?'Print territory card':'Print distriktskort'}</title><style>${css}</style></head><body><div class="bar" lang="${language}"><button id="print" disabled>${t('Udskriv / gem PDF')}</button> ${cards.length} ${t('kort')} · ${w} × ${h} mm · ${t(h>w?'højkant':'liggende')} · 100 %<p id="tooLong" role="alert"></p><button id="approvePrinted" hidden>${t('Bekræft print i appen')}</button><p>${t('Udskrivning eller PDF-gemning ændrer ikke kortets printstatus. Bekræft først print i appen, når de fysiske sider er kontrolleret og printet.')}</p></div>${pages.join('')}</body></html>`;
 }
