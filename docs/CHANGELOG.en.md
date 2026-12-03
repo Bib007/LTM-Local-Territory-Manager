@@ -1,5 +1,20 @@
 # Changelog (English and original historical notes)
 
+## 1.15.1-beta.1 · 2026-12-03
+
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
+
+## 1.15.0 · 2026-11-30
+
+- **Territory Helper:** Import cards, KML boundaries, locations, do-not-call records and assignments from setup. Approve cards together, resolve exceptions in Follow-ups, and export in two steps with KML boundaries first.
+- **Maps and addresses:** Suggest outer boundaries, coordinate matches and street lines; select addresses inside saved card boundaries in bulk. Ignore multiple addresses with one shared note.
+- **International address downloads:** Overture with 69 reviewed sources in 20 countries and partial regional coverage; Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions are retained.
+- **Offline maps and privacy:** Download a local Protomaps map package and disable external data retrieval without removing saved addresses and boundaries. Google Drive sharing is controlled separately.
+- **Splitting territories:** Create 2–8 cards in one map editor with editable shared boundaries, alternative suggestions, address selection and visit counts. Unambiguously matched do-not-call records follow their addresses, and new cards inherit completion dates without copying assignments, notes or historic visit counts. Undo is available for two minutes if data has not changed.
+- **Do-not-call, reports and readable archives:** Adjust the do-not-call match threshold (80–99%, default 95%), show area names on report maps, and use editable S-12, do-not-call and S-13 reading copies. Improved revision checks and pagination.
+- **Other changes:** Consolidated card settings and Google Drive opacity, improved international map display and internal fixes. Automatic history anonymisation remains disabled. The separate do-not-call saving optimisation in PR #213 is not included.
+
 ## 1.15.0-beta.14 · 2026-11-30
 
 - Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.

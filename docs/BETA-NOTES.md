@@ -1,7 +1,9 @@
-# LTM 1.15.0-beta.14
+# LTM 1.15.1-beta.1
 
-- Territory Helper-import og -eksport samt forhåndsvisning af Overture Maps er tilgængelige i både Stable og Beta med de gældende adgangsrettigheder.
+- Udlevering viser et præcist kortnummer øverst, når du søger.
+- IB-bagsiden på blankt papir har en smallere og tættere liste med vejnavn, husnummer og dato på samme linje.
 
 ## English
 
-- Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.

@@ -240,6 +240,27 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
     [...n.querySelectorAll('button')].every(b=>b.getBoundingClientRect().right<=innerWidth+1);
  }), 'Long custom location names wrap within mobile/desktop width');
  await assertResponsive('#app','Daily use with long custom names');
+ await page.evaluate(()=>{
+  const base=state.cards.find(c=>c.id==='box');
+  state.cards.push(
+   {...base,id:'search-partial',number:'719',last_completed:'2024-01-01'},
+   {...base,id:'search-internal',number:'8',internal_number:'19',last_completed:'2025-01-01'},
+   {...base,id:'search-exact',number:'19',last_completed:'2026-10-01'}
+  );
+  render();
+ });
+ await page.locator('#search').fill('19');
+ const searchIds=['search-exact','search-internal','search-partial'];
+ assert.deepEqual(await page.locator('[data-card-row]').evaluateAll(rows=>rows.map(row=>row.dataset.cardRow)),searchIds);
+ await page.locator('#search').fill('');
+ await page.evaluate(()=>issue('folder'));
+ await page.locator('#issueCardSearch').fill('19');
+ assert.deepEqual(await page.locator('[data-issue-add]').evaluateAll(buttons=>buttons.map(button=>button.dataset.issueAdd)),searchIds);
+ await page.evaluate(()=>{
+  closeDialog();
+  state.cards=state.cards.filter(c=>!c.id.startsWith('search-'));
+  render();
+ });
  await page.evaluate(()=>issue('folder'));
  assert.equal(await page.locator('#issueForm').getAttribute('data-from-box'),'true',
               'No-folder mode can issue a legacy in-folder card from home');
