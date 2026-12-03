@@ -117,7 +117,7 @@ def build(output):
         for name,(raw,mode) in sorted(entries.items()):
             item=zipfile.ZipInfo(name,date_time=(2026,1,1,0,0,0));item.create_system=3;item.external_attr=(0o100000|mode)<<16;item.compress_type=zipfile.ZIP_DEFLATED
             archive.writestr(item,raw)
-    digest=hashlib.sha256(path.read_bytes()).hexdigest();(output/(path.name+'.sha256')).write_text(digest+'  '+path.name+'\n')
+    digest=hashlib.sha256(path.read_bytes()).hexdigest();(output/(path.name+'.sha256')).write_bytes((digest+'  '+path.name+'\n').encode('ascii'))
     with zipfile.ZipFile(path) as archive:
         if archive.testzip():raise ValueError('ZIP CRC failed.')
         if any(n.endswith(BLOCKED_SUFFIXES) for n in archive.namelist()):raise ValueError('Runtime data in archive.')

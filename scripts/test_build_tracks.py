@@ -17,7 +17,8 @@ class ReleaseTrackTests(unittest.TestCase):
                 with self.subTest(track=track):
                     path=build_tracks.build(track,root)
                     self.assertTrue(path.is_file())
-                    self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),path.with_suffix('.zip.sha256').read_text().split()[0])
+                    self.assertEqual(path.with_suffix('.zip.sha256').read_bytes(),
+                                     (hashlib.sha256(path.read_bytes()).hexdigest()+'  '+path.name+'\n').encode('ascii'))
                     with zipfile.ZipFile(path) as archive:
                         names=set(archive.namelist())
                         self.assertIsNone(archive.testzip())
