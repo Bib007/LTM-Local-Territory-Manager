@@ -514,3 +514,6 @@ dialog:has(form[data-work-form="partition-edit"]){width:min(1180px,calc(100vw - 
 #partitionEditMap{background:var(--surface);border:1px solid var(--line);border-radius:8px}
 #partitionHouseActions[hidden]{display:none}
 @media(max-width:850px){.partitionColumns{grid-template-columns:minmax(0,1fr);gap:8px}.partitionSummary{padding-top:4px}.partitionCount{padding:2px 6px}.partitionCount b{font-size:1rem}.partitionTools button{font-size:12px;padding:7px 9px}.partitionSummary #partitionToolHint{font-size:12px}}
+
+.deskScheduleAssignment{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap;margin:0}
+.deskScheduleAssignment label{margin:0}
