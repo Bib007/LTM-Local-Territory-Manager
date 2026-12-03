@@ -13,6 +13,71 @@ class WorkflowTests(unittest.TestCase):
     def card(self):return self.s.mutate('card.save',{'number':'120','temporary':True})['id']
     def profile(self,side='front'):
         return {'orientation':'landscape' if side=='front' else 'portrait','paper':'cut','mode':'data','width':146 if side=='front' else 94,'height':94 if side=='front' else 146,'x':1.5,'y':-2}
+    def test_scheduled_tasks_handle_short_months_and_finish_fixed_dates(self):
+        from unittest.mock import patch
+        class LocalDate(date):
+            @classmethod
+            def today(cls):return cls(2028,2,29)
+
+        with patch('workflow_store.date',LocalDate):
+            def task(**rule):
+                return self.s.mutate('note.save',{'text':'Fiktiv opgave','recurrence':rule})['id']
+
+            monthly=task(frequency='monthly',day=31)
+            self.assertEqual(self.s.get('notes',monthly)['recurrence']['next_due'],'2028-02-29')
+            self.s.mutate('note.complete',{'id':monthly,'due':'2028-02-29'})
+            self.assertEqual(self.s.get('notes',monthly)['recurrence']['next_due'],'2028-03-31')
+            self.assertEqual(self.s.get('notes',task(frequency='first'))['recurrence']['next_due'],'2028-03-01')
+            self.assertEqual(self.s.get('notes',task(frequency='last'))['recurrence']['next_due'],'2028-02-29')
+
+            fixed=task(frequency='dates',dates=['2028-02-29','2028-02-29'])
+            self.s.mutate('note.complete',{'id':fixed,'due':'2028-02-29'})
+            done=self.s.get('notes',fixed)
+            self.assertTrue(done['resolved'])
+            self.assertNotIn('recurrence',done)
+            self.assertEqual(len(done['task_history']),1)
+            with self.assertRaises(ValueError):
+                self.s.mutate('note.complete',{'id':fixed,'due':'2028-02-29'})
+
+    def test_desk_plan_moves_assignment_and_only_one_substitute_can_accept(self):
+        from types import SimpleNamespace
+        from desk_schedule import view,write
+
+        admin={'id':'admin','permissions':{'settings.manage'}}
+        desk={'id':'desk','permissions':{'loans.issue','loans.return'}}
+        substitute={**desk,'id':'substitute'}
+        other={**desk,'id':'other'}
+        people=[admin,desk,substitute,other]
+        accounts=SimpleNamespace(data={'users':{p['id']:{**p,'name':p['id'].capitalize()} for p in people}},
+                                 _permissions=lambda data,user:user['permissions'])
+        self.assertIsNone(view(self.s,accounts,desk))
+        self.assertEqual(view(self.s,accounts,admin)['enabled'],False)
+        def change(actor,action,**fields):
+            return write(self.s,accounts,actor,{'action':action,'revision':view(self.s,accounts,actor)['revision'],**fields})
+
+        today=date.today()
+        original=today.isoformat()
+        moved=(today+timedelta(days=1)).isoformat()
+        change(admin,'toggle',enabled=True)
+        change(admin,'weekdays',days=[today.weekday()])
+        self.assertEqual(view(self.s,accounts,desk)['rows'][0]['date'],original)
+        with self.assertRaises(PermissionError):
+            change(desk,'assign',key=original,assignee='desk')
+        editor={**desk,'permissions':desk['permissions']|{'desk_schedule.edit'}}
+        change(editor,'assign',key=original,assignee='desk')
+        change(admin,'exception',original=original,moved=moved)
+        self.assertEqual(view(self.s,accounts,desk)['rows'][0]['date'],moved)
+        change(desk,'request',key=original)
+        waiting=view(self.s,accounts,substitute)
+        self.assertTrue(waiting['rows'][0]['can_accept'])
+        self.assertIsNone(waiting['rows'][0]['assignee'])
+        change(substitute,'accept',key=original)
+        with self.assertRaises(ValueError):
+            write(self.s,accounts,other,{'action':'accept','key':original,'revision':waiting['revision']})
+        self.assertEqual(view(self.s,accounts,desk)['rows'][0]['name'],'Substitute')
+        change(admin,'toggle',enabled=False)
+        self.assertIsNone(view(self.s,accounts,desk))
+
     def test_print_profiles_are_independent_persistent_and_keep_private_records(self):
         c=self.card();l=self.s.mutate('loan.issue',{'card_id':c,'publisher_name':'Fiktiv person','initial':True,'date':date.today().isoformat()})['id']
         self.s.mutate('ib.save',{'card_id':c,'road':'Eksempelvej','number':'1','date':date.today().isoformat()})

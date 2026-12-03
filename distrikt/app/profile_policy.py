@@ -17,6 +17,7 @@ WRITE_ALL=frozenset(('cards.edit','publishers.manage','loans.manage','ib.edit','
 HISTORY_IMPORT_PERMISSIONS=('cards.view','cards.edit','loans.view','loans.manage','history.view','history.edit','publishers.view','publishers.manage')
 
 GET={
+ '/api/desk-schedule':(),
  '/api/state':(), '/api/profiles/guide':(), '/api/profiles/session':(), '/api/profiles/conflicts':(),
  '/api/profiles/admin':('users.manage',), '/api/profiles/online':('presence.view',),
  '/api/profiles/backup':('users.manage',),
@@ -41,6 +42,7 @@ GET={
  '/api/photo/status':('ib.view','ib.edit'), '/api/photo/job':('ib.view','ib.edit'),
 }
 POST={
+ '/api/desk-schedule':(),
  '/api/logout':(), '/api/profiles/heartbeat':(),
  '/api/profiles/edit-base':(), '/api/profiles/edit-base/release':(),
  '/api/runtime/test':('settings.manage',),

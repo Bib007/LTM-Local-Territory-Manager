@@ -71,5 +71,22 @@ const contract=html=>(html.match(/(?:data-share|data-id|href|download|id)="[^"]*
  let dateRelease;c.datePending=new Promise(r=>dateRelease=r);run("DistrictMap.map={};DistrictMap.id='c1';api=async(url)=>url==='/api/share/prepare'?{json:async()=>recipe}:datePending");
  const datedPending=run("ShareUI.prepare('c1')");await new Promise(r=>setImmediate(r));run("openDialog('<form>NEWER DATE DRAFT</form>')");dateRelease({json:async()=>({png:'OLD DATE PREVIEW'})});await datedPending;assert.match(get('dialog').innerHTML,/NEWER DATE DRAFT/);assert.equal(run('ShareUI.pending'),null);
  c.good={size:26,text:async()=>'{"fictional_fixture":true}'};run('api=async(url,data)=>{writes.push({url,data});return {json:async()=>shareFixture}}');await run('ShareUI.connectFile(good,input)');assert.deepEqual(JSON.parse(JSON.stringify(writes.findLast(w=>w.url==='/api/share/connect').data)),{fictional_fixture:true});assert.equal(get('driveConnection').value,'');
+ // The bulk flow reviews cards individually and publishes only the chosen preview.
+ const startBatch=writes.length;
+ run(`closeDialog();page='Indstillinger';state.cards.push({id:'c2',number:'102'});globalThis.GeoUI={loaded:true};
+ MapExport.blob=async(id,kind,options)=>{if(options.publicCard.id!==id||kind!=='local')throw Error('wrong public recipe');return {};};
+ api=async(url,data)=>{writes.push({url,data});return {json:async()=>url==='/api/share/prepare'?
+ {...recipe,card:{...recipe.card,id:data.card_id,number:data.card_id==='c1'?'101':'102'},date_updates:false}:
+ url==='/api/share/publish'?{ok:true}:shareFixture};};`);
+ await run('ShareUI.startBatch()');
+ assert.match(get('shareBatch').innerHTML,/101/);
+ await run('ShareUI.batchRender(false)');
+ assert.doesNotMatch(get('shareBatch').innerHTML,/id="shareBatchNumbers" checked/);
+ await run('ShareUI.batchAdvance(true)');
+ assert.match(get('shareBatch').innerHTML,/102/);
+ await run('ShareUI.batchAdvance(false)');
+ assert.equal(writes.slice(startBatch).filter(w=>w.url==='/api/share/publish').length,0);
+ await run('ShareUI.batchPublish()');
+ assert.deepEqual(writes.slice(startBatch).filter(w=>w.url==='/api/share/publish').map(w=>w.data.card_id),['c1']);
  console.log('Sharing/QR: bilingual stable actions/URLs, escaped fictional data, access states, newest polling, abandoned preview/QR/file guards, unchanged public-only approval payload, revision check and duplicate/late publish protection passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
