@@ -1,5 +1,15 @@
 # Changelog (English and original historical notes)
 
+## 1.15.1 · 2026-12-03
+
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
+
+## 1.15.1-beta.1 · 2026-12-03
+
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
+
 ## 1.15.0 · 2026-11-30
 
 - **Territory Helper:** Import cards, KML boundaries, locations, do-not-call records and assignments from setup. Approve cards together, resolve exceptions in Follow-ups, and export in two steps with KML boundaries first.
