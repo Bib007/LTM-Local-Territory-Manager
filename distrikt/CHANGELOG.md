@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.15.1 · 2026-12-03
+
+- Udlevering viser et præcist kortnummer øverst, når du søger.
+- IB-bagsiden på blankt papir har en smallere og tættere liste med vejnavn, husnummer og dato på samme linje.
+
 ## 1.15.1-beta.1 · 2026-12-03
 
 - Udlevering viser et præcist kortnummer øverst, når du søger.
