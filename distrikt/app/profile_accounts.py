@@ -28,7 +28,8 @@ LEGACY_PERMISSIONS=frozenset(('cards.view','cards.edit','loans.manage','publishe
     'ib.view','ib.edit','history.view','settings.manage','users.manage','activity.view','presence.view',
     'notes.view','notes.edit','publishers.view','loans.view','history.edit',
     'geo.view','geo.edit','backup.export','backup.restore','backup.notify','connections.manage','sharing.manage','dashboard.view','reports.view'))
-PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),{'desk_schedule.edit'})
+DESK_SCHEDULE_EDIT='desk_schedule.edit'
+PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),{DESK_SCHEDULE_EDIT})
 PERMISSION_SCHEMA=4
 DESK_PERMISSIONS=frozenset(('cards.view','loans.view','loans.manage','loans.issue','loans.return','publishers.view','dashboard.view'))
 SESSION_LIFETIME=12*60*60
@@ -117,7 +118,13 @@ class ProfileAccounts(GuideAccounts):
         if not user or user.get('disabled'):return set()
         roles = [data['roles'].get(ident,{}) for ident in user['roles']]
         if any(role.get('desk_only') for role in roles):
-            return set(DESK_PERMISSIONS)|{p for role in roles for p in role.get('permissions',[]) if p=='desk_schedule.edit'}
+            allowed=set(DESK_PERMISSIONS)
+            for role in roles:
+                rights=set(role.get('permissions',[]))
+                if DESK_SCHEDULE_EDIT in rights and (role.get('desk_only') or rights<=DESK_PERMISSIONS|{DESK_SCHEDULE_EDIT}):
+                    allowed.add(DESK_SCHEDULE_EDIT)
+                    break
+            return allowed
         return {p for role in roles for p in role.get('permissions',[]) if p in PERMISSIONS}
 
     def _require_admin_remaining(self,data):

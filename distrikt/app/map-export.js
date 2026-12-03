@@ -307,7 +307,7 @@ const MapExport={
   },
   rotateHint(){
     const label=typeof I18n!=='undefined'&&I18n.language()==='en'?'Rotate your phone for a better view':'Vend telefonen for et bedre overblik';
-    return `<g transform="translate(1655 119)" fill="#fff" aria-label="${esc(label)}"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="0" y="-13" width="13" height="22" rx="3"/><rect x="24" y="-4" width="22" height="13" rx="3"/><path d="M17 -13q15 -7 23 4m-1 -6 1 6-6 -1"/></g><text x="58" y="6" font-size="21">${esc(label)}</text></g>`;
+    return `<g transform="translate(1655 139)" fill="#fff" aria-label="${esc(label)}"><g fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="0" y="-13" width="13" height="22" rx="3"/><rect x="24" y="-4" width="22" height="13" rx="3"/><path d="M17 -13q15 -7 23 4m-1 -6 1 6-6 -1"/></g><text x="58" y="6" font-size="21">${esc(label)}</text></g>`;
   },
   digitalBrand(){
     // Fixed public project identity; no local settings or additional requests.

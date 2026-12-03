@@ -735,6 +735,17 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(forbidden.exception.code,403)
         self.change(reader,active,'loan.finish',{'id':loan,'date':base['today'],'complete':True})
         self.assertFalse(self.store.active_loan(self.card))
+        schedule_role=self.value('/api/profiles/roles/save',{'name':'Fiktiv vagtplan',
+                                 'permissions':['desk_schedule.edit']},self.admin)['id']
+        self.value('/api/profiles/users/save',{'id':account,'name':'Fiktiv bruger',
+                   'roles':[admin_role,desk,schedule_role]},self.admin)
+        self.assertIn('desk_schedule.edit',self.state(reader)['profile']['permissions'])
+        admin_schedule=self.value('/api/desk-schedule',session=self.admin)
+        self.value('/api/desk-schedule',{'action':'toggle','enabled':True,
+                   'revision':admin_schedule['revision']},self.admin)
+        desk_schedule=self.value('/api/desk-schedule',session=reader)
+        self.assertTrue(desk_schedule['can_edit'])
+        self.assertFalse(desk_schedule['can_configure'])
         backup = self.value('/api/profiles/backup',session=self.admin)
         self.assertEqual(backup['accounts']['roles'][desk]['language'],'da')
 
