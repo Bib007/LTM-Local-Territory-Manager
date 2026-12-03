@@ -2,11 +2,9 @@
 
 ## Egen computer eller privat server
 
-Mac og Windows har nu en selvstændig [DMG-/Setup-installation](NATIVE-INSTALLERS.md) med indbygget Python. Hent filen til din platform fra [Stable-udgivelsen](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/tag/v1.12.19). Til privat server eller Linux bruges fortsat [Egen hosting](SELF-HOSTING.md) med Python. Luk LTM før opdatering, og behold datamappen.
+Hent pakken til din platform fra [seneste Stable-udgivelse](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest). App- og serverpakkerne i ZIP kræver Python 3.9 eller nyere. Hvis udgivelsen også tilbyder en [DMG eller Setup.exe](NATIVE-INSTALLERS.md), følger Python med i den installation. Til privat server eller Linux kan du følge [Egen hosting](SELF-HOSTING.md). Luk LTM før opdatering, og behold datamappen.
 
 [English](INSTALL.en.md) · [Kom i gang](https://localterritorymanager.com/da/guide/#first-setup)
-
-**Stabil udgave: 1.12.19.** Brug den almindelige repositoryadresse til HA; `develop` er til næste version og er ikke en almindelig opdateringskilde.
 
 Vil du prøve nye funktioner løbende ved siden af den stabile app, så følg [HA-betavejledningen](BETA.md).
 
@@ -50,7 +48,7 @@ HA giver repository-appen en anden identitet end den lokale app. Den får derfor
 2. Stop den gamle app, før den nye startes på samme port.
 3. Installer repository-appen, og vælg adgangskode og privat adresse lokalt.
 4. Importér backup gennem den nye app, og gennemgå den viste oversigt før bekræftelse.
-5. Google-forbindelsen flyttes ikke med backup og skal tilsluttes igen, hvis den bruges.
+5. Gendan den særskilte forbindelsesbackup, eller tilslut dine forbindelser igen.
 6. Behold den gamle installation stoppet, indtil du har sikret dig, at data er overført.
 
 Hvis mål-installationen allerede har delte Google-kort, skal deres offentlige adgang først fjernes. Import blokeres ellers for at undgå efterladte delte billeder. En ny tom installation kræver ikke dette trin.
@@ -61,27 +59,23 @@ Forbind telefon eller computer til **VPN på din egen router**. VPN'en skal till
 
 Et VPN-abonnement, der kun ændrer internetplacering, er ikke en forbindelse til dit hjemmenetværk. Hvis lokal Wi-Fi virker, men VPN ikke gør, kontrolleres VPN-ruter og firewall. Brug den faste private IP, hvis `.local`-navnet ikke virker gennem tunnelen.
 
-## Mac
+## Mac og Windows fra ZIP
 
-Installer Python 3.9 eller nyere fra [python.org](https://www.python.org/downloads/macos/). Pak hele udgivelses-ZIP'en ud i en almindelig lokal mappe, og åbn `Distrikt-lokal/Start-Distrikt.command`. Fra kildekode hedder programmappen `distrikt`.
+Installer Python 3.9 eller nyere fra [python.org](https://www.python.org/downloads/). Pak hele ZIP-filen ud. Åbn `Distrikt/Start-LTM-App.command` på Mac eller `Distrikt/Start-LTM-App.cmd` på Windows. Har du valgt en serverpakke, skal du i stedet bruge startfilen med `Start-LTM-Server` i navnet.
 
-Hvis macOS blokerer startfilen, kontrolleres filen, hvorefter Finders **Åbn** kan bruges. Alternativt startes den med `bash` i Terminal. Slå ikke systemets generelle beskyttelse fra. `Stop-Distrikt.command` stopper appen.
-
-Private data bliver i `~/Library/Application Support/Distrikt`. Et nyt produktnavn må ikke flytte eller erstatte denne eksisterende mappe.
-
-## Windows
-
-Installer Python 3.9 eller nyere fra [python.org](https://www.python.org/downloads/windows/) med Python-startfil eller PATH-valg. Pak hele ZIP'en ud, og åbn `Distrikt-lokal/Start-Distrikt.cmd`. Appen stoppes med `Stop-Distrikt.cmd`. Docker og pip-pakker er ikke nødvendige.
-
-Private data ligger normalt i `%LOCALAPPDATA%\Distrikt`.
+Ældre samlede ZIP-pakker kan bruge `Distrikt-lokal/Start-Distrikt.command` eller `Distrikt-lokal/Start-Distrikt.cmd`. Private data til den lokale app ligger normalt i `~/Library/Application Support/Distrikt` på Mac og `%LOCALAPPDATA%\Distrikt` på Windows.
 
 ## Backup, flytning og tilbageførsel
 
 Brug appens private eksport/import ved flytning mellem platforme. Import **erstatter** data og fletter ikke. Adgangskoder, login og Google-forbindelsesfiler følger ikke med.
 
-**HA-backup indeholder ikke appens data.** Tag private sikkerhedskopier inde i appen, også før opdatering, flytning og afinstallation. En almindelig HA-backup alene gendanner ikke distriktsdatabaserne.
+**HA-backup indeholder ikke LTM-data.** Tag de relevante sikkerhedskopier i LTM før opdatering, flytning og afinstallation.
 
-Behold tidligere programpakke og tilhørende backup lokalt. Gå ikke tilbage over en fremtidig uforenelig databaseændring uden en passende backup. Den nuværende kode har ingen skemaændring og bevarer de eksisterende elleve databasefiler.
+- Tag en databackup af distriktskort, udlån, historik og øvrige registreringer.
+- Tag en særskilt kontobackup, hvis du bruger profiler og roller.
+- Tag en særskilt krypteret forbindelsesbackup, hvis du har gemte Google Drive- eller adresseforbindelser.
+
+Behold tidligere programpakke og tilhørende backup lokalt. Gå ikke tilbage over en fremtidig uforenelig databaseændring uden en passende backup.
 
 ## Kilder og flere guider
 
@@ -90,6 +84,6 @@ Behold tidligere programpakke og tilhørende backup lokalt. Gå ikke tilbage ove
 - [Google Drive og QR](GOOGLE-DRIVE.md)
 - [Privatliv og datastrømme](PRIVACY.md)
 
-### Lokal IB-import fra billeder · beta
+### Lokal IB-import fra billeder
 
-HA-betaen med billedimport medtager lokal Tesseract med dansk og engelsk. På Mac/Windows skal motor og sprogdata installeres på maskinen, hvor LTM kører. En telefon med adgang til LTM på HA behøver ingen motor. Se [trin, godkendelse, begrænsninger og desktopinstallation](../distrikt/DOCS.md#ib-fra-billeder--beta).
+HA-pakken indeholder lokal Tesseract med dansk og engelsk. På Mac/Windows skal motor og sprogdata installeres på maskinen, hvor LTM kører. En telefon med adgang til LTM på HA behøver ingen motor. Se [trin, godkendelse, begrænsninger og desktopinstallation](../distrikt/DOCS.md#ib-fra-billeder--beta).

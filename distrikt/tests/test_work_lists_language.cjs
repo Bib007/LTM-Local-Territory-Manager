@@ -71,7 +71,7 @@ tagged.push({dataset:{ui:'Kort',uiParams:'broken-json'},textContent:''});assert.
  assert.equal(payloads.en[2].action,'publisher.save');assert.equal(payloads.en[2].data.name,'Forkynder <fictional>');
  assert.equal(run('JSON.stringify(state)'),original);
  const weekly={};for(const language of ['da','en']){
-  run(`I18n.set('${language}')`);await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['card_id','folder'],['text','Fiktiv ugentlig'],['repeat_weekday','4']]});weekly[language]=JSON.parse(JSON.stringify(calls.at(-1)));
+  run(`I18n.set('${language}')`);await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['card_id','folder'],['text','Fiktiv ugentlig'],['repeat_frequency','weekly'],['repeat_weekday','4']]});weekly[language]=JSON.parse(JSON.stringify(calls.at(-1)));
  }
  assert.deepEqual(weekly.da,weekly.en);assert.deepEqual(weekly.en.data.recurrence,{frequency:'weekly',weekday:4});
  run("state.notes[0].recurrence={frequency:'weekly',weekday:4,next_due:'2026-10-16'};state.notes[0].task_history=[{due:'2026-10-09',date:'2026-10-10'}];Workspace.noteForm('n')");

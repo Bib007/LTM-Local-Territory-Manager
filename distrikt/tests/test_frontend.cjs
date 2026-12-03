@@ -40,7 +40,7 @@ run("I18n.set('da')");run(`state={cards:[],areas:[],publishers:[],loans:[],compl
  assert.equal((html.match(/class="taskFilterRow"/g)||[]).length,1,'One compact filter row');
  assert.equal((html.match(/data-work-select="task-owner-filter"/g)||[]).length,1,'Owner choices use a single select');
  assert.equal((html.match(/data-work="task-owner-filter"/g)||[]).length,0,'No duplicate owner tab menu');
- assert.equal((html.match(/data-work="task-filter"/g)||[]).length,3,'Status choices stay available');
+ assert.equal((html.match(/data-work="task-filter"/g)||[]).length,4,'Status choices include scheduled tasks');
  assert(html.indexOf('class="panel taskList"')<html.indexOf('id="addressTask"'),'Address scheduling is after the task list');
  assert.match(html,/Fiktiv egen åben/);assert.match(html,/Fiktiv uden ansvar/);assert.doesNotMatch(html,/Fiktiv udført/);
  run("Workspace.taskOwnerFilter='mine'");

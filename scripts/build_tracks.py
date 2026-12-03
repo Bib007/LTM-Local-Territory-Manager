@@ -94,7 +94,7 @@ def build(track,output):
         if archive.testzip():raise ValueError('Track ZIP CRC failed.')
     digest=hashlib.sha256(target.read_bytes()).hexdigest()
     checksum=target.with_suffix('.zip.sha256')
-    checksum.write_text(digest+'  '+target.name+'\n')
+    checksum.write_bytes((digest+'  '+target.name+'\n').encode('ascii'))
     result={'track':track,'file':str(target),'sha256':digest,'files':len(content),'bytes':target.stat().st_size}
     print(json.dumps(result));return target
 

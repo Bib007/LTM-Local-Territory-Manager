@@ -4,23 +4,15 @@
 
 ## Local computer or private server
 
-Mac and Windows have [native DMG/Setup installers](NATIVE-INSTALLERS.md) with Python included. Download the correct installer from [Stable 1.12.19](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/tag/v1.12.19). Private-server and Linux packages still use [Self-hosting](SELF-HOSTING.en.md) with Python. Stop LTM before updating and preserve its data folder.
+Download the package for your platform from the [latest Stable release](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest). App and server ZIP packages require Python 3.9 or newer. If the release offers a [DMG or Setup.exe](NATIVE-INSTALLERS.md), that installer includes Python. For a private server or Linux, see [Self-hosting](SELF-HOSTING.en.md). Stop LTM before updating and keep its existing data folder.
 
 [Dansk](INSTALL.md)
 
-## Mac · legacy ZIP
+## macOS and Windows from ZIP
 
-Install Python 3.9+ from [python.org](https://www.python.org/downloads/macos/). Extract the full release ZIP to a normal local folder, then open `Distrikt-lokal/Start-Distrikt.command`. From source, the folder is `distrikt` instead.
+Install Python 3.9 or newer from [python.org](https://www.python.org/downloads/). Extract the complete ZIP, then open `Distrikt/Start-LTM-App.command` on Mac or `Distrikt/Start-LTM-App.cmd` on Windows. If you chose a server package, open the launcher with `Start-LTM-Server` in its name.
 
-If macOS blocks the launcher, inspect the file and open it through Finder's Open action, or run `bash` followed by the dragged launcher path in Terminal. Do not disable system-wide security. The launcher opens your default browser; `Stop-Distrikt.command` stops this app.
-
-Private data: `~/Library/Application Support/Distrikt`. Keep this existing location when updating; changing the product title does not move your databases.
-
-## Windows · legacy ZIP
-
-Install Python 3.9+ from [python.org](https://www.python.org/downloads/windows/) with its launcher or PATH option. Extract the ZIP, then open `Distrikt-lokal/Start-Distrikt.cmd`. Use `Stop-Distrikt.cmd` to stop it. No pip packages or Docker required.
-
-Private data: `%LOCALAPPDATA%\Distrikt` in the usual configuration. Physical Windows installation remains to be verified; automated tests are not a substitute for a hardware test.
+Older combined ZIPs may use `Distrikt-lokal/Start-Distrikt.command` or `Distrikt-lokal/Start-Distrikt.cmd`. The local app normally keeps its private data in `~/Library/Application Support/Distrikt` on Mac and `%LOCALAPPDATA%\Distrikt` on Windows.
 
 ## Home Assistant OS
 
@@ -61,15 +53,19 @@ Copy the complete `Home-Assistant/distrikt` release folder into the mounted `loc
 
 Add `https://github.com/Bib007/LTM-Local-Territory-Manager` in HA **Settings → Apps / Add-ons → Store → ⋮ → Repositories**, then choose **Distrikt → Install**. HA fetches the program itself. Set the fixed private `access_host`, the app's own password of at least 12 characters and port 8787, then start it. Future updates are installed through HA without Samba file copying. The default branch is stable; do not use `#develop` as a normal update source.
 
- Do not switch an existing local installation blindly: HA identifies repository-installed apps differently and may give the new instance a separate data folder. Export from the old instance, stop it, install the new one, import privately, reconnect Google and verify data before retiring the old instance. Never run competing copies as the authoritative database.
+ Do not switch an existing local installation blindly: HA identifies repository-installed apps differently and may give the new instance a separate data folder. Export from the old instance, stop it, install the new one, import privately, restore the separate connection backup or reconnect your providers, and verify data before retiring the old instance. Never run competing copies as the authoritative database.
 
 ## Backups and moving between platforms
 
 Use the application's private backup export, then import on the destination after reviewing record counts. Import replaces rather than merges. Passwords, Google credentials and login sessions do not travel in the backup. Existing public files require the documented account/republication checks.
 
-**HA app data is excluded from HA backups**, including local HA backups. The app's own private backup is essential before updates, movement or uninstalling. An HA backup alone does not restore the territory databases.
+**Home Assistant backups exclude LTM data.** Make the applicable backups inside LTM before updating, migrating or uninstalling.
 
-Keep the previous program ZIP for rollback. Do not downgrade after a future incompatible data migration without using the matching private backup. This baseline uses the existing eleven database files and no schema migration.
+- Export a data backup for territory cards, assignments, history and other records.
+- Export a separate account backup if you use profiles and roles.
+- Export a separate encrypted connection backup if you have saved Google Drive or address-provider credentials.
+
+Keep the previous program ZIP for rollback. Do not downgrade after a future incompatible data migration without using the matching private backup.
 
 ## Sources
 
@@ -83,6 +79,6 @@ Keep the previous program ZIP for rollback. Do not downgrade after a future inco
 
 The beta's **Settings → Import → Do-not-call entries from photos** reads PNG/JPEG images on your own LTM server. Review the recognized text, choose the card, select an exact local card address and a date for every line (or explicitly skip it), then review the preview and type `IMPORTÉR IB`. Choosing an image does not write records. Previously approved images remain imported if you close the queue. Handwriting and complex layouts may require manual editing. S-12 fronts are not supported yet.
 
-The HA beta includes Tesseract with Danish and English data in its container image. On Mac/Windows, install Tesseract and its `dan`/`eng` language data on the machine running LTM; a phone using HA needs no OCR installation. See the [official installation guide](https://tesseract-ocr.github.io/tessdoc/Installation.html). Homebrew users can install `tesseract tesseract-lang`; Windows users can follow the installations linked by that guide and enable PATH or the standard Program Files/Tesseract-OCR location. LTM does not automatically install software on desktop. The import shows when the engine or Danish data is missing.
+The HA package includes Tesseract with Danish and English data in its container image. On Mac/Windows, install Tesseract and its `dan`/`eng` language data on the machine running LTM; a phone using HA needs no OCR installation. See the [official installation guide](https://tesseract-ocr.github.io/tessdoc/Installation.html). Homebrew users can install `tesseract tesseract-lang`; Windows users can follow the installations linked by that guide and enable PATH or the standard Program Files/Tesseract-OCR location. LTM does not automatically install software on desktop. The import shows when the engine or Danish data is missing.
 
 Images and text are not sent to an external AI or OCR service. Temporary files are removed after local recognition; unapproved OCR results are RAM-only and expire after five minutes. Only explicit approval adds do-not-call entries to the local database. Only addresses already on the chosen card can be imported. HEIC/PDF must first be converted to PNG/JPEG. Limits: 20 images, 12 MB per original and 60 MB total.

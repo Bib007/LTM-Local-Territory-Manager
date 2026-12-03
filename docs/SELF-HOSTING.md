@@ -1,18 +1,19 @@
 # LTM · Python-startguide og privat server
 
-Denne vejledning gælder Python-/serverpakkerne. Til almindelig lokal brug på Mac og Windows anbefales de [selvstændige installationsfiler](NATIVE-INSTALLERS.md), hvor Python er inkluderet. Server og Linux kræver Python 3.9 eller nyere med sqlite3.
+Denne vejledning gælder Python-/serverpakkerne. Hvis en udgivelse tilbyder [DMG eller Setup.exe](NATIVE-INSTALLERS.md) til lokal brug på Mac eller Windows, følger Python med. ZIP-pakker og Linux kræver Python 3.9 eller nyere med sqlite3.
 
 ## Hent og start
 
-Hent den relevante server-/kildepakke fra [GitHub-udgivelserne](https://github.com/Bib007/LTM-Local-Territory-Manager/releases), og pak hele filen ud. HA-installation bruger fortsat sin egen betakanal; desktop-ZIP'en skal ikke kopieres ind i HA.
+Hent pakken til din platform fra [seneste Stable-udgivelse](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest), og pak hele ZIP-filen ud. Installér Home Assistant-versionen fra [repositoryet i Home Assistant](INSTALL.md#installation-fra-repository).
 
-Åbn filen i **Distrikt-lokal**:
+Åbn startfilen i mappen **Distrikt** i den udpakkede app- eller serverpakke.
 
-| System | Startfil |
-| --- | --- |
-| Windows | `Start-LTM.cmd` |
-| Mac | `Start-LTM.command` |
-| Linux | `sh Start-LTM.sh` fra et terminalvindue i mappen |
+| System | Lokal app | Privat server |
+| --- | --- | --- |
+| Windows | `Start-LTM-App.cmd` | `Start-LTM-Server.cmd` |
+| Mac | `Start-LTM-App.command` | `Start-LTM-Server.command` |
+
+På Linux kan du hente kildekoden fra udgivelsen og køre `sh Start-LTM.sh` fra mappen `distrikt`. I ældre samlede pakker ligger de almindelige startfiler i `Distrikt-lokal`.
 
 Windows/Mac: installer Python fra [python.org](https://www.python.org/downloads/), hvis den mangler. Linux: brug distributionens Python 3-pakke med sqlite3. Startfilen henter ingen pip-pakker.
 
@@ -35,11 +36,3 @@ Beta-startguiden bruger **Distrikt-beta** til lokal brug og **Distrikt-beta-serv
 Den stabile **Distrikt**-mappe og HA-installationens data flyttes ikke. En ny beta eller et skift mellem lokal/server kan derfor starte tomt. Flyt kun dine registreringer med appens private backup og godkendte gendannelse, hvis du ønsker det. Google-forbindelser og adgangskoder følger ikke med den backup.
 
 Ved opdatering: stop først den relevante installation, pak den nye programpakke ud, og brug samme startguide igen. Dine data ligger uden for programmappen. Tag en privat backup først. De ældre `Start-Distrikt`-filer er bevaret til deres hidtidige lokale installation; bland dem ikke sammen med beta-startguidens separate mapper.
-
-## Det der stadig mangler i W74
-
-- Selvstændige platformspakker med Python med i installationen.
-- Et egentligt separat appvindue til lokal brug.
-- Automatisk opstart som systemtjeneste og en mere grafisk installationsguide.
-
-W74 er fortsat åbent. OCR/fotoimport er på pause og udvikles ikke som del af dette arbejde.
