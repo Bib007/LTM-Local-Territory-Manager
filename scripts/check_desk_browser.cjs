@@ -254,6 +254,7 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
  assert.deepEqual(await page.locator('[data-card-row]').evaluateAll(rows=>rows.map(row=>row.dataset.cardRow)),searchIds);
  await page.locator('#search').fill('');
  await page.evaluate(()=>issue('folder'));
+ await activate(page.locator('.issueBatch > summary'));
  await page.locator('#issueCardSearch').fill('19');
  assert.deepEqual(await page.locator('[data-issue-add]').evaluateAll(buttons=>buttons.map(button=>button.dataset.issueAdd)),searchIds);
  await page.evaluate(()=>{
