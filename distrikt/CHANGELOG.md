@@ -1,5 +1,23 @@
 # Ændringslog
 
+## 1.15.2-beta.1 · 2026-12-03
+
+- Hvis en forbindelsesbackup ikke kan gendannes helt, rulles allerede opdaterede forbindelser tilbage ved en skrive- eller databasefejl.
+- Gendannelse af en data-backup stopper, hvis et kort stadig kan være offentligt delt via Google Drive.
+- Forhåndsvisning af en backup afviser flere aktive udlån af samme kort og aktive udlån på inaktive kort.
+- Den automatiske sikkerhedskopi før dataimport eller Beta-nulstilling gemmes privat og først, når filen er skrevet færdig.
+- Backupkontrollen afviser nu udlån med ugyldige datoer eller datoer i forkert rækkefølge samt aktive udlån til slettede forkyndere.
+- Kortpopularitet kan vises for hele historikken med perioden Altid.
+- Planlagte opgaver kan gentages ugentligt, på en bestemt dag i måneden, først eller sidst på måneden eller på faste datoer.
+- Digitale kort viser et tip om at vende telefonen vandret.
+- Google Drive-upload kan gennemgås kort for kort og godkendes samlet. Husnumre og streger kan vælges for hvert kort.
+- Distriktsbordets vagtplan kan slås til i indstillinger. Den foreslår mødedatoer og giver brugere mulighed for at bede om eller overtage en vagt.
+
+## 1.15.1 · 2026-12-03
+
+- Udlevering viser et præcist kortnummer øverst, når du søger.
+- IB-bagsiden på blankt papir har en smallere og tættere liste med vejnavn, husnummer og dato på samme linje.
+
 ## 1.15.1-beta.1 · 2026-12-03
 
 - Udlevering viser et præcist kortnummer øverst, når du søger.

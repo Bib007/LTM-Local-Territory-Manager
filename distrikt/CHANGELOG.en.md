@@ -1,5 +1,23 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.1 · 2026-12-03
+
+- If a connection backup cannot be fully restored, existing connections are restored after a file write or database error.
+- Data restore stops if a card might still be publicly shared through Google Drive.
+- Backup preview rejects multiple active assignments of the same card and active assignments of inactive cards.
+- The automatic safety backup before data import or Beta reset is private and is saved only after the file has been fully written.
+- Backup validation now rejects assignments with invalid or out-of-order dates, and active assignments to deleted publishers.
+- Select All time to include the full history in territory card popularity.
+- Schedule tasks weekly, on a specific day of the month, on the first or last day of the month, or on fixed dates.
+- Digital cards show a tip to rotate the phone to landscape.
+- Review maps individually and publish approved maps to Google Drive in one batch. Choose house numbers and leader lines per card.
+- Enable the territory desk schedule in Settings. It suggests meeting dates and lets users request or volunteer to cover a shift.
+
+## 1.15.1 · 2026-12-03
+
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
+
 ## 1.15.1-beta.1 · 2026-12-03
 
 - Issuance lists an exact card number first when you search.

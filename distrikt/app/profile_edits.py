@@ -65,7 +65,7 @@ class ReviewedMutation:
         original=self.base['records'].get(module,{}).get(ident)
         if original is None:raise ValueError('Åbn redigeringen igen for at hente dens udgangspunkt.')
         def canonical(field,value):
-            if field=='recurrence' and isinstance(value,dict):return {k:value.get(k) for k in ('frequency','weekday')}
+            if field=='recurrence' and isinstance(value,dict):return {k:value.get(k) for k in ('frequency','weekday','day','dates')}
             if field=='address_ids' and isinstance(value,list) and all(isinstance(v,str) for v in value):return sorted(value)
             if field=='map_color' and isinstance(value,str):return value.lower()
             if field in ('name','number','text','road','overdue_message_template') and isinstance(value,str):return value.strip()

@@ -15,6 +15,14 @@ Object.assign(I18n.english,{
 const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,data:null,busy:false,timer:null,pending:null,
  connection:null,connectionSequence:0,connectionChecking:false,activity:null,failedHouseChoice:null,retryingIds:new Set(),
  uploadRequestId(){return 'ltm-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)+'-'+Math.random().toString(36).slice(2);},
+ imageData(blob){
+  return new Promise((resolve,reject)=>{
+   const reader=new FileReader();
+   reader.onload=()=>resolve(reader.result);
+   reader.onerror=()=>reject(Error(I18n.text('Kortbilledet kunne ikke læses.')));
+   reader.readAsDataURL(blob);
+  });
+ },
  activityHTML(){
   const a=this.activity;if(!a)return '';
   const labels={preparing:'Forbereder kortbilledet…',generating:'Genererer kortbilledet…',submitting:'Gemmer godkendelsen i uploadkøen…',queued:'Venter på at Google-upload starter',uploading:'Uploader til Google Drive…',complete:a.preview?'Færdig · forhåndsvisningen er klar (ikke uploadet)':'Færdig · Google Drive har bekræftet uploaden',error:'Handlingen kunne ikke gennemføres'};
@@ -80,7 +88,7 @@ const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,dat
   const manual=entries.some(e=>e.manual),count=ui(manual?'{count} registrerede vejlinjer':'{count} adresser',{count:entries.length});
   return `<h3>${ui('Side 3 og videre · Adresseliste')}</h3><div id="shareAddressPreview" class="shareAddressSheet" role="group" ${I18n.attribute('aria','Adresseliste')}><div class="shareAddressHead"><small>LTM / ${ui('Adresser i dette distrikt')}</small><h4>${ui('Adresseliste')}</h4><span>${ui('Kort')} ${esc(recipe.card.number)} · ${esc(recipe.card.name||'')}</span></div><div class="shareAddressMeta"><span>${ui('Alle adresser fra kortets godkendte adressevalg, grupperet efter vej og postnummer.')}</span><strong>${count}</strong></div><div class="shareAddressColumns">${groups.map(g=>`<section class="shareAddressGroup"><h5>${esc(g.road)}${g.postcode?' · '+esc(g.postcode):''}</h5><ul>${g.rows.map(label=>`<li>${esc(label)}</li>`).join('')}</ul></section>`).join('')||`<p>${ui('Ingen adresser er registreret til offentlig visning.')}</p>`}</div>${manual?`<p class="shareAddressFoot">${ui('Manuelle nummerintervaller vises, som de er registreret.')}</p>`:''}${(recipe.card.source_notices||[]).map(notice=>`<p class="shareAddressFoot">${esc(notice)}</p>`).join('')}</div>`;
  },
- content(){const d=this.data;if(!d)return `<button data-share="load">${ui("Vis forbindelse og delte kort")}</button>`;const byId=new Map(d.cards.map(r=>[r.card_id,r])),rows=[...state.cards.map(c=>({...byId.get(c.id),card_id:c.id,number:c.number,name:c.name,status:byId.get(c.id)?.status||'unpublished',mapped:!!(c.geo_polygon?.length||c.geo_addresses?.length||c.address_ids?.length),manual:!!c.addresses?.length&&!c.geo_addresses?.length&&!c.address_ids?.length})),...d.cards.filter(r=>!state.cards.some(c=>c.id===r.card_id)).map(r=>({...r,mapped:false,manual:false}))].sort((a,b)=>cmp(a.number,b.number));return `<div class="between"><span class="badge">${d.connected?ui('Google Drive er forbundet'):ui('Google Drive er ikke forbundet')}</span><button data-share="load">${ui("Opdater status")}</button></div><p class="hint">${ui("Vælg Opdater Google Drive-upload ved kortet nedenfor. Du ser billedet før deling. HA uploader bagefter og forsøger igen ved midlertidige fejl, også når browseren lukkes. Offentlig adgang åbnes ved udlevering og lukkes ved aflevering, når appen kan nå Google. Ændringer kan være forsinkede, hvis appen er stoppet eller uden forbindelse. Samme QR-link virker igen ved genudlevering, også for tidligere kortholdere. Efter adresse-/IB-ændringer fjernes adgangen til det gamle billede, når appen kan nå Google. Du skal danne og godkende et nyt billede; QR-linket bevares.")}</p><div id="shareActivity" class="shareProgress" role="status" aria-live="polite">${this.activityHTML()}</div>${rows.length?`<div class="tablewrap"><table><thead><tr><th>${ui("Kort")}</th><th>${ui("Status")}</th><th>${ui("Senest publiceret")}</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.number)}${r.name?`<small>${esc(r.name)}</small>`:''}</td><td>${r.upload_active?'<span class="shareSpinner" aria-hidden="true"></span> ':''}${ui(this.label(r))}${r.render_refresh?`<small>${ui('Dan og godkend et nyt kortbillede for at opdatere billedet på Google Drive.')}</small>`:''}${r.date_error?'<small>'+esc(I18n.text(r.date_error))+'</small>':''}${r.error?`<small>${esc(r.error)}</small>`:''}${r.close_error?`<small>${esc(r.close_error)}</small>`:''}</td><td>${r.published?esc(new Date(r.published).toLocaleString('da-DK')):'—'}</td><td><div class="actions"><button data-share="update" data-id="${esc(r.card_id)}" ${!d.connected||(!r.mapped&&!r.manual)?'disabled':''} ${I18n.attribute('title',!r.mapped&&!r.manual?'Tilføj kortets geografiske grænse, adresser eller manuelle vejlinjer først':!d.connected?'Forbind Google Drive først':'Dan og kontrollér et nyt kortbillede')}>${ui("Opdater Google Drive-upload")}</button>${!r.mapped?`<small>${ui('Geografisk kort mangler')}</small>`:''}${r.status==='published'&&!r.access_pending&&r.url?`<a class="button" target="_blank" rel="noopener" href="${esc(r.url)}">${ui("Åbn preview")}</a>`:''}${['published','ready','access_retry','access_failed'].includes(r.status)&&(r.front_url||r.url)&&!r.outdated?`<button data-share="qr" data-id="${esc(r.card_id)}">${ui("QR-kode")}</button>`:''}${r.close_error||['access_retry','access_failed','withdraw_retry','withdraw_failed'].includes(r.status)?`<button data-share="retry" data-id="${esc(r.card_id)}">${ui("Prøv adgangsændring igen")}</button>`:''}${['retry','failed'].includes(r.status)?`<button data-share="retry" data-id="${esc(r.card_id)}">${ui("Prøv upload igen")}</button>`:''}${r.file_id&&r.status!=='private'?`<button data-share="withdraw" data-id="${esc(r.card_id)}">${ui("Fjern offentlig adgang")}</button>`:''}</div></td></tr>`).join('')}</tbody></table></div>`:`<p>${ui("Ingen kort er publiceret endnu.")}</p>`}`;},
+ content(){const d=this.data;if(!d)return `<button data-share="load">${ui("Vis forbindelse og delte kort")}</button>`;const byId=new Map(d.cards.map(r=>[r.card_id,r])),rows=[...state.cards.map(c=>({...byId.get(c.id),card_id:c.id,number:c.number,name:c.name,status:byId.get(c.id)?.status||'unpublished',mapped:!!(c.geo_polygon?.length||c.geo_addresses?.length||c.address_ids?.length),manual:!!c.addresses?.length&&!c.geo_addresses?.length&&!c.address_ids?.length})),...d.cards.filter(r=>!state.cards.some(c=>c.id===r.card_id)).map(r=>({...r,mapped:false,manual:false}))].sort((a,b)=>cmp(a.number,b.number));return `<div class="between"><span class="badge">${d.connected?ui('Google Drive er forbundet'):ui('Google Drive er ikke forbundet')}</span><div class="actions"><button data-share="load">${ui("Opdater status")}</button>${d.connected&&(!state.profile||ProfilesUI.has('sharing.manage','cards.view','geo.view','loans.view','history.view'))?'<button data-share="batch">'+ui('Gennemgå alle kort til udgivelse')+'</button>':''}</div></div><p class="hint">${ui("Vælg Opdater Google Drive-upload ved kortet nedenfor. Du ser billedet før deling. HA uploader bagefter og forsøger igen ved midlertidige fejl, også når browseren lukkes. Offentlig adgang åbnes ved udlevering og lukkes ved aflevering, når appen kan nå Google. Ændringer kan være forsinkede, hvis appen er stoppet eller uden forbindelse. Samme QR-link virker igen ved genudlevering, også for tidligere kortholdere. Efter adresse-/IB-ændringer fjernes adgangen til det gamle billede, når appen kan nå Google. Du skal danne og godkende et nyt billede; QR-linket bevares.")}</p><div id="shareActivity" class="shareProgress" role="status" aria-live="polite">${this.activityHTML()}</div>${rows.length?`<div class="tablewrap"><table><thead><tr><th>${ui("Kort")}</th><th>${ui("Status")}</th><th>${ui("Senest publiceret")}</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.number)}${r.name?`<small>${esc(r.name)}</small>`:''}</td><td>${r.upload_active?'<span class="shareSpinner" aria-hidden="true"></span> ':''}${ui(this.label(r))}${r.render_refresh?`<small>${ui('Dan og godkend et nyt kortbillede for at opdatere billedet på Google Drive.')}</small>`:''}${r.date_error?'<small>'+esc(I18n.text(r.date_error))+'</small>':''}${r.error?`<small>${esc(r.error)}</small>`:''}${r.close_error?`<small>${esc(r.close_error)}</small>`:''}</td><td>${r.published?esc(new Date(r.published).toLocaleString('da-DK')):'—'}</td><td><div class="actions"><button data-share="update" data-id="${esc(r.card_id)}" ${!d.connected||(!r.mapped&&!r.manual)?'disabled':''} ${I18n.attribute('title',!r.mapped&&!r.manual?'Tilføj kortets geografiske grænse, adresser eller manuelle vejlinjer først':!d.connected?'Forbind Google Drive først':'Dan og kontrollér et nyt kortbillede')}>${ui("Opdater Google Drive-upload")}</button>${!r.mapped?`<small>${ui('Geografisk kort mangler')}</small>`:''}${r.status==='published'&&!r.access_pending&&r.url?`<a class="button" target="_blank" rel="noopener" href="${esc(r.url)}">${ui("Åbn preview")}</a>`:''}${['published','ready','access_retry','access_failed'].includes(r.status)&&(r.front_url||r.url)&&!r.outdated?`<button data-share="qr" data-id="${esc(r.card_id)}">${ui("QR-kode")}</button>`:''}${r.close_error||['access_retry','access_failed','withdraw_retry','withdraw_failed'].includes(r.status)?`<button data-share="retry" data-id="${esc(r.card_id)}">${ui("Prøv adgangsændring igen")}</button>`:''}${['retry','failed'].includes(r.status)?`<button data-share="retry" data-id="${esc(r.card_id)}">${ui("Prøv upload igen")}</button>`:''}${r.file_id&&r.status!=='private'?`<button data-share="withdraw" data-id="${esc(r.card_id)}">${ui("Fjern offentlig adgang")}</button>`:''}</div></td></tr>`).join('')}</tbody></table></div>`:`<p>${ui("Ingen kort er publiceret endnu.")}</p>`}`;},
  label(r){if(r.upload_active)return 'Uploader til Google Drive';if(r.date_update_pending&&!r.date_error)return 'Kortets datoer opdateres automatisk';if(r.outdated)return 'Kortet er ændret · nyt billede nødvendigt';if(r.status==='access_failed')return 'Adgangsændring stoppet · billedet kan stadig være offentligt';if(r.access_pending)return r.issued&&!r.close_pending?'Afventer åbning hos Google':'Afventer lukning hos Google · billedet kan stadig være offentligt';return ({unpublished:'Ikke uploadet',queued:'Venter på upload',retry:'Forsøger upload igen',failed:'Upload stoppet efter 5 forsøg',published:'Åbent · kortet er udleveret',ready:'Lukket · kortet er ikke udleveret',access_retry:'Afventer Google-adgang',withdraw_retry:'Forsøger at fjerne gammel deling',withdraw_failed:'Gammel deling kunne ikke fjernes',private:'Privat · deling fjernet manuelt',review:'Kontrollér og publicér igen'}[r.status]||r.status);},
  async load({required=false}={}){
   clearTimeout(this.timer);const sequence=++this.loadSequence,node=el('shareStatus');
@@ -106,12 +114,8 @@ const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,dat
    if(!manualOnly){await MapBackground.change('districtMap',state.offline_basemap?.bounds_cover_area?'protomaps':'road');if(!current())return;}
    this.progress('generating',id);
    const blob=await MapExport.blob(id,manualOnly?'local':'osm',{publicCard:recipe.card,publicMembers:recipe.members,...(recipe.pdf?{sharedPdf:true}:{}),...(manualOnly?{manualFrontRows:recipe.manual_front_rows,manualIBWithheld:recipe.manual_ib_withheld}:{})});if(!current())return;
-   const imageData=blob=>new Promise((resolve,reject)=>{
-    const reader=new FileReader();reader.onload=()=>resolve(reader.result);
-    reader.onerror=()=>reject(Error(I18n.text('Kortbilledet kunne ikke læses.')));reader.readAsDataURL(blob);
-   });
-   let png=await imageData(blob);if(!current())return;
-   const front=recipe.pdf?await imageData(await MapExport.sharedFront(recipe)):null;if(!current())return;
+   let png=await this.imageData(blob);if(!current())return;
+   const front=recipe.pdf?await this.imageData(await MapExport.sharedFront(recipe)):null;if(!current())return;
    if(recipe.date_updates){const preview=await(await api('/api/share/date-preview',{card_id:id,fingerprint:recipe.fingerprint,date_fingerprint:recipe.date_fingerprint,png})).json();if(!current())return;png=preview.png;}
    this.pending={card_id:id,fingerprint:recipe.fingerprint,render_revision:recipe.render_revision,png,request_id:this.uploadRequestId(),showHouseNumbers:true,...(front?{front_png:front}:{}),...(recipe.date_updates?{date_updates:true,date_fingerprint:recipe.date_fingerprint}:{})};
    this.previewRecipe={recipe,manualOnly,background:manualOnly?{}:MapExport.osmSnapshot(id,{tight:true,publicCard:recipe.card,publicMembers:recipe.members})};
@@ -128,7 +132,7 @@ const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,dat
   this.busy=true;toggle.disabled=true;approve.checked=false;approve.disabled=true;publish.disabled=true;this.progress('generating',pending.card_id);
   try{
    const blob=await MapExport.blob(pending.card_id,'local',{...background,publicCard:recipe.card,publicMembers:recipe.members,sharedPdf:!!recipe.pdf,showHouseNumbers:checked});
-   let png=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error(I18n.text('Kortbilledet kunne ikke læses.')));reader.readAsDataURL(blob);});
+   let png=await this.imageData(blob);
    if(!this.sameContext(context)||this.pending!==pending||el('shareMapPreview')!==image)return;
    if(recipe.date_updates){const preview=await(await api('/api/share/date-preview',{card_id:pending.card_id,fingerprint:recipe.fingerprint,date_fingerprint:recipe.date_fingerprint,png})).json();png=preview.png;}
    if(!this.sameContext(context)||this.pending!==pending||el('shareMapPreview')!==image)return;
@@ -147,6 +151,90 @@ const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,dat
    await this.load({required:true});toast(I18n.text('Billedet er lagt i uploadkøen. Du kan lukke browseren.'));return true;});
   }catch(error){if(el('sharePublish')===button){button.disabled=false;this.progress('error',pending.card_id,{error:error?.message||I18n.text('Uploaden blev afbrudt. Kontrollér forbindelsen, og prøv igen.')});}throw error;}finally{this.publishing=false;if(el('shareHouseNumbers')===toggle)toggle.disabled=false;}
  },
+ async startBatch(){
+  if(this.busy||this.opening||this.publishing)return;
+  this.opening=true;
+  try{await closeRequested();}
+  finally{this.opening=false;}
+  if(el('dialog').open)return;
+  const cards=[...state.cards].sort((a,b)=>cmp(a.number,b.number));
+  if(!cards.length)return;
+  this.batch={cards,index:0,approved:[],skipped:[],current:null,context:this.context()};
+  openDialog('<div id="shareBatch"></div>');
+  this.batch.context=this.context();
+  await this.batchRender();
+ },
+ batchPanel(content){
+  const node=el('shareBatch');
+  if(node)node.innerHTML=`<h2>${ui('Samlet udgivelse på Google Drive')}</h2>${content}<div class="actions"><button data-action="close">${ui('Luk')}</button></div>`;
+ },
+ async batchRender(showNumbers=true){
+  const batch=this.batch;
+  if(this.busy||!batch||!this.sameContext(batch.context)||!el('shareBatch'))return;
+  const current=batch.cards[batch.index];
+  batch.current=null;
+  if(!current){
+   this.batchPanel(`<p>${ui('{count} kort godkendt til upload',{count:batch.approved.length})}</p>${batch.skipped.length?`<p>${ui('Sprunget over')}: ${batch.skipped.map(esc).join(', ')}</p>`:''}
+    ${batch.approved.length?`<p>${ui('Udleverede kort kan åbnes af alle med linket. Øvrige kort uploades privat. Datoer opdateres automatisk, hvor funktionen er tilgængelig.')}</p><button class="primary" data-share="batch-publish">${ui('Udgiv alle godkendte kort')}</button>`:''}`);
+   return;
+  }
+  const heading=`<p>${ui('Kort')} ${esc(current.number)} · ${esc(current.name||'')} · ${batch.index+1}/${batch.cards.length}</p>`;
+  this.busy=true;
+  this.batchPanel(heading+`<p role="status">${ui('Genererer kortbilledet…')}</p>`);
+  try{
+   if(!GeoUI.loaded)await GeoUI.load();
+   const id=current.id,recipe=await(await api('/api/share/prepare',{card_id:id})).json();
+   const {card:publicCard,members:publicMembers}=recipe;
+   let png=await this.imageData(await MapExport.blob(id,'local',{publicCard,publicMembers,sharedPdf:!!recipe.pdf,showHouseNumbers:showNumbers,
+    manualFrontRows:recipe.manual_front_rows,manualIBWithheld:recipe.manual_ib_withheld}));
+   const front=recipe.pdf?await this.imageData(await MapExport.sharedFront(recipe)):null;
+   const fingerprint={card_id:id,fingerprint:recipe.fingerprint,date_fingerprint:recipe.date_fingerprint};
+   if(recipe.date_updates)png=(await(await api('/api/share/date-preview',{...fingerprint,png})).json()).png;
+   if(!el('shareBatch'))return;
+   if(!this.sameContext(batch.context)){
+    this.batchPanel(`<p role="alert">${ui('Kortdata er ændret. Dan og kontrollér et nyt preview.')}</p>`);
+    return;
+   }
+   batch.current={...fingerprint,render_revision:recipe.render_revision,png,request_id:this.uploadRequestId(),
+    ...(front?{front_png:front}:{}),...(recipe.date_updates?{date_updates:true}:{})};
+   this.batchPanel(heading+
+    (recipe.geography_missing?'':`<p class="hint">${ui('Forhåndsvisningen viser kortet med lokalt gemte vejlinjer.')}</p>`)+
+    (recipe.manual_ib_withheld?`<p class="notice warning">${ui('Nogle manuelle vejlinjer er udeladt, fordi de ikke kunne kontrolleres sikkert mod IB.')}</p>`:'')+
+    (recipe.geography_missing?'':`<label class="check"><input type="checkbox" id="shareBatchNumbers" ${showNumbers?'checked':''}> ${ui('Vis husnumre og streger på kortet')}</label>`)+
+    `<img class="sharePreview" src="${png}" ${I18n.attribute('alt','Side 1 · Digitalt kort')}><div class="actions"><button class="primary" data-share="batch-approve">${ui('Godkend kort og fortsæt')}</button><button data-share="batch-skip">${ui('Spring kort over')}</button></div>`);
+  }catch(error){
+   if(this.sameContext(batch.context))this.batchPanel(heading+`<p role="alert">${esc(error.message)}</p><div class="actions"><button data-share="batch-render">${ui('Prøv igen')}</button><button data-share="batch-skip">${ui('Spring kort over')}</button></div>`);
+  }finally{this.busy=false;}
+ },
+ batchAdvance(approved){
+  const batch=this.batch;
+  if(this.busy||!batch||!this.sameContext(batch.context)||!batch.cards[batch.index])return;
+  const number=batch.cards[batch.index].number;
+  if(approved){
+   if(!batch.current)return;
+   batch.approved.push({number,payload:batch.current});
+  }else batch.skipped.push(number);
+  batch.index++;
+  return this.batchRender();
+ },
+ async batchPublish(){
+  const batch=this.batch;
+  if(this.busy||this.publishing||!batch?.approved.length||!this.sameContext(batch.context)||batch.index!==batch.cards.length)return;
+  this.publishing=true;
+  const failures=[];
+  let queued=0;
+  try{
+   for(const item of batch.approved){
+    if(el('shareBatch'))this.batchPanel(`<p role="status">${ui('Kort')} ${esc(item.number)} · ${queued+failures.length+1}/${batch.approved.length}</p>`);
+    try{await confirmedWrite('/api/share/publish',item.payload);queued++;}
+    catch(error){failures.push({number:item.number,error:I18n.text(error.message)});}
+   }
+   batch.approved=[];
+   if(el('shareBatch'))this.batchPanel(`<p role="status">${ui('{count} kort lagt i uploadkøen',{count:queued})}</p>${failures.length?`<ul>${failures.map(item=>`<li>${esc(item.number)} · ${esc(item.error)}</li>`).join('')}</ul>`:''}`);
+   else toast(I18n.format('{count} kort lagt i uploadkøen',{count:queued}));
+   await this.load();
+  }finally{this.publishing=false;}
+ },
  async qr(id){
   const sequence=++this.qrSequence,context=this.context(),loaded=await this.load();if(!loaded||sequence!==this.qrSequence||!this.sameContext(context))return;
   const row=this.data?.cards.find(r=>r.card_id===id),url=row?.front_url||row?.url;if(!url)throw Error(I18n.text('Upload kortet først.'));
@@ -156,8 +244,8 @@ const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,dat
  },
  async printQR(id){const row=this.data?.cards.find(r=>r.card_id===id);if(!row)return;const win=window.open('','_blank');if(!win)throw Error(I18n.text('Tillad et nyt vindue til print.'));try{const svg=await(await api('/api/share/qr?card_id='+encodeURIComponent(id))).text();if(win.closed)return;win.document.write(`<!doctype html><meta charset="utf-8"><title>${esc(I18n.format('QR · kort {number}',{number:row.number}))}</title><style>body{font:14px Arial;margin:15mm;color:black}img{width:35mm;height:35mm;display:block}@page{size:A4;margin:15mm}@media print{button{display:none}}</style><button id="print">${ui("Print QR-mærke")}</button><p>${ui('kort {number}',{number:row.number})}</p><img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}" ${I18n.attribute('alt','QR-kode')}>`);win.document.close();win.document.getElementById('print').addEventListener('click',()=>win.print());}catch(error){win.close();throw error;}},
  async write(action,data){return confirmedWrite('/api/share/'+action,data,async()=>{if(action==='disconnect')await this.loadConnection({required:true});else await this.load({required:true});return true;});},
- async handle(action,id){switch(action){case 'connection-load':await this.loadConnection();break;case 'connection-check':await this.checkConnection();break;case 'load':await this.load();break;case 'prepare':await this.prepare(id);break;case 'update':await this.update(id);break;case 'publish':await this.publish();break;case 'retry-house-numbers':await this.retryHouseNumbers();break;case 'qr':await this.qr(id);break;case 'print-qr':await this.printQR(id);break;case 'retry':await this.retryUpload(id);break;case 'withdraw':if(!window.confirm(I18n.text('Fjern offentlig adgang til kortbilledet? QR-linket virker først igen efter ny publicering.')))return;await this.write('withdraw',{card_id:id});break;case 'disconnect':if(!window.confirm(I18n.text('Afbryd Google-forbindelsen? Delte billeder forbliver offentlige. Fjern deres offentlige adgang først, hvis de skal lukkes.')))return;await this.write('disconnect',{});break;}}
+ async handle(action,id){switch(action){case 'connection-load':await this.loadConnection();break;case 'connection-check':await this.checkConnection();break;case 'load':await this.load();break;case 'batch':await this.startBatch();break;case 'batch-render':await this.batchRender();break;case 'batch-approve':this.batchAdvance(true);break;case 'batch-skip':this.batchAdvance(false);break;case 'batch-publish':await this.batchPublish();break;case 'prepare':await this.prepare(id);break;case 'update':await this.update(id);break;case 'publish':await this.publish();break;case 'retry-house-numbers':await this.retryHouseNumbers();break;case 'qr':await this.qr(id);break;case 'print-qr':await this.printQR(id);break;case 'retry':await this.retryUpload(id);break;case 'withdraw':if(!window.confirm(I18n.text('Fjern offentlig adgang til kortbilledet? QR-linket virker først igen efter ny publicering.')))return;await this.write('withdraw',{card_id:id});break;case 'disconnect':if(!window.confirm(I18n.text('Afbryd Google-forbindelsen? Delte billeder forbliver offentlige. Fjern deres offentlige adgang først, hvis de skal lukkes.')))return;await this.write('disconnect',{});break;}}
 };
 document.addEventListener('click',async e=>{const button=e.target.closest('[data-share]');if(!button||button.disabled)return;e.preventDefault();button.disabled=true;try{await ShareUI.handle(button.dataset.share,button.dataset.id);}catch(error){toast(error);}finally{if(button.isConnected!==false)button.disabled=false;}});
 document.addEventListener('input',e=>{if(e.target.id==='driveMapTransparency'){const output=el('driveTransparencyValue');if(output)output.textContent=e.target.value+' %';}});
-document.addEventListener('change',async e=>{try{if(e.target.id==='shareApproved')el('sharePublish').disabled=!e.target.checked||ShareUI.busy||ShareUI.publishing;if(e.target.id==='shareHouseNumbers')await ShareUI.updateHouseNumbers(e.target.checked);if(e.target.id==='driveConnection'){const file=e.target.files[0];if(file)await ShareUI.connectFile(file,e.target);}}catch(error){toast(error);}});
+document.addEventListener('change',async e=>{try{if(e.target.id==='shareBatchNumbers')await ShareUI.batchRender(e.target.checked);if(e.target.id==='shareApproved')el('sharePublish').disabled=!e.target.checked||ShareUI.busy||ShareUI.publishing;if(e.target.id==='shareHouseNumbers')await ShareUI.updateHouseNumbers(e.target.checked);if(e.target.id==='driveConnection'){const file=e.target.files[0];if(file)await ShareUI.connectFile(file,e.target);}}catch(error){toast(error);}});
