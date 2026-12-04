@@ -300,6 +300,9 @@ class ProfileRoutes:
             runtime.bases.keep_workspace_alive(token,data.get('edit_bases'))
             status={'ok':True,'language':self.profile_user['language'],'desk_only':self.profile_user['desk_only'],'permissions':sorted(self.profile_user['permissions']),'auth_revision':self.server.accounts.generation,
                     'conflicts':len(runtime.workspace.conflicts(token))+(len(self.server.accounts.reviews(token)) if 'users.manage' in self.profile_user['permissions'] else 0)}
+            from desk_schedule import cover_view
+            with self.server.store.lock:
+                status['desk_cover']=cover_view(self.server.store,self.server.accounts,self.profile_user)
             if 'notes.view' in self.profile_user['permissions']:
                 # Return only this account's count, never other users' task data.
                 from profile_features import personal_open_task_count

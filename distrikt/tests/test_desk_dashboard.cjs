@@ -20,7 +20,7 @@ const ctx={
  serviceYear:()=>2027,yearLabel:()=> '2026/2027',dayDiff:(a,b)=>(Date.parse(a)-Date.parse(b))/86400000,
 };
 vm.createContext(ctx);
-for(const name of ['i18n.js','workspace.js','profiles-ui.js','navigation.js'])
+for(const name of ['i18n.js','workspace.js','profiles-ui.js','navigation.js','desk-schedule-ui.js'])
  vm.runInContext(source(name),ctx,{filename:name});
 
 vm.runInContext(`var page='Forside',state={
@@ -172,3 +172,21 @@ assert.doesNotMatch(evalJS('Workspace.taskHistory(state.notes[0],false)'),/data-
 vm.runInContext("state.profile.permissions=['dashboard.view']",ctx);
 assert.equal(evalJS('Workspace.replyNotifications()'),'');
 console.log('Restricted desk navigation, Danish/English tooltips and accessible names, and recipient-only task reply notifications verified with fictional data.');
+
+evalJS(`ui=(...args)=>I18n.label(...args);I18n.set('da');state.desk_schedule={enabled:true,can_edit:true,weekdays:[],moves:{},extras:[],
+ people:[{id:'desk',name:'Fiktiv <vagt>'}],
+ rows:[{key:'2026-11-18',date:'2026-11-18',name:'Fiktiv <vagt>',requested:true,can_accept:true} ]};`);
+const schedule=evalJS('DeskScheduleUI.page()');
+assert.match(schedule,/<table class="deskScheduleTable"/);
+assert.match(schedule,/deskCoverRequested/);
+assert.match(schedule,/Fiktiv &lt;vagt>/);
+assert.doesNotMatch(schedule,/name="assignee"|data-desk-action="accept"|data-desk-form="weekdays"/);
+assert.match(evalJS('DeskScheduleUI.setup()'),/data-desk-form="assign"/);
+evalJS(`state.desk_cover={revision:'fictional',rows:state.desk_schedule.rows};state.desk_schedule=null;`);
+assert.equal(evalJS("ProfilesUI.pageAllowed('Vagtplan')"),false);
+const cover=evalJS('DeskScheduleUI.coverPanel()');
+assert.match(cover,/Afløs Fiktiv &lt;vagt&gt;/);
+assert.match(cover,/data-desk-action="details"/);
+evalJS("DeskScheduleUI.showDetails('2026-11-18')");
+assert.match(elements.statsDialog.html,/2026-11-18/);
+assert.match(elements.statsDialog.html,/data-desk-action="accept"/);

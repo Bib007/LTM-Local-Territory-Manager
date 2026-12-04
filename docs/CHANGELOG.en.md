@@ -1,5 +1,10 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.2 · 2026-12-04
+
+- The phone rotation tip is shown at the bottom right of digital cards.
+- The desk schedule uses a table with a settings dialog in the tab. Open cover requests are highlighted in yellow and any signed-in user can claim one from the home page.
+
 ## 1.15.2-beta.1 · 2026-12-03
 
 - If a connection backup cannot be fully restored, existing connections are restored after a file write or database error.

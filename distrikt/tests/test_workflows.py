@@ -41,11 +41,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_desk_plan_moves_assignment_and_only_one_substitute_can_accept(self):
         from types import SimpleNamespace
-        from desk_schedule import view,write
+        from desk_schedule import cover_view,view,write
 
         admin={'id':'admin','permissions':{'settings.manage'}}
         desk={'id':'desk','permissions':{'loans.issue','loans.return'}}
-        substitute={**desk,'id':'substitute'}
+        substitute={'id':'substitute','permissions':set()}
         other={**desk,'id':'other'}
         people=[admin,desk,substitute,other]
         accounts=SimpleNamespace(data={'users':{p['id']:{**p,'name':p['id'].capitalize()} for p in people}},
@@ -67,14 +67,22 @@ class WorkflowTests(unittest.TestCase):
         change(editor,'assign',key=original,assignee='desk')
         change(admin,'exception',original=original,moved=moved)
         self.assertEqual(view(self.s,accounts,desk)['rows'][0]['date'],moved)
+        self.assertIsNone(view(self.s,accounts,substitute))
+        self.assertEqual(cover_view(self.s,accounts,substitute)['rows'],[])
         change(desk,'request',key=original)
-        waiting=view(self.s,accounts,substitute)
-        self.assertTrue(waiting['rows'][0]['can_accept'])
-        self.assertIsNone(waiting['rows'][0]['assignee'])
-        change(substitute,'accept',key=original)
+        waiting=cover_view(self.s,accounts,substitute)
+        offer=waiting['rows'][0]
+        self.assertEqual((offer['date'],offer['name']),(moved,'Desk'))
+        self.assertTrue(offer['can_accept'])
+        self.assertNotIn('assignee',offer)
+        self.assertFalse(cover_view(self.s,accounts,desk)['rows'][0]['can_accept'])
+        receipt=write(self.s,accounts,substitute,{'action':'accept','key':original,'revision':waiting['revision']})
+        self.assertTrue(receipt['cover']['rows'][0]['can_request'])
+        self.assertNotIn('enabled',receipt)
         with self.assertRaises(ValueError):
             write(self.s,accounts,other,{'action':'accept','key':original,'revision':waiting['revision']})
         self.assertEqual(view(self.s,accounts,desk)['rows'][0]['name'],'Substitute')
+        self.assertEqual(cover_view(self.s,accounts,other)['rows'],[])
         change(admin,'toggle',enabled=False)
         self.assertIsNone(view(self.s,accounts,desk))
 
