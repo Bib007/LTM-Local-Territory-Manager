@@ -112,6 +112,7 @@ const Navigation={
  },
  title(){return Workspace.title(page);},
  async go(index){const [i,j]=index.split(':').map(Number),item=this.groups[i]?.[1][j];if(!item||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(item[1])))return;
+  if(item[1]!=='Opfølgninger'&&!SettingsViewDrafts.canLeave())return;
   await closeRequested();if(el('dialog').open)return;
   if(page==='Kortopsætning'&&!GeoUI.canLeave())return;
   Workspace.remember();Workspace.menu(false,document.body?.classList.contains('menuOpen'));

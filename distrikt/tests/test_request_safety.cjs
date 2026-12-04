@@ -12,7 +12,7 @@ const c={console,Date,Intl,Map,Set,Math,Number,String,JSON,Array,Object,Promise,
  window:{addEventListener(){},confirm:()=>confirmChoice},
  document:{getElementById:get,querySelector:()=>({content:'FICTIONAL_TOKEN'}),querySelectorAll:()=>[],addEventListener(){}},
  fetch:async(url,options={})=>{const request={url,body:options.body?JSON.parse(options.body):null};requests.push(request);return answer(request,options);}};
-vm.createContext(c);for(const file of ['i18n.js','geo.js','workspace.js'])vm.runInContext(read(file),c);
+vm.createContext(c);for(const file of ['i18n.js','geo.js','workspace.js','navigation.js'])vm.runInContext(read(file),c);
 const app=read('app.js');vm.runInContext(app.slice(0,app.indexOf('(async()=>{try{await refresh();')),c);
 const run=code=>vm.runInContext(code,c);c.fixture=fixture;
 run("state=JSON.parse(JSON.stringify(fixture));page='Indstillinger';render=()=>{};GeoUI.loaded=false;GeoUI.dirty=false;I18n.set('en');saved()");
@@ -144,5 +144,23 @@ const reset=()=>run("WriteGuard.reviewed();state=JSON.parse(JSON.stringify(fixtu
  reset();run("Workspace.connectionChanged('offline')");await run('Workspace.checkConnection(true)');
  run("I18n.set('da')");assert.match(run('Workspace.connectionPanel()'),/Luk forbindelsesbesked/);
  run("I18n.set('en')");
+ // Leaving Settings through the real sidebar must not silently erase the current form.
+ reset();run("page='Indstillinger';state.settings.folder_minimum_configured=true");
+ const settingsInput={name:'congregation',type:'text',value:'Fictional saved value'};
+ const settingsForm={id:'settingsForm',dataset:{},querySelectorAll:()=>[settingsInput]};
+ c.document.querySelectorAll=selector=>selector==='#app form'?[settingsForm]:[];
+ run('SettingsViewDrafts.capture(document)');
+ settingsInput.value='Fictional unsaved change';confirmChoice=false;
+ await run("Navigation.go('0:0')");
+ assert.equal(run('page'),'Indstillinger','Cancelling sidebar navigation preserves the settings page');
+ assert.equal(settingsInput.value,'Fictional unsaved change');
+ await run("Workspace.openFollowups()");
+ assert.equal(run('page'),'Indstillinger','The direct follow-up shortcut also preserves the draft');
+ confirmChoice=true;
+ await run("Navigation.go('0:0')");
+ assert.equal(run('page'),'Forside','Explicitly discarding the draft allows navigation');
+ run("page='Indstillinger'");settingsInput.value='Fictional saved value';confirmChoice=false;
+ await run("Navigation.go('0:0')");
+ assert.equal(run('page'),'Forside','An unchanged form allows navigation without a confirmation');
  console.log('Request safety: read-only previews, rejection/login distinction, unknown/invalid acknowledgements, cancelled queued writes, paused autosave, explicit snapshot review, known-save refresh failures and preserved newer dialogs passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
