@@ -1949,6 +1949,7 @@ const I18n={
   "Ugyldigt databaseformat: {file}":"Invalid database format: {file}",
   "Beskadiget database: {file}":"Damaged database: {file}",
   "Ugyldig post i {file}":"Invalid record in {file}",
+  "Dubleret post-id i {file}":"Duplicate record ID in {file}",
   "Områdets startnummer":"Area starting number",
   "Bekræft opdeling":"Confirm split",
   "Bekræft sammenlægning":"Confirm merge",

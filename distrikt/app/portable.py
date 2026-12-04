@@ -75,7 +75,7 @@ class Restores:
                 if not {MODULES[m]+'.sqlite3' for m in CORE}<=set(names):raise ValueError('Der mangler nødvendige databasefiler. Vælg en samlet Distrikt-sikkerhedskopi.')
                 if 'manifest.json' in names:
                     manifest=json.loads(z.read('manifest.json'))
-                    if manifest.get('format')!='distrikt-backup' or manifest.get('schema')!=1:raise ValueError('Sikkerhedskopiens format understøttes ikke.')
+                    if not isinstance(manifest,dict) or manifest.get('format')!='distrikt-backup' or manifest.get('schema')!=1:raise ValueError('Sikkerhedskopiens format understøttes ikke.')
                 rows={};counts={}
                 with tempfile.TemporaryDirectory() as temp:
                     for module,name in MODULES.items():
@@ -96,9 +96,15 @@ class Restores:
                                 columns=[r[1] for r in db.execute('PRAGMA table_info(records)')]
                                 if columns!=['id','payload','deleted_at','batch']:raise UIError('Ugyldigt databaseformat: {file}',file=name)
                                 if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise UIError('Beskadiget database: {file}',file=name)
+                                seen=set()
                                 for row in db.execute('SELECT id,payload,deleted_at,batch FROM records'):
+                                    ident=row[0]
                                     item=json.loads(row[1])
-                                    if not isinstance(item,dict) or item.get('id')!=row[0]:raise UIError('Ugyldig post i {file}',file=name)
+                                    if not isinstance(ident,str) or not ident.strip() or not isinstance(item,dict) or item.get('id')!=ident:
+                                        raise UIError('Ugyldig post i {file}',file=name)
+                                    if ident in seen:
+                                        raise UIError('Dubleret post-id i {file}',file=name)
+                                    seen.add(ident)
                                     items.append(tuple(row))
                                 if has_images:
                                     if [r[1] for r in db.execute('PRAGMA table_info(task_images)')]!=columns:
@@ -121,15 +127,18 @@ class Restores:
                         if row[2] is not None:continue
                         item=json.loads(row[1])
                         card_id=item.get('card_id')
-                        if not (module=='notes' and (item.get('entity')=='activity' or card_id is None)) and card_id not in cards:
+                        if not (module=='notes' and (item.get('entity')=='activity' or card_id is None)) and (not isinstance(card_id,str) or card_id not in cards):
                             raise ValueError('Sikkerhedskopien har historik uden tilhørende kort.')
                         if module!='loans':continue
-                        if item.get('publisher_id') not in publishers:
+                        publisher_id=item.get('publisher_id')
+                        if not isinstance(publisher_id,str) or publisher_id not in publishers:
                             raise ValueError('Sikkerhedskopien har udlån uden tilhørende forkynder.')
                         assigned=item.get('assigned')
-                        cycle_start=item.get('cycle_start') or assigned
+                        cycle_start=item.get('cycle_start')
+                        if cycle_start in (None,''):cycle_start=assigned
                         returned=item.get('returned')
-                        dates=(assigned,cycle_start,returned) if returned else (assigned,cycle_start)
+                        if returned=='':returned=None
+                        dates=(assigned,cycle_start,returned) if returned is not None else (assigned,cycle_start)
                         try:
                             if any(valid_day(day,future=True)!=day for day in dates):
                                 raise ValueError()
@@ -138,7 +147,7 @@ class Restores:
                         if cycle_start<assigned or (returned and returned<cycle_start):
                             raise ValueError('Sikkerhedskopien har udlån med datoer i forkert rækkefølge.')
                         if returned:continue
-                        if item['publisher_id'] not in active_publishers:
+                        if publisher_id not in active_publishers:
                             raise ValueError('Sikkerhedskopien har et aktivt udlån til en slettet forkynder.')
                         if card_id not in active_cards:
                             raise ValueError('Sikkerhedskopien har et aktivt udlån uden et aktivt kort.')
