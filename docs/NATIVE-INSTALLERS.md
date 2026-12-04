@@ -32,7 +32,9 @@ Workflowet `Native desktop installers (preview)` bygger på de relevante operati
 
 **Windows:** Kør den nye Setup.exe med samme AppId og installationsmappe. Den opdaterer programfilerne uden at afinstallere brugerdata. Når man vælger dansk eller engelsk i installationsguiden, bruges dette sprog ved den første åbning i en browser uden gemt LTM-sprogvalg. Et senere manuelt valg i appen vinder altid over installationssproget.
 
-**Ingen automatisk opdatering endnu:** Vi viser ikke en falsk auto-update-knap. Før native installer-releases bliver Stable, skal de udgives som individuelle `.dmg`- og `.exe`-assets under GitHub Releases, uden ekstra ZIP-indpakning. GitHub Actions pakker sine midlertidige preview-artifacts i ZIP; det er ikke det endelige downloadformat. Når installationspakkerne er fysisk testet og kildekoden er merged på main (Stable) eller develop (Beta), kan `Native desktop installers (preview)` startes manuelt med `publish_direct_assets=true` og bekræftelsen `INSTALLERS-VERIFIED`. Workflowet kræver alle fælles tests, bygger på de tre rigtige operativsystemer og vedhæfter `.dmg` og `.exe` **direkte** som separate assets i den allerede eksisterende versionsudgivelse, med SHA-256-kontrolfiler. Det overskriver aldrig eksisterende assets. Almindelige PR- og main-builds publicerer intet.
+**Manuel opdatering:** Hent næste version fra [LTM's installationsside](https://localterritorymanager.com/da/install/). Hver Beta og hver Stable-udgivelse af Windows-appen bygger og afprøver Setup.exe før publicering. Udgivelsen indeholder både installationsfilen og dens SHA-256-kontrolfil.
+
+Mac-installationsfiler vedhæftes særskilt til en eksisterende udgivelse. Efter fysisk afprøvning kan `Native desktop installers (preview)` køres manuelt fra udgivelsens kildekode på main (Stable) eller develop (Beta) med `publish_direct_assets=true` og bekræftelsen `INSTALLERS-VERIFIED`. Workflowet kræver fælles tests, bygger DMG på Intel og Apple Silicon og publicerer med SHA-256-kontrolfiler. En allerede publiceret fil kan ikke overskrives.
 
 Husk at eksportere backup inden en versionsopgradering, og undlad at slette LTM's datamappe ved afinstallation.
 

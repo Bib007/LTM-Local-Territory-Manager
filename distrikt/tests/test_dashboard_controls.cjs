@@ -68,6 +68,13 @@ for(const language of ['da','en']){
  assert.equal(get('dialog').lang,language);assert.match(run('Workspace.filters()'),/>Gemte visninger<\/option>/);
  assert.equal(run('JSON.stringify(state)'),original);
 }
+run(`state.cards=Array.from({length:31},(_,i)=>({id:'partial-'+i,number:String(100+i),name:'Fiktiv vej 19'}));
+state.cards.push({id:'exact',number:'19',name:'Fiktivt kort'});
+Workspace.searchResults(' 19 ')`);
+const searchResults=get('workspaceSearchResults').innerHTML;
+assert.match(searchResults,/data-id="exact"/,'An exact number must not be hidden by the 30-result limit');
+assert(searchResults.indexOf('data-id="exact"')<searchResults.indexOf('data-id="partial-0"'));
+run(`state=${original}`);
 for(const language of ['da','en']){
  run(`I18n.set('${language}')`);
  for(const [days,months,remainder] of [[0,0,0],[1,0,1],[29,0,29],[30,1,0],[31,1,1],[59.5,2,0],[60,2,0],[365,12,5]]){
@@ -137,6 +144,15 @@ run(`state.loans.push(
  {loan_id:'future-completed',card_id:'c0',date:'2026-10-17'}
 );`);
 assert.equal(run('Workspace.completedReturnAverage()'),50/3,'Include cutoff date but exclude older and future completed returns');
+run(`state.loans.push(
+  {id:'invalid-return',assigned:'2026-04-04',returned:'2026-04-31'},
+  {id:'invalid-issue',assigned:'2026-02-29',returned:'2026-03-10'}
+ );state.completions.push(
+  {loan_id:'invalid-return',date:'2026-04-31'},
+  {loan_id:'invalid-issue',date:'2026-03-10'}
+ );`);
+assert.equal(run('Workspace.completedReturnAverage()'),50/3,'Invalid calendar dates must not enter the duration average');
+run("state.loans=state.loans.filter(l=>!l.id.startsWith('invalid-'));state.completions=state.completions.filter(e=>!e.loan_id?.startsWith('invalid-'))");
 assert.equal(run("Workspace.rollingCompletionStart('2028-02-29')"),'2027-02-28');
 assert.equal(run("Workspace.serviceYearTarget('2026-09-01')"),0);
 assert.equal(run("Workspace.serviceYearTarget('2027-03-01')"),50);
@@ -169,6 +185,9 @@ state.loans=[{id:'active',card_id:'q4',assigned:'2026-10-01',returned:null}];
 state.completions=[];`);
 assert.equal(run('Workspace.oldestQueueCard().card.id'),'q3','Known oldest available date includes the box even with folder mode enabled');
 assert.equal(run('Workspace.oldestQueueCard().unknown'),1,'An undated card is reported separately');
+run("state.cards.find(c=>c.id==='q5').last_completed='2024-02-30'");
+assert.equal(run('Workspace.oldestQueueCard().card.id'),'q3','An impossible completion date cannot become the oldest card');
+assert.equal(run('Workspace.oldestQueueCard().unknown'),1);
 assert.match(run('Workspace.dashboard()'),/1 ledigt kort uden kendt gennemgangsdato/);
 assert.doesNotMatch(run('Workspace.dashboard()'),/dashboardQueueValue">[^<]*Ingen gennemgang registreret/);
 run("state.cards[4].last_completed='2026-07-01'");

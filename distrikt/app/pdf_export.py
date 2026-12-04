@@ -113,7 +113,7 @@ def allocation_rows(state, year, language='da'):
                 if assigned<=end and day>=start:
                     assignments.append({'person':names.get(loan['publisher_id'],'—'),'assigned':assigned,'completed':day if day<=end else None})
                 cycle=day
-            cycle=loan.get('cycle_start',cycle)
+            cycle=loan.get('cycle_start') or cycle
             if (not loan.get('returned') or loan['returned']>=start) and cycle<=end:
                 # A completed return must not create a phantom second allocation.
                 if not (done and loan.get('returned')==done[-1]):

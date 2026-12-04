@@ -1,6 +1,6 @@
 # Forbind Google Drive én gang
 
-Brug den nye særskilte Google-konto til distriktskortene. HA kan bagefter uploade og genprøve uden din Mac. Modtagerne skal ikke logge ind for at åbne et delt kortbillede.
+Brug den nye særskilte Google-konto til distriktskortene. HA kan bagefter uploade og genprøve uden din Mac. Modtagerne skal ikke logge ind for at åbne en delt kort-PDF.
 
 Forbindelsen skal sættes op på din egen computer og uploades til din lokale Distrikt-app — aldrig til ChatGPT. Ingen adgangskoder eller Google-forbindelsesfiler skal sendes til AI.
 
@@ -40,12 +40,12 @@ Slet forbindelsesfilen fra Downloads bagefter. Google-klientfilen kan hentes ige
 
 1. Åbn et distriktskort med gemt geografi og adresser.
 2. I den geografiske visning: vælg Publicér / opdater på Google Drive.
-3. Appen indlæser OpenStreetMap, tilpasser udsnittet og viser et preview. Kontroller det.
-4. Marker godkendelse, og publicér. HA gemmer billedet i køen og håndterer upload og rettigheder.
+3. Gennemgå forhåndsvisningen. Side 1 er det digitale kort, side 2 er printforsiden, og fra side 3 vises den søgbare adresseliste. Listen fortsætter på flere sider efter behov.
+4. Markér godkendelse, og publicér. Serveren sætter PDF’en i kø og håndterer upload og rettigheder.
 5. Under Deling og QR vises kortet som åbent, når det er udleveret, eller lukket og klar til næste udlevering. QR-koden vises nu automatisk nederst til højre på kortets forside, også ved print på fortrykte kort. Åbn kortet → Print forside. Du kan desuden hente QR-koden eller printe et særskilt mærke.
-6. Test preview-linket i et privat browservindue uden Google-login, og scan QR-koden fra telefonen. Dette er den afsluttende kontrol med din rigtige konto.
+6. Kontrollér først, at den private fil er lukket for andre. Udlevér testkortet, vent på status Åbent · kortet er udleveret, og prøv PDF-linket uden Google-login og QR-koden fra telefonen.
 
-Deling sættes til enhver med linket, kun læseadgang, uden offentlig søgbarhed slået til i Drive. Et link kan stadig videresendes, og modtageren kan gemme billedet. Google Drive bruges som billedvisning; det er ikke en interaktiv distriktsapp med vej-dropdown.
+Deling sættes til enhver med linket, kun læseadgang, uden offentlig søgbarhed slået til i Drive. Alle med det åbne link kan gemme og videresende PDF’en. Brug Gem kortbillede · PNG til at hente et separat kortbillede på din enhed.
 
 Appen opdaterer den eksisterende Google-fil ved næste publicering og beholder dens filnummer/link. Slet ikke filen manuelt i Drive, hvis en trykt QR-kode skal blive ved med at virke. Filerne har genererede navne; find et kort via appens link frem for filnavnet.
 

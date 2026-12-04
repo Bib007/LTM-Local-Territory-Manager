@@ -211,17 +211,36 @@ const formContract=markup=>(markup.match(/(?:name|value|type|max|maxlength|data-
  run("state.today='2024-02-29'");assert.equal(run("Workspace.periodBounds('rolling')[0]"),'2023-02-28');assert.equal(counts(run("Workspace.reportChart('2023-02-28','2024-02-29')")).length,13);
  // Opdigtede høje/brede grænser: hele grænsen påvirker formatet, også uden kort.
  const geometry=run('JSON.stringify(state.cards)');
+ const checkPrintCrop=()=>{
+  const {crop,size,frame,points}=run(`(()=>{
+   const size={x:1000,y:800};
+   const map={latLngToContainerPoint:([lat,lng])=>({x:100+(lng-10)*4000,y:720-(lat-55)*5000})};
+   const points=ReportMap.points().map(([lng,lat])=>map.latLngToContainerPoint([lat,lng]));
+   const frame=ReportMap.printFrame();
+   return {crop:ReportMap.printCrop(map,size,frame),size,frame,points};
+  })()`);
+  assert(crop.width<=size.x&&crop.height<=size.y,'The crop stays inside loaded tiles');
+  assert(Math.abs(crop.width/crop.height-frame.width/frame.height)<.01,'The crop matches the target PDF orientation');
+  for(const {x,y} of points)assert(x>crop.x&&y>crop.y&&x<crop.x+crop.width&&y<crop.y+crop.height,'The whole district remains inside the crop');
+ };
  run('GeoUI.data.main_boundary={points:[[10,55],[10.01,55],[10.01,55.12],[10,55.12]]}');
  assert(run('ReportMap.aspectRatio()')<1,'A north/south boundary needs a portrait viewport');
  assert.match(run('ReportMap.html()'),/aspect-ratio:0\.6000/);
+ checkPrintCrop();
  run('GeoUI.data.main_boundary={points:[[10,55],[10.2,55],[10.2,55.01],[10,55.01]]}');
  assert(run('ReportMap.aspectRatio()')>2,'An east/west boundary needs a landscape viewport');
+ checkPrintCrop();
  run('GeoUI.data.main_boundary={points:[]};state.cards[0].geo_polygon=[[10,55],[10.02,55],[10.02,55.08],[10,55.08]]');
  assert(run('ReportMap.aspectRatio()')<1,'Card boundaries work without an outer boundary');
  run('state.cards[0].geo_polygon=[[10,55],[10,55],[10,55]]');assert(Number.isFinite(run('ReportMap.aspectRatio()')));
  run('state.cards[0].geo_polygon=[]');assert.equal(run('ReportMap.aspectRatio()'),1.4);
  assert.equal(run('JSON.stringify(state.cards)'),geometry);
+ const reportLanguage=run('I18n.language()');
+ run("I18n.set('en')");
+ assert.match(await run('ReportMap.printable()'),/No territory cards have a geographical boundary yet/);
  run('GeoUI.data.main_boundary={points:[[10,55],[10.2,55],[10.2,55.01],[10,55.01]]}');
+ assert.match(await run('ReportMap.printable({withoutBackground:true})'),/aria-label="Territory boundaries without a basemap"/);
+ run(`I18n.set('${reportLanguage}')`);
  assert.match(run('reportPrintDocument()'),/reportMapPage reportMapLandscape/);
  run('GeoUI.data.main_boundary={points:[[10,55],[10.01,55],[10.01,55.2],[10,55.2]]}');
  assert.doesNotMatch(run('reportPrintDocument()'),/class="report reportMapPage reportMapLandscape"/);

@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
@@ -116,6 +117,33 @@ class PortableTests(unittest.TestCase):
         before=digest(self.t)
         with self.assertRaises(ValueError):self.restore.preview(self.modified(lambda f:f.update({'ib.sqlite3':b'bad database'})))
         self.assertEqual(digest(self.t),before)
+    def test_preview_rejects_duplicate_ids_even_without_database_constraints(self):
+        path=Path(self.temp.name)/'duplicate.sqlite3'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('PRAGMA user_version=1')
+            db.execute('CREATE TABLE records (id TEXT, payload TEXT, deleted_at TEXT, batch TEXT)')
+            row=('fictional',json.dumps({'id':'fictional'}),None,None)
+            db.executemany('INSERT INTO records VALUES (?,?,?,?)',(row,row))
+        before=digest(self.t)
+        archive=self.modified(lambda files:files.update({'ib.sqlite3':path.read_bytes()}))
+        with self.assertRaisesRegex(ValueError,'Dubleret post-id'):
+            self.restore.preview(archive)
+        self.assertEqual(digest(self.t),before)
+
+    def test_preview_rejects_malformed_manifest_and_references(self):
+        before=digest(self.t)
+        archive=self.modified(lambda files:files.update({'manifest.json':b'[]'}))
+        with self.assertRaisesRegex(ValueError,'format understøttes ikke'):
+            self.restore.preview(archive)
+        loan=self.s.require('loans',self.loan)
+        for field,message in (('card_id','tilhørende kort'),('publisher_id','tilhørende forkynder')):
+            with self.subTest(field=field):
+                with self.s.transaction():
+                    self.s.put('loans',{**loan,'returned':'2026-01-02',field:['fictional']})
+                with self.assertRaisesRegex(ValueError,message):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(digest(self.t),before)
+
     def test_import_rolls_back_every_module_on_failure(self):
         p=self.restore.preview(self.backup);before=digest(self.t)
         original=self.t.alias
@@ -183,6 +211,8 @@ class PortableTests(unittest.TestCase):
         before=digest(self.t)
         for changed,expected in (
             ({'assigned':'2026-02-31'},'ugyldige datoer'),
+            ({'returned':False},'ugyldige datoer'),
+            ({'cycle_start':0},'ugyldige datoer'),
             ({'cycle_start':'20260102'},'ugyldige datoer'),
             ({'cycle_start':'2025-12-31'},'forkert rækkefølge'),
             ({'cycle_start':'2026-01-03','returned':'2026-01-02'},'forkert rækkefølge'),

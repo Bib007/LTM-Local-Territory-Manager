@@ -120,6 +120,8 @@ run("I18n.set('da')");run(`state={cards:[],areas:[],publishers:[],loans:[],compl
   run("territorySort='number'");
   assert.deepEqual(Array.from(run('territoryCards().map(c=>c.id)')),['recent','unknown2']);
   assert.equal(run('area'),'north');assert.equal(run('status'),'Kort i mappen');assert.equal(run('query'),'fiktiv');
+  run("state.cards[0].name='Fiktivt område 19';state.cards[1].internal_number='19';state.cards[2].number='19';query=' 19 ';area='';status='Alle'");
+  assert.deepEqual(Array.from(run('territoryCards().map(c=>c.id)')),['old','unknown2','recent'],'Exact public and internal numbers precede incidental matches');
   run("query='ingen-matches';territorySort='oldest'");
   assert.equal(run('territoryCards().length'),0);
   assert(run('territories().includes("Ingen kort fundet.")'));

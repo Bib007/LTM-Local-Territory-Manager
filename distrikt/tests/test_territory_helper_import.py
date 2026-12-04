@@ -133,6 +133,7 @@ class TerritoryHelperImportTests(unittest.TestCase):
         saved = self.store.mutate(self.apply_action, {'token': result['token'], 'index': 0})
         self.assertEqual(self.store.require('cards', existing['id'])['name'], 'Før import')
         self.assertEqual(saved['number'], 'TH-1')
+        self.assertEqual(saved['status'], 'created')
         self.assertEqual(self.store.all('ib')[0]['card_id'], saved['id'])
         task, = [row for row in self.store.all('notes') if row.get('card_id') == saved['id'] and row.get('task')]
         issue, = task['territory_helper_issues']
@@ -211,6 +212,7 @@ class TerritoryHelperImportTests(unittest.TestCase):
         again = self.store.mutate(self.preview_action, {'files': files})
         result = self.store.mutate(self.apply_action, {'token': again['token'], 'all': True})
         self.assertEqual([row['id'] for row in result['saved']], [first['id'], second['id']])
+        self.assertEqual([row['status'] for row in result['saved']], ['unchanged', 'unchanged'])
         self.assertEqual(len(self.store.all('cards')), 2)
         self.assertEqual(len(self.store.all('ib')), 1)
 
@@ -226,6 +228,7 @@ class TerritoryHelperImportTests(unittest.TestCase):
         preview = self.store.mutate(self.preview_action, {'files': files})
         saved = self.store.mutate(self.apply_action, {'token': preview['token'], 'all': True})['saved']
         self.assertEqual(saved[0]['id'], ident)
+        self.assertEqual(saved[0]['status'], 'updated')
         self.assertEqual(len(self.store.all('cards')), 2)
         self.assertEqual(len(self.store.all('loans')), 2)
         self.assertEqual(len(self.store.all('ib')), 1)
@@ -311,6 +314,7 @@ class TerritoryHelperImportTests(unittest.TestCase):
         preview = self.store.mutate(self.preview_action, {'files': files})
         saved = self.store.mutate(self.apply_action, {'token': preview['token'], 'all': True})['saved'][0]
         self.assertEqual(saved['id'], old['id'])
+        self.assertEqual(saved['status'], 'updated')
         self.assertEqual(self.store.require('cards', saved['id'])['geo_polygon'], self.polygon[:-1])
         note, = [note for note in self.store.all('notes') if note.get('task')]
         self.assertTrue(note['resolved'])

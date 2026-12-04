@@ -33,6 +33,7 @@ const visitsText=c=>visitsKnown(c)?ui('{count} besøg',{count:visitsCount(c)}):u
 const visitTotal=cards=>cards.some(c=>!visitsKnown(c))?null:cards.reduce((n,c)=>n+visitsCount(c),0);
 const folderEnabled=()=>state?.settings?.folder_enabled!==false;
 const position=c=>c.planned?'Under opbygning':loanFor(c.id)?'Udleverede distriktskort':folderEnabled()&&c.in_folder?'Kort i mappen':'Kort i kassen';
+const cardMatchesStatus=(c,filter)=>filter==='Alle'||filter===position(c)||filter==='Ledige kort'&&!c.planned&&!loanFor(c.id)||filter==='Midlertidige'&&c.temporary;
 const age=c=>{const date=typeof SplitSuggestions!=='undefined'?SplitSuggestions.effectiveDate(c):c.last_completed;return date?dayDiff(state.today,date):Infinity;};
 function fourMonths(day){let d=new Date(day+'T12:00:00'),n=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+4);let max=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();d.setDate(Math.min(n,max));return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
 const SaveStatus={kind:'loading',message:'Åbner dine data…',detail:'',guidance:'',
@@ -226,16 +227,24 @@ const EditorBases={current:null,page:null,pageState:null,pageSnapshot:null,
  accepted(context,snapshot){if(!context||!snapshot)return;context.base=snapshot;if(this.current===context)ProfilesUI.dialogBase=snapshot;}
 };
 const FormDrafts={forms:new WeakMap(),
- signature(form){return JSON.stringify([...(form.querySelectorAll?.('input,select,textarea')||[])].map(field=>[field.name||field.dataset.field||'',field.type,(field.type==='checkbox'||field.type==='radio')?field.checked:field.type==='number'&&String(field.value).trim()!==''&&Number.isFinite(Number(field.value))?Number(field.value):String(field.value??'').trim()]));},
+ signature(form){return JSON.stringify([...(form.querySelectorAll?.('input,select,textarea')||[])].filter(field=>field.id!=='issueCardSearch').map(field=>[field.name||field.dataset.field||'',field.type,(field.type==='checkbox'||field.type==='radio')?field.checked:field.type==='number'&&String(field.value).trim()!==''&&Number.isFinite(Number(field.value))?Number(field.value):String(field.value??'').trim()]));},
  capture(root=el('dialog')){
   EditorBases.retireDetached();
   for(const form of root.querySelectorAll?.('form')||[]){
-   if(this.forms.has(form)||!(['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm'].includes(form.id)||form.dataset.workForm==='note')||!(form.dataset.id||form.id==='settingsForm'))continue;
-   this.forms.set(form,{confirmed:this.signature(form),pending:null});
+   const recordsAction=['issueForm','finishForm','completionForm'].includes(form.id);
+   if(this.forms.has(form)||!(recordsAction||['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
+   this.forms.set(form,{confirmed:this.signature(form),pending:null,submitUnchanged:recordsAction||(!form.dataset.id&&form.id!=='settingsForm')});
    if(form.id==='settingsForm'&&!form.closest?.('#dialog'))EditorBases.attach(form);
   }
  },
- unchanged(form){const entry=this.forms.get(form),confirmFolder=form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured;return !!entry&&!entry.pending&&!confirmFolder&&entry.confirmed===this.signature(form);},
+ unchanged(form){const entry=this.forms.get(form),confirmFolder=form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured;return !!entry&&!entry.submitUnchanged&&!entry.pending&&!confirmFolder&&entry.confirmed===this.signature(form);},
+ dialogChanged(dialog){
+  if(!dialog.open)return false;
+  const form=dialog.querySelector?.('form'),entry=form&&this.forms.get(form);
+  if(!entry)return false;
+  const signature=this.signature(form);
+  return signature!==(entry.submitted?.signature??entry.pending?.signature??entry.confirmed);
+ },
  idle(){if(PendingSaves.count){saving();return;}if(WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)failed(WriteGuard.error);else{SaveStatus.set('unchanged','Ingen nye ændringer');const error=el('formError');if(error)error.textContent='';}}
 };
 function mutate(action,data,{close=true,message='Gemt',autosave=false,synchronize,returnTo}={}){
@@ -243,6 +252,9 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
  const commandKey=JSON.stringify([generation,action,payload]);
  if(PendingSaves.commands.has(commandKey))return PendingSaves.commands.get(commandKey);
  const form=el('dialog').open?el('dialog').querySelector?.('form'):null,signature=form?FormDrafts.signature(form):null,origin=page,feedback=el('formError'),savedNote=el('formSaved');
+ const draft=close&&['loan.issue','loan.finish','completion.record','publisher.save','area.save','note.save','visit.save','ib.save'].includes(action)&&form?FormDrafts.forms.get(form):null;
+ const submitted=draft?{signature}:null;
+ if(draft)draft.submitted=submitted;
  const ownsFeedback=()=>generation===openDialog.generation&&origin===page&&el('formError')===feedback;
  // Only self-contained ordinary saves release their modal. Preview/approval,
  // import, security, restore and print workflows retain their existing gates.
@@ -267,7 +279,7 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
   const note=el('formSaved');if(note&&note===savedNote&&ownsFeedback()&&(!form||FormDrafts.signature(form)===signature))note.innerHTML=ui('Gemt automatisk');
   return result.result;
  });
- const tracked=work.catch(e=>{if(accepted)WriteGuard.requireRefresh(e);failed(e);const err=el('formError');if(err&&ownsFeedback())I18n.errorContent(err,e);else toast(e);throw e;}).finally(()=>{PendingSaves.commands.delete(commandKey);if(context){context.pending--;EditorBases.release(context);}});
+ const tracked=work.catch(e=>{if(accepted)WriteGuard.requireRefresh(e);failed(e);const err=el('formError');if(err&&ownsFeedback())I18n.errorContent(err,e);else toast(e);throw e;}).finally(()=>{if(draft&&draft.submitted===submitted)draft.submitted=null;PendingSaves.commands.delete(commandKey);if(context){context.pending--;EditorBases.release(context);}});
  PendingSaves.commands.set(commandKey,tracked);return tracked;
 }
 const DialogFocus={opener:null,
@@ -292,8 +304,8 @@ function openDialog(html,language='da'){const dialog=el('dialog');if(dialog.data
 function closeDialog(){EditorBases.close();if(typeof ProfilesUI!=='undefined')ProfilesUI.dialogBase='';const dialog=el('dialog');frontResizeObserver?.disconnect();DistrictMap.dispose();clearTimeout(autosaveTimer);dialog.close();dialog.style.position='';dialog.style.inset='';delete dialog.dataset.backgroundSave;DialogFocus.restore(dialog);}
 function empty(message){return `<div class="empty">${message}</div>`;}
 function searchText(c){return [c.number,c.internal_number,c.name,c.internal_name,areaName(c.area_id),c.kind,...(c.addresses||[]).flatMap(a=>[a.road,a.numbers,a.type])].join(' ').toLowerCase();}
-function matches(c){return (!query||searchText(c).includes(query.toLowerCase()))&&(!area||c.area_id===area);}
-function issueSearchRank(c,needle){
+function matches(c,needle=query.trim().toLowerCase()){return (!needle||searchText(c).includes(needle))&&(!area||c.area_id===area);}
+function cardSearchRank(c,needle){
  if(!needle)return 0;
  if(String(c.number).toLowerCase()===needle)return 0;
  return String(c.internal_number||'').toLowerCase()===needle?1:2;
@@ -407,7 +419,7 @@ function deskReturns(){
 }
 function publisherReturns(){const groups=new Map(),needle=query.toLocaleLowerCase().trim();for(const loan of state.loans.filter(l=>!l.returned)){const name=publisherName(loan.publisher_id);if(!name.toLocaleLowerCase().includes(needle))continue;if(!groups.has(loan.publisher_id))groups.set(loan.publisher_id,{id:loan.publisher_id,name,loans:[]});groups.get(loan.publisher_id).loans.push(loan);}const sorted=[...groups.values()].sort((a,b)=>b.loans.length-a.loans.length||cmp(a.name,b.name)||cmp(a.id,b.id)),visible=sorted.flatMap(g=>g.loans);if(!visible.some(l=>l.card_id===selected))selected=visible[0]?.card_id||'';return `<div class="workspace"><section class="panel publisherReturns">${deskReturnToolbar(visible)}<p class="hint">${ui('Flest udleverede kort først. Søg på forkynderens navn, og aflever hvert kort fra listen.')}</p>${sorted.map(g=>`<section class="publisherReturnGroup"><h3>${esc(g.name)} ${publisherGuidanceDisplay(state.publishers.find(p=>p.id===g.id)||{id:g.id})}</h3><div class="tablewrap"><table class="responsiveCardTable" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">${ui('Vælg')}</th><th role="columnheader">${ui('Kort')}</th><th role="columnheader">${ui('Udleveret')}</th><th role="columnheader">${ui('Handling')}</th></tr></thead><tbody role="rowgroup" data-return-rows>${g.loans.slice().sort((a,b)=>cmp(card(a.card_id)?.number,card(b.card_id)?.number)).map(l=>`<tr role="row" class="cardRow ${l.card_id===selected?'selected':''}" data-card-row="${esc(l.card_id)}" tabindex="0" ${I18n.attribute('aria','Vælg kort {number}',{number:card(l.card_id)?.number})} aria-selected="${l.card_id===selected}"><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Vælg')}</span>${deskReturnCheckbox(l)}</td><td role="cell"><button class="link" data-action="select" data-id="${esc(l.card_id)}">${ui('Kort')} ${esc(card(l.card_id)?.number)}</button></td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Udleveret')}</span>${fmt(l.assigned)}</td><td role="cell"><button class="returnAction" data-action="return" data-id="${esc(l.id)}" ${I18n.attribute('title','Aflever til kassen')}>${ui('Aflever')}</button></td></tr>`).join('')}</tbody></table></div></section>`).join('')||empty(ui('Ingen udleverede kort fundet.'))}</section>${details(state.cards.find(c=>c.id===selected))}</div>`;}
 function home(){
- const desk=state.profile?.desk_only,withFolder=folderEnabled(),p=folderPlan(),needle=query.toLowerCase(),ds=state.cards.filter(c=>!c.planned&&(desk||!withFolder||c.in_folder)&&!loanFor(c.id)&&matches(c)).sort((a,b)=>issueSearchRank(a,needle)-issueSearchRank(b,needle)||age(b)-age(a)||cmp(a.number,b.number));
+ const desk=state.profile?.desk_only,withFolder=folderEnabled(),p=folderPlan(),needle=query.toLowerCase(),ds=state.cards.filter(c=>!c.planned&&(desk||!withFolder||c.in_folder)&&!loanFor(c.id)&&matches(c)).sort((a,b)=>cardSearchRank(a,needle)-cardSearchRank(b,needle)||age(b)-age(a)||cmp(a.number,b.number));
  if(deskTab==='Udlever'&&!ds.some(c=>c.id===selected)&&ds.length)selected=ds[0].id;
  if(desk&&!state.cards.length)return empty(ui('Ingen distriktskort endnu.'));
  if(!state.cards.length)return `<section class="panel welcome"><h2><span data-ui="Begynd med dine kortnumre">Begynd med dine kortnumre</span></h2><p><span data-ui="Et kortnummer er nok. Vejlisten og korttegningen kan du tilføje senere på samme kort.">Et kortnummer er nok. Vejlisten og korttegningen kan du tilføje senere på samme kort.</span></p><button class="primary" data-action="go" data-page="Distrikter"><span data-ui="Gå til Distriktskort og opret kort">Gå til Distriktskort og opret kort</span></button><p class="hint"><span data-ui="Opret derefter forkynderne og registrer de kort, der allerede er udleveret.">Opret derefter forkynderne og registrer de kort, der allerede er udleveret.</span></p><div class="actions"><button data-action="go" data-page="Forkyndere"><span data-ui="Forkyndere">Forkyndere</span></button><button data-action="initial-loan"><span data-ui="Registrer eksisterende udlevering">Registrer eksisterende udlevering</span></button></div></section>`;
@@ -425,7 +437,8 @@ function elapsedLabel(day){const parts=elapsedParts(day);if(!parts)return ui('In
 
 function territoryCards(){
  if(!folderEnabled()&&status==='Kort i mappen')status='Alle';
- const filtered=state.cards.filter(matches).filter(c=>!territoryKind||c.kind===territoryKind).filter(c=>status==='Alle'||status===position(c)||status==='Ledige kort'&&!c.planned&&!loanFor(c.id)||status==='Midlertidige'&&c.temporary);
+ const needle=query.trim().toLowerCase();
+ const filtered=state.cards.filter(c=>matches(c,needle)&&(!territoryKind||c.kind===territoryKind)&&cardMatchesStatus(c,status));
  // The same age() calculation used by the former Daily use list. Unknown
  // completion dates have Infinity age and therefore come first.
  return filtered.sort((a,b)=>{
@@ -438,7 +451,7 @@ function territoryCards(){
    const first=a.internal_number||'',second=b.internal_number||'';
    if(first!==second)return !first?1:!second?-1:cmp(first,second)||first.localeCompare(second,'da');
   }
-  return cmp(a.number,b.number)||String(a.number).localeCompare(String(b.number),'da')||cmp(a.id,b.id);
+  return (territorySort==='number'?cardSearchRank(a,needle)-cardSearchRank(b,needle):0)||cmp(a.number,b.number)||String(a.number).localeCompare(String(b.number),'da')||cmp(a.id,b.id);
  });
 }
 function territories(){let ds=territoryCards();return `<div class="between"><div class="pageFilterButtons toolbar"><button data-action="view" data-view="Liste" aria-pressed="${view==='Liste'}"><span data-ui="Liste">Liste</span></button><button data-action="view" data-view="Kort" aria-pressed="${view==='Kort'}"><span data-ui="Kortvisning">Kort</span></button></div><div class="actions pageFilterButtons"><details class="territoryTools"><summary>${ui('Kortværktøjer')}</summary><div class="actions"><button data-action="areas">${ui('Rediger områder')}</button><button data-admin="quick"><span data-ui="Hurtig oprettelse">Hurtig oprettelse</span></button>${(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','cards.edit'))?'<button type="button" data-numbering="start">Offentlige / interne numre</button>':''}${(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage'))?'<button type="button" data-numbering="scheme">Nummerintervaller</button>':''}${typeof TerritoryHelperUI!=='undefined'?TerritoryHelperUI.button():''}${state.numbering_last_batch&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','cards.edit'))?'<button type="button" data-numbering="undo">Fortryd seneste nummerændring</button>':''}</div></details><button class="primary" data-action="new-card"><span data-ui="Tilføj kort">Tilføj kort</span></button></div></div><div class="territories territoryCompact"><div><section class="panel"><div class="territoryMobileFilterActions pageFilterButtons"><button type="button" data-action="toggle-territory-filters" aria-controls="territoryFilterPanel" aria-expanded="${territoryFilterOpen}">${ui('Filtre')}</button></div><div id="territoryFilterPanel" class="territoryFilterPanel ${territoryFilterOpen?'isOpen':''}">${controls(`<select id="statusFilter" aria-label="Status">${['Alle','Ledige kort','Udleverede distriktskort',...(folderEnabled()?['Kort i mappen']:[]),'Kort i kassen','Midlertidige','Under opbygning'].map(v=>`<option value="${esc(v)}" data-ui="${esc(v)}" lang="${I18n.language()}" ${v===status?'selected':''}>${esc(I18n.text(v))}</option>`).join('')}</select><div class="territorySortControls"><label for="territorySort">${ui('Sortér efter')}</label><select id="territorySort">${[['number','Kortnummer'],['internal','Internt nummer'],['oldest','Længst tid siden gennemgang'],['oldestKnown','Ældste kendte gennemgang']].map(([value,label])=>`<option value="${value}" ${territorySort===value?'selected':''}>${esc(I18n.text(label))}</option>`).join('')}</select><details class="territoryTools"><summary>${ui('… Mere')}</summary><label>${ui('Distriktstype')} <select id="territoryKind">${[['','Alle'],['By','By'],['Land','Land'],['Ukendt','Ukendt']].map(([value,label])=>`<option value="${value}" ${value===territoryKind?'selected':''}>${ui(label)}</option>`).join('')}</select></label><button type="button" data-action="reset-territory-sort" ${territorySort==='number'?'disabled':''}>${ui('Nulstil sortering')}</button></details></div>`,'pageFilterToolbar')}<div class="territoryMobileFilterActions"><button type="button" class="primary" data-action="toggle-territory-filters">${ui('Vis {count} kort',{count:ds.length})}</button></div></div><div class="territoryFilterStatus"><b>${ui('{shown} af {total} kort',{shown:ds.length,total:state.cards.length})}</b>${area?`<button data-action="clear-territory-filter" data-filter="area">${esc(areaName(area))} ×</button>`:''}${status!=='Alle'?`<button data-action="clear-territory-filter" data-filter="status">${ui(status)} ×</button>`:''}${query?`<button data-action="clear-territory-filter" data-filter="query">${esc(query)} ×</button>`:''}${territoryKind?`<button data-action="clear-territory-filter" data-filter="kind">${ui(territoryKind)} ×</button>`:''}${area||status!=='Alle'||query||territoryKind?`<button data-action="clear-territory-filter">${ui('Nulstil filtre')}</button>`:''}</div><p class="hint">${ui(territorySort==='oldest'?'{count} kort · ukendt / ældste gennemgang først':territorySort==='internal'?'{count} kort · sorteret efter internt nummer':'{count} kort · sorteret efter kortnummer',{count:ds.length})}</p>${view==='Liste'?`${AdminUI.selection(ds)}${table(ds,true)}`:`${mapSvg(new Set(),ds)}<button data-action="go" data-page="Kortopsætning"><span data-ui="Kortbillede og grænser">Kortbillede og grænser</span></button>`}</section>${details(ds.find(c=>c.id===selected)||ds[0])}</div></div>`;}
@@ -600,6 +613,11 @@ const SettingsViewDrafts={
   return [...root.querySelectorAll('#app form')].some(form=>
    form.dataset.saving==='yes'||form.dataset.busy==='yes'||(this.baselines.has(form)&&this.baselines.get(form)!==this.signature(form))||
    (form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured));
+ },
+ canLeave(){
+  if(page!=='Indstillinger'||!this.dirty(document))return true;
+  if(PendingSaves.count){toast(I18n.text('Vent på, at indstillingerne er gemt.'));return false;}
+  return window.confirm(I18n.text('Forlad indstillingerne uden at gemme ændringerne?'));
  }
 };
 function settingsPage(){
@@ -640,13 +658,31 @@ async function saveCard(close){
   }
   await pending.promise;
   if(dialogGeneration!==openDialog.generation||el('cardForm')!==f)return true;
-  dialogDirty=entry?!FormDrafts.unchanged(f):false;
+  dialogDirty=!!entry&&!entry.submitUnchanged&&!FormDrafts.unchanged(f);
   if(dialogDirty&&!WriteGuard.uncertain&&!WriteGuard.needsReview&&!WriteGuard.loginExpired){SaveStatus.set('saving','Nyere ændringer venter på at blive gemt');const note=el('formSaved');if(note)note.innerHTML=ui('Venter på at gemme…');}
   if(close)await closeRequested();return true;
  }catch{return false;}
 }
 function scheduleCardSave(){const f=el('cardForm');if(!f?.dataset.id)return;if(FormDrafts.unchanged(f)){clearTimeout(autosaveTimer);dialogDirty=false;FormDrafts.idle();const note=el('formSaved');if(note)note.innerHTML=ui('Ingen nye ændringer');return;}dialogDirty=true;editGeneration++;const note=el('formSaved');clearTimeout(autosaveTimer);if(WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired){if(note)note.innerHTML=ui(WriteGuard.loginExpired?'Automatisk gemning er sat på pause. Log ind igen.':'Automatisk gemning er sat på pause. Kontrollér data med Opdater.');return;}if(note)note.innerHTML=ui('Venter på at gemme…');autosaveTimer=setTimeout(()=>{if(f.checkValidity())saveCard(false);else if(note)note.innerHTML=ui('Udfyld felterne for at gemme ændringerne.');},700);}
-async function closeRequested(){if((WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)&&el('dialog').open){const key=WriteGuard.uncertain?'Gemningen er usikker. Luk redigeringen uden at sende igen? Felterne lukkes; kontrollér derefter de gemte data med Opdater.':WriteGuard.needsReview?'Den seneste ændring er gemt, men data er ikke opdateret. Luk redigeringen uden at sende igen, og brug Opdater?':'Login er udløbet. Luk redigeringen uden at sende igen? Log ind igen og kontrollér data.';if(el('dialog').querySelector?.('form')&&!window.confirm(I18n.text(key)))return;dialogDirty=false;closeDialog();return;}if(el('cardForm')?.dataset.id&&dialogDirty){const form=el('cardForm');if(!form.reportValidity())return;saveCard(false);dialogDirty=false;}closeDialog();}
+async function closeRequested(){
+ const dialog=el('dialog');
+ if((WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)&&dialog.open){
+  const key=WriteGuard.uncertain?'Gemningen er usikker. Luk redigeringen uden at sende igen? Felterne lukkes; kontrollér derefter de gemte data med Opdater.':WriteGuard.needsReview?'Den seneste ændring er gemt, men data er ikke opdateret. Luk redigeringen uden at sende igen, og brug Opdater?':'Login er udløbet. Luk redigeringen uden at sende igen? Log ind igen og kontrollér data.';
+  if(dialog.querySelector?.('form')&&!window.confirm(I18n.text(key)))return;
+  dialogDirty=false;
+  closeDialog();
+  return;
+ }
+ const cardForm=el('cardForm');
+ if(cardForm?.dataset.id&&dialogDirty){
+  if(!cardForm.reportValidity())return;
+  saveCard(false);
+  dialogDirty=false;
+ }else if(FormDrafts.dialogChanged(dialog)&&!window.confirm(I18n.text('Luk redigeringen uden at gemme ændringerne?'))){
+  return;
+ }
+ closeDialog();
+}
 function taskCard(id){return [...(state.cards||[]),...(state.archived_cards||[])].find(c=>c.id===id);}
 function openCardTasks(id){return (state.notes||[]).filter(n=>n.entity!=='activity'&&n.card_id===id&&!n.resolved&&(!n.recurrence||n.recurrence.next_due<=state.today));}
 function taskBadge(id){const count=openCardTasks(id).length;return count?`<span class="badge taskAlert">⚠ ${ui('{count} åbne opgaver',{count})}</span>`:'';}
@@ -687,7 +723,7 @@ function issueBatchPicker(form,search,fromBox){
   chosen.delete(primary.value);
   const eligible=available(),byId=new Map(eligible.map(c=>[c.id,c]));
   const needle=search.value.trim().toLocaleLowerCase('da-DK');
-  const matches=eligible.filter(c=>c.id!==primary.value&&!chosen.has(c.id)&&[c.number,c.internal_number,c.name,c.internal_name,areaName(c.area_id)].join(' ').toLocaleLowerCase('da-DK').includes(needle)).sort((a,b)=>issueSearchRank(a,needle)-issueSearchRank(b,needle)||cmp(a.number,b.number));
+  const matches=eligible.filter(c=>c.id!==primary.value&&!chosen.has(c.id)&&[c.number,c.internal_number,c.name,c.internal_name,areaName(c.area_id)].join(' ').toLocaleLowerCase('da-DK').includes(needle)).sort((a,b)=>cardSearchRank(a,needle)-cardSearchRank(b,needle)||cmp(a.number,b.number));
   picker.hidden=!needle||chosen.size>=4;
   picker.innerHTML=picker.hidden?'':matches.length?matches.map(c=>`<button type="button" data-issue-add="${esc(c.id)}">${esc(issueCardLabel(c))}</button>`).join(''):`<p class="hint" role="status">${ui('Ingen ledige kort matcher.')}</p>`;
   count.textContent=I18n.format('{count} af 5 kort valgt',{count:1+chosen.size});
@@ -922,7 +958,7 @@ document.addEventListener('change',async e=>{try{if(e.target.dataset?.returnMark
 else if(e.target.id==='reportPrintPeriod'){Workspace.reportPeriod=e.target.value;render();}else if(e.target.id==='calendarYear'){const chosen=Number(e.target.value);if(Number.isInteger(chosen)&&chosen>=1900&&chosen<=Number(state.today.slice(0,4)))Workspace.calendarYear=chosen;render();}else if(e.target.id==='serviceYear'){year=Number(e.target.value);render();}else if(e.target.id==='addressPostcode'){addressPostcode=e.target.value;addressPage=0;render();}else if(e.target.id==='settingsFolderEnabled'){const options=el('folderWorkflowOptions');if(options){options.disabled=!e.target.checked;options.hidden=!e.target.checked;}}else if(e.target.id==='ibSort'){ibSort=e.target.value;render();}else if(e.target.id==='ibOnlyUnlinked'){ibOnlyUnlinked=!!e.target.checked;render();}else if(e.target.id==='territoryKind'){territoryKind=e.target.value;render();}else if(e.target.id==='territorySort'){if(['number','internal','oldest','oldestKnown'].includes(e.target.value)){territorySort=e.target.value;render();}}else if(e.target.id==='areaFilter'){area=e.target.value;render();}else if(e.target.id==='statusFilter'){status=e.target.value;render();}else if(e.target.id==='mapCard'){mapCard=e.target.value;mapDraft=[];editMap=false;render();}else if(e.target.id==='printOrientation'){let f=e.target.form,w=f.elements.width,h=f.elements.height,a=Number(w.value),b=Number(h.value);w.value=e.target.value==='portrait'?Math.min(a,b):Math.max(a,b);h.value=e.target.value==='portrait'?Math.max(a,b):Math.min(a,b);}else if(e.target.id==='mapFile'){const fileInput=e.target,origin=page,dialogGeneration=openDialog.generation,file=e.target.files[0];if(!file)return;if(file.size>5*1024*1024)throw Error('Billedet må højst være 5 MB.');const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);});if(page!==origin||openDialog.generation!==dialogGeneration||el('mapFile')!==fileInput||fileInput.files?.[0]!==file||fileInput.isConnected===false)return;openDialog(`<h2>Brug det nye kortbillede?</h2><p><span data-ui="Billedet lagres kun lokalt. Gamle tegnede grænser fjernes, fordi de ikke nødvendigvis passer til det nye billede.">Billedet lagres kun lokalt. Gamle tegnede grænser fjernes, fordi de ikke nødvendigvis passer til det nye billede.</span></p><div class="actions"><button id="confirmMap" class="primary">Brug billedet</button><button data-action="close">Annuller</button></div>`);el('confirmMap').addEventListener('click',async()=>{const generation=openDialog.generation,origin=page;let accepted=false;try{await mutate('map.save',{image:data,name:file.name});accepted=true;await loadMap();if(page===origin&&generation===openDialog.generation)render();}catch(error){if(accepted)WriteGuard.requireRefresh(error);failed(error);toast(error);}});}else if(e.target.closest('#cardForm'))scheduleCardSave();}catch(e){toast(e);}});
 async function loadMap(){const m=await(await api('/api/map')).json();mapImage=m.image||'';}
 document.addEventListener('click',async event=>{const map=event.target.closest('#localMap');if(map&&editMap){const pt=map.createSVGPoint();pt.x=event.clientX;pt.y=event.clientY;const p=pt.matrixTransform(map.getScreenCTM().inverse());mapDraft.push([Math.max(0,Math.min(1000,p.x)),Math.max(0,Math.min(700,p.y))]);render();return;}const target=event.target.closest('[data-action]');if(!target)return;event.preventDefault();const d=target.dataset;try{switch(d.action){
-case 'go':if(d.page==='Opfølgninger'){await Workspace.openFollowups();break;}if(d.page==='Adresser'){if(!GeoUI.loaded)await GeoUI.load();addressPage=0;}if(page==='Kortopsætning'&&d.page!==page&&!GeoUI.canLeave())return;if(d.page!==page){if(GeoUI.whole)GeoUI.polygon=(GeoUI.data.main_boundary?.points||[]).map(p=>p.slice());GeoUI.dirty=false;}await closeRequested();if(el('dialog').open)return;page=d.page;query='';area='';render();break;
+case 'go':if(d.page==='Opfølgninger'){await Workspace.openFollowups();break;}if(!SettingsViewDrafts.canLeave())return;if(d.page==='Adresser'){if(!GeoUI.loaded)await GeoUI.load();addressPage=0;}if(page==='Kortopsætning'&&d.page!==page&&!GeoUI.canLeave())return;if(d.page!==page){if(GeoUI.whole)GeoUI.polygon=(GeoUI.data.main_boundary?.points||[]).map(p=>p.slice());GeoUI.dirty=false;}await closeRequested();if(el('dialog').open)return;page=d.page;query='';area='';render();break;
 case 'close':await closeRequested();break;
 case 'geo-card':await closeRequested();if(el('dialog').open)return;GeoUI.openCard(d.id);break;
 case 'toggle-address-filters':
@@ -987,7 +1023,7 @@ case 'folder-selection-box':{
  break;
 }
 case 'replenish':await mutate('folder.set',{ids:folderPlan().picked.map(c=>c.id),in_folder:true},{close:false,message:'Kortene er registreret i mappen'});break;
-case 'view':if(d.view==='Kort'){await OverviewMap.open('',status,area,query);}else{view=d.view;render();}break;
+case 'view':if(d.view==='Kort'){await OverviewMap.open('',status,area,query,territoryKind||'Alle');}else{view=d.view;render();}break;
 case 'show-oldest-cards':
  Workspace.remember();page='Distrikter';query='';area='';status='Ledige kort';territoryKind='';territorySort='oldestKnown';selected=d.id||'';render();break;
 case 'toggle-territory-filters':{territoryFilterOpen=!territoryFilterOpen;render();const target=territoryFilterOpen?el('search'):document.querySelector('[aria-controls="territoryFilterPanel"]');target?.focus?.();break;}
