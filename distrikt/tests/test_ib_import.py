@@ -84,8 +84,10 @@ class IBImportTests(unittest.TestCase):
         self.assertEqual(self.s.all('geo'),[])
     def test_manual_duplicates_skip_and_postcode_can_be_completed_normally(self):
         text='kortnummer;vejnavn;husnummer\nF001;Fiktiv vej;2\nF001;Fiktiv vej;2\n'
-        p=self.preview(text);self.assertEqual((p['new'],p['existing']),(1,1));self.apply(p,acknowledge=True)
-        p=self.preview(text);self.assertEqual((p['new'],p['existing']),(0,2));self.apply(p)
+        p=self.preview(text);self.assertEqual((p['new'],p['existing']),(1,1))
+        self.assertEqual(self.apply(p,acknowledge=True),{'count':1,'skipped':1,'cards':1})
+        p=self.preview(text);self.assertEqual((p['new'],p['existing']),(0,2))
+        self.assertEqual(self.apply(p),{'count':0,'skipped':2,'cards':0})
         ib=self.s.all('ib')[0];self.s.mutate('ib.save',{**ib,'postcode':'9999'})
         self.assertEqual(self.s.all('ib')[0]['missing_fields'],[])
         self.assertEqual(self.s.all('ib')[0]['postcode'],'9999')
