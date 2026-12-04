@@ -33,6 +33,7 @@ const visitsText=c=>visitsKnown(c)?ui('{count} besøg',{count:visitsCount(c)}):u
 const visitTotal=cards=>cards.some(c=>!visitsKnown(c))?null:cards.reduce((n,c)=>n+visitsCount(c),0);
 const folderEnabled=()=>state?.settings?.folder_enabled!==false;
 const position=c=>c.planned?'Under opbygning':loanFor(c.id)?'Udleverede distriktskort':folderEnabled()&&c.in_folder?'Kort i mappen':'Kort i kassen';
+const cardMatchesStatus=(c,filter)=>filter==='Alle'||filter===position(c)||filter==='Ledige kort'&&!c.planned&&!loanFor(c.id)||filter==='Midlertidige'&&c.temporary;
 const age=c=>{const date=typeof SplitSuggestions!=='undefined'?SplitSuggestions.effectiveDate(c):c.last_completed;return date?dayDiff(state.today,date):Infinity;};
 function fourMonths(day){let d=new Date(day+'T12:00:00'),n=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+4);let max=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();d.setDate(Math.min(n,max));return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
 const SaveStatus={kind:'loading',message:'Åbner dine data…',detail:'',guidance:'',
@@ -437,7 +438,7 @@ function elapsedLabel(day){const parts=elapsedParts(day);if(!parts)return ui('In
 function territoryCards(){
  if(!folderEnabled()&&status==='Kort i mappen')status='Alle';
  const needle=query.trim().toLowerCase();
- const filtered=state.cards.filter(c=>matches(c,needle)).filter(c=>!territoryKind||c.kind===territoryKind).filter(c=>status==='Alle'||status===position(c)||status==='Ledige kort'&&!c.planned&&!loanFor(c.id)||status==='Midlertidige'&&c.temporary);
+ const filtered=state.cards.filter(c=>matches(c,needle)&&(!territoryKind||c.kind===territoryKind)&&cardMatchesStatus(c,status));
  // The same age() calculation used by the former Daily use list. Unknown
  // completion dates have Infinity age and therefore come first.
  return filtered.sort((a,b)=>{
@@ -1022,7 +1023,7 @@ case 'folder-selection-box':{
  break;
 }
 case 'replenish':await mutate('folder.set',{ids:folderPlan().picked.map(c=>c.id),in_folder:true},{close:false,message:'Kortene er registreret i mappen'});break;
-case 'view':if(d.view==='Kort'){await OverviewMap.open('',status,area,query);}else{view=d.view;render();}break;
+case 'view':if(d.view==='Kort'){await OverviewMap.open('',status,area,query,territoryKind||'Alle');}else{view=d.view;render();}break;
 case 'show-oldest-cards':
  Workspace.remember();page='Distrikter';query='';area='';status='Ledige kort';territoryKind='';territorySort='oldestKnown';selected=d.id||'';render();break;
 case 'toggle-territory-filters':{territoryFilterOpen=!territoryFilterOpen;render();const target=territoryFilterOpen?el('search'):document.querySelector('[aria-controls="territoryFilterPanel"]');target?.focus?.();break;}

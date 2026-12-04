@@ -334,8 +334,17 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(this.restructureBusy||pending?.mode!=='split'||!context||page!==context.page||openDialog.generation!==context.generation||state.revision!==context.revision||!el('dialog').open)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');
   this.restructureForm('split',pending.ids[0],pending);
  },
- remember(){this.memory[page]={query,area,status,selected,addressTab,addressPostcode,scroll:window.scrollY||0};},
- restore(target){const m=this.memory[target]||{};query=m.query||'';area=m.area||'';status=m.status||'Alle';selected=m.selected||'';addressTab=m.addressTab||'Mangler på kort';addressPostcode=m.addressPostcode||'';this.scroll=m.scroll||0;},
+ remember(){
+  this.memory[page]={query,area,status,selected,addressTab,addressPostcode,scroll:window.scrollY||0,
+   ...(page==='Distrikter'?{territoryKind,territorySort,territoryFilterOpen}:{})};
+ },
+ restore(target){
+  const m=this.memory[target]||{};query=m.query||'';area=m.area||'';status=m.status||'Alle';selected=m.selected||'';
+  addressTab=m.addressTab||'Mangler på kort';addressPostcode=m.addressPostcode||'';this.scroll=m.scroll||0;
+  if(target==='Distrikter'){
+   territoryKind=m.territoryKind||'';territorySort=m.territorySort||'number';territoryFilterOpen=m.territoryFilterOpen===true;
+  }
+ },
  subtitle(p){return I18n.text(({Opstart:'Import af IB fra fil',Forside:'Status og udvikling i dette tjenesteår',Udlevering:state?.settings?.folder_enabled===false?'Udlever og aflever kort':'Udlever fra mappen · aflever til kassen',Distrikter:'Find, fremvis og administrer distriktskort',Opgaver:'Private opgaver og planlægning',Opfølgninger:'Kortkontrol, genprint og adresseændringer',Rapporter:'Perioder, korthistorik og KTM-besøg',Adresser:'Adresser, IB og kortgrænser',Kortoversigt:'Find distrikter geografisk',Indstillinger:'Menighed, områder, import, backup og deling'})[p]||'');},
  title(pageName){if(state?.profile?.desk_only&&pageName==='Udlevering')return I18n.text('Ind/udlevering');return I18n.text(({Opstart:'Lokal IB-import',Forside:'Forside',Udlevering:'Daglig brug',Distrikter:'Distriktskort',Opgaver:'Opgaver',Rapporter:'Rapporter og historik',Adresser:'Kort og adresser'})[pageName]||pageName);},
  periodBounds(mode=this.reportPeriod){if(mode==='calendar'){const value=this.calendarYear??Number(state.today.slice(0,4));return [value+'-01-01',[value+'-12-31',state.today].sort()[0]];}if(mode!=='rolling')return yearBounds();const end=state.today,back=new Date(end+'T12:00:00Z'),month=back.getUTCMonth();back.setUTCFullYear(back.getUTCFullYear()-1);if(back.getUTCMonth()!==month)back.setUTCDate(0);return [back.toISOString().slice(0,10),end];},

@@ -118,7 +118,12 @@ const Navigation={
   Workspace.remember();Workspace.menu(false,document.body?.classList.contains('menuOpen'));
   if(item[1]==='Vagtplan')await DeskScheduleUI.refresh();
   if(item[1]==='Opfølgninger'){await Workspace.openFollowups();return;}
-  if(item[1]==='Kortoversigt'){if(!GeoUI.loaded)await GeoUI.load();MapBackground.mode='road';page='Kortoversigt';render();return;}
+  if(item[1]==='Kortoversigt'){
+   const origin=page,generation=openDialog.generation;
+   if(!GeoUI.loaded)await GeoUI.load();
+   if(page!==origin||openDialog.generation!==generation||el('dialog').open)return;
+   MapBackground.mode='road';page='Kortoversigt';render();return;
+  }
   if((item[1]==='Adresser'||item[1]==='Rapporter'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view')))&&!GeoUI.loaded)await GeoUI.load();
   GeoUI.dirty=false;page=item[1];Workspace.restore(page);render();
  },
