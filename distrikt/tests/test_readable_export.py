@@ -42,6 +42,13 @@ class ReadableExportTests(unittest.TestCase):
         raw=self.finish(job['token']);self.assertEqual(self.store.revision,revision)
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             names=z.namelist();self.assertEqual(len([n for n in names if n.startswith('PDF/')]),4)
+            guide_name='START-HER-Guide-til-overdragelse.pdf'
+            guide=z.read(guide_name)
+            self.assertIn(b'/Count 3',guide)
+            self.assertIn(b'Videre uden LTM',guide)
+            self.assertIn(b'distriktskort.kml',guide)
+            self.assertIn(guide_name,z.read('LAES-MIG.txt').decode())
+            self.assertIn(guide_name,z.read('SHA256SUMS.txt').decode())
             self.assertIn('S-13/S-13-2022-2023.pdf',names);self.assertIn('CSV/omraader.csv',names)
             from xml.etree import ElementTree
             kml=ElementTree.fromstring(z.read('KML/distriktskort.kml'))

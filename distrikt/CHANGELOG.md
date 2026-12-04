@@ -1,5 +1,11 @@
 # Ændringslog
 
+## 1.15.2-beta.2 · 2026-12-04
+
+- Telefonhintet på digitale kort vises nederst til højre.
+- Vagtplanen vises som tabel med opsætning under Indstillinger i fanen. Åbne afløseropslag markeres med gult og kan overtages fra forsiden af alle indloggede brugere.
+- Læsearkivet indeholder en illustreret guide til at overdrage distrikterne og fortsætte manuelt med PDF, CSV og KML.
+
 ## 1.15.2-beta.1 · 2026-12-03
 
 - Hvis en forbindelsesbackup ikke kan gendannes helt, rulles allerede opdaterede forbindelser tilbage ved en skrive- eller databasefejl.

@@ -749,6 +749,33 @@ class ProfilesIntegrationTests(unittest.TestCase):
         backup = self.value('/api/profiles/backup',session=self.admin)
         self.assertEqual(backup['accounts']['roles'][desk]['language'],'da')
 
+    def test_desk_cover_from_home_for_user_without_schedule_access(self):
+        reader,_,_=self.reader([])
+        def save(action,**fields):
+            plan=self.value('/api/desk-schedule',session=self.admin)
+            return self.value('/api/desk-schedule',{'action':action,'revision':plan['revision'],**fields},self.admin)
+
+        today=self.state(self.admin)['today']
+        save('toggle',enabled=True)
+        save('exception',moved=today)
+        key='extra:'+today
+        assignee=self.state(self.admin)['profile']['user']['id']
+        save('assign',key=key,assignee=assignee)
+        self.assertIsNone(self.value('/api/desk-schedule',session=reader))
+        self.assertEqual(self.state(reader)['desk_cover']['rows'],[])
+        save('request',key=key)
+        cover=self.value('/api/profiles/heartbeat',{},reader)['desk_cover']
+        self.assertEqual([row['name'] for row in cover['rows']],['Fiktiv admin'])
+        self.assertTrue(cover['rows'][0]['can_accept'])
+        body={'action':'accept','key':key,'revision':cover['revision']}
+        result=self.value('/api/desk-schedule',body,reader)
+        self.assertNotIn('enabled',result)
+        self.assertTrue(result['cover']['rows'][0]['can_request'])
+        self.assertEqual(self.value('/api/desk-schedule',session=self.admin)['rows'][0]['name'],'Fiktiv bruger')
+        with self.assertRaises(urllib.error.HTTPError) as rejected:
+            self.value('/api/desk-schedule',body,reader)
+        self.assertEqual(rejected.exception.code,400)
+
     def test_loan_manager_can_select_existing_name_but_cannot_create_publishers(self):
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv Forkynder'})['id']
         second_card=self.store.mutate('card.save',{'number':'F102','temporary':True})['id']
