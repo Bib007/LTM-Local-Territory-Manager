@@ -2784,6 +2784,7 @@ const I18n={
   "Grøn udfyldning = gennemgået i den valgte periode. Rød stiplet linje = samlet distriktsgrænse.":"Green fill = completed in the selected period. Red dashed line = outer territory boundary.",
   "Grøn udfyldning = gennemgået i den valgte periode. Rød stiplet linje = samlet distriktsgrænse (ikke oprettet endnu).":"Green fill = completed in the selected period. Red dashed line = outer territory boundary (not created yet).",
   "Gennemgåede distrikter på OpenStreetMap":"Completed territories on OpenStreetMap",
+  "Distriktsgrænser uden baggrundskort":"Territory boundaries without a basemap",
   "Indlæser OpenStreetMap…":"Loading OpenStreetMap…",
   "Ingen distriktskort har en geografisk grænse endnu.":"No territory cards have a geographical boundary yet.",
   "Kort:":"Map:",

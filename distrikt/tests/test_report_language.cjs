@@ -221,7 +221,12 @@ const formContract=markup=>(markup.match(/(?:name|value|type|max|maxlength|data-
  run('state.cards[0].geo_polygon=[[10,55],[10,55],[10,55]]');assert(Number.isFinite(run('ReportMap.aspectRatio()')));
  run('state.cards[0].geo_polygon=[]');assert.equal(run('ReportMap.aspectRatio()'),1.4);
  assert.equal(run('JSON.stringify(state.cards)'),geometry);
+ const reportLanguage=run('I18n.language()');
+ run("I18n.set('en')");
+ assert.match(await run('ReportMap.printable()'),/No territory cards have a geographical boundary yet/);
  run('GeoUI.data.main_boundary={points:[[10,55],[10.2,55],[10.2,55.01],[10,55.01]]}');
+ assert.match(await run('ReportMap.printable({withoutBackground:true})'),/aria-label="Territory boundaries without a basemap"/);
+ run(`I18n.set('${reportLanguage}')`);
  assert.match(run('reportPrintDocument()'),/reportMapPage reportMapLandscape/);
  run('GeoUI.data.main_boundary={points:[[10,55],[10.01,55],[10.01,55.2],[10,55.2]]}');
  assert.doesNotMatch(run('reportPrintDocument()'),/class="report reportMapPage reportMapLandscape"/);
