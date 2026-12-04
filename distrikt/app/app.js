@@ -230,12 +230,19 @@ const FormDrafts={forms:new WeakMap(),
  capture(root=el('dialog')){
   EditorBases.retireDetached();
   for(const form of root.querySelectorAll?.('form')||[]){
-   if(this.forms.has(form)||!(['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm'].includes(form.id)||form.dataset.workForm==='note')||!(form.dataset.id||form.id==='settingsForm'))continue;
-   this.forms.set(form,{confirmed:this.signature(form),pending:null});
+   if(this.forms.has(form)||!(['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
+   this.forms.set(form,{confirmed:this.signature(form),pending:null,isNew:!form.dataset.id&&form.id!=='settingsForm'});
    if(form.id==='settingsForm'&&!form.closest?.('#dialog'))EditorBases.attach(form);
   }
  },
- unchanged(form){const entry=this.forms.get(form),confirmFolder=form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured;return !!entry&&!entry.pending&&!confirmFolder&&entry.confirmed===this.signature(form);},
+ unchanged(form){const entry=this.forms.get(form),confirmFolder=form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured;return !!entry&&!entry.isNew&&!entry.pending&&!confirmFolder&&entry.confirmed===this.signature(form);},
+ dialogChanged(dialog){
+  if(!dialog.open)return false;
+  const form=dialog.querySelector?.('form'),entry=form&&this.forms.get(form);
+  if(!entry)return false;
+  const signature=this.signature(form);
+  return signature!==(entry.submitted?.signature??entry.pending?.signature??entry.confirmed);
+ },
  idle(){if(PendingSaves.count){saving();return;}if(WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)failed(WriteGuard.error);else{SaveStatus.set('unchanged','Ingen nye ændringer');const error=el('formError');if(error)error.textContent='';}}
 };
 function mutate(action,data,{close=true,message='Gemt',autosave=false,synchronize,returnTo}={}){
@@ -243,6 +250,9 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
  const commandKey=JSON.stringify([generation,action,payload]);
  if(PendingSaves.commands.has(commandKey))return PendingSaves.commands.get(commandKey);
  const form=el('dialog').open?el('dialog').querySelector?.('form'):null,signature=form?FormDrafts.signature(form):null,origin=page,feedback=el('formError'),savedNote=el('formSaved');
+ const draft=close&&['publisher.save','area.save','note.save','visit.save','ib.save'].includes(action)&&form?FormDrafts.forms.get(form):null;
+ const submitted=draft?{signature}:null;
+ if(draft)draft.submitted=submitted;
  const ownsFeedback=()=>generation===openDialog.generation&&origin===page&&el('formError')===feedback;
  // Only self-contained ordinary saves release their modal. Preview/approval,
  // import, security, restore and print workflows retain their existing gates.
@@ -267,7 +277,7 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
   const note=el('formSaved');if(note&&note===savedNote&&ownsFeedback()&&(!form||FormDrafts.signature(form)===signature))note.innerHTML=ui('Gemt automatisk');
   return result.result;
  });
- const tracked=work.catch(e=>{if(accepted)WriteGuard.requireRefresh(e);failed(e);const err=el('formError');if(err&&ownsFeedback())I18n.errorContent(err,e);else toast(e);throw e;}).finally(()=>{PendingSaves.commands.delete(commandKey);if(context){context.pending--;EditorBases.release(context);}});
+ const tracked=work.catch(e=>{if(accepted)WriteGuard.requireRefresh(e);failed(e);const err=el('formError');if(err&&ownsFeedback())I18n.errorContent(err,e);else toast(e);throw e;}).finally(()=>{if(draft&&draft.submitted===submitted)draft.submitted=null;PendingSaves.commands.delete(commandKey);if(context){context.pending--;EditorBases.release(context);}});
  PendingSaves.commands.set(commandKey,tracked);return tracked;
 }
 const DialogFocus={opener:null,
@@ -645,13 +655,31 @@ async function saveCard(close){
   }
   await pending.promise;
   if(dialogGeneration!==openDialog.generation||el('cardForm')!==f)return true;
-  dialogDirty=entry?!FormDrafts.unchanged(f):false;
+  dialogDirty=!!entry&&!entry.isNew&&!FormDrafts.unchanged(f);
   if(dialogDirty&&!WriteGuard.uncertain&&!WriteGuard.needsReview&&!WriteGuard.loginExpired){SaveStatus.set('saving','Nyere ændringer venter på at blive gemt');const note=el('formSaved');if(note)note.innerHTML=ui('Venter på at gemme…');}
   if(close)await closeRequested();return true;
  }catch{return false;}
 }
 function scheduleCardSave(){const f=el('cardForm');if(!f?.dataset.id)return;if(FormDrafts.unchanged(f)){clearTimeout(autosaveTimer);dialogDirty=false;FormDrafts.idle();const note=el('formSaved');if(note)note.innerHTML=ui('Ingen nye ændringer');return;}dialogDirty=true;editGeneration++;const note=el('formSaved');clearTimeout(autosaveTimer);if(WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired){if(note)note.innerHTML=ui(WriteGuard.loginExpired?'Automatisk gemning er sat på pause. Log ind igen.':'Automatisk gemning er sat på pause. Kontrollér data med Opdater.');return;}if(note)note.innerHTML=ui('Venter på at gemme…');autosaveTimer=setTimeout(()=>{if(f.checkValidity())saveCard(false);else if(note)note.innerHTML=ui('Udfyld felterne for at gemme ændringerne.');},700);}
-async function closeRequested(){if((WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)&&el('dialog').open){const key=WriteGuard.uncertain?'Gemningen er usikker. Luk redigeringen uden at sende igen? Felterne lukkes; kontrollér derefter de gemte data med Opdater.':WriteGuard.needsReview?'Den seneste ændring er gemt, men data er ikke opdateret. Luk redigeringen uden at sende igen, og brug Opdater?':'Login er udløbet. Luk redigeringen uden at sende igen? Log ind igen og kontrollér data.';if(el('dialog').querySelector?.('form')&&!window.confirm(I18n.text(key)))return;dialogDirty=false;closeDialog();return;}if(el('cardForm')?.dataset.id&&dialogDirty){const form=el('cardForm');if(!form.reportValidity())return;saveCard(false);dialogDirty=false;}closeDialog();}
+async function closeRequested(){
+ const dialog=el('dialog');
+ if((WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)&&dialog.open){
+  const key=WriteGuard.uncertain?'Gemningen er usikker. Luk redigeringen uden at sende igen? Felterne lukkes; kontrollér derefter de gemte data med Opdater.':WriteGuard.needsReview?'Den seneste ændring er gemt, men data er ikke opdateret. Luk redigeringen uden at sende igen, og brug Opdater?':'Login er udløbet. Luk redigeringen uden at sende igen? Log ind igen og kontrollér data.';
+  if(dialog.querySelector?.('form')&&!window.confirm(I18n.text(key)))return;
+  dialogDirty=false;
+  closeDialog();
+  return;
+ }
+ const cardForm=el('cardForm');
+ if(cardForm?.dataset.id&&dialogDirty){
+  if(!cardForm.reportValidity())return;
+  saveCard(false);
+  dialogDirty=false;
+ }else if(FormDrafts.dialogChanged(dialog)&&!window.confirm(I18n.text('Luk redigeringen uden at gemme ændringerne?'))){
+  return;
+ }
+ closeDialog();
+}
 function taskCard(id){return [...(state.cards||[]),...(state.archived_cards||[])].find(c=>c.id===id);}
 function openCardTasks(id){return (state.notes||[]).filter(n=>n.entity!=='activity'&&n.card_id===id&&!n.resolved&&(!n.recurrence||n.recurrence.next_due<=state.today));}
 function taskBadge(id){const count=openCardTasks(id).length;return count?`<span class="badge taskAlert">⚠ ${ui('{count} åbne opgaver',{count})}</span>`:'';}

@@ -12,7 +12,8 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
    const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],writes=[];let hold;
    const waitForReceipt=async gate=>{let timer;try{await Promise.race([gate.arrived.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('No '+gate.action+' receipt: '+errors.join('; '))),10000);})]);}finally{clearTimeout(timer);}};
    const holdNext=(action,mode='success')=>{assert.ok(!hold);hold={action,mode,arrived:deferred(),release:deferred()};return hold;};
-   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>dialog.dismiss());
+   let discardDraft=false;
+   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>discardDraft?dialog.accept():dialog.dismiss());
    await page.addInitScript(()=>localStorage.setItem('ltm-language','da'));
    await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
@@ -53,7 +54,10 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
    await page.locator('[data-navigation="1:2"]').click();await page.evaluate(()=>editPublisher(''));await page.locator('#publisherForm input[name=name]').fill('Ny fiktiv kladde');
    const generation=await page.evaluate(()=>openDialog.generation);gate.release.resolve();await page.waitForFunction(()=>PendingSaves.count===0&&SaveStatus.kind==='saved');
    assert.equal(await page.locator('#publisherForm input[name=name]').inputValue(),'Ny fiktiv kladde');assert.equal(await page.evaluate(()=>openDialog.generation),generation);assert.equal(await page.locator('#dialog').evaluate(n=>n.matches(':modal')),true);
-   assert.equal(await page.evaluate(id=>!!state.loans.find(l=>l.id===id).returned,ids.loan),true);await page.locator('#dialog .dialogClose').click();
+   assert.equal(await page.evaluate(id=>!!state.loans.find(l=>l.id===id).returned,ids.loan),true);
+   await page.locator('#dialog .dialogClose').click();
+   assert.equal(await page.locator('#publisherForm input[name=name]').inputValue(),'Ny fiktiv kladde');
+   discardDraft=true;await page.locator('#dialog .dialogClose').click();discardDraft=false;
    // LTM #25: add/edit/delete consecutively on the same card's IB back.
    await page.locator('[data-navigation="1:0"]').click();
    await page.evaluate(id=>detail(id,'IB-bagside'),ids.card);
@@ -105,7 +109,7 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
    assert.equal(await page.locator('#publisherForm input[name=name]').inputValue(),'Fiktiv nyere IB navigation');
    assert.equal(await page.evaluate(()=>openDialog.generation),ibGeneration);
    assert.equal(await page.evaluate(id=>state.ib.find(i=>i.id===id).number,retainedId),'96');
-   await page.locator('#dialog .dialogClose').click();
+   discardDraft=true;await page.locator('#dialog .dialogClose').click();discardDraft=false;
    // A delete receipt must also respect explicit close, even without a replacement dialog.
    await page.evaluate(id=>detail(id,'IB-bagside'),ids.card);
    await page.locator('#dialog [data-action=delete][data-module=ib][data-id="'+retainedId+'"]').click();

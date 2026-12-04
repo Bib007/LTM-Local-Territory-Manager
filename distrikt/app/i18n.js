@@ -299,6 +299,7 @@ const I18n={
   "Ingen gennemgang registreret":"No completion recorded",
   "Gem ændringerne, før du skifter fane.":"Save your changes before switching tabs.",
   "Forlad indstillingerne uden at gemme ændringerne?":"Leave settings without saving your changes?",
+  "Luk redigeringen uden at gemme ændringerne?":"Close the editor without saving your changes?",
   "Vent på, at indstillingerne er gemt.":"Wait for the settings to finish saving.",
   "Anslåede besøg på gennemgåede kort":"Estimated visits on covered territories",
   "Nogle kort har ukendt besøgstal og er ikke medregnet.":"Territories with unknown visit counts are excluded.",
