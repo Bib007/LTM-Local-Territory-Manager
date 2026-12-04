@@ -226,16 +226,17 @@ const EditorBases={current:null,page:null,pageState:null,pageSnapshot:null,
  accepted(context,snapshot){if(!context||!snapshot)return;context.base=snapshot;if(this.current===context)ProfilesUI.dialogBase=snapshot;}
 };
 const FormDrafts={forms:new WeakMap(),
- signature(form){return JSON.stringify([...(form.querySelectorAll?.('input,select,textarea')||[])].map(field=>[field.name||field.dataset.field||'',field.type,(field.type==='checkbox'||field.type==='radio')?field.checked:field.type==='number'&&String(field.value).trim()!==''&&Number.isFinite(Number(field.value))?Number(field.value):String(field.value??'').trim()]));},
+ signature(form){return JSON.stringify([...(form.querySelectorAll?.('input,select,textarea')||[])].filter(field=>field.id!=='issueCardSearch').map(field=>[field.name||field.dataset.field||'',field.type,(field.type==='checkbox'||field.type==='radio')?field.checked:field.type==='number'&&String(field.value).trim()!==''&&Number.isFinite(Number(field.value))?Number(field.value):String(field.value??'').trim()]));},
  capture(root=el('dialog')){
   EditorBases.retireDetached();
   for(const form of root.querySelectorAll?.('form')||[]){
-   if(this.forms.has(form)||!(['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
-   this.forms.set(form,{confirmed:this.signature(form),pending:null,isNew:!form.dataset.id&&form.id!=='settingsForm'});
+   const recordsAction=['issueForm','finishForm','completionForm'].includes(form.id);
+   if(this.forms.has(form)||!(recordsAction||['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
+   this.forms.set(form,{confirmed:this.signature(form),pending:null,submitUnchanged:recordsAction||(!form.dataset.id&&form.id!=='settingsForm')});
    if(form.id==='settingsForm'&&!form.closest?.('#dialog'))EditorBases.attach(form);
   }
  },
- unchanged(form){const entry=this.forms.get(form),confirmFolder=form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured;return !!entry&&!entry.isNew&&!entry.pending&&!confirmFolder&&entry.confirmed===this.signature(form);},
+ unchanged(form){const entry=this.forms.get(form),confirmFolder=form.id==='settingsForm'&&form.dataset.folderTouched==='yes'&&!state.settings.folder_minimum_configured;return !!entry&&!entry.submitUnchanged&&!entry.pending&&!confirmFolder&&entry.confirmed===this.signature(form);},
  dialogChanged(dialog){
   if(!dialog.open)return false;
   const form=dialog.querySelector?.('form'),entry=form&&this.forms.get(form);
@@ -250,7 +251,7 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
  const commandKey=JSON.stringify([generation,action,payload]);
  if(PendingSaves.commands.has(commandKey))return PendingSaves.commands.get(commandKey);
  const form=el('dialog').open?el('dialog').querySelector?.('form'):null,signature=form?FormDrafts.signature(form):null,origin=page,feedback=el('formError'),savedNote=el('formSaved');
- const draft=close&&['publisher.save','area.save','note.save','visit.save','ib.save'].includes(action)&&form?FormDrafts.forms.get(form):null;
+ const draft=close&&['loan.issue','loan.finish','completion.record','publisher.save','area.save','note.save','visit.save','ib.save'].includes(action)&&form?FormDrafts.forms.get(form):null;
  const submitted=draft?{signature}:null;
  if(draft)draft.submitted=submitted;
  const ownsFeedback=()=>generation===openDialog.generation&&origin===page&&el('formError')===feedback;
@@ -655,7 +656,7 @@ async function saveCard(close){
   }
   await pending.promise;
   if(dialogGeneration!==openDialog.generation||el('cardForm')!==f)return true;
-  dialogDirty=!!entry&&!entry.isNew&&!FormDrafts.unchanged(f);
+  dialogDirty=!!entry&&!entry.submitUnchanged&&!FormDrafts.unchanged(f);
   if(dialogDirty&&!WriteGuard.uncertain&&!WriteGuard.needsReview&&!WriteGuard.loginExpired){SaveStatus.set('saving','Nyere ændringer venter på at blive gemt');const note=el('formSaved');if(note)note.innerHTML=ui('Venter på at gemme…');}
   if(close)await closeRequested();return true;
  }catch{return false;}

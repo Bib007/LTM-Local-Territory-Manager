@@ -48,7 +48,18 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
    });
    // The modal releases on submit; navigation uses real clickable navigation.
    let gate=holdNext('loan.finish');await page.evaluate(id=>finish(id,false),ids.loan);
-   assert.equal(await page.locator('#finishForm input[name=revise_ib]').isChecked(),false);await page.locator('#finishForm button.primary').click();await waitForReceipt(gate);
+   const reviseIB=page.locator('#finishForm input[name=revise_ib]');
+   assert.equal(await reviseIB.isChecked(),false);
+   await reviseIB.check();
+   await page.locator('#dialog .dialogClose').click();
+   assert.equal(await reviseIB.isChecked(),true,'Declining discard keeps the unsaved return');
+   const [reloadWarning]=await Promise.all([
+    page.waitForEvent('dialog',{timeout:10000}),
+    page.evaluate(()=>{setTimeout(()=>location.reload(),0);})
+   ]);
+   assert.equal(reloadWarning.type(),'beforeunload');
+   assert.equal(await reviseIB.isChecked(),true,'Cancelling reload keeps the unsaved return');
+   await reviseIB.uncheck();await page.locator('#finishForm button.primary').click();await waitForReceipt(gate);
    assert.equal(await page.evaluate(()=>SaveStatus.kind),'saving');assert.equal(await page.locator('#dialog').evaluate(n=>n.matches(':modal')),false);
    await page.locator('#finishForm').evaluate(f=>f.requestSubmit());assert.equal(writes.filter(w=>w.action==='loan.finish').length,1);
    await page.locator('[data-navigation="1:2"]').click();await page.evaluate(()=>editPublisher(''));await page.locator('#publisherForm input[name=name]').fill('Ny fiktiv kladde');

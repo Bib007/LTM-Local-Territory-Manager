@@ -2,14 +2,14 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const read=name=>fs.readFileSync(path.join(__dirname,'../app',name),'utf8');
-const nodes=new Map(),requests=[],timers=[];
+const nodes=new Map(),requests=[],timers=[],windowEvents={};
 const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',outerHTML:'',textContent:'',value:'',dataset:{},style:{},open:false,hasForm:false,showModal(){this.open=true;},close(){this.open=false;},querySelector(selector){return selector==='form'&&this.hasForm?{}:null;},addEventListener(){}});return nodes.get(id);};
 const fixture={revision:'r1',today:'2026-10-17',cards:[],areas:[],notes:[],settings:{}};
 const response=(payload,status=200,broken=false)=>({ok:status<400,status,json:async()=>{if(broken)throw Error('Invented broken JSON');return payload;},clone(){return {json:async()=>{if(broken)throw Error('Invented broken JSON');return payload;}};}});
 let answer=async()=>response({ok:true}),confirmChoice=false;
 const c={console,Date,Intl,Map,Set,Math,Number,String,JSON,Array,Object,Promise,frontResizeObserver:null,DistrictMap:{dispose(){}},
  setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},clearTimeout(id){if(timers[id-1])timers[id-1].cleared=true;},
- window:{addEventListener(){},confirm:()=>confirmChoice},
+ window:{addEventListener(type,fn){windowEvents[type]=fn;},confirm:()=>confirmChoice},
  document:{getElementById:get,querySelector:()=>({content:'FICTIONAL_TOKEN'}),querySelectorAll:()=>[],addEventListener(){}},
  fetch:async(url,options={})=>{const request={url,body:options.body?JSON.parse(options.body):null};requests.push(request);return answer(request,options);}};
 vm.createContext(c);for(const file of ['i18n.js','geo.js','workspace.js','navigation.js'])vm.runInContext(read(file),c);
@@ -191,5 +191,41 @@ const reset=()=>run("WriteGuard.reviewed();state=JSON.parse(JSON.stringify(fixtu
  assert.equal(dialog.open,true,'A newer draft still needs discard confirmation while a previous version is saving');
  releasePublisher();await savingPublisher;
  assert.equal(dialog.open,true,'The older save does not close the newer draft');
+ reset();run('dialogDirty=false');confirmChoice=false;
+ const issueSearch={id:'issueCardSearch',name:'',dataset:{},type:'search',value:''};
+ const extraCard={name:'additional_card_id',type:'hidden',value:'fictional-extra-card'};
+ const reviseIB={name:'revise_ib',type:'checkbox',checked:false};
+ let deskFields=[issueSearch];
+ const deskForm={id:'issueForm',dataset:{},querySelectorAll:()=>deskFields};
+ dialog.querySelectorAll=selector=>selector==='form'?[deskForm]:[];
+ dialog.querySelector=selector=>selector==='form'?deskForm:null;
+ run("openDialog('<form>Fictional issue</form>')");
+ issueSearch.value='Fictional lookup';
+ assert.equal(run("FormDrafts.dialogChanged(el('dialog'))"),false,'Typing in the card lookup is not an edit to the issuance');
+ deskFields.push(extraCard);
+ await run('closeRequested()');
+ assert.equal(dialog.open,true,'A selected additional card is part of the unsubmitted draft');
+ const beforeReload={cancelled:false,preventDefault(){this.cancelled=true;}};
+ windowEvents.beforeunload(beforeReload);
+ assert.equal(beforeReload.cancelled,true,'Browser reload receives the draft protection signal');
+ reset();
+ const returnForm={id:'finishForm',dataset:{id:'fictional-loan'},querySelectorAll:()=>[reviseIB]};
+ dialog.querySelectorAll=selector=>selector==='form'?[returnForm]:[];
+ dialog.querySelector=selector=>selector==='form'?returnForm:null;
+ run("openDialog('<form>Fictional return</form>')");
+ assert.equal(run("FormDrafts.unchanged(el('dialog').querySelector('form'))"),false,'The return still needs a write with default values');
+ reviseIB.checked=true;
+ await run('closeRequested()');
+ assert.equal(dialog.open,true,'Declining discard keeps the DNC choice on the return');
+ let releaseReturn;
+ answer=async()=>{await new Promise(resolve=>releaseReturn=resolve);return response({revision:complete.revision,state:complete});};
+ const savingReturn=run("mutate('loan.finish',{id:'fictional-loan',revise_ib:true})");
+ await new Promise(resolve=>setImmediate(resolve));
+ await run('closeRequested()');
+ assert.equal(dialog.open,false,'A submitted return can close while its receipt is pending');
+ releaseReturn();await savingReturn;
+ beforeReload.cancelled=false;
+ windowEvents.beforeunload(beforeReload);
+ assert.equal(beforeReload.cancelled,false,'A completed return does not leave a stale reload warning');
  console.log('Request safety: read-only previews, rejection/login distinction, unknown/invalid acknowledgements, cancelled queued writes, paused autosave, explicit snapshot review, known-save refresh failures and preserved newer dialogs passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
