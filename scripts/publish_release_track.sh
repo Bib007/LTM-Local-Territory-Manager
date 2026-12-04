@@ -18,13 +18,20 @@ if [[ "$version" == *-* ]]; then
 fi
 tag="v$version"
 asset="$(python -c "import sys; sys.path.insert(0,'scripts'); import build_tracks; print('dist/'+build_tracks.TRACKS['$track'][1]+'-v'+__import__('build_release').version()+'.zip')")"
+assets=("$asset" "$asset.sha256")
+if [[ "$track" == "windows-app" ]]; then
+  installer="LTM-Windows-v$version-Setup.exe"
+  test -s "direct/$installer"
+  (cd direct && sha256sum "$installer" > "$installer.sha256")
+  assets+=("direct/$installer" "direct/$installer.sha256")
+fi
 title="$(head -n 1 docs/RELEASE-NOTES.md | sed 's/^# //')"
 notes="$RUNNER_TEMP/ltm-release-notes.md"
 tail -n +3 docs/RELEASE-NOTES.md > "$notes"
 
 if gh release view "$tag" >/dev/null 2>&1; then
   # No --clobber: an existing file is immutable and must be investigated.
-  gh release upload "$tag" "$asset" "$asset.sha256"
+  gh release upload "$tag" "${assets[@]}"
 else
-  gh release create "$tag" "$asset" "$asset.sha256" --target "$GITHUB_SHA" --title "$title" --notes-file "$notes"
+  gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "$title" --notes-file "$notes"
 fi

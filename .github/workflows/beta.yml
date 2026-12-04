@@ -2,7 +2,7 @@ name: HA beta release
 on:
   push:
     branches: [develop]
-    paths: ['distrikt/**', 'scripts/**', 'homeassistant/**', '.github/workflows/ha-status.yml', 'docs/BETA*.md', '.github/workflows/beta.yml']
+    paths: ['distrikt/**', 'scripts/**', 'homeassistant/**', '.github/workflows/ha-status.yml', 'docs/BETA*.md', '.github/workflows/windows-installer.yml', '.github/workflows/beta.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -122,9 +122,12 @@ jobs:
       - name: Læs et opdigtet billede med den faktiske OCR-motor
         run: docker run --rm --env PYTHONPATH=/opt/distrikt/app --volume "$PWD/scripts:/probe:ro" --entrypoint python3 ltm-ha-beta /probe/check_photo_ocr.py --require-danish
       - run: docker run --rm --env LTM_CHANNEL=beta --entrypoint python3 ltm-ha-beta -c "import sys,tempfile; sys.path.insert(0, '/opt/distrikt/app'); from access import Access,LOGIN; assert 'Beta' in LOGIN; d=tempfile.TemporaryDirectory(); assert Access(d.name,'Fictional-pass-123').cookie_name=='distrikt_beta_session'"
+  windows-installer:
+    if: github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/windows-installer.yml
   publish:
     if: github.ref == 'refs/heads/develop'
-    needs: [security, checks, python-compatibility, home-assistant, ha-status-blueprint]
+    needs: [security, checks, python-compatibility, home-assistant, ha-status-blueprint, windows-installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -136,6 +139,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-installer
+          path: direct
       - name: Publish immutable prerelease and isolated HA channel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -158,6 +165,9 @@ jobs:
             fi
           fi
           python scripts/version_policy.py verify --channel beta
+          installer="LTM-Windows-v$BETA_VERSION-Setup.exe"
+          test -s "direct/$installer"
+          (cd direct && sha256sum "$installer" > "$installer.sha256")
           python scripts/build_release.py
           python scripts/build_beta.py --output "$RUNNER_TEMP/ha-beta"
           gh auth setup-git
@@ -172,5 +182,5 @@ jobs:
           git -C "$RUNNER_TEMP/ha-beta" diff --cached --quiet || git -C "$RUNNER_TEMP/ha-beta" commit -m "HA beta $BETA_VERSION from $GITHUB_SHA"
           git -C "$RUNNER_TEMP/ha-beta" push origin HEAD:beta
           if ! gh release view "v$BETA_VERSION" >/dev/null 2>&1; then
-            gh release create "v$BETA_VERSION" "dist/LTM-HA-v$BETA_VERSION.zip" "dist/LTM-HA-v$BETA_VERSION.zip.sha256" "dist/LTM-v$BETA_VERSION.zip" "dist/LTM-v$BETA_VERSION.zip.sha256" --target "$GITHUB_SHA" --prerelease --latest=false --title "LTM $BETA_VERSION · HA-beta" --notes-file docs/BETA-NOTES.md
+            gh release create "v$BETA_VERSION" "dist/LTM-HA-v$BETA_VERSION.zip" "dist/LTM-HA-v$BETA_VERSION.zip.sha256" "dist/LTM-v$BETA_VERSION.zip" "dist/LTM-v$BETA_VERSION.zip.sha256" "direct/$installer" "direct/$installer.sha256" --target "$GITHUB_SHA" --prerelease --latest=false --title "LTM $BETA_VERSION · HA-beta" --notes-file docs/BETA-NOTES.md
           fi
