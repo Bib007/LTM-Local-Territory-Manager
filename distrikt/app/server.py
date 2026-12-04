@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.2-beta.1'
+VERSION='1.15.2-beta.2'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -119,9 +119,10 @@ class Server(ThreadingHTTPServer):
             if self.profiles.enabled:
                 if profile_token is None:raise PermissionError('Profile session required')
                 scoped=self.profiles.state(profile_token,result)
-                from desk_schedule import view
+                from desk_schedule import cover_view,view
                 with self.accounts.authorized_session(profile_token) as user:
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
+                    scoped['desk_cover']=cover_view(self.store,self.accounts,user)
                 return scoped
             from profile_features import summaries
             result['dashboard_summary']=summaries(result)

@@ -49,9 +49,29 @@ def meetings(plan,today):
     return result
 
 
-def eligible_users(accounts):
-    return {user['id']:user['name'] for user in accounts.data['users'].values()
-            if not user.get('disabled') and permissions({'permissions':accounts._permissions(accounts.data,user)})[0]}
+def active_users(accounts):
+    return {user['id']:user for user in accounts.data['users'].values() if not user.get('disabled')}
+
+
+def cover_view(store,accounts,user,today=None):
+    if user is None:
+        return None
+    plan=read(store)
+    if not plan['enabled']:
+        return None
+    people=active_users(accounts)
+    actor=user['id']
+    can_view=permissions(user)[0]
+    rows=[]
+    for key,day in sorted(meetings(plan,today or date.today()).items(),key=lambda item:(item[1],item[0])):
+        assignment=plan['assignments'].get(key,{})
+        assigned=assignment.get('user')
+        requested=bool(assignment.get('substitute'))
+        if requested or (assigned==actor and not can_view):
+            rows.append({'key':key,'date':day,'name':people.get(assigned,{}).get('name'),
+                         'requested':requested,'can_accept':requested and assigned!=actor,
+                         'can_request':assigned==actor and not requested})
+    return {'revision':plan['revision'],'rows':rows}
 
 
 def view(store,accounts,user,today=None):
@@ -61,17 +81,19 @@ def view(store,accounts,user,today=None):
     plan=read(store)
     if not plan['enabled']:
         return {'enabled':False,'revision':plan['revision'],'can_configure':True} if can_configure else None
-    people=eligible_users(accounts)
+    active=active_users(accounts)
+    people={key:person['name'] for key,person in active.items()
+            if can_edit and permissions({'permissions':accounts._permissions(accounts.data,person)})[0]}
     actor=user['id'] if user else None
     rows=[]
     for key,day in sorted(meetings(plan,today or date.today()).items(),key=lambda item:(item[1],item[0])):
         assignment=plan['assignments'].get(key,{})
         assigned=assignment.get('user')
         requested=bool(assignment.get('substitute'))
-        rows.append({'key':key,'date':day,'name':people.get(assigned),
+        rows.append({'key':key,'date':day,'name':active.get(assigned,{}).get('name'),
                      'assignee':assigned if can_edit else None,'requested':requested,
                      'can_request':bool(assigned and (assigned==actor or can_edit)),
-                     'can_accept':bool(actor and actor in people and requested and assigned!=actor)})
+                     'can_accept':bool(actor and actor in active and requested and assigned!=actor)})
     return {'enabled':True,'revision':plan['revision'],'can_edit':can_edit,'can_configure':can_configure,
             'people':[{'id':key,'name':name} for key,name in sorted(people.items(),key=lambda row:row[1].casefold())] if can_edit else [],
             'rows':rows,
@@ -80,9 +102,9 @@ def view(store,accounts,user,today=None):
 
 def write(store,accounts,user,data):
     can_view,can_edit,can_configure=permissions(user)
-    if not can_view:
-        raise PermissionError()
     action=data.get('action')
+    if not can_view and (user is None or action not in ('accept','request')):
+        raise PermissionError()
     today=date.today()
     with store.transaction():
         plan=read(store)
@@ -120,18 +142,23 @@ def write(store,accounts,user,data):
                 plan['assignments'].pop('extra:'+moved,None)
         else:
             key=data.get('key')
+            actor=user['id'] if user else None
+            assignment=plan['assignments'].get(key,{}) if isinstance(key,str) else {}
+            if not can_view and not (assignment.get('substitute') or assignment.get('user')==actor):
+                raise PermissionError()
             if not isinstance(key,str) or key not in meetings(plan,today):
                 raise ValueError('Mødet findes ikke længere i vagtplanen.')
-            assignment=plan['assignments'].get(key,{})
-            actor=user['id'] if user else None
-            people=eligible_users(accounts)
+            people=active_users(accounts)
             if action=='assign' and can_edit:
                 assignee=data.get('assignee')
-                if assignee is not None and (not isinstance(assignee,str) or assignee and assignee not in people):
+                if assignee is not None and not isinstance(assignee,str):
                     raise ValueError('Vælg en aktiv bruger med adgang til vagtplanen.')
-                if assignee:
+                if assignee and assignee!=assignment.get('user'):
+                    person=people.get(assignee)
+                    if person is None or not permissions({'permissions':accounts._permissions(accounts.data,person)})[0]:
+                        raise ValueError('Vælg en aktiv bruger med adgang til vagtplanen.')
                     plan['assignments'][key]={'user':assignee,'substitute':False}
-                else:
+                elif not assignee:
                     plan['assignments'].pop(key,None)
             elif action=='request' and assignment.get('user') and (can_edit or actor==assignment['user']):
                 assignment['substitute']=True
@@ -141,4 +168,4 @@ def write(store,accounts,user,data):
                 raise PermissionError()
         plan['revision']=uuid4().hex
         store.put('settings',plan)
-        return view(store,accounts,user,today)
+        return {**(view(store,accounts,user,today) or {}),'cover':cover_view(store,accounts,user,today)}

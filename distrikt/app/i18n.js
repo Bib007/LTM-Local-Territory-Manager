@@ -3,6 +3,16 @@
 const I18n={
  current:'en',
  english:{
+  "Vagt":"Shift",
+  "Søg afløser":"Request a substitute",
+  "Afløs {name}":"Cover for {name}",
+  "Vagter ved distriktsbordet":"Territory desk shifts",
+  "Din vagt":"Your shift",
+  "Se vagt den {date}":"View shift on {date}",
+  "Vagt ved distriktsbordet":"Territory desk shift",
+  "Indstillinger for vagtplanen":"Schedule settings",
+  "Tildel vagter":"Assign shifts",
+
  'Vagtplan':'Desk schedule',
  'Vis vagtplan for distriktsbordet':'Show the territory desk schedule',
  'Redigere distriktsbordets vagtplan':'Edit the territory desk schedule',
