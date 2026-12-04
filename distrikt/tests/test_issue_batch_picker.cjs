@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const source=fs.readFileSync(path.join(__dirname,'../app/app.js'),'utf8');
 const start=source.indexOf('function issueCardLabel('),end=source.indexOf("function issue(id='',initial=false)",start);
 assert(start>=0&&end>start);
-const rankStart=source.indexOf('function issueSearchRank('),rankEnd=source.indexOf('function internalCardName(',rankStart);
+const rankStart=source.indexOf('function cardSearchRank('),rankEnd=source.indexOf('function internalCardName(',rankStart);
 assert(rankStart>=0&&rankEnd>rankStart);
 const cards=[
  {id:'a',number:'101',name:'Fiktiv Nord',in_folder:true},

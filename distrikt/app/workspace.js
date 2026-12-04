@@ -743,8 +743,8 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   // assignment. An older retained-card completion or a return without
   // a completed territory must not enter the average.
   const cutoff=this.rollingCompletionStart(state.today);
-  const completed=new Set(state.completions.filter(e=>e.loan_id&&e.date>=cutoff&&e.date<=state.today).map(e=>e.loan_id+'|'+e.date));
-  const durations=state.loans.filter(l=>l.id&&l.assigned&&l.returned>=cutoff&&l.returned<=state.today&&completed.has(l.id+'|'+l.returned))
+  const completed=new Set(state.completions.filter(e=>e.loan_id&&this.reportDay(e.date)&&e.date>=cutoff).map(e=>e.loan_id+'|'+e.date));
+  const durations=state.loans.filter(l=>l.id&&this.reportDay(l.assigned)&&completed.has(l.id+'|'+l.returned))
    .map(l=>dayDiff(l.returned,l.assigned)).filter(d=>Number.isInteger(d)&&d>=0);
   return durations.length?durations.reduce((sum,d)=>sum+d,0)/durations.length:null;
  },
@@ -753,7 +753,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   // folder. Undated cards are reported separately, not assigned a fake age.
   const active=new Set(state.loans.filter(l=>!l.returned).map(l=>l.card_id));
   const queue=state.cards.filter(c=>!c.planned&&!active.has(c.id));
-  const known=queue.filter(c=>typeof c.last_completed==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(c.last_completed)&&Number.isFinite(dayDiff(state.today,c.last_completed))&&c.last_completed<=state.today);
+  const known=queue.filter(c=>this.reportDay(c.last_completed));
   known.sort((a,b)=>a.last_completed.localeCompare(b.last_completed)||cmp(a.number,b.number)||cmp(a.id,b.id));
   const next=known[0];
   return {value:next?elapsedLabel(next.last_completed):ui(queue.length?'Ukendt':'Ingen kort i køen'),card:next||null,unknown:queue.length-known.length};
@@ -1113,7 +1113,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
 
  searchDialog(q=''){if(state.profile?.desk_only)return;openDialog(`<div class="searchHeading"><span class="eyebrow">${ui('SØG PÅ DIT LOKALE SYSTEM')}</span><h2>${ui('Søg på tværs')}</h2></div><input id="workspaceSearch" data-work-input="global-search" value="${esc(q)}" ${I18n.attribute('placeholder','Kortnummer, vej, område eller forkynder')} ${I18n.attribute('aria','Søg i appen')} autofocus><div id="workspaceSearchResults" aria-live="polite"></div>`,I18n.language());this.searchResults(q);},
- searchResults(q){const node=el('workspaceSearchResults');if(!node)return;const needle=q.toLowerCase().trim();if(!needle){node.innerHTML=`<div class="searchEmpty"><strong>${ui('Find det, du skal bruge')}</strong><p>${ui('Søg efter kort, veje, områder eller forkyndere. Intet sendes til en søgetjeneste.')}</p></div>`;return;}const cards=state.cards.filter(c=>searchText(c).includes(needle)),people=state.publishers.filter(p=>p.name.toLowerCase().includes(needle));node.innerHTML=`<h3>${ui('Distriktskort')} · ${cards.length}</h3>${cards.slice(0,30).map(c=>`<div class="line searchResult"><span><b>${esc(c.number)}</b> · ${esc(c.name)}<small>${esc(areaName(c.area_id))} · ${ui(position(c))}</small></span><button data-action="detail" data-id="${c.id}">${ui('Åbn')}</button></div>`).join('')||`<p class="hint">${ui('Ingen kort matcher din søgning.')}</p>`}${cards.length>30?`<p class="hint">${ui('De første 30 kort vises. Afgræns søgningen for at finde flere.')}</p>`:''}<h3>${ui('Forkyndere')} · ${people.length}</h3>${people.slice(0,20).map(p=>`<div class="line searchResult"><span>${esc(p.name)}</span><button data-action="publisher-profile" data-id="${p.id}">${ui('Se kort')}</button></div>`).join('')||`<p class="hint">${ui('Ingen forkyndere matcher din søgning.')}</p>`}${people.length>20?`<p class="hint">${ui('De første 20 forkyndere vises. Afgræns søgningen for at finde flere.')}</p>`:''}`;},
+ searchResults(q){const node=el('workspaceSearchResults');if(!node)return;const needle=q.toLowerCase().trim();if(!needle){node.innerHTML=`<div class="searchEmpty"><strong>${ui('Find det, du skal bruge')}</strong><p>${ui('Søg efter kort, veje, områder eller forkyndere. Intet sendes til en søgetjeneste.')}</p></div>`;return;}const cards=state.cards.filter(c=>searchText(c).includes(needle)).sort((a,b)=>cardSearchRank(a,needle)-cardSearchRank(b,needle)),people=state.publishers.filter(p=>p.name.toLowerCase().includes(needle));node.innerHTML=`<h3>${ui('Distriktskort')} · ${cards.length}</h3>${cards.slice(0,30).map(c=>`<div class="line searchResult"><span><b>${esc(c.number)}</b> · ${esc(c.name)}<small>${esc(areaName(c.area_id))} · ${ui(position(c))}</small></span><button data-action="detail" data-id="${c.id}">${ui('Åbn')}</button></div>`).join('')||`<p class="hint">${ui('Ingen kort matcher din søgning.')}</p>`}${cards.length>30?`<p class="hint">${ui('De første 30 kort vises. Afgræns søgningen for at finde flere.')}</p>`:''}<h3>${ui('Forkyndere')} · ${people.length}</h3>${people.slice(0,20).map(p=>`<div class="line searchResult"><span>${esc(p.name)}</span><button data-action="publisher-profile" data-id="${p.id}">${ui('Se kort')}</button></div>`).join('')||`<p class="hint">${ui('Ingen forkyndere matcher din søgning.')}</p>`}${people.length>20?`<p class="hint">${ui('De første 20 forkyndere vises. Afgræns søgningen for at finde flere.')}</p>`:''}`;},
 
  async handle(action,d){switch(action){
   case 'desk':page='Udlevering';render();break;case 'tasks':page='Opgaver';render();break;
