@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
@@ -118,7 +119,7 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(digest(self.t),before)
     def test_preview_rejects_duplicate_ids_even_without_database_constraints(self):
         path=Path(self.temp.name)/'duplicate.sqlite3'
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute('PRAGMA user_version=1')
             db.execute('CREATE TABLE records (id TEXT, payload TEXT, deleted_at TEXT, batch TEXT)')
             row=('fictional',json.dumps({'id':'fictional'}),None,None)

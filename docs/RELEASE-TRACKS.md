@@ -48,9 +48,9 @@ its private-network setup launcher. macOS ZIPs include `.command` launchers.
 - **Home Assistant** is a source package for the existing add-on repository.
   It is not copied into an active installation by hand.
 
-Every asset has its own adjacent SHA-256 file and an in-package `SHA256SUMS`
-manifest. Existing release assets are immutable: a second upload with the
-same name fails instead of replacing a file.
+Published packages have an adjacent SHA-256 file. ZIP packages also contain
+an in-package `SHA256SUMS` manifest. Existing release assets are immutable:
+a second upload with the same name fails instead of replacing a file.
 
 ## Before a later release
 
@@ -67,7 +67,8 @@ same name fails instead of replacing a file.
 ## Dansk kort fortalt
 
 Der er ét fælles versionsnummer, men fem pakker kan udkomme hver for sig.
-Home Assistant behøver kun fælles prøver og sin egen HA-prøve. Mac og Windows
-udkommer først efter deres egne prøver. De første særskilte desktoppakker er
-ZIP-filer med Python, ikke DMG eller EXE; ægte Apple-Silicon-prøve kræves
-før den første Mac-udgivelse.
+Home Assistant behøver kun fælles prøver og sin egen HA-prøve. En udgivelse
+af Windows-appen skal indeholde en Setup.exe, som er installeret og afprøvet i CI,
+samt en ZIP-pakke til portabel brug. Mac har sit eget udgivelsesspor med ZIP
+og særskilt verificering af DMG til Intel og Apple Silicon. Mac-serveren har
+sin egen fysiske prøve på Apple Silicon med LAN/VPN og genstart.
