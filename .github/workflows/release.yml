@@ -102,9 +102,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: bash scripts/publish_release_track.sh macos-server
 
+  windows-app-installer:
+    if: github.ref == 'refs/heads/main' && inputs.track == 'windows-app'
+    uses: ./.github/workflows/windows-installer.yml
+
   windows-app:
     if: inputs.track == 'windows-app'
-    needs: common
+    needs: [common, windows-app-installer]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -120,6 +124,10 @@ jobs:
           python -m unittest discover -s distrikt/tests -p test_portable.py -v
           python -m unittest discover -s distrikt/tests -p test_launcher.py -v
           python -m unittest discover -s distrikt/tests -p test_start_guide.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-installer
+          path: direct
       - name: Publish Windows app track
         shell: bash
         env:

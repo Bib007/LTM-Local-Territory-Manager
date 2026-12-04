@@ -33,12 +33,13 @@ platform checks. Therefore Home Assistant never waits for an available Mac or
 Windows runner, and an unavailable desktop runner never blocks a Home
 Assistant update.
 
-## Package format for the first independent releases
+## Package formats
 
-Until native installers have been designed and reviewed, every desktop track
-is a reproducible, platform-labelled ZIP containing the shared Python app.
-It is intentionally not presented as a DMG or EXE. macOS packages contain
-only `.command` launchers; Windows packages contain only `.cmd` launchers.
+Each Beta and each Stable Windows app track includes a versioned, self-contained
+`LTM-Windows-vVERSION-Setup.exe` and its SHA-256 file. A Windows runner installs
+it and checks the installed program before publication can proceed. ZIPs remain
+available for portable use. The separate Windows server track uses a ZIP with
+its private-network setup launcher. macOS ZIPs include `.command` launchers.
 
 - **App** packages start local-only use directly and keep their data outside
   the extracted program folder.
@@ -61,8 +62,7 @@ same name fails instead of replacing a file.
 4. For macOS, make a physical Apple Silicon launch/restart check before the
    first independent macOS publication. `macos-15-intel` remains the hosted
    Intel check only; it does not prove Apple Silicon behaviour.
-5. Consider native DMG/EXE creation and in-app update notifications as a
-   separate future design task. They are not implied by these ZIP packages.
+5. For the Windows app, verify the released Setup.exe and its checksum as well as the ZIP.
 
 ## Dansk kort fortalt
 
