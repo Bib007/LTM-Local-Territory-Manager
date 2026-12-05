@@ -19,6 +19,23 @@ class StorageTests(unittest.TestCase):
     def issue(self,c,initial=False):
         return self.s.mutate('loan.issue',{'card_id':c,'publisher_id':self.publisher,'date':date.today().isoformat(),'initial':initial})['id']
 
+    def test_manual_reminder_counter_is_atomic_and_cycle_specific(self):
+        from concurrent.futures import ThreadPoolExecutor
+        card=self.make_card()
+        old=(date.today()-timedelta(days=180)).isoformat()
+        loan=self.s.mutate('loan.issue',{'card_id':card,'publisher_id':self.publisher,'date':old,'initial':True})['id']
+        args={'id':loan,'cycle_start':old,'publisher_id':self.publisher}
+        self.assertEqual(self.s.require('loans',loan).get('reminder_count',0),0)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:self.s.mutate('loan.reminder.add',args)['reminder_count'],range(4)))
+        self.assertEqual(sorted(results),[1,2,3,4])
+        self.assertEqual(self.s.require('loans',loan)['reminder_count'],4)
+        with self.assertRaises(ValueError):self.s.mutate('loan.reminder.add',dict(args,publisher_id='wrong'))
+        self.s.mutate('loan.finish',{'id':loan,'date':date.today().isoformat(),'complete':True,'retain':True})
+        self.assertEqual(self.s.require('loans',loan).get('reminder_count',0),0)
+        with self.assertRaises(ValueError):self.s.mutate('loan.reminder.add',args)
+        with self.assertRaises(ValueError):self.s.mutate('loan.reminder.add',dict(args,cycle_start=date.today().isoformat()))
+
     def test_batch_issue_rolls_back_and_undo_releases_every_card(self):
         first, second = (self.make_card(str(number)) for number in (101, 102))
         self.s.mutate('folder.set', {'ids': [first, second], 'in_folder': True})
@@ -184,6 +201,23 @@ class StorageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.s.mutate('settings.save', {'overdue_message_template': bad})
                 self.assertEqual(self.s.get('settings', 'config')['overdue_message_template'], template)
+
+    def test_additional_overdue_templates_and_contact_phone(self):
+        extra=[{'name':'Fiktiv','body':'Hej {navn} {kort}','row':'{kortnummer} {kortnavn}'}]
+        self.s.mutate('settings.save', {'overdue_message_templates':extra,'overdue_message_row_template':'{kortnummer}'})
+        config=self.s.get('settings','config')
+        self.assertEqual(config['overdue_message_templates'],extra)
+        self.assertEqual(config['overdue_message_row_template'],'{kortnummer}')
+        with self.assertRaises(ValueError):
+            self.s.mutate('settings.save', {'overdue_message_templates':[{'name':'Fiktiv','body':'Ingen kort','row':'{kortnummer}'}]})
+        person=self.s.mutate('publisher.save',{'name':'Fiktiv telefon','contact_phone':'+45 12 34 56 78'})['id']
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'+4512345678')
+        self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon ændret'})
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'+4512345678')
+        with self.assertRaises(ValueError):
+            self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon','contact_phone':'1234'})
+        self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon','contact_phone':''})
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'')
 
     def test_role_guidance_config_is_local_persistent_and_never_blocks_loan_issue(self):
         defaults = {'member': 1, 'pioneer': 2, 'assistant': 2, 'overseer': 3}

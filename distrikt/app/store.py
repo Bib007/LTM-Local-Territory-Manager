@@ -759,6 +759,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             item.update(resolved=True,resolved_at=now())
             self.put('notes',item)
             return {'id':item['id']}
+        if action == 'loan.reminder.add':
+            from calendar import monthrange
+            loan=self.require('loans',data.get('id'))
+            if loan.get('returned') or loan.get('cycle_start')!=data.get('cycle_start') or loan.get('publisher_id')!=data.get('publisher_id'):
+                raise ValueError('Udleveringen er ændret. Opdater oversigten.')
+            start=date.fromisoformat(loan['cycle_start'])
+            year,month=divmod(start.year*12+start.month-1+4,12)
+            threshold=date(year,month+1,min(start.day,monthrange(year,month+1)[1]))
+            if threshold>=date.today():raise ValueError('Kortet er ikke udleveret for længe.')
+            card=self.require('cards',loan['card_id'])
+            if card.get('archived') or card.get('planned'):raise ValueError('Vælg et aktivt kort.')
+            count=loan.get('reminder_count',0)
+            if type(count) is not int or not 0<=count<999999:raise ValueError('Ugyldigt antal påmindelser.')
+            loan['reminder_count']=count+1
+            self.put('loans',loan)
+            return {'id':loan['id'],'reminder_count':loan['reminder_count']}
         if action == 'loan.finish':
             loan = self.require('loans', data['id'])
             if loan.get('returned'):
@@ -781,6 +797,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 self.create_completion(c, day, loan['id'])
             if retain:
                 loan['cycle_start'] = day
+                loan.pop('reminder_count',None)
             else:
                 loan['returned'] = day
                 c['in_folder'] = False
@@ -982,6 +999,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 history_years=years)
             if template is not None:
                 c['overdue_message_template'] = template
+            from overdue_templates import validate_overdue_templates
+            c.update(validate_overdue_templates(data))
             if minimum!=self.require('settings','config')['folder_minimum'] or data.get('folder_minimum_confirmed') is True:
                 c['folder_minimum_configured']=True
             self.put('settings', c)

@@ -69,6 +69,25 @@ class PortableTests(unittest.TestCase):
         result=self.restore.apply(preview['token']);self.assertIsNone(self.t.get('cards',old));self.assertEqual(digest(self.s),digest(self.t))
         backup=self.t.root/'backups'/result['safety_backup'];self.assertTrue(backup.exists())
         before=Restores(self.s,'1.9.0').preview(backup.read_bytes());self.assertEqual(before['counts']['cards'],1)
+    def test_overdue_templates_and_contact_roundtrip(self):
+        extra=[{'name':'Fiktiv','body':'Hej {navn} {kort}','row':'{kortnummer} {kortnavn}'}]
+        self.s.mutate('settings.save',{'overdue_message_templates':extra,'overdue_message_row_template':'{kortnummer}'})
+        self.s.mutate('publisher.save',{'id':self.publisher,'name':'Fiktiv testperson','contact_phone':'+4512345678'})
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan);loan['reminder_count']=4;self.s.put('loans',loan)
+        preview=self.restore.preview(snapshot(self.s,'1.15.2-beta.6'))
+        self.restore.apply(preview['token'])
+        self.assertEqual(self.t.require('publishers',self.publisher)['contact_phone'],'+4512345678')
+        self.assertEqual(self.t.require('loans',self.loan)['reminder_count'],4)
+        self.assertEqual(self.t.require('settings','config')['overdue_message_templates'],extra)
+        with self.s.transaction():
+            person=self.s.require('publishers',self.publisher)
+            person['contact_phone']='not a phone'
+            self.s.put('publishers',person)
+        before=digest(self.t)
+        with self.assertRaises(ValueError):self.restore.preview(snapshot(self.s,'1.15.2-beta.6'))
+        self.assertEqual(digest(self.t),before)
+
     def test_changed_target_refuses_restore(self):
         result=self.restore.preview(self.backup);self.t.mutate('card.save',{'number':'7','temporary':True})
         before=digest(self.t)

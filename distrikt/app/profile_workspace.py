@@ -24,6 +24,12 @@ NOTICE_FIELDS = ('id','module','record_id','field','at','incoming_actor_id',
                  'base','saved','incoming','resolved')
 
 
+def can_view_conflict_field(user,module,field):
+    if module=='publishers' and field=='contact_phone':
+        return not user.get('desk_only') and 'publishers.view' in user['permissions'] and bool({'publishers.manage','loans.view'} & set(user['permissions']))
+    return True
+
+
 class ProfileWorkspace:
     def __init__(self, accounts, store, snapshots):
         self.accounts, self.store, self.snapshots = accounts, store, snapshots
@@ -50,7 +56,7 @@ class ProfileWorkspace:
             result=[]
             for row in rows:
                 if row.get('module')=='notes' and is_ib_review_id(row.get('record_id')):continue
-                if row.get('field') not in CONFLICT_FIELDS[row['module']]:continue
+                if row.get('field') not in CONFLICT_FIELDS[row['module']] or not can_view_conflict_field(user,row['module'],row.get('field')):continue
                 value={key:deepcopy(row[key]) for key in NOTICE_FIELDS if key in row}
                 current=self.store.get(row['module'],row.get('record_id')) or {}
                 if row['module']=='cards':
@@ -65,7 +71,7 @@ class ProfileWorkspace:
         with self.accounts.authorized_session(token) as user, self.store.lock:
             modules={m for m in self._review_modules(user['permissions']) if EDIT[m] in user['permissions']}
             row=self.store.get('settings',ident)
-            if not row or (row.get('module')=='notes' and is_ib_review_id(row.get('record_id'))) or row.get('module') not in modules or row.get('field') not in CONFLICT_FIELDS[row['module']]:
+            if not row or (row.get('module')=='notes' and is_ib_review_id(row.get('record_id'))) or row.get('module') not in modules or row.get('field') not in CONFLICT_FIELDS[row['module']] or not can_view_conflict_field(user,row['module'],row.get('field')):
                 raise PermissionError('Review unavailable')
             return acknowledge(self.store,ident,modules,user['id'])
 
@@ -77,6 +83,6 @@ class ProfileWorkspace:
             row=self.store.require(module,ident)
             if row.get('entity') or (module=='notes' and is_ib_review(row)):raise PermissionError('Editing unavailable')
             fields=CONFLICT_FIELDS[module]
-            base={k:deepcopy(row[k]) for k in fields|{'id'} if k in row}
+            base={k:deepcopy(row[k]) for k in fields|{'id'} if k in row and can_view_conflict_field(user,module,k)}
             snapshot=self.snapshots.create(token,module,ident,base)
             return {'snapshot':snapshot,'record':base}
