@@ -330,6 +330,7 @@ const I18n={
   "Vis efter":"Show by",
   "Ældste udlevering først":"Oldest assignment first",
   "Print liste":"Print list",
+  "Standard":"Default",
   "Redigér beskedskabeloner":"Edit message templates",
   "Skabelon for hvert kort":"Template for each territory",
   "Ekstra skabelon":"Additional template",
