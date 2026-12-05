@@ -1,5 +1,13 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.6 · 2026-12-05
+
+- Edit the default and multiple named reminder templates directly from overdue assignments. Insert publisher and username fields, territory number, name, area, street lines, assignment date and age. The territory template repeats automatically for each relevant card.
+- Save an optional international publisher phone number and explicitly open a prefilled WhatsApp conversation. Messages are never sent automatically. Phone numbers are protected by access checks and backup validation.
+- Record sent reminders manually with +1 for each territory and current coverage cycle. Generate a message about one territory or all overdue territories held by the publisher. Generating a message or opening WhatsApp does not count as sending it.
+
+- Show territory name, area and street lines directly below the territory number in the overdue list and both print sort modes. Search by area and street name as well.
+
 ## 1.15.2-beta.5 · 2026-12-05
 
 - Printing by publisher gives each publisher a separate box with their name, territory count and assignments. Date sorting retains the combined list.

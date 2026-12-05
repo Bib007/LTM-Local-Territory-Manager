@@ -92,6 +92,7 @@ GROUPS={
  ('cards.view','loans.view','folder.manage'):'folder.set folder.set_many',
  ('cards.view','loans.view','publishers.view','loans.issue'):'loan.issue',
  ('cards.view','loans.view','loans.return'):'loan.finish',
+ ('cards.view','loans.view','publishers.view','loans.manage'):'loan.reminder.add',
  ('cards.view','cards.front_text'):'card.front_labels.save',
  ('cards.view','print.approve'):'revision.approve revision.approve_many',
  ('loans.view','loans.manage','publishers.view','publishers.manage'):'loan.correct.preview loan.correct publisher.merge.preview publisher.merge',
@@ -160,6 +161,7 @@ def mutation(user,action,data,store):
         if any(not area['existing'] for area in plan['areas']):
             require(user['permissions'],('settings.manage',))
     # A write that creates a publisher or note also needs that module's right.
+    if action=='publisher.save' and 'contact_phone' in data and user.get('desk_only'):raise PermissionError('Telefonnumre kan ikke redigeres i vagtprofilen.')
     if action=='loan.issue':
         if not data.get('publisher_id'):
             from store import clean_text
@@ -174,8 +176,8 @@ def mutation(user,action,data,store):
 CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_color temporary planned in_folder archived last_completed created front_revision back_revision front_approved back_approved front_print_token back_print_token front_labels_token front_label_unmatched overture_print_blocked manual_print_rows addresses front_addresses address_ids geo_addresses imported_addresses coordinate_review geo_polygon geo_outline_source geo_updated polygon import_note planning_reference planning_date interim_transfer'.split())
 FIELDS={
  'cards':CARD_FIELDS,'archived_cards':CARD_FIELDS,
- 'publishers':{'id','name','group','group_role','pioneer','aliases'},
- 'loans':set('id card_id publisher_id assigned cycle_start returned initial'.split()),
+ 'publishers':{'id','name','group','group_role','pioneer','aliases','contact_phone'},
+ 'loans':set('id card_id publisher_id assigned cycle_start returned initial reminder_count'.split()),
  'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
  'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
  'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown source'.split()),
@@ -183,13 +185,15 @@ FIELDS={
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
               'loans':'loans.view','ib':'ib.view','notes':'notes.view','completions':'history.view','visits':'history.view'}
-CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency'.split())
+CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency'.split())
 
 def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
     for module,right in MODULE_RIGHT.items():
         result[module]=[{k:deepcopy(v) for k,v in row.items() if k in FIELDS[module]}
                         for row in raw[module] if module!='notes' or not is_ib_review(row)] if right in p else []
+    if user.get('desk_only') or not ('publishers.manage' in p or 'loans.view' in p):
+        for publisher in result['publishers']:publisher.pop('contact_phone',None)
     # Follow-up identity without exposing the full private task/notes module.
     visible_cards={c['id'] for c in result['cards']}
     result['ib_reviews']=[deepcopy(row) for row in raw.get('ib_reviews',[]) if row.get('card_id') in visible_cards] if {'cards.view','ib.view'}<=p and not user.get('desk_only') else []
@@ -248,8 +252,9 @@ def state_for(raw,user):
     if 'settings.manage' not in p and 'publishers.view' in p:
         from store import DEFAULT_PUBLISHER_CARD_GUIDANCE
         result['settings']['publisher_card_guidance']=deepcopy(raw['settings'].get('publisher_card_guidance', DEFAULT_PUBLISHER_CARD_GUIDANCE))
-    if 'settings.manage' not in p and {'publishers.view','loans.view'}<=p and 'overdue_message_template' in raw['settings']:
-        result['settings']['overdue_message_template']=deepcopy(raw['settings']['overdue_message_template'])
+    if 'settings.manage' not in p and {'publishers.view','loans.view'}<=p:
+        for key in ('overdue_message_template','overdue_message_row_template','overdue_message_templates'):
+            if key in raw['settings']:result['settings'][key]=deepcopy(raw['settings'][key])
     if 'settings.manage' not in p and 'history.view' in p:
         result['settings']['history_years']=raw['settings'].get('history_years',2)
     if 'backup.notify' not in p:

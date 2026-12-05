@@ -116,6 +116,13 @@ class Restores:
                 validate_backup(rows['notes'], rows['task_images'])
                 settings=[json.loads(r[1]) for r in rows['settings'] if r[0]=='config' and r[2] is None]
                 if len(settings)!=1:raise ValueError('Sikkerhedskopien mangler indstillinger.')
+                from overdue_templates import validate_overdue_templates
+                from publisher_data import normalize_contact_phone
+                validate_overdue_templates(settings[0])
+                for _,payload,_,_ in rows['publishers']:
+                    person=json.loads(payload)
+                    if 'contact_phone' in person and normalize_contact_phone(person['contact_phone'])!=person['contact_phone']:
+                        raise ValueError('Sikkerhedskopien indeholder et ugyldigt telefonnummer.')
                 cards={ident:json.loads(payload) for ident,payload,_,_ in rows['cards']}
                 publishers={r[0] for r in rows['publishers']}
                 active_publishers={r[0] for r in rows['publishers'] if r[2] is None}
@@ -139,6 +146,8 @@ class Restores:
                             except ValueError:
                                 raise ValueError('Sikkerhedskopien har gennemgange med ugyldige datoer.') from None
                         if module!='loans':continue
+                        count=item.get('reminder_count',0)
+                        if type(count) is not int or not 0<=count<=999999:raise ValueError('Ugyldigt antal påmindelser.')
                         publisher_id=item.get('publisher_id')
                         if not isinstance(publisher_id,str) or publisher_id not in publishers:
                             raise ValueError('Sikkerhedskopien har udlån uden tilhørende forkynder.')
