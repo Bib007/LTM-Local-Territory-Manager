@@ -1,7 +1,7 @@
-# LTM 1.15.2-beta.4
+# LTM 1.15.2-beta.5
 
-- Listen over distrikter udleveret for længe har en tydelig printknap med valg af sortering efter udleveringsdato eller forkynderens navn. Udskriften følger den aktuelle søgning og kan gemmes som PDF.
+- Ved print efter forkynder vises hver forkynder i sin egen boks med navn, antal kort og udleveringer. Sortering efter dato bevarer den samlede liste.
 
 ## English
 
-- The overdue territory list has a prominent print button with sorting by assignment date or publisher name. Printing respects the current search and supports saving as PDF.
+- Printing by publisher gives each publisher a separate box with their name, territory count and assignments. Date sorting retains the combined list.

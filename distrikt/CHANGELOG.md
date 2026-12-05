@@ -1,5 +1,9 @@
 # Ændringslog
 
+## 1.15.2-beta.5 · 2026-12-05
+
+- Ved print efter forkynder vises hver forkynder i sin egen boks med navn, antal kort og udleveringer. Sortering efter dato bevarer den samlede liste.
+
 ## 1.15.2-beta.4 · 2026-12-05
 
 - Listen over distrikter udleveret for længe har en tydelig printknap med valg af sortering efter udleveringsdato eller forkynderens navn. Udskriften følger den aktuelle søgning og kan gemmes som PDF.

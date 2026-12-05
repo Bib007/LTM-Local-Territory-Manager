@@ -1,5 +1,9 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.5 · 2026-12-05
+
+- Printing by publisher gives each publisher a separate box with their name, territory count and assignments. Date sorting retains the combined list.
+
 ## 1.15.2-beta.4 · 2026-12-05
 
 - The overdue territory list has a prominent print button with sorting by assignment date or publisher name. Printing respects the current search and supports saving as PDF.
