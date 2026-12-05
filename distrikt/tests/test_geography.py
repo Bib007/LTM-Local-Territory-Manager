@@ -230,6 +230,16 @@ class GeoStorageTests(unittest.TestCase):
         self.assertIsNone(self.s.get('geo','good'))
         geo={'type':'FeatureCollection','features':[{'type':'Feature','geometry':{'type':'Point','coordinates':[10.002,55.002]},'properties':{'road':'Eksempelvej','number':'7','postcode':'9999'}}]}
         self.s.mutate('geo.import_file',{'content':json.dumps(geo),'name':'Test.geojson'});self.assertEqual(self.s.geo_info()['addresses'],2)
+    def test_import_never_replaces_invalid_visit_counts_with_an_estimate(self):
+        for value in (0,-1,2.5,False,'2.5'):
+            with self.subTest(count=value):
+                rows=[dict(address('good','3'),count='4'),dict(address('bad','5'),count=value)]
+                with self.assertRaisesRegex(ValueError,'Kontrollér adressetype og besøgsantal'):
+                    self.add(rows)
+                self.assertIsNone(self.s.get('geo','good'))
+                self.assertIsNone(self.s.get('geo','bad'))
+        self.add([dict(address('good','3'),count='4'),dict(address('whole','5'),count=2.0),address('default','7')])
+        self.assertEqual([self.s.require('geo',ident)['count'] for ident in ('good','whole','default')],[4,2,1])
     def test_refresh_marks_retired_units_without_changing_cards(self):
         def load(records):return self.s.mutate('geo.import',{'records':records,'source':'DAR / Adressevælger','label':'Test','complete_road':{'road':'Eksempelvej','postcode':'9999'}})
         load([address('a'),address('b','3')]);c=self.s.mutate('geo.assign',{'number':'120','address_ids':['a','b']})['id'];before=self.s.get('cards',c)['addresses']

@@ -204,9 +204,20 @@ class GeoStore(MainBoundaryStore):
                         valid_danish_coordinate(point)
                     floor=text(raw.get('floor'),20);door=text(raw.get('door'),30)
                     identifier=raw.get('id') or 'local:'+uuid.uuid5(uuid.NAMESPACE_URL,'|'.join([post,road.casefold(),number.casefold(),floor.casefold(),door.casefold()])).hex
+                    raw_count=raw.get('count')
+                    if raw_count in (None,''):
+                        visits=1
+                    elif type(raw_count) is int:
+                        visits=raw_count
+                    elif isinstance(raw_count,str) and re.fullmatch(r'[0-9]{1,5}',raw_count.strip()):
+                        visits=int(raw_count)
+                    elif type(raw_count) is float and raw_count.is_integer():
+                        visits=int(raw_count)
+                    else:
+                        raise ValueError('Kontrollér adressetype og besøgsantal.')
                     item.update(id=text(identifier,160,True),road=road,number=number.upper(),postcode=post,floor=floor,door=door,lng=point[0],lat=point[1],
                         label=text(raw.get('label'),250) or f'{road} {number}'+(f', {floor} {door}'.rstrip() if floor or door else '')+f', {post}',
-                        house_id=text(raw.get('house_id'),160) or '|'.join([post,road.casefold(),number.casefold()]),count=int(raw.get('count') or 1),
+                        house_id=text(raw.get('house_id'),160) or '|'.join([post,road.casefold(),number.casefold()]),count=visits,
                         type=raw.get('type') or ('Lejlighed' if floor or door else 'Hus'),verified=bool(raw.get('verified',False)))
                     if item['type'] not in ('Hus','Lejlighed','Lejlighedskompleks','Butik','Kontor','Virksomhed','Andet') or not 1<=item['count']<=10000:raise ValueError('Kontrollér adressetype og besøgsantal.')
                     old=self.get('geo',item['id']) or known_addresses.get(address_key(item))
@@ -231,7 +242,10 @@ class GeoStore(MainBoundaryStore):
                         item.update(divider_type=kind,layer=text(raw.get('layer') or '0',20),bridge=text(raw.get('bridge'),40),tunnel=text(raw.get('tunnel'),40))
                 else:raise ValueError('Importen indeholder en ukendt objekttype.')
                 item['downloaded_at']=stamp()
-                if entity=='address' and review:
+                # Even a first DAR download cannot replace a matching manual entry silently.
+                manual_match=(entity=='address' and source.startswith('DAR / ') and old
+                              and old.get('source')=='Manuelt indtastet')
+                if entity=='address' and (review or manual_match):
                     if data.get('review_all') and self.get('geo',item['id']) is None:old=None
                     fields=('road','number','postcode','floor','door','lng','lat','count','type','retired')+ (('city','country_code','provenance') if international else ())
                     differs=old and (bool(old.get('_deleted_at')) or any(old.get(k)!=item.get(k) for k in fields))
