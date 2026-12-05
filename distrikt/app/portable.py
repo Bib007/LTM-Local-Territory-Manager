@@ -129,6 +129,15 @@ class Restores:
                         card_id=item.get('card_id')
                         if not (module=='notes' and (item.get('entity')=='activity' or card_id is None)) and (not isinstance(card_id,str) or card_id not in cards):
                             raise ValueError('Sikkerhedskopien har historik uden tilhørende kort.')
+                        if module=='completions':
+                            dates=[item.get('date')]
+                            dates.extend(item[field] for field in ('assigned','previous_completed')
+                                         if item.get(field) not in (None,''))
+                            try:
+                                if any(valid_day(day,future=True)!=day for day in dates):
+                                    raise ValueError()
+                            except ValueError:
+                                raise ValueError('Sikkerhedskopien har gennemgange med ugyldige datoer.') from None
                         if module!='loans':continue
                         publisher_id=item.get('publisher_id')
                         if not isinstance(publisher_id,str) or publisher_id not in publishers:

@@ -144,6 +144,21 @@ class PortableTests(unittest.TestCase):
                     self.restore.preview(snapshot(self.s,'1.9.0'))
         self.assertEqual(digest(self.t),before)
 
+    def test_completion_dates_are_validated_before_restoring(self):
+        before=digest(self.t)
+        completion={'id':'fictional-completion','card_id':self.card,'date':'2026-03-01'}
+        for field in ('date','assigned','previous_completed'):
+            with self.subTest(field=field):
+                with self.s.transaction():
+                    self.s.put('completions',{**completion,field:'2026-02-30'})
+                with self.assertRaisesRegex(ValueError,'gennemgange med ugyldige datoer'):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+                self.assertEqual(digest(self.t),before)
+        with self.s.transaction():
+            self.s.put('completions',{**completion,'assigned':'','previous_completed':None})
+        preview=self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(preview['counts']['completions'],1)
+
     def test_import_rolls_back_every_module_on_failure(self):
         p=self.restore.preview(self.backup);before=digest(self.t)
         original=self.t.alias
