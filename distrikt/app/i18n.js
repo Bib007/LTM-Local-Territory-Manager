@@ -1925,6 +1925,7 @@ const I18n={
   "Sikkerhedskopien har et aktivt udlån uden et aktivt kort.":"The backup contains an active assignment without an active territory card.",
   "Sikkerhedskopien har flere aktive udlån for samme kort.":"The backup contains multiple active assignments for the same territory card.",
   "Sikkerhedskopien har udlån med ugyldige datoer.":"The backup contains assignments with invalid dates.",
+  "Sikkerhedskopien har gennemgange med ugyldige datoer.":"The backup contains completions with invalid dates.",
   "Sikkerhedskopien har udlån med datoer i forkert rækkefølge.":"The backup contains assignments with dates out of order.",
   "Sikkerhedskopien har et aktivt udlån til en slettet forkynder.":"The backup contains an active assignment to a deleted publisher.",
   "Servertilstand kræver --serve --lan --access-host med en lokal IP-adresse.":"Server mode requires --serve --lan --access-host with a local IP address.",
