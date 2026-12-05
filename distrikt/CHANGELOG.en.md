@@ -1,5 +1,9 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.4 · 2026-12-05
+
+- The overdue territory list has a prominent print button with sorting by assignment date or publisher name. Printing respects the current search and supports saving as PDF.
+
 ## 1.15.2-beta.3 · 2026-12-05
 
 - LTM warns about unsaved changes in more dialogs, remembers territory filters and shows what each import actually saved.

@@ -31,16 +31,46 @@ const OverdueLoans={
   const {loan,card:c}=row;
   return '<tr>'+(showPublisher?'<td>'+esc(row.name)+'</td>':'')+'<td><button class="link" data-action="detail" data-id="'+esc(c.id)+'">'+ui('Kort')+' '+esc(c.number)+'</button></td><td>'+fmt(loan.assigned)+'</td><td>'+this.loanAge(loan)+'</td>'+(showPublisher?'<td><button data-overdue="message" data-id="'+esc(loan.publisher_id)+'">'+ui('Generer besked')+'</button></td>':'')+'</tr>';
  },
+ filteredRows(){
+  const search=query.toLocaleLowerCase('da-DK').trim();
+  return this.items().filter(r=>[r.name,r.card.number,r.card.name,r.card.internal_number].join(' ').toLocaleLowerCase('da-DK').includes(search));
+ },
+ printRows(sort){
+  const byDate=(a,b)=>cmp(a.loan.assigned||a.loan.cycle_start,b.loan.assigned||b.loan.cycle_start)||cmp(a.card.number,b.card.number)||cmp(a.loan.id,b.loan.id);
+  return this.filteredRows().sort((a,b)=>sort==='oldest'?byDate(a,b):cmp(a.name,b.name)||cmp(a.loan.publisher_id,b.loan.publisher_id)||byDate(a,b));
+ },
+ printOptions(){
+  if(!this.allowed()||!this.filteredRows().length)return;
+  openDialog('<h2>'+ui('Print liste')+'</h2><p class="hint">'+ui('Distrikter udleveret for længe')+'</p><label for="overduePrintSort">'+ui('Sortér efter')+'</label><select id="overduePrintSort"><option value="oldest" '+(this.sort==='oldest'?'selected':'')+'>'+ui('Ældste udlevering først')+'</option><option value="publisher" '+(this.sort==='oldest'?'':'selected')+'>'+ui('Forkynder (alfabetisk)')+'</option></select><div class="actions"><button class="primary" data-overdue="print-confirm">'+ui('Fremvis og print')+'</button><button data-action="close">'+ui('Luk')+'</button></div>',I18n.language());
+ },
+ printDocument(sort){
+  const rows=this.printRows(sort),t=key=>esc(I18n.text(key));
+  const title=t('Distrikter udleveret for længe');
+  return '<!doctype html><html lang="'+esc(I18n.language())+'"><head><meta charset="utf-8"><title>'+title+'</title><style>body{margin:0;background:#eee;color:#182b38;font:12px Arial,sans-serif}.bar{position:sticky;top:0;background:white;padding:15px}.bar button{padding:10px 18px;font:inherit}.page{max-width:180mm;margin:20px auto;background:white;padding:12mm;box-sizing:border-box}h1{font-size:20px;margin:0 0 3mm}p{margin:0 0 4mm}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #ccd8df;padding:2.5mm 2mm;overflow-wrap:anywhere}th{background:#edf3f6}@page{size:A4 portrait;margin:15mm}@media print{body{background:white;color:black}.bar{display:none}.page{max-width:none;margin:0;padding:0}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body><div class="bar"><button id="printOverdueList" type="button">'+t('Udskriv / gem PDF')+'</button></div><main class="page"><h1>'+title+'</h1><p>'+esc(I18n.format('{count} distrikter udleveret for længe',{count:rows.length}))+' · '+esc(fmt(state.today))+' · '+t(sort==='oldest'?'Ældste udlevering først':'Forkynder (alfabetisk)')+'</p><table><thead><tr>'+['Forkynder','Kort','Udleveret','Hvor længe'].map(key=>'<th scope="col">'+t(key)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.name)+'</td><td>'+esc(r.card.number)+'</td><td>'+esc(fmt(r.loan.assigned))+'</td><td>'+esc(this.loanAge(r.loan))+'</td></tr>').join('')+'</tbody></table></main></body></html>';
+ },
+ print(){
+  if(!this.allowed()||!this.filteredRows().length)return;
+  const sort=el('overduePrintSort')?.value==='oldest'?'oldest':'publisher';
+  const markup=this.printDocument(sort);
+  closeDialog();
+  let win;
+  try{
+   win=PrintPreview.open();
+   if(!win)throw Error(I18n.text('Tillad et nyt vindue til print.'));
+   win.document.open();win.document.write(markup);win.document.close();
+   win.document.getElementById('printOverdueList').addEventListener('click',()=>win.print());
+  }catch(error){win?.close();toast(error.message);}
+ },
  render(){
   if(!this.allowed())return '<section class="panel"><p class="hint">'+ui('Du har ikke adgang til udleveringsoplysninger.')+'</p></section>';
-  const rows=this.items().filter(r=>[r.name,r.card.number,r.card.name,r.card.internal_number].join(' ').toLocaleLowerCase('da-DK').includes(query.toLocaleLowerCase('da-DK').trim()));
+  const rows=this.filteredRows();
   const table=(items,withPublisher)=>{
    const headings=(withPublisher?'<thead><tr><th>'+ui('Forkynder')+'</th>':'<thead><tr>')+'<th>'+ui('Kort')+'</th><th>'+ui('Udleveret')+'</th><th>'+ui('Hvor længe')+'</th>';
    return '<div class="tablewrap"><table>'+headings+(withPublisher?'<th>'+ui('Handling')+'</th>':'')+'</tr></thead><tbody>'+items.map(r=>this.row(r,withPublisher)).join('')+'</tbody></table></div>';
   };
   const ordered=rows.slice().sort((a,b)=>cmp(a.loan.assigned||a.loan.cycle_start,b.loan.assigned||b.loan.cycle_start)||cmp(a.card.number,b.card.number));
   const groups=this.groups(rows),sorted=this.sort==='oldest';
-  return '<section class="panel overdueLoans"><div class="between"><div><h2>'+ui('Distrikter udleveret for længe')+'</h2><p class="hint">'+ui('Opfølgning efter fire kalendermåneder uden registreret gennemgang. Ingen ændringer sker automatisk.')+'</p></div><strong class="publisherGroupCount">'+ui('{count} distrikter udleveret for længe',{count:rows.length})+'</strong></div>'
+  return '<section class="panel overdueLoans"><div class="between"><div><h2>'+ui('Distrikter udleveret for længe')+'</h2><p class="hint">'+ui('Opfølgning efter fire kalendermåneder uden registreret gennemgang. Ingen ændringer sker automatisk.')+'</p></div><div style="display:flex;align-items:flex-end;flex-direction:column;gap:8px"><button type="button" class="primary" style="min-height:44px;padding:12px 24px;font-size:1.05rem" data-overdue="print-options" '+(rows.length?'':'disabled')+'>'+ui('Print liste')+'</button><strong class="publisherGroupCount">'+ui('{count} distrikter udleveret for længe',{count:rows.length})+'</strong></div></div>'
    +'<div class="toolbar"><label for="search">'+ui('Søg forkynder eller kortnummer')+'</label><input id="search" aria-label="'+esc(I18n.text('Søg forkynder eller kortnummer'))+'" '+I18n.attribute('placeholder','Søg forkynder eller kortnummer')+' value="'+esc(query)+'">'
    +'<label for="overdueSort">'+ui('Vis efter')+'</label><select id="overdueSort" data-overdue="sort"><option value="publisher" '+(sorted?'':'selected')+'>'+ui('Forkynder')+'</option><option value="oldest" '+(sorted?'selected':'')+'>'+ui('Ældste udlevering først')+'</option></select></div>'
    +(sorted?(ordered.length?table(ordered,true):'<p class="hint">'+ui('Ingen distrikter udleveret for længe.')+'</p>')
@@ -79,6 +109,8 @@ document.addEventListener('click',e=>{
   case 'tab':OverdueLoans.tab=target.dataset.tab;query='';render();break;
   case 'message':OverdueLoans.showMessage(target.dataset.id);break;
   case 'copy':OverdueLoans.copy();break;
+  case 'print-options':OverdueLoans.printOptions();break;
+  case 'print-confirm':OverdueLoans.print();break;
  }
 });
 document.addEventListener('change',e=>{if(e.target.dataset?.overdue==='sort'){OverdueLoans.sort=e.target.value==='oldest'?'oldest':'publisher';render();}});

@@ -1,5 +1,9 @@
 # Ændringslog
 
+## 1.15.2-beta.4 · 2026-12-05
+
+- Listen over distrikter udleveret for længe har en tydelig printknap med valg af sortering efter udleveringsdato eller forkynderens navn. Udskriften følger den aktuelle søgning og kan gemmes som PDF.
+
 ## 1.15.2-beta.3 · 2026-12-05
 
 - LTM advarer om ugemte ændringer i flere dialoger, husker distriktsfiltre og viser de registreringer, som importen faktisk gennemførte.
