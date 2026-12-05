@@ -6,11 +6,11 @@ const nodes=new Map(),get=id=>{
  if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',value:'',dataset:{},showModal(){},addEventListener(){}});
  return nodes.get(id);
 };
-const copied=[],notifications=[];
+const copied=[],notifications=[],opened=[];
 const context={console,Date,Intl,Math,Map,Set,Array,Object,Number,String,JSON,Promise,
  navigator:{clipboard:{async writeText(v){copied.push(v);}}},
  document:{querySelector(){return {content:'FICTIONAL_TOKEN'};},getElementById:get,addEventListener(){}},
- window:{addEventListener(){}},setTimeout(){},clearTimeout(){},fetch(){throw Error('Network forbidden');}};
+ window:{addEventListener(){},open(...args){opened.push(args);}},Event:class Event{constructor(type,options){this.type=type;this.options=options;}},setTimeout(){},clearTimeout(){},fetch(){throw Error('Network forbidden');}};
 vm.createContext(context);
 for(const file of ['i18n.js','overdue-loans.js'])vm.runInContext(read(file),context);
 const source=read('app.js');
@@ -83,7 +83,23 @@ assert.match(get('dialog').innerHTML,/value="publisher"/);
 run("OverdueLoans.showMessage('b')");
 assert.match(get('dialog').innerHTML,/Berta &lt;Fiktiv&gt;/);
 assert.doesNotMatch(get('dialog').innerHTML,/<Fiktiv>/);
+run("OverdueLoans.editTemplates()");
+assert.match(get('dialog').innerHTML,/data-overdue="insert-variable"/);
+assert.match(get('dialog').innerHTML,/data-variable="kortnavn"/);
+const field={value:'Hej X!',selectionStart:4,selectionEnd:5,maxLength:3000,focus(){},dispatchEvent(){},setRangeText(token,start,end){this.value=this.value.slice(0,start)+token+this.value.slice(end);}};
+context.fakeInsert={dataset:{field:'body',variable:'fornavn'},closest(){return {querySelector(){return field;}};}};
+run('OverdueLoans.insertVariable(fakeInsert)');
+assert.equal(field.value,'Hej {fornavn}!');
+run("state.publishers.find(p=>p.id==='b').contact_phone='+4512345678';OverdueLoans.showMessage('b')");
+assert.match(get('dialog').innerHTML,/data-overdue="whatsapp"/);
+assert.equal(opened.length,0,'Generating a message must not open an external service');
 get('overdueMessage').value='Fiktiv SMS\nKh AB';
+run("OverdueLoans.openWhatsApp('b','+4599999999')");
+assert.equal(opened.length,0,'A stale destination must not be used');
+run("OverdueLoans.openWhatsApp('b','+4512345678')");
+assert.equal(opened[0][0],'https://wa.me/4512345678?text=Fiktiv%20SMS%0AKh%20AB');
+assert.doesNotMatch(run("OverdueLoans.printDocument('publisher')"),/4512345678/);
+run("delete state.publishers.find(p=>p.id==='b').contact_phone");
 (async()=>{
  await run("OverdueLoans.copy()");
  assert.deepEqual(copied,['Fiktiv SMS\nKh AB'],'The editable text is copied unchanged');
