@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.15.2-beta.7 · 2026-12-05
+
+- Vis antallet af sendte påmindelser i en afrundet boks og WhatsApp-handlingen som en grøn knap med telefon-/chatikon.
+- Tilføj og gem et manglende telefonnummer direkte i beskeddialogen uden at miste beskedkladden eller kortvalget. Eksisterende telefonnumre og andre forkynderoplysninger overskrives ikke.
+
 ## 1.15.2-beta.6 · 2026-12-05
 
 - Rediger standardbeskeden og flere navngivne beskedskabeloner direkte fra for gamle distriktsudleveringer. Indsæt felter for navn, brugernavn, kortnummer, kortnavn, område, vejlinjer, udleveringsdato og alder. Kortlinjen gentages automatisk for alle relevante kort.

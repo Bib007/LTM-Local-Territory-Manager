@@ -653,6 +653,17 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         if action in ('publisher.merge.preview', 'publisher.merge'):
             from publisher_data import merge
             return merge(self, data, preview=action.endswith('.preview'))
+        if action == 'publisher.phone.add':
+            from publisher_data import normalize_contact_phone
+            person=self.require('publishers',data.get('id'))
+            phone=normalize_contact_phone(data.get('contact_phone'))
+            if not phone:raise ValueError('Angiv et gyldigt telefonnummer med landekode.')
+            if person.get('contact_phone'):
+                if person['contact_phone']==phone:return {'id':person['id']}
+                raise ValueError('Telefonnummeret er allerede gemt. Åbn beskeden igen.')
+            person['contact_phone']=phone
+            self.put('publishers',person)
+            return {'id':person['id']}
         if action == 'publisher.save':
             from publisher_data import save
             return save(self,data)
