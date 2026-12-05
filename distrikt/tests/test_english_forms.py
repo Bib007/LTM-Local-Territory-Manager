@@ -65,6 +65,20 @@ class EnglishFormsTests(unittest.TestCase):
                 ])
                 self.assertIn(b'15.09.26',s13_pdf(state,2027))
 
+    def test_s13_retains_corrected_history_on_its_own_archived_card(self):
+        state=fixture()
+        state['archived_cards']=[{'id':'archived','number':'F002'}]
+        state['completions'].append({
+            'card_id':'archived','loan_id':'l','date':'2026-10-16',
+        })
+        issued, archived=allocation_rows(state,2027)
+        self.assertEqual(issued['allocations'],[
+            {'person':'Fictional Publisher','assigned':'2026-09-15','completed':'2026-10-15'},
+        ])
+        self.assertEqual(archived['allocations'],[
+            {'person':'','assigned':None,'completed':'2026-10-16'},
+        ])
+
     def test_print_language_is_saved_and_invalid_values_are_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root)
