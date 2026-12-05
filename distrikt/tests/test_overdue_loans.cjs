@@ -84,6 +84,11 @@ for(const sort of ['publisher','oldest']){
  assert.match(details,/Fiktivt område &lt;test&gt;/);
  assert.match(details,/Eksempelvej 1–9/);
  assert.doesNotMatch(details,/Fiktivt område <test>/);
+ const printed=run("OverdueLoans.printDocument("+JSON.stringify(sort)+")");
+ assert.match(printed,/Fiktivt kort/);
+ assert.match(printed,/Fiktivt område &lt;test&gt;/);
+ assert.match(printed,/Eksempelvej 1–9/);
+ assert.doesNotMatch(printed,/Fiktivt område <test>|data-overdue="message"/);
 }
 run("query='eksempelvej'");
 assert.equal(run("OverdueLoans.filteredRows().length"),1);
