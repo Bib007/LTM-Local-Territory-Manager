@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.15.3-beta.2 · 2026-12-05
+
+- **Sket siden sidst:** Separate tællebokse og et kort for hver hændelse.
+- **Udlevering:** Udelad enkelte forkyndere fra de oftest valgte, og vælg, hvor mange forslag der vises (0–15).
+
 ## 1.15.3-beta.1 · 2026-12-05
 
 - **Sket siden sidst:** Se antal udleverede og indleverede kort siden din forrige login. Åbn detaljer med kort og tidspunkt samt de navne, din profil har adgang til.

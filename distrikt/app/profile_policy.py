@@ -183,7 +183,7 @@ def mutation(user,action,data,store):
 CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_color temporary planned in_folder archived last_completed created front_revision back_revision front_approved back_approved front_print_token back_print_token front_labels_token front_label_unmatched overture_print_blocked manual_print_rows addresses front_addresses address_ids geo_addresses imported_addresses coordinate_review geo_polygon geo_outline_source geo_updated polygon import_note planning_reference planning_date interim_transfer'.split())
 FIELDS={
  'cards':CARD_FIELDS,'archived_cards':CARD_FIELDS,
- 'publishers':{'id','name','group','group_role','pioneer','aliases','contact_phone'},
+ 'publishers':{'id','name','group','group_role','pioneer','aliases','contact_phone','exclude_from_suggestions'},
  'loans':set('id card_id publisher_id assigned cycle_start returned initial reminder_count'.split()),
  'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
  'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
@@ -192,7 +192,7 @@ FIELDS={
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
               'loans':'loans.view','ib':'ib.view','notes':'notes.view','completions':'history.view','visits':'history.view'}
-CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency'.split())
+CONFIG_FIELDS=set('id schema congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance publisher_suggestion_limit folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency'.split())
 
 def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
@@ -260,6 +260,7 @@ def state_for(raw,user):
     if 'settings.manage' not in p and 'publishers.view' in p:
         from store import DEFAULT_PUBLISHER_CARD_GUIDANCE
         result['settings']['publisher_card_guidance']=deepcopy(raw['settings'].get('publisher_card_guidance', DEFAULT_PUBLISHER_CARD_GUIDANCE))
+        result['settings']['publisher_suggestion_limit']=raw['settings'].get('publisher_suggestion_limit',5)
     if 'settings.manage' not in p and {'publishers.view','loans.view'}<=p:
         for key in ('overdue_message_template','overdue_message_row_template','overdue_message_templates'):
             if key in raw['settings']:result['settings'][key]=deepcopy(raw['settings'][key])

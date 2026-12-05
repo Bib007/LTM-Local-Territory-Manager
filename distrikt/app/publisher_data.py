@@ -34,6 +34,9 @@ def normalized(data,old=None):
     result['group_role']=data.get('group_role',result.get('group_role',''))
     result['pioneer']=data.get('pioneer',result.get('pioneer',False))
     if 'contact_phone' in data:result['contact_phone']=normalize_contact_phone(data['contact_phone'])
+    if 'exclude_from_suggestions' in data:
+        if type(data['exclude_from_suggestions']) is not bool:raise ValueError('Vælg om forkynderen skal udelades fra forslag.')
+        result['exclude_from_suggestions']=data['exclude_from_suggestions']
     if not isinstance(result['group_role'],str) or result['group_role'] not in ROLES:raise ValueError('Vælg en gyldig gruppefunktion.')
     if type(result['pioneer']) is not bool:raise ValueError('Pioner skal være Ja eller Nej.')
     if result['group_role'] and not result['group']:raise ValueError('Angiv tjenestegruppe før gruppefunktion.')

@@ -1,13 +1,9 @@
-# LTM 1.15.3-beta.1
+# LTM 1.15.3-beta.2
 
-- **Sket siden sidst:** Se antal udleverede og indleverede kort siden din forrige login. Åbn detaljer med kort og tidspunkt samt de navne, din profil har adgang til.
-- **Private opgaver:** Vælg privat ved oprettelse. Opgaven vises kun til opretteren og den ansvarshavende.
-- **Indstillinger:** Redigér beskedskabeloner samlet under Indstillinger. IB-matchgrænsen er flyttet til IB-fanen under Kort og adresser.
-- **Google Drive:** Nye kort-PDF’er indeholder digitalt kort og printforside. Opdatér en tidligere upload for at erstatte PDF’en på samme link.
+- **Sket siden sidst:** Separate tællebokse og et kort for hver hændelse.
+- **Udlevering:** Udelad enkelte forkyndere fra de oftest valgte, og vælg, hvor mange forslag der vises (0–15).
 
 ## English
 
-- **Since your last login:** See counts of issued and returned cards, with card numbers, timestamps and the names your profile can access.
-- **Private tasks:** Mark a task private when creating it. Only its creator and assignee can see it.
-- **Settings:** Edit message templates together in Settings. The IB match threshold is now on the IB tab under Cards and addresses.
-- **Google Drive:** New card PDFs contain the digital map and printable front. Update a previous upload to replace the PDF at the same link.
+- **Since your last login:** Separate count tiles and a card for each event.
+- **Issuing cards:** Exclude individual publishers from quick suggestions and choose how many to show (0–15).
