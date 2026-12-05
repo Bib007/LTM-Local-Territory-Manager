@@ -185,6 +185,23 @@ class StorageTests(unittest.TestCase):
                     self.s.mutate('settings.save', {'overdue_message_template': bad})
                 self.assertEqual(self.s.get('settings', 'config')['overdue_message_template'], template)
 
+    def test_additional_overdue_templates_and_contact_phone(self):
+        extra=[{'name':'Fiktiv','body':'Hej {navn} {kort}','row':'{kortnummer} {kortnavn}'}]
+        self.s.mutate('settings.save', {'overdue_message_templates':extra,'overdue_message_row_template':'{kortnummer}'})
+        config=self.s.get('settings','config')
+        self.assertEqual(config['overdue_message_templates'],extra)
+        self.assertEqual(config['overdue_message_row_template'],'{kortnummer}')
+        with self.assertRaises(ValueError):
+            self.s.mutate('settings.save', {'overdue_message_templates':[{'name':'Fiktiv','body':'Ingen kort','row':'{kortnummer}'}]})
+        person=self.s.mutate('publisher.save',{'name':'Fiktiv telefon','contact_phone':'+45 12 34 56 78'})['id']
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'+4512345678')
+        self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon ændret'})
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'+4512345678')
+        with self.assertRaises(ValueError):
+            self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon','contact_phone':'1234'})
+        self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon','contact_phone':''})
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'')
+
     def test_role_guidance_config_is_local_persistent_and_never_blocks_loan_issue(self):
         defaults = {'member': 1, 'pioneer': 2, 'assistant': 2, 'overseer': 3}
         self.assertEqual(self.s.get('settings', 'config')['publisher_card_guidance'], defaults)
