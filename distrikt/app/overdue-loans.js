@@ -37,13 +37,22 @@ const OverdueLoans={
   catch(_){/* mutate presents its own error and does not retry automatically */}
   finally{this.reminderPending.delete(id);button.disabled=false;if(typeof document.querySelectorAll==='function')for(const node of document.querySelectorAll('[data-overdue="reminder-add"]'))if(node.dataset.id===id)node.disabled=false;}
  },
+ cardDetails(card){
+  const area=card.area_id?areaName(card.area_id):'';
+  const lines=(card.front_addresses||card.addresses||[]).map(a=>[a.road,a.numbers].filter(Boolean).join(' ')).filter(Boolean);
+  return {name:card.name||'',area,lines};
+ },
+ cardDetailsMarkup(card){
+  const {name,area,lines}=this.cardDetails(card);
+  return '<div class="overdueCardDetails" style="white-space:normal;overflow-wrap:anywhere;line-height:1.45;min-width:0">'+(name?'<div style="font-weight:600">'+esc(name)+'</div>':'')+(area?'<small style="display:block">'+esc(area)+'</small>':'')+lines.map(line=>'<small style="display:block">'+esc(line)+'</small>').join('')+'</div>';
+ },
  row(row,showPublisher=false){
   const {loan,card:c}=row;
-  return '<tr>'+(showPublisher?'<td>'+esc(row.name)+'</td>':'')+'<td><button class="link" data-action="detail" data-id="'+esc(c.id)+'">'+ui('Kort')+' '+esc(c.number)+'</button></td><td>'+fmt(loan.assigned)+'</td><td>'+this.loanAge(loan)+'</td><td><span class="overdueReminderCount" style="white-space:nowrap">['+this.reminderCount(loan)+'] '+(this.canCountReminders()?'<button type="button" data-overdue="reminder-add" data-id="'+esc(loan.id)+'" data-cycle="'+esc(loan.cycle_start)+'" data-publisher="'+esc(loan.publisher_id)+'" '+I18n.attribute('aria','Registrér en sendt påmindelse')+' '+(this.reminderPending.has(loan.id)?'disabled':'')+'>+1</button>':'')+'</span></td><td><div class="actions"><button type="button" data-overdue="message-one" data-id="'+esc(loan.publisher_id)+'" data-loan="'+esc(loan.id)+'">'+ui('Besked om dette kort')+'</button>'+(showPublisher?'<button type="button" data-overdue="message" data-id="'+esc(loan.publisher_id)+'">'+ui('Besked om alle for gamle kort')+'</button>':'')+'</div></td></tr>';
+  return '<tr>'+(showPublisher?'<td>'+esc(row.name)+'</td>':'')+'<td><button class="link" data-action="detail" data-id="'+esc(c.id)+'">'+ui('Kort')+' '+esc(c.number)+'</button>'+this.cardDetailsMarkup(c)+'</td><td>'+fmt(loan.assigned)+'</td><td>'+this.loanAge(loan)+'</td><td><span class="overdueReminderCount" style="white-space:nowrap">['+this.reminderCount(loan)+'] '+(this.canCountReminders()?'<button type="button" data-overdue="reminder-add" data-id="'+esc(loan.id)+'" data-cycle="'+esc(loan.cycle_start)+'" data-publisher="'+esc(loan.publisher_id)+'" '+I18n.attribute('aria','Registrér en sendt påmindelse')+' '+(this.reminderPending.has(loan.id)?'disabled':'')+'>+1</button>':'')+'</span></td><td><div class="actions"><button type="button" data-overdue="message-one" data-id="'+esc(loan.publisher_id)+'" data-loan="'+esc(loan.id)+'">'+ui('Besked om dette kort')+'</button>'+(showPublisher?'<button type="button" data-overdue="message" data-id="'+esc(loan.publisher_id)+'">'+ui('Besked om alle for gamle kort')+'</button>':'')+'</div></td></tr>';
  },
  filteredRows(){
   const search=query.toLocaleLowerCase('da-DK').trim();
-  return this.items().filter(r=>[r.name,r.card.number,r.card.name,r.card.internal_number].join(' ').toLocaleLowerCase('da-DK').includes(search));
+  return this.items().filter(r=>{const details=this.cardDetails(r.card);return [r.name,r.card.number,r.card.internal_number,details.name,details.area,...details.lines].join(' ').toLocaleLowerCase('da-DK').includes(search);});
  },
  printRows(sort){
   const byDate=(a,b)=>cmp(a.loan.assigned||a.loan.cycle_start,b.loan.assigned||b.loan.cycle_start)||cmp(a.card.number,b.card.number)||cmp(a.loan.id,b.loan.id);
@@ -84,7 +93,7 @@ const OverdueLoans={
   const groups=this.groups(rows),sorted=this.sort==='oldest';
   return '<section class="panel overdueLoans"><div class="between"><div><h2>'+ui('Distrikter udleveret for længe')+'</h2><p class="hint">'+ui('Opfølgning efter fire kalendermåneder uden registreret gennemgang. Ingen ændringer sker automatisk.')+'</p></div><div style="display:flex;align-items:flex-end;flex-direction:column;gap:8px"><button type="button" class="primary" style="min-height:44px;padding:12px 24px;font-size:1.05rem" data-overdue="print-options" '+(rows.length?'':'disabled')+'>'+ui('Print liste')+'</button><strong class="publisherGroupCount">'+ui('{count} distrikter udleveret for længe',{count:rows.length})+'</strong></div></div>'
    +(this.canEditTemplates()?'<div class="actions"><button type="button" data-overdue="edit-templates">'+ui('Redigér beskedskabeloner')+'</button></div>':'')
-   +'<div class="toolbar"><label for="search">'+ui('Søg forkynder eller kortnummer')+'</label><input id="search" aria-label="'+esc(I18n.text('Søg forkynder eller kortnummer'))+'" '+I18n.attribute('placeholder','Søg forkynder eller kortnummer')+' value="'+esc(query)+'">'
+   +'<div class="toolbar"><label for="search">'+ui('Søg forkynder, kort, område eller vej')+'</label><input id="search" aria-label="'+esc(I18n.text('Søg forkynder, kort, område eller vej'))+'" '+I18n.attribute('placeholder','Søg forkynder, kort, område eller vej')+' value="'+esc(query)+'">'
    +'<label for="overdueSort">'+ui('Vis efter')+'</label><select id="overdueSort" data-overdue="sort"><option value="publisher" '+(sorted?'':'selected')+'>'+ui('Forkynder')+'</option><option value="oldest" '+(sorted?'selected':'')+'>'+ui('Ældste udlevering først')+'</option></select></div>'
    +(sorted?(ordered.length?table(ordered,true):'<p class="hint">'+ui('Ingen distrikter udleveret for længe.')+'</p>')
     :(groups.length?'<div class="publisherGroups">'+groups.map(g=>'<section class="publisherGroup"><div class="publisherGroupHeading"><h3>'+esc(g.name)+'</h3><span>'+ui('{count} kort',{count:g.rows.length})+'</span><button data-overdue="message" data-id="'+esc(g.id)+'">'+ui('Besked om alle for gamle kort')+'</button></div>'+table(g.rows.slice().sort((a,b)=>cmp(a.loan.assigned,b.loan.assigned)),false)+'</section>').join('')+'</div>':'<p class="hint">'+ui('Ingen distrikter udleveret for længe.')+'</p>'))
@@ -127,7 +136,7 @@ const OverdueLoans={
   const first=person.name.trim().split(/\s+/)[0]||person.name,template=this.templates()[index]||this.templates()[0];
   const username=state.profile?.user?.name||'';
   const initials=username.trim().split(/[\s-]+/u).map(part=>Array.from(part).find(char=>/\p{L}/u.test(char))||'').join('').toLocaleUpperCase(I18n.language()==='en'?'en-GB':'da-DK');
-  const list=rows.map(r=>this.replaceVariables(template.row,{kortnummer:r.card.number,kortnavn:r.card.name||'',område:r.card.area_id?areaName(r.card.area_id):'',vejlinjer:(r.card.front_addresses||r.card.addresses||[]).map(a=>[a.road,a.numbers].filter(Boolean).join(' ')).join(', '),tid_siden_udlevering:this.loanAge(r.loan),udleveringsdato:fmt(r.loan.assigned)})).join('\n');
+  const list=rows.map(r=>{const details=this.cardDetails(r.card);return this.replaceVariables(template.row,{kortnummer:r.card.number,kortnavn:details.name,område:details.area,vejlinjer:details.lines.join(', '),tid_siden_udlevering:this.loanAge(r.loan),udleveringsdato:fmt(r.loan.assigned)});}).join('\n');
   return this.replaceVariables(template.body,{fornavn:first,navn:person.name,kort:list,brugernavn:username,initialer:initials});
  },
  showMessage(id,loanId=''){
