@@ -73,7 +73,7 @@ class AddressScheduleTests(unittest.TestCase):
         self.assertEqual(status['status'],'complete');self.assertEqual(status['last_result'],{'new':1,'changed':0,'retired':0})
         self.assertEqual(self.store.geo_state()['addresses'],[])
         changes=self.store.geo_state()['changes'];self.assertEqual(len(changes),1)
-        self.store.mutate('address.change.review',{'id':changes[0]['id'],'decision':'accept'})
+        self.store.mutate('address.change.review',{'id':changes[0]['id'],'decision':'accept','expected':changes[0]['review_token']})
         self.assertEqual(len(self.store.geo_state()['addresses']),1)
         self.assertGreater(status['next_due'],status['completed_at'])
     def test_partial_results_do_not_retire_and_retry_survives_restart(self):

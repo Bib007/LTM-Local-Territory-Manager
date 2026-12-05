@@ -8,6 +8,12 @@ const run=s=>vm.runInContext(s,c);run('esc=I18n.escape;ui=(v,p)=>I18n.label(v,p)
 c.plan={token:'FICTIONAL',new:0,update:1,existing:0,errors:[],invalid:0,rows:[{line:2,status:'update',before:{name:'Fiktiv <A>',group:'G & 1',group_role:'',pioneer:false},record:{name:'Fiktiv <A>',group:'G & 2',group_role:'assistant',pioneer:true}}]};
 for(const language of ['da','en']){run(`I18n.set('${language}');PublisherImportUI.preview=plan;PublisherImportUI.paint()`);assert.match(el('publisherImportPreview').innerHTML,/Fiktiv &lt;A&gt;/);assert.match(el('publisherImportPreview').innerHTML,/G &amp; 2/);assert.ok(!el('publisherImportPreview').innerHTML.includes('<A>'));}
 assert.match(el('publisherImportPreview').innerHTML,/0 new/);assert.match(el('publisherImportPreview').innerHTML,/Assistant/);assert.match(el('publisherImportPreview').innerHTML,/Approve group list/);
+run('PublisherImportUI.preview={...plan,update:0,existing:1};PublisherImportUI.paint()');
+assert.match(el('publisherImportStatus').innerHTML,/The group list contains no changes/);
+assert.match(el('publisherImportPreview').innerHTML,/data-publisher-import="apply" disabled/);
+run('PublisherImportUI.preview={...plan,invalid:1};PublisherImportUI.paint()');
+assert.match(el('publisherImportPreview').innerHTML,/Rejected rows 1/);
+assert.match(el('publisherImportPreview').innerHTML,/data-publisher-import="apply" disabled/);
 c.api=async(url,body)=>{requests.push(body);return {json:async()=>({result:{...c.plan,token:body.data.name}})};};
 (async()=>{
  let release;c.old={name:'old.csv',size:10,text:()=>new Promise(r=>release=r)};c.next={name:'new.csv',size:10,text:async()=>'fictional'};

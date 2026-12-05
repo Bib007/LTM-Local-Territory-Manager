@@ -293,6 +293,8 @@ class WorkflowStore:
             pending=self.require('geo',data.get('id'))
             if pending.get('entity')!='address_change':raise ValueError('Vælg en adresseændring.')
             if data.get('decision') not in ('accept','reject'):raise ValueError('Vælg godkend eller afvis.')
+            if data.get('expected')!=self.address_change_token(pending):
+                raise ValueError('Adressen er ændret. Genindlæs kontrollen.')
             if data['decision']=='accept':
                 after=pending['after'];current=self.get('geo',after['id'])
                 if current!=pending.get('before'):raise ValueError('Adressen er ændret. Genindlæs kontrollen.')

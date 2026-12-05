@@ -18,7 +18,7 @@ const SetupUI={autoDivisionEnabled:false,session:0,previewSequence:0,fileSequenc
    const result=await response.json();if(!current())return false;await GeoUI.load();if(!current())return false;
    const updated=await refresh({guard:current});if(updated===false||!current())return false;
    if(action==='setup.apply'){this.plan=null;this.step=4;toast(I18n.format('{count} kort er oprettet i kassen. Du kan nu importere IB.',{count:result.result.count}));}
-   else{this.ib=null;this.ibMapping?.dispose();this.ibMapping=null;this.ibContent='';toast(I18n.format('{count} IB importeret. De berørte bagsider skal ajourføres.',{count:result.result.count}));}
+   else{this.ib=null;this.ibMapping?.dispose();this.ibMapping=null;this.ibContent='';this.ibName='';const receipt=result.result;toast(I18n.format('IB importeret {count} · sprunget over {skipped} · bagsider til genprint {cards}',{count:receipt.count,skipped:receipt.skipped??context.ib.existing??0,cards:receipt.cards??0}));}
    return result;
   });}finally{if(this.session===context.session)this.busy=false;if(samePage())render();}
  },

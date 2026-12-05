@@ -51,8 +51,47 @@ class WorkspaceTests(unittest.TestCase):
   self.s.mutate('geo.import',{'records':r,'source':'DAR / Datafordeleren','label':'Opdatering','complete_road':{'road':records[0]['road'],'postcode':'9999'},'review_changes':True})
   changes=self.s.geo_state()['changes'];self.assertEqual({a['kind'] for a in changes},{'new','changed','retired'})
   self.assertNotEqual(self.s.get('geo',records[0]['id'])['lng'],10.9);self.assertIsNone(self.s.get('geo','new-one'));self.assertFalse(self.s.get('geo',records[3]['id']).get('retired',False))
-  item=next(a for a in changes if a['kind']=='changed');self.s.mutate('address.change.review',{'id':item['id'],'decision':'accept'})
+  item=next(a for a in changes if a['kind']=='changed');self.s.mutate('address.change.review',{'id':item['id'],'decision':'accept','expected':item['review_token']})
   self.assertEqual(self.s.get('geo',records[0]['id'])['lng'],10.9);self.assertNotEqual(self.s.get('cards',c)['geo_addresses'][0]['lng'],10.9)
+ def test_address_review_is_bound_to_the_displayed_proposal(self):
+  card,records=self.geo_card()
+  original=records[0]
+  self.s.mutate('geo.manual',{'id':'manual:fictional','road':'Fiktiv sidevej','number':'4',
+                              'postcode':'9999','lng':10,'lat':55})
+  manual=self.s.require('geo','manual:fictional')
+  self.s.mutate('ib.save',{'card_id':card,'road':original['road'],'number':'1','date':'2026-01-01'})
+  self.s.mutate('completion.record',{'card_id':card,'date':'2026-01-02'})
+  before={module:self.s.all(module) for module in ('cards','ib','completions','loans')}
+  def propose(lng):
+   self.s.mutate('geo.import',{'records':[dict(original,lng=lng)],'source':'DAR / Datafordeleren',
+                               'label':'Fiktiv opdatering','review_changes':True})
+   return self.s.geo_state()['changes'][0]
+  first=propose(10.2)
+  next_change=propose(10.3)
+  self.assertNotEqual(first['review_token'],next_change['review_token'])
+  self.assertEqual(next_change['review_token'],propose(10.3)['review_token'])
+  for decision in ('accept','reject'):
+   with self.subTest(decision=decision):
+    with self.assertRaisesRegex(ValueError,'Adressen er ændret'):
+     self.s.mutate('address.change.review',{'id':first['id'],'decision':decision,'expected':first['review_token']})
+    self.assertEqual(self.s.geo_state()['changes'][0]['review_token'],next_change['review_token'])
+    self.assertEqual(self.s.get('geo',original['id'])['lng'],original['lng'])
+  self.s.mutate('address.change.review',{'id':next_change['id'],'decision':'accept','expected':next_change['review_token']})
+  self.assertEqual(self.s.get('geo',original['id'])['lng'],10.3)
+  self.assertEqual({module:self.s.all(module) for module in before},before)
+  self.assertEqual(self.s.require('geo','manual:fictional'),manual)
+
+ def test_matching_source_clears_a_reverted_address_proposal(self):
+  _,records=self.geo_card()
+  original=records[0]
+  def review(record):
+   self.s.mutate('geo.import',{'records':[record],'source':'DAR / Datafordeleren',
+                               'label':'Fiktiv opdatering','review_changes':True})
+  review(dict(original,lng=10.2))
+  self.assertEqual(len(self.s.geo_state()['changes']),1)
+  review(original)
+  self.assertEqual(self.s.geo_state()['changes'],[])
+  self.assertEqual(self.s.get('geo',original['id'])['lng'],original['lng'])
  def test_split_requires_preview_confirmation_and_preserves_ib_and_history(self):
   c,records=self.geo_card();self.s.mutate('completion.record',{'card_id':c,'date':'2026-01-01'});self.s.mutate('ib.save',{'card_id':c,'address_id':records[0]['id'],'date':'2026-01-01'})
   payload={'mode':'split','ids':[c],'number':'2','address_ids':[records[0]['id'],records[1]['id']]};p=self.s.mutate('card.restructure.preview',payload)
@@ -270,7 +309,8 @@ class WorkspaceTests(unittest.TestCase):
  def test_note_changes_keep_geographic_cache_but_reject_updates_clear_it(self):
   c,r=self.geo_card();one=self.s.geo_state();self.s.mutate('note.save',{'text':'Generel note'});self.assertIs(one,self.s.geo_state())
   self.s.mutate('geo.import',{'records':[dict(r[0],lng=10.9)],'label':'Opdatering','source':'DAR / Datafordeleren','review_changes':True});self.assertEqual(len(self.s.geo_state()['changes']),1)
-  self.s.mutate('address.change.review',{'id':'change:'+r[0]['id'],'decision':'reject'});self.assertEqual(self.s.geo_state()['changes'],[])
+  change=self.s.geo_state()['changes'][0]
+  self.s.mutate('address.change.review',{'id':change['id'],'decision':'reject','expected':change['review_token']});self.assertEqual(self.s.geo_state()['changes'],[])
  def test_original_s13_has_standalone_completion_and_archived_history(self):
   from pdf_export import allocation_rows
   c=self.card();self.s.mutate('completion.record',{'card_id':c,'date':'2026-10-01'});state=self.s.state();rows=allocation_rows(state,2027)

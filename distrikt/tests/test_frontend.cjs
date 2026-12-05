@@ -51,6 +51,15 @@ run("I18n.set('da')");run(`state={cards:[],areas:[],publishers:[],loans:[],compl
  assert.match(run('Workspace.tasks()'),/Fiktiv udført/);assert.doesNotMatch(run('Workspace.tasks()'),/Fiktiv egen åben/);
  run("I18n.set('en')");
  assert.match(run('Workspace.tasks()'),/Responsible person/);assert.match(run('Workspace.tasks()'),/Open tasks/);
+ run(`state.cards=[{id:'task-card',number:'413',internal_number:'INT-413'}];state.notes=[
+  {id:'early',text:'Første frist',card_id:'task-card',created:'2026-09-10',recurrence:{frequency:'monthly',next_due:'2026-11-01'}},
+  {id:'late',text:'Sidste frist',created:'2026-10-10',recurrence:{frequency:'monthly',next_due:'2026-11-20'}}];
+  Workspace.taskFilter='planned';Workspace.taskOwnerFilter='all';`);
+ const planned=run('Workspace.tasks()');
+ assert(planned.indexOf('Første frist')<planned.indexOf('Sidste frist'),'Planned tasks sort by next due date');
+ run("Workspace.taskQuery=' INT-413 '");
+ assert.match(run('Workspace.tasks()'),/Første frist/);
+ assert.doesNotMatch(run('Workspace.tasks()'),/Sidste frist/);
  run("I18n.set('da');{const saved=JSON.parse(taskPageSnapshot);state=saved.state;Workspace.taskFilter=saved.taskFilter;Workspace.taskOwnerFilter=saved.taskOwnerFilter;Workspace.taskQuery=saved.taskQuery;}");
  console.log('Tasks: compact status/owner filters, combined selection, English labels and address check order passed.');
 }
@@ -120,6 +129,8 @@ run("I18n.set('da')");run(`state={cards:[],areas:[],publishers:[],loans:[],compl
   run("territorySort='number'");
   assert.deepEqual(Array.from(run('territoryCards().map(c=>c.id)')),['recent','unknown2']);
   assert.equal(run('area'),'north');assert.equal(run('status'),'Kort i mappen');assert.equal(run('query'),'fiktiv');
+  run("state.cards[0].name='Fiktivt område 19';state.cards[1].internal_number='19';state.cards[2].number='19';query=' 19 ';area='';status='Alle'");
+  assert.deepEqual(Array.from(run('territoryCards().map(c=>c.id)')),['old','unknown2','recent'],'Exact public and internal numbers precede incidental matches');
   run("query='ingen-matches';territorySort='oldest'");
   assert.equal(run('territoryCards().length'),0);
   assert(run('territories().includes("Ingen kort fundet.")'));
@@ -164,8 +175,11 @@ assert.equal(run("RoadSearch.normalize('Gammel Fiktivvej')"),run("RoadSearch.nor
 assert.equal(run("RoadSearch.local('gammel', '9999').length"),0);
 run(`GeoUI.data.addresses.push({id:'miss',road:'Gl. Fiktivvej',number:'3',postcode:'9999',floor:'',door:'',lng:10.001,lat:55.001,count:1,type:'Hus',label:'Gl. Fiktivvej 3'});GeoUI.data.status={a1:{card_id:'c3',card_number:'3'},a2:{card_id:'c3',card_number:'3'},miss:{within:[{card_id:'c3',card_number:'3'}]}};`);
 assert.equal(run("RoadSearch.local('gammel fiktivvej', '9999')[0].road"),'Gl. Fiktivvej');
-assert.equal(run('missingAddresses().length'),1);
-run("query='';addressTab='Mangler på kort';addressPostcode='';addressPage=0;");assert(run("addressesPage().includes('Tilføj til kort')"));assert(run("addressesPage().includes('Se bort fra')"));
+run("query='';addressTab='Mangler på kort';addressPostcode='';addressPage=0;");
+const missingAddressList=run('addressesPage()');
+assert.equal((missingAddressList.match(/data-geo="assign-address"/g)||[]).length,1);
+assert.match(missingAddressList,/data-geo="assign-address" data-id="miss"/);
+assert.match(missingAddressList,/Ophæv Se bort fra|Se bort fra/);
 run("addressTab='Inden for kortgrænse'");assert(run("addressesPage().includes('Grænse for kort 3')"));
 run("addressTab='IB'");assert(run("addressesPage().includes('Tilføj IB')"));
 run("page='Opfølgninger';Workspace.followupFilter='reprint'");assert(run("Workspace.followups().includes('Print ændrede forsider')"));
