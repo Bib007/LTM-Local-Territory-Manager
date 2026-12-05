@@ -4,6 +4,8 @@
 
 - Rediger standardbeskeden og flere navngivne beskedskabeloner direkte fra for gamle distriktsudleveringer. Indsæt felter for navn, brugernavn, kortnummer, kortnavn, område, vejlinjer, udleveringsdato og alder. Kortlinjen gentages automatisk for alle relevante kort.
 - Gem et valgfrit telefonnummer med landekode på forkynderen. Åbn en færdigudfyldt WhatsApp-samtale ved et aktivt valg; beskeder sendes aldrig automatisk. Telefonnumre beskyttes af adgangsrettigheder og backupvalidering.
+- Registrér manuelt sendte påmindelser med +1 pr. kort og aktuel gennemgangscyklus. Vælg en besked om ét kort eller alle for gamle kort hos forkynderen. Generering eller åbning af WhatsApp tæller ikke som afsendelse.
+
 
 ## 1.15.2-beta.5 · 2026-12-05
 
