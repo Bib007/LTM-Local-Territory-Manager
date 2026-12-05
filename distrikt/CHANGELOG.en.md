@@ -1,5 +1,10 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.7 · 2026-12-05
+
+- Show the reminder count in a rounded badge and the WhatsApp action as a green button with a phone/chat icon.
+- Add and save a missing phone number directly in the message dialog without losing the draft or territory selection. Existing phone numbers and other publisher details are not overwritten.
+
 ## 1.15.2-beta.6 · 2026-12-05
 
 - Edit the default and multiple named reminder templates directly from overdue assignments. Insert publisher and username fields, territory number, name, area, street lines, assignment date and age. The territory template repeats automatically for each relevant card.
