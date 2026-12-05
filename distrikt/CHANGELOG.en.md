@@ -1,5 +1,12 @@
 # Changelog (English and original historical notes)
 
+## 1.15.3-beta.1 · 2026-12-05
+
+- **Since your last login:** See counts of issued and returned cards, with card numbers, timestamps and the names your profile can access.
+- **Private tasks:** Mark a task private when creating it. Only its creator and assignee can see it.
+- **Settings:** Edit message templates together in Settings. The IB match threshold is now on the IB tab under Cards and addresses.
+- **Google Drive:** New card PDFs contain the digital map and printable front. Update a previous upload to replace the PDF at the same link.
+
 ## 1.15.2 · 2026-12-05
 
 - **Overdue territories:** Search by publisher, territory number, name, area or street. See territory details in the list and printout, sort by date or publisher, and print a separate box for each publisher.

@@ -101,7 +101,7 @@ const OverdueLoans={
    +'<p class="hint">'+ui('Tryk +1, når en påmindelse er sendt. Tælleren nulstilles ved en ny gennemgang.')+'</p>'
    +'<p class="hint">'+ui('Beskeden oprettes lokalt og sendes ikke automatisk. Kontrollér oplysningerne, før du sender en SMS.')+'</p></section>';
  },
- canEditTemplates(){return this.allowed()&&(!state.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.has('settings.manage')));},
+ canEditTemplates(){return !state.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.has('settings.manage'));},
  defaultRowTemplate(){return '• '+I18n.text('Kort')+' {kortnummer} – {tid_siden_udlevering} ('+I18n.text('udleveret')+' {udleveringsdato})';},
  templates(){
   return [{name:I18n.text('Standard'),body:state.settings?.overdue_message_template||this.defaultTemplate(),row:state.settings?.overdue_message_row_template||this.defaultRowTemplate()},...(Array.isArray(state.settings?.overdue_message_templates)?state.settings.overdue_message_templates:[])];

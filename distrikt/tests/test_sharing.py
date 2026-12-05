@@ -56,7 +56,7 @@ class SharingTests(unittest.TestCase):
         return self.s.mutate('loan.finish',{'id':self.loan,'date':'2026-01-02','complete':retain,'retain':retain})
     def issue_again(self):
         self.loan=self.s.mutate('loan.issue',{'card_id':self.c,'publisher_id':self.publisher,'date':'2026-01-03','initial':True})['id']
-    def test_png_upgrades_to_a_paginated_address_pdf_on_the_same_drive_file(self):
+    def test_png_upgrades_to_a_two_page_pdf_on_the_same_drive_file(self):
         from pypdf import PdfReader
         self.enqueue()
         self.p.process_one()
@@ -69,13 +69,10 @@ class SharingTests(unittest.TestCase):
         self.assertEqual(updated_id,old['file_id'])
         self.assertEqual(current['front_url'],old['front_url'])
         reader=PdfReader(io.BytesIO(pdf))
-        self.assertEqual(len(reader.pages),3)
-        self.assertEqual([len(page.images) for page in reader.pages],[1,1,0])
-        index=reader.pages[2].extract_text()
-        self.assertIn('ADRESSELISTE',index)
-        self.assertIn('Fiktiv vej',index)
-        self.assertIn('001 1',index)
-        self.assertIn('002 3',index)
+        self.assertEqual(len(reader.pages),2)
+        self.assertEqual([len(page.images) for page in reader.pages],[1,1])
+        self.assertNotIn('address_list',self.p.prepare(self.c))
+        self.assertNotIn('ADRESSELISTE',''.join(page.extract_text() for page in reader.pages))
         self.assertNotIn(b'PRIVATE_METADATA',pdf)
         self.assertEqual(current['render_revision'],RENDER_REVISION)
         with self.assertRaises(ValueError):
@@ -96,7 +93,7 @@ class SharingTests(unittest.TestCase):
         self.p.process_one()
         pdf=self.p.drive.uploads[-1][0]
         pages=PdfReader(io.BytesIO(pdf)).pages
-        self.assertEqual(len(pages),3)
+        self.assertEqual(len(pages),2)
         for page in pages:
             self.assertIn('BAG Light',page.extract_text())
             self.assertIn('Syke Ryhti',page.extract_text())

@@ -1,5 +1,12 @@
 # Ændringslog
 
+## 1.15.3-beta.1 · 2026-12-05
+
+- **Sket siden sidst:** Se antal udleverede og indleverede kort siden din forrige login. Åbn detaljer med kort og tidspunkt samt de navne, din profil har adgang til.
+- **Private opgaver:** Vælg privat ved oprettelse. Opgaven vises kun til opretteren og den ansvarshavende.
+- **Indstillinger:** Redigér beskedskabeloner samlet under Indstillinger. IB-matchgrænsen er flyttet til IB-fanen under Kort og adresser.
+- **Google Drive:** Nye kort-PDF’er indeholder digitalt kort og printforside. Opdatér en tidligere upload for at erstatte PDF’en på samme link.
+
 ## 1.15.2 · 2026-12-05
 
 - **For gamle distrikter:** Søg på forkynder, kortnummer, kortnavn, område og vej. Se kortoplysninger direkte i oversigten og på print, sortér efter dato eller forkynder, og få hver forkynder i sin egen printboks.

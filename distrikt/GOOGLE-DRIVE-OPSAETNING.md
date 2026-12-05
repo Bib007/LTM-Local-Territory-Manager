@@ -40,7 +40,7 @@ Slet forbindelsesfilen fra Downloads bagefter. Google-klientfilen kan hentes ige
 
 1. Åbn et distriktskort med gemt geografi og adresser.
 2. I den geografiske visning: vælg Publicér / opdater på Google Drive.
-3. Gennemgå forhåndsvisningen. Side 1 er det digitale kort, side 2 er printforsiden, og fra side 3 vises den søgbare adresseliste. Listen fortsætter på flere sider efter behov.
+3. Gennemgå forhåndsvisningen. Side 1 er det digitale kort, side 2 er printforsiden.
 4. Markér godkendelse, og publicér. Serveren sætter PDF’en i kø og håndterer upload og rettigheder.
 5. Under Deling og QR vises kortet som åbent, når det er udleveret, eller lukket og klar til næste udlevering. QR-koden vises nu automatisk nederst til højre på kortets forside, også ved print på fortrykte kort. Åbn kortet → Print forside. Du kan desuden hente QR-koden eller printe et særskilt mærke.
 6. Kontrollér først, at den private fil er lukket for andre. Udlevér testkortet, vent på status Åbent · kortet er udleveret, og prøv PDF-linket uden Google-login og QR-koden fra telefonen.
