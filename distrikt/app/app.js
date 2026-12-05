@@ -539,18 +539,30 @@ function mapSvg(done=new Set(),cards=state.cards,draft=null,forceLegacy=false){i
 function monthlyChart(){let events=eventsInYear(),visits=state.visits.filter(v=>serviceYear(v.date)===year).sort((a,b)=>cmp(a.date,b.date)),latest=state.visits.slice().sort((a,b)=>cmp(b.date,a.date))[0],counts=Array.from({length:12},(_,i)=>{let d=new Date(year-1,8+i,1),key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;return {key,label:d.toLocaleDateString('da-DK',{month:'short'}),n:events.filter(e=>e.date.startsWith(key)).length};}),max=Math.max(3,...counts.map(c=>c.n));return `<div class="reportchart"><h3><span data-ui="Gennemgange i tjenesteåret">Gennemgange i tjenesteåret</span></h3><svg viewBox="0 0 760 285" role="img" aria-label="Månedlige gennemgange med gule markører for KTM-besøg">${[0,1,2,3].map(i=>`<line x1="45" y1="${225-i*50}" x2="715" y2="${225-i*50}" stroke="#e1e9ee"/><text x="33" y="${229-i*50}" text-anchor="end" font-size="10" fill="#7a8c98">${Math.round(max*i/3)}</text>`).join('')}${counts.map((c,i)=>{let h=c.n/max*150;return `<rect x="${58+i*54}" y="${225-h}" width="32" height="${Math.max(1,h)}" rx="4" fill="#5b83a3"/><text x="${74+i*54}" y="${216-h}" text-anchor="middle" font-size="11" fill="#42637c">${c.key>state.today.slice(0,7)?'—':c.n}</text><text x="${74+i*54}" y="247" text-anchor="middle" font-size="11" fill="#7a8c98">${c.label}</text>`;}).join('')}${visits.map((v,i)=>{let idx=counts.findIndex(c=>c.key===v.date.slice(0,7)),d=new Date(v.date+'T12:00:00'),days=new Date(d.getFullYear(),d.getMonth()+1,0).getDate(),x=58+idx*54+(d.getDate()-1)/days*45,labelY=25+(i%3)*13;return `<line x1="${x}" y1="65" x2="${x}" y2="226" stroke="#d1a534" stroke-width="2" stroke-dasharray="4 3"/><path d="M${x-4} 72 L${x} 64 L${x+4} 72" stroke="#d1a534" fill="none" stroke-width="2"/><text x="${Math.min(650,Math.max(110,x))}" y="${labelY}" text-anchor="middle" fill="#946e18" font-size="10">${v.id===latest?.id?'Sidste besøg · ':''}${fmt(v.date)}</text>`;}).join('')}</svg>${visits.length?`<p class="hint">Gule pile: ${visits.map(v=>fmt(v.date)).join(' · ')}</p>`:'<p class="hint"><span data-ui="Tilføj KTM-besøg for at vise gule pile på grafen.">Tilføj KTM-besøg for at vise gule pile på grafen.</span></p>'}</div>`;}
 function allocationRows(start=`${year-1}-09-01`,end=`${year}-08-31`){
   const rows=[];
-  const loanIds=new Set(state.loans.map(l=>l.id));
+  const loansByCard=new Map(),completionsByCard=new Map();
+  for(const [records,index] of [[state.loans,loansByCard],[state.completions,completionsByCard]]){
+    for(const record of records){
+      if(!index.has(record.card_id))index.set(record.card_id,[]);
+      index.get(record.card_id).push(record);
+    }
+  }
   for(const c of [...state.cards,...(state.archived_cards||[])].filter(c=>!c.planned).sort((a,b)=>cmp(a.number,b.number))){
-    const allocations=[];
-    for(const l of state.loans.filter(l=>l.card_id===c.id).sort((a,b)=>cmp(a.assigned,b.assigned))){
-      const finished=state.completions.filter(e=>e.loan_id===l.id).sort((a,b)=>cmp(a.date,b.date));
+    const allocations=[],loans=loansByCard.get(c.id)||[],completions=completionsByCard.get(c.id)||[];
+    const linked=new Map(loans.map(l=>[l.id,[]])),unlinked=[];
+    for(const entry of completions){
+      if(linked.has(entry.loan_id))linked.get(entry.loan_id).push(entry);
+      else if(entry.date>=start&&entry.date<=end)unlinked.push({person:'',assigned:null,completed:entry.date});
+    }
+    for(const l of loans.sort((a,b)=>cmp(a.assigned,b.assigned))){
+      const finished=linked.get(l.id).sort((a,b)=>cmp(a.date,b.date));
       let cycle=l.assigned;
       for(const e of finished){const assigned=e.assigned||cycle;if(assigned<=end&&e.date>=start)allocations.push({person:publisherName(l.publisher_id),assigned,completed:e.date<=end?e.date:null});cycle=e.date;}
       cycle=l.cycle_start||cycle;
       if((!l.returned||l.returned>=start)&&cycle<=end&&!(finished.length&&l.returned===finished[finished.length-1].date))allocations.push({person:publisherName(l.publisher_id),assigned:cycle,completed:null});
     }
-    allocations.push(...state.completions.filter(e=>e.card_id===c.id&&!loanIds.has(e.loan_id)&&e.date>=start&&e.date<=end).map(e=>({person:'',assigned:null,completed:e.date})));allocations.sort((a,b)=>cmp(a.assigned||a.completed,b.assigned||b.completed));
-    const previous=state.completions.filter(e=>e.card_id===c.id).flatMap(e=>[e.date,e.previous_completed]).concat(c.last_completed).filter(d=>d&&d<start).sort().pop();
+    for(const entry of unlinked)allocations.push(entry);
+    allocations.sort((a,b)=>cmp(a.assigned||a.completed,b.assigned||b.completed));
+    const previous=completions.flatMap(e=>[e.date,e.previous_completed]).concat(c.last_completed).filter(d=>d&&d<start).sort().pop();
     for(let i=0;i<Math.max(1,Math.ceil(allocations.length/4));i++)rows.push({number:c.number+(i?(I18n.language()==='en'?' cont.':' forts.'):''),previous,allocations:allocations.slice(i*4,i*4+4)});
   }
   return rows;

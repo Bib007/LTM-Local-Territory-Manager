@@ -17,35 +17,56 @@ const HistoryGrid={
   if(stamp>state.today)throw Error('Datoen må ikke ligge i fremtiden.');
   return stamp;
  },
- datesFor(id){return state.completions.filter(e=>e.card_id===id).sort((a,b)=>a.date.localeCompare(b.date));},
- loansFor(id){return state.loans.filter(l=>l.card_id===id).sort((a,b)=>a.assigned.localeCompare(b.assigned)||a.id.localeCompare(b.id));},
+ byCard(records){
+  const index=new Map();
+  for(const record of records){
+   if(!index.has(record.card_id))index.set(record.card_id,[]);
+   index.get(record.card_id).push(record);
+  }
+  return index;
+ },
  problem(c,loans){return loans.some(l=>l.returned&&l.returned<l.assigned)||loans.some((l,i)=>loans.some((other,j)=>i!==j&&l.assigned<(other.returned||'9999-12-31')&&other.assigned<(l.returned||'9999-12-31')))||Boolean(c.archived&&loans.some(l=>!l.returned));},
- visible(){
+ visible(loansByCard=this.byCard(state.loans),datesByCard=this.byCard(state.completions)){
   const q=this.query.trim().toLocaleLowerCase('da-DK');
   return [...state.cards,...(state.archived_cards||[])].filter(c=>{
-   const loans=this.loansFor(c.id),active=loans.find(l=>!l.returned);
-   const issue=this.problem(c,loans),hay=[c.number,c.name,areaName(c.area_id),...loans.map(l=>publisherName(l.publisher_id,''))].join(' ').toLocaleLowerCase('da-DK');
-   return (!q||hay.includes(q))&&(this.filter==='all'||this.filter==='active'&&active||this.filter==='empty'&&!loans.length||this.filter==='review'&&issue);
+   const loans=loansByCard.get(c.id)||[];
+   if(this.filter==='active'&&!loans.some(l=>!l.returned))return false;
+   if(this.filter==='empty'&&(loans.length||datesByCard.has(c.id)||c.last_completed))return false;
+   if(this.filter==='review'&&!this.problem(c,loans))return false;
+   if(!q)return true;
+   return [c.number,c.internal_number,c.name,c.internal_name,areaName(c.area_id),...loans.map(l=>publisherName(l.publisher_id,''))]
+    .join(' ').toLocaleLowerCase('da-DK').includes(q);
   }).sort((a,b)=>cmp(a.number,b.number));
  },
  dateCell(loan,field){
   if(!loan)return '<span class="hg-empty">—</span>';
-  const raw=loan[field]||'',label=field==='assigned'?'Udleveret':'Indleveret',editable=this.canEdit();
+  const raw=loan[field]||'',isAssignment=field==='assigned',editable=this.canEdit();
   if(!editable)return '<span>'+esc(this.dateText(raw)||'—')+'</span>';
   const attrs=' data-hg-id="'+esc(loan.id)+'" data-hg-field="'+field+'"';
-  return '<div class="hg-date"><input type="text" class="hg-date-text"'+attrs+' data-hg-date="text" aria-label="'+label+' · DD.MM.ÅÅÅÅ" placeholder="DD.MM.ÅÅÅÅ" value="'+esc(this.dateText(raw))+'" inputmode="numeric" autocomplete="off" maxlength="10" title="DD.MM.ÅÅÅÅ eller ÅÅÅÅ-MM-DD"><input type="date" class="hg-date-picker"'+attrs+' data-hg-date="picker" aria-label="Vælg '+label.toLocaleLowerCase('da-DK')+' i kalender" max="'+esc(state.today)+'" value="'+esc(raw)+'"></div>';
+  const textLabel=I18n.attribute('aria',isAssignment?'Udleveringsdato · DD.MM.ÅÅÅÅ':'Indleveringsdato · DD.MM.ÅÅÅÅ');
+  const pickerLabel=I18n.attribute('aria',isAssignment?'Vælg udleveringsdato i kalenderen':'Vælg indleveringsdato i kalenderen');
+  const formatHint=I18n.attribute('title','DD.MM.ÅÅÅÅ eller ÅÅÅÅ-MM-DD');
+  return '<div class="hg-date"><input type="text" class="hg-date-text"'+attrs+' data-hg-date="text" '+textLabel+' placeholder="DD.MM.ÅÅÅÅ" value="'+esc(this.dateText(raw))+'" inputmode="numeric" autocomplete="off" maxlength="10" '+formatHint+'><input type="date" class="hg-date-picker"'+attrs+' data-hg-date="picker" '+pickerLabel+' max="'+esc(state.today)+'" value="'+esc(raw)+'"></div>';
  },
- details(c,loans){
-  const known=new Set(loans.map(l=>l.id)),unlinked=this.datesFor(c.id).filter(e=>!e.loan_id||!known.has(e.loan_id));
+ details(loans,dates){
+  const known=new Set(loans.map(l=>l.id)),byLoan=new Map(),unlinked=[];
+  for(const entry of dates){
+   if(!known.has(entry.loan_id)){unlinked.push(entry);continue;}
+   if(!byLoan.has(entry.loan_id))byLoan.set(entry.loan_id,[]);
+   byLoan.get(entry.loan_id).push(entry);
+  }
+  const loanLine=loan=>Workspace.loanLine(loan,byLoan.get(loan.id)||[]);
   const ordered=loans.slice().reverse(),older=ordered.slice(3);
-  return '<details class="hg-details"><summary>Hele historikken ('+loans.length+' udleveringer · '+this.datesFor(c.id).length+' gennemgange)</summary><div class="hg-full">'+
-    ordered.slice(0,3).map(l=>Workspace.loanLine(l)).join('')+
-    (older.length?'<details><summary>'+ui('{count} tidligere udleveringer',{count:older.length})+'</summary>'+older.map(l=>Workspace.loanLine(l)).join('')+'</details>':'')+
+  return '<details class="hg-details"><summary>Hele historikken ('+loans.length+' udleveringer · '+dates.length+' gennemgange)</summary><div class="hg-full">'+
+    ordered.slice(0,3).map(loanLine).join('')+
+    (older.length?'<details><summary>'+ui('{count} tidligere udleveringer',{count:older.length})+'</summary>'+older.map(loanLine).join('')+'</details>':'')+
     (unlinked.length?'<h4>Øvrige gennemgange</h4>'+unlinked.map(e=>'<p>'+esc(this.dateText(e.date))+' · '+(e.loan_id?'Udlevering ikke fundet':'Uden udlevering')+'</p>').join(''):'')+
     (!loans.length&&!unlinked.length?'<p>Ingen historik registreret</p>':'')+'</div></details>';
  },
- row(c){
-  const loans=this.loansFor(c.id),latest=loans.slice(-2),active=loans.find(l=>!l.returned),issue=this.problem(c,loans);
+ row(c,cardLoans,cardDates){
+  const loans=cardLoans.slice().sort((a,b)=>a.assigned.localeCompare(b.assigned)||a.id.localeCompare(b.id));
+  const dates=cardDates.slice().sort((a,b)=>a.date.localeCompare(b.date));
+  const latest=loans.slice(-2),active=loans.find(l=>!l.returned),issue=this.problem(c,loans);
   const placement=active?'Udleveret · '+publisherName(active.publisher_id):c.archived?'Arkiveret':c.in_folder?'I mappen':'I kassen';
   const edit=this.canEdit()&&!c.archived;
   const status=issue?'Kontrollér rækkefølge':placement;
@@ -63,23 +84,30 @@ const HistoryGrid={
    '<div class="hg-card-description"><h3>'+esc(c.name||areaName(c.area_id))+'</h3><small>Senest gennemgået: '+esc(this.dateText(c.last_completed)||'ukendt')+'</small></div></div>'+
    '<div class="hg-card-actions"><span class="hg-status '+statusClass+'">'+esc(status)+'</span>'+
    (edit?'<button type="button" data-hg-add="'+esc(c.id)+'">+ Udlevering</button>':'')+'</div></header>'+
-   '<div class="hg-periods">'+history+'</div>'+this.details(c,loans)+'</article>';
+   '<div class="hg-periods">'+history+'</div>'+this.details(loans,dates)+'</article>';
  },
 
- rows(){const cards=this.visible();return cards.slice(0,this.limit).map(c=>this.row(c)).join('')||'<p class="hg-empty-state" role="status">Ingen kort matcher søgningen.</p>';},
+ results(){
+  const loans=this.byCard(state.loans),dates=this.byCard(state.completions);
+  const cards=this.visible(loans,dates);
+  const html=cards.slice(0,this.limit).map(c=>this.row(c,loans.get(c.id)||[],dates.get(c.id)||[])).join('');
+  return {total:cards.length,html:html||'<p class="hg-empty-state">'+ui('Ingen kort matcher søgningen.')+'</p>'};
+ },
+ countText(total){return I18n.format('Viser {shown} af {total} kort',{shown:Math.min(this.limit,total),total});},
 
  render(){
-  const total=this.visible().length,editable=this.canEdit();
+  const {total,html}=this.results(),editable=this.canEdit();
   return '<section class="panel hg-panel"><div class="hg-intro"><h2>Gennemgange & historik</h2>'+
    '<p class="hint">Se kortenes seneste udleveringer og gennemgange samlet. Åbn hele historikken på det kort, du vil undersøge.</p></div>'+
-   '<div class="hg-toolbar"><label class="hg-search-label">Søg kort, område eller forkynder <input id="hg-search" type="search" value="'+esc(this.query)+'" placeholder="Kortnummer, område eller navn" autocomplete="off"></label>'+
-   '<label>Vis <select id="hg-filter"><option value="all"'+(this.filter==='all'?' selected':'')+'>Alle kort</option><option value="active"'+(this.filter==='active'?' selected':'')+'>Aktuelt udleverede</option><option value="empty"'+(this.filter==='empty'?' selected':'')+'>Uden historik</option><option value="review"'+(this.filter==='review'?' selected':'')+'>Ulogisk rækkefølge</option></select></label>'+
+   '<div class="hg-toolbar"><label class="hg-search-label">'+ui('Søg kort, område eller forkynder')+' <input id="hg-search" type="search" value="'+esc(this.query)+'" '+I18n.attribute('placeholder','Kortnummer, område eller navn')+' autocomplete="off"></label>'+
+   '<label>'+ui('Vis kort efter historik')+' <select id="hg-filter">'+
+    [['all','Alle kort'],['active','Aktuelt udleverede'],['empty','Uden historik'],['review','Ulogisk rækkefølge']].map(([value,label])=>'<option value="'+value+'" data-ui="'+esc(label)+'"'+(this.filter===value?' selected':'')+'>'+esc(I18n.text(label))+'</option>').join('')+'</select></label>'+
    '<button type="button" id="hg-reset"'+(this.query||this.filter!=='all'?'':' disabled')+'>'+ui('Nulstil filtre')+'</button>'+
    '<div class="hg-toolbar-actions"><button type="button" data-history-import="open">Importér CSV / S-13</button><button type="button" data-action="backup">Sikkerhedskopi</button>'+
    (state.undo_available&&editable?'<button type="button" data-work="undo">Fortryd sidste ændring</button>':'')+'</div></div>'+
-   '<div class="hg-list" id="hg-body">'+this.rows()+'</div>'+
-   '<div class="hg-footer"><p id="hg-count" class="hint" role="status">Viser '+Math.min(this.limit,total)+' af '+total+' kort</p>'+
-   (total>this.limit?'<button type="button" data-hg-more>Vis 100 flere kort</button>':'')+'</div>'+
+   '<div class="hg-list" id="hg-body">'+html+'</div>'+
+   '<div class="hg-footer"><p id="hg-count" class="hint" role="status" tabindex="-1">'+esc(this.countText(total))+'</p>'+
+   '<button type="button" data-hg-more aria-controls="hg-body"'+(total>this.limit?'':' hidden')+'>'+ui('Vis 100 flere kort')+'</button></div>'+
    '<details class="hg-help"><summary>Sådan bruger du historikken</summary>'+
    '<p>De seneste to udleveringer vises i datoorden, fra venstre mod højre på store skærme. En indlevering er ikke automatisk en gennemgang. Tom dato betyder ukendt eller stadig udleveret.</p>'+
    (editable?'<p>Ret en dato med DD.MM.ÅÅÅÅ og Enter/Tab, eller brug kalenderen. Hver ændring gemmes særskilt. Eksisterende gennemgange flyttes kun, når valideringen tillader det. Brug import til mange historiske rækker, og tag backup før større rettelser.</p>':'<p>Du har læseadgang. Redigering kræver særskilte rettigheder.</p>')+
@@ -88,10 +116,15 @@ const HistoryGrid={
 
  draw(){
   const body=document.getElementById('hg-body');if(!body)return;
-  body.innerHTML=this.rows();
-  const count=this.visible().length,status=document.getElementById('hg-count');
-  if(status)status.textContent='Viser '+Math.min(count,this.limit)+' af '+count+' kort';
-  const more=document.querySelector('[data-hg-more]');if(more)more.hidden=count<=this.limit;
+  const {total,html}=this.results(),status=document.getElementById('hg-count');
+  body.innerHTML=html;
+  if(status)status.textContent=this.countText(total);
+  const more=document.querySelector('[data-hg-more]');
+  if(more){
+   const hadFocus=document.activeElement===more;
+   more.hidden=total<=this.limit;
+   if(hadFocus&&more.hidden)status?.focus();
+  }
   const reset=document.getElementById('hg-reset');if(reset)reset.disabled=!this.query&&this.filter==='all';
  },
  openAdd(id){

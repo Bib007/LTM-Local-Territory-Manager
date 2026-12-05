@@ -143,6 +143,14 @@ const formContract=markup=>(markup.match(/(?:name|value|type|max|maxlength|data-
  const currentCalendar=JSON.parse(run('JSON.stringify(allocationRows(...Workspace.periodBounds("rolling")))'));
  assert(currentCalendar.find(r=>r.number==='102').allocations.some(a=>a.completed==='2025-10-16'),'Rolling period includes its exact start date');
  assert(!currentCalendar.find(r=>r.number==='102').allocations.some(a=>a.completed==='2025-10-15'),'Rolling period excludes the preceding day');
+ const beforeReference=run('JSON.stringify(allocationRows("2026-09-01","2027-08-31").find(r=>r.number==="101"))');
+ const beforeLoanLine=run('Workspace.loanLine(state.loans[0])');
+ run('state.completions.push({card_id:"archived",loan_id:"l",date:"2026-10-02"})');
+ assert.equal(run('JSON.stringify(allocationRows("2026-09-01","2027-08-31").find(r=>r.number==="101"))'),beforeReference);
+ const archivedRows=JSON.parse(run('JSON.stringify(allocationRows("2026-09-01","2027-08-31").find(r=>r.number==="99").allocations)'));
+ assert.deepEqual(archivedRows.at(-1),{person:'',assigned:null,completed:'2026-10-02'},'A completion on an archived card cannot inherit another card’s publisher');
+ assert.equal(run('Workspace.loanLine(state.loans[0])'),beforeLoanLine);
+ run('state.completions.pop()');
 
  run('Workspace.calendarYear=null');
  const savedForDates=run('JSON.stringify(state)');
