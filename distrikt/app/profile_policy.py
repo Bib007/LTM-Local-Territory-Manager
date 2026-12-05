@@ -92,6 +92,7 @@ GROUPS={
  ('cards.view','loans.view','folder.manage'):'folder.set folder.set_many',
  ('cards.view','loans.view','publishers.view','loans.issue'):'loan.issue',
  ('cards.view','loans.view','loans.return'):'loan.finish',
+ ('cards.view','loans.view','publishers.view','loans.manage'):'loan.reminder.add',
  ('cards.view','cards.front_text'):'card.front_labels.save',
  ('cards.view','print.approve'):'revision.approve revision.approve_many',
  ('loans.view','loans.manage','publishers.view','publishers.manage'):'loan.correct.preview loan.correct publisher.merge.preview publisher.merge',
@@ -176,7 +177,7 @@ CARD_FIELDS=set('id number internal_number internal_name name kind area_id map_c
 FIELDS={
  'cards':CARD_FIELDS,'archived_cards':CARD_FIELDS,
  'publishers':{'id','name','group','group_role','pioneer','aliases','contact_phone'},
- 'loans':set('id card_id publisher_id assigned cycle_start returned initial'.split()),
+ 'loans':set('id card_id publisher_id assigned cycle_start returned initial reminder_count'.split()),
  'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
  'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
  'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown source'.split()),
