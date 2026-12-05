@@ -25,6 +25,13 @@ def normalized(data,old=None):
     result['group']=clean_text(data.get('group',result.get('group','')),100)
     result['group_role']=data.get('group_role',result.get('group_role',''))
     result['pioneer']=data.get('pioneer',result.get('pioneer',False))
+    if 'contact_phone' in data:
+        import re
+        phone=data['contact_phone']
+        if not isinstance(phone,str) or len(phone)>32:raise ValueError('Angiv et gyldigt telefonnummer med landekode.')
+        phone=re.sub(r'[\s()\-]','',phone)
+        if phone and not re.fullmatch(r'\+[1-9][0-9]{6,14}',phone):raise ValueError('Angiv et gyldigt telefonnummer med landekode.')
+        result['contact_phone']=phone
     if not isinstance(result['group_role'],str) or result['group_role'] not in ROLES:raise ValueError('Vælg en gyldig gruppefunktion.')
     if type(result['pioneer']) is not bool:raise ValueError('Pioner skal være Ja eller Nej.')
     if result['group_role'] and not result['group']:raise ValueError('Angiv tjenestegruppe før gruppefunktion.')
