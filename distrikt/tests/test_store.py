@@ -19,6 +19,23 @@ class StorageTests(unittest.TestCase):
     def issue(self,c,initial=False):
         return self.s.mutate('loan.issue',{'card_id':c,'publisher_id':self.publisher,'date':date.today().isoformat(),'initial':initial})['id']
 
+    def test_add_phone_only_preserves_publisher_and_rejects_overwrite(self):
+        person=self.s.mutate('publisher.save',{'name':'Fiktiv kontakt','group':'Fiktiv gruppe','pioneer':True})['id']
+        before=self.s.require('publishers',person)
+        self.s.mutate('publisher.save',{'id':person,'name':'Ændret fiktiv kontakt'})
+        self.s.mutate('publisher.phone.add',{'id':person,'contact_phone':'+45 12 34 56 78','name':'Stale'})
+        after=self.s.require('publishers',person)
+        self.assertEqual(after['name'],'Ændret fiktiv kontakt')
+        self.assertEqual(after['group'],before['group'])
+        self.assertEqual(after['pioneer'],before['pioneer'])
+        self.assertEqual(after['contact_phone'],'+4512345678')
+        self.s.mutate('publisher.phone.add',{'id':person,'contact_phone':'+4512345678'})
+        with self.assertRaises(ValueError):self.s.mutate('publisher.phone.add',{'id':person,'contact_phone':'+4587654321'})
+        self.assertEqual(self.s.require('publishers',person),after)
+        for value in ('','1234',None):
+            with self.assertRaises(ValueError):self.s.mutate('publisher.phone.add',{'id':self.publisher,'contact_phone':value})
+        self.assertNotIn('contact_phone',self.s.require('publishers',self.publisher))
+
     def test_manual_reminder_counter_is_atomic_and_cycle_specific(self):
         from concurrent.futures import ThreadPoolExecutor
         card=self.make_card()
