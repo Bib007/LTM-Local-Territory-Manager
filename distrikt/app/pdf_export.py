@@ -1,6 +1,7 @@
 """Small standard-library PDF writer for local S-13 output; no cloud service."""
 import math
 import re
+from collections import defaultdict
 from textwrap import wrap
 import json
 from resource_paths import templates_dir
@@ -98,13 +99,25 @@ def fmt(day):
 def allocation_rows(state, year, language='da'):
     start='%s-09-01' % (year-1); end='%s-08-31' % year
     names={p['id']:p['name'] for p in state['publishers']}
-    loan_ids={l['id'] for l in state['loans']}
+    loans_by_card=defaultdict(list)
+    completion_by_card=defaultdict(list)
+    completion_by_loan=defaultdict(list)
+    for loan in state['loans']:
+        loans_by_card[loan['card_id']].append(loan)
+    for entry in state['completions']:
+        card_id=entry['card_id']
+        completion_by_card[card_id].append(entry)
+        completion_by_loan[(card_id,entry.get('loan_id'))].append(entry)
     rows=[]
     cards=(card for card in state['cards']+state.get('archived_cards',[]) if not card.get('planned'))
     for card in sorted(cards,key=lambda c:[(0,int(part)) if part.isdigit() else (1,part.casefold()) for part in re.split(r'(\d+)',c['number'])]):
         assignments=[]
-        for loan in sorted((l for l in state['loans'] if l['card_id']==card['id']),key=lambda l:l['assigned']):
-            finished=sorted((e for e in state['completions'] if e.get('loan_id')==loan['id']),key=lambda e:e['date'])
+        card_id=card['id']
+        loans=loans_by_card[card_id]
+        completions=completion_by_card[card_id]
+        loan_ids={loan['id'] for loan in loans}
+        for loan in sorted(loans,key=lambda l:l['assigned']):
+            finished=sorted(completion_by_loan[(card_id,loan['id'])],key=lambda e:e['date'])
             done=[e['date'] for e in finished]
             cycle=loan['assigned']
             for entry in finished:
@@ -113,16 +126,17 @@ def allocation_rows(state, year, language='da'):
                 if assigned<=end and day>=start:
                     assignments.append({'person':names.get(loan['publisher_id'],'—'),'assigned':assigned,'completed':day if day<=end else None})
                 cycle=day
-            cycle=loan.get('cycle_start',cycle)
+            cycle=loan.get('cycle_start') or cycle
             if (not loan.get('returned') or loan['returned']>=start) and cycle<=end:
                 # A completed return must not create a phantom second allocation.
                 if not (done and loan.get('returned')==done[-1]):
                     assignments.append({'person':names.get(loan['publisher_id'],'—'),'assigned':cycle,'completed':None})
         # A missing assignment does not erase a valid completion or display the removed allocation.
-        assignments += [{'person':'','assigned':None,'completed':e['date']} for e in state['completions'] if e['card_id']==card['id'] and e.get('loan_id') not in loan_ids and start<=e['date']<=end]
+        assignments += [{'person':'','assigned':None,'completed':e['date']}
+                        for e in completions if e.get('loan_id') not in loan_ids and start<=e['date']<=end]
         assignments.sort(key=lambda a:a['assigned'] or a['completed'] or '')
-        dates=[e['date'] for e in state['completions'] if e['card_id']==card['id'] and e['date']<start]
-        dates += [e['previous_completed'] for e in state['completions'] if e['card_id']==card['id'] and e.get('previous_completed') and e['previous_completed']<start]
+        dates=[e['date'] for e in completions if e['date']<start]
+        dates += [e['previous_completed'] for e in completions if e.get('previous_completed') and e['previous_completed']<start]
         if card.get('last_completed') and card['last_completed']<start: dates.append(card['last_completed'])
         prev=max(dates,default=None)
         for i in range(max(1,math.ceil(len(assignments)/4))):

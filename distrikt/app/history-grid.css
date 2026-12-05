@@ -69,6 +69,6 @@
  .hg-card-number{min-width:46px;min-height:42px;font-size:18px}
  .hg-period{padding:14px}
  .hg-fields{grid-template-columns:1fr;gap:11px}
- .hg-date-text{min-height:40px}
- .hg-date-picker{min-height:40px}
+ .hg-date-text{min-height:44px}
+ .hg-date-picker{flex-basis:44px;width:44px;min-width:44px;max-width:44px;min-height:44px}
 }
