@@ -11,7 +11,7 @@ run(`state={today:'2026-10-23',cards:[
  {id:'one',number:'101',name:'Name <fictional>',temporary:true,front_revision:true,back_revision:true,address_ids:['shared','shared','retired']},
  {id:'two',number:'102',area_id:'area',geo_polygon:[[10,55],[10.01,55],[10,55.01]],address_ids:['shared']}],
  loans:[{id:'loan',card_id:'one',publisher_id:'person',cycle_start:'2026-01-01',assigned:'2026-01-01'}],publishers:[{id:'person',name:'Person <fictional>'}],ignored:[{id:'i',address_id:'shared'}],areas:[],settings:{},recovery:[]};
- GeoUI={loaded:true,dirty:false,addresses:()=>[{id:'shared',label:'Street <fictional>'},{id:'retired',label:'Old street',retired:true}],data:{changes:[{id:'change',kind:'changed',before:{label:'Before <fictional>',count:1},after:{label:'After <fictional>',count:2}}]},load:async()=>{}};
+ GeoUI={loaded:true,dirty:false,addresses:()=>[{id:'shared',label:'Street <fictional>'},{id:'retired',label:'Old street',retired:true}],data:{changes:[{id:'change',review_token:'fictional-review',kind:'changed',before:{label:'Before <fictional>',count:1},after:{label:'After <fictional>',count:2}}]},load:async()=>{}};
  render=()=>{};Workspace.menu=()=>{};page='Opfølgninger';`);
 (async()=>{
  const before=run('JSON.stringify(state)');
@@ -45,7 +45,7 @@ run(`state={today:'2026-10-23',cards:[
  }
  assert.deepEqual(contracts[0],contracts[1]);
  run('state.cards[0].front_revision=false');assert.equal(run('Workspace.followupItems().length'),8);assert.equal(run("Workspace.followupItems().filter(r=>r.side==='back').length"),1,'Approving a front leaves its changed back pending');
- run("mutate=async(action,data)=>{writes.push({action,data});GeoUI.data.changes=[];};");await run("Workspace.handle('accept-address',{id:'change'})");assert.equal(writes.length,1);assert.deepEqual(JSON.parse(JSON.stringify(writes[0])),{action:'address.change.review',data:{id:'change',decision:'accept'}});assert.equal(get('dialog').open,false,'Review on the page stays on the page');
+ run("mutate=async(action,data)=>{writes.push({action,data});GeoUI.data.changes=[];};");await run("Workspace.handle('accept-address',{id:'change',expected:'fictional-review'})");assert.equal(writes.length,1);assert.deepEqual(JSON.parse(JSON.stringify(writes[0])),{action:'address.change.review',data:{id:'change',decision:'accept',expected:'fictional-review'}});assert.equal(get('dialog').open,false,'Review on the page stays on the page');
  // One issue per overlapping pair, with independent duplicate-address checks.
  run("state.cards[0].geo_polygon=[[10,55],[10.01,55],[10,55.01]];state.cards[1].name='Related <fictional>';Workspace.followupFilter='checks';Workspace.followupQuery='';");
  assert.equal(run('Workspace.followupItems().filter(r=>r.relatedCard).length'),1);

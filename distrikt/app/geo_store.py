@@ -10,6 +10,7 @@ from math import asin, cos, hypot, radians, sin, sqrt
 from geography import valid_coordinate, valid_polygon, point_in_polygon, enclosing_outline, street_rows, in_number_range
 from main_boundary import MainBoundaryStore
 from territory_outline import suggest_outline
+from admin_store import signature
 
 
 def stamp():return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -89,6 +90,11 @@ def imported_point_matches(card, addresses, details=False):
 
 
 class GeoStore(MainBoundaryStore):
+    @staticmethod
+    def address_change_token(change):
+        proposed={key:value for key,value in change['after'].items() if key!='downloaded_at'}
+        return signature([change['id'],change['kind'],change.get('before'),proposed])
+
     def geo_info(self, rows=None):
         if self._info_cache is not None:return self._info_cache
         # geo_state already decoded this immutable snapshot under the Store lock.
@@ -130,7 +136,7 @@ class GeoStore(MainBoundaryStore):
                 statuses[a['id']]=item
             self._geo_cache={'addresses':addresses,'status':statuses,'buildings':[r for r in rows if r.get('entity')=='building'],
                 'roads':[r for r in rows if r.get('entity')=='road'],'dividers':[r for r in rows if r.get('entity')=='divider'],'info':self.geo_info(rows),'main_boundary':self.main_boundary(),'main_boundary_download':self.get('geo','main-boundary-download'),
-                'changes':[r for r in rows if r.get('entity')=='address_change']}
+                'changes':[dict(r,review_token=self.address_change_token(r)) for r in rows if r.get('entity')=='address_change']}
             return self._geo_cache
     def geo_mutate(self,action,data):
         if action.startswith('geo.main.'):return self.main_boundary_mutate(action,data)
@@ -244,9 +250,12 @@ class GeoStore(MainBoundaryStore):
                             old = dict(old, overture_release=item['overture_release'],
                                        source_notices=item['source_notices'])
                         item=old
-                        if data.get('review_all'):
-                            pending=self.get('geo','change:'+item['id'])
-                            if pending and pending.get('check_run'):self.db.execute('DELETE FROM geo.records WHERE id=?',(pending['id'],))
+                        pending=self.get('geo','change:'+item['id'])
+                        if pending and (pending.get('after',{}).get('source')==source
+                                        or data.get('review_all') and pending.get('check_run')):
+                            # The source reports the existing address again, superseding its old proposal.
+                            self.workflow_track('geo',pending['id'])
+                            self.db.execute('DELETE FROM geo.records WHERE id=?',(pending['id'],))
                 self.put('geo',item)
                 if entity=='address' and old and old.get('_deleted_at'):
                     self.db.execute('UPDATE geo.records SET deleted_at=NULL,batch=NULL WHERE id=?',(item['id'],))
