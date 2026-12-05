@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from concurrent_edits import _equal,_value
 from profile_edits import ReviewedMutation,capture,SAVE
 from profile_policy import mutation
-from profile_workspace import EDIT,VIEWS
+from profile_workspace import EDIT,VIEWS,can_view_conflict_field
 from profile_recovery import validated
 
 
@@ -89,7 +89,7 @@ class ProfileResolutions:
                 return
             row=store.get('settings',ident)
             if not row or row.get('entity')!='edit-conflict' or row.get('resolved'):raise ValueError('Rettelsen er allerede gennemgået. Opdater oversigten.')
-            if row['module'] not in VIEWS or VIEWS[row['module']][0] not in user['permissions'] or EDIT.get(row['module']) not in user['permissions']:raise PermissionError()
+            if row['module'] not in VIEWS or VIEWS[row['module']][0] not in user['permissions'] or EDIT.get(row['module']) not in user['permissions'] or not can_view_conflict_field(user,row['module'],row['field']):raise PermissionError()
             current=store.require(row['module'],row['record_id'])
             if not _equal(_value(current,row['field']),observed['current']):raise ValueError('Oplysningen er ændret igen. Åbn gennemgangen, og vælg ud fra den aktuelle værdi.')
             spec=command(row,current)
