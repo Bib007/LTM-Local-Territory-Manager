@@ -89,6 +89,7 @@ class AdminStore:
             loan,publisher,day,events,expected=self.loan_correction(data)
             if action.endswith('preview'):return {'expected':expected,'card_number':self.require('cards',loan['card_id'])['number'],'before':{'assigned':loan['assigned'],'publisher_id':loan['publisher_id']},'after':{'assigned':day,'publisher_id':publisher['id']},'completions':len(events),'returned':loan.get('returned')}
             if data.get('expected')!=expected:raise ValueError('Udleveringen er ændret siden forhåndsvisningen. Kontrollér rettelsen igen.')
+            if loan['publisher_id']!=publisher['id']:loan.pop('reminder_count',None)
             previous=loan['assigned'];loan=dict(loan,assigned=day,publisher_id=publisher['id'])
             # Keep later cycles even if their completion history was cleaned up.
             # Only the original allocation date and its original cycle change.
