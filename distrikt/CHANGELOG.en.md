@@ -6,7 +6,7 @@
 - Save an optional international publisher phone number and explicitly open a prefilled WhatsApp conversation. Messages are never sent automatically. Phone numbers are protected by access checks and backup validation.
 - Record sent reminders manually with +1 for each territory and current coverage cycle. Generate a message about one territory or all overdue territories held by the publisher. Generating a message or opening WhatsApp does not count as sending it.
 
-- Show territory name, area and street lines directly below the territory number in the overdue list. Search by area and street name as well.
+- Show territory name, area and street lines directly below the territory number in the overdue list and both print sort modes. Search by area and street name as well.
 
 ## 1.15.2-beta.5 · 2026-12-05
 
