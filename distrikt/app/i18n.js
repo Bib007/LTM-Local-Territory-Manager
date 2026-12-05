@@ -330,6 +330,7 @@ const I18n={
   "Vis efter":"Show by",
   "Ældste udlevering først":"Oldest assignment first",
   "Print liste":"Print list",
+  "Søg forkynder, kort, område eller vej":"Search publisher, territory, area or street",
   "Sendte påmindelser":"Sent reminders",
   "Registrér en sendt påmindelse":"Record a sent reminder",
   "Besked om dette kort":"Message about this territory",
