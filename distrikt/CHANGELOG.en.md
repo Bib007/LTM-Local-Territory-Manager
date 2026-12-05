@@ -1,5 +1,10 @@
 # Changelog (English and original historical notes)
 
+## 1.15.3-beta.2 · 2026-12-05
+
+- **Since your last login:** Separate count tiles and a card for each event.
+- **Issuing cards:** Exclude individual publishers from quick suggestions and choose how many to show (0–15).
+
 ## 1.15.3-beta.1 · 2026-12-05
 
 - **Since your last login:** See counts of issued and returned cards, with card numbers, timestamps and the names your profile can access.
