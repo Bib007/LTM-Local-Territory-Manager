@@ -87,6 +87,20 @@ run("Workspace.boundaryReport=()=>'';Workspace.reportSummary=()=>'<section class
  assert.equal(popup.closed,true,'Stale print popup closes instead of enabling an outdated PDF');
  assert.equal(run('printReport.busy'),false);
  assert.equal(JSON.stringify(state),before);
+ // Capturing all report periods fits the export frame without losing the source viewport.
+ const originalCenter={lat:55.014,lng:10.016},wholeDistrict={lat:55.02,lng:10.02};
+ let center=originalCenter,zoom=16;const restored=[],captured=[];
+ map.getCenter=()=>center;map.getZoom=()=>zoom;
+ map.setView=(nextCenter,nextZoom,options)=>{center=nextCenter;zoom=nextZoom;restored.push({center,zoom,animate:options.animate});};
+ const printButton={addEventListener(){}};
+ c.window.open=()=>({closed:false,document:{write(){},open(){},close(){},getElementById:()=>printButton,querySelectorAll:()=>[]}});
+ c.captureReport=()=>{captured.push(run('Workspace.reportPeriod'));center=wholeDistrict;zoom=10;return '<svg></svg>';};
+ run("ReportMap.printable=async()=>captureReport();inlineReportAssets=async markup=>markup;Workspace.reportPeriod='all'");
+ await run('printReport()');
+ assert.deepEqual(captured,['calendar','service','rolling']);
+ assert.deepEqual(restored,[{center:originalCenter,zoom:16,animate:false}]);
+ assert.equal(run('Workspace.reportPeriod'),'all');
+ assert.equal(printButton.disabled,false);
  c.localStorage.setItem=()=>{throw Error('storage is blocked');};
  run('Workspace.setReportShowNumbers(true)');
  assert.equal(run('Workspace.reportShowNumbers'),true,'Blocked writes must not break the switch');

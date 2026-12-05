@@ -1,12 +1,12 @@
 // Map presentation must preserve stored filters, membership and application state.
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const read=name=>fs.readFileSync(path.join(__dirname,'../app',name),'utf8'),nodes=new Map();
+const read=name=>fs.readFileSync(path.join(__dirname,'../app',name),'utf8'),nodes=new Map(),clicks=[];
 const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',style:{},dataset:{},addEventListener(){}});return nodes.get(id);};
 const points=[],polygons=[],shape=()=>({addTo(){return this;},bindTooltip(){return this;},on(){return this;}});
 const c={console,Date,Intl,Math,Number,String,Map,Set,JSON,Array,Object,Promise,setTimeout(){},clearTimeout(){},frontResizeObserver:null,
- L:{polygon:(point,options)=>{polygons.push(options);return shape();},circleMarker:point=>{points.push(point);return shape();}},window:{addEventListener(){}},document:{getElementById:get,querySelector(){return {content:'INVENTED'};},querySelectorAll(){return [];},addEventListener(){}},fetch(){throw Error('Network forbidden');}};
-vm.createContext(c);for(const name of ['i18n.js','workspace.js','basemaps.js','overview-map.js'])vm.runInContext(read(name),c);
+ L:{polygon:(point,options)=>{polygons.push(options);return shape();},circleMarker:point=>{points.push(point);return shape();}},window:{addEventListener(){}},document:{getElementById:get,querySelector(){return {content:'INVENTED'};},querySelectorAll(){return [];},addEventListener(type,fn){if(type==='click')clicks.push(fn);}},fetch(){throw Error('Network forbidden');}};
+vm.createContext(c);for(const name of ['i18n.js','workspace.js','basemaps.js','overview-map.js','navigation.js'])vm.runInContext(read(name),c);
 const source=read('app.js');vm.runInContext(source.slice(0,source.indexOf('(async()=>{try{await refresh();')),c);const run=s=>vm.runInContext(s,c);
 run(`GeoUI={data:{main_boundary:{points:[]}}};ReportMap={label:()=>({size:0})};MapExport={members:()=>[]};
 state={today:'2026-10-16',cards:[{id:'folder',number:'101',name:'Farver <invented>',area_id:'a',kind:'Land',in_folder:true,last_completed:'2026-09-15',addresses:[{count:2}],geo_polygon:[[10,55],[10.01,55],[10.01,55.01]]},{id:'out',number:'102',name:'Kort',area_id:'a',kind:'By',addresses:[],last_completed:'2024-01-01'},{id:'box',number:'103',name:'Genprint',kind:'Ukendt',temporary:true,addresses:[]}],
@@ -87,4 +87,33 @@ run("OverviewMap.change('color','status')");assert.equal(get('overviewIntervals'
 run("OverviewMap.change('color','age')");assert.equal(get('overviewIntervals').hidden,false);
 assert.deepEqual(contracts.en,contracts.da);assert.deepEqual(results.en,results.da);assert.deepEqual(results.en[0],['folder']);assert.deepEqual(results.en[2],['out']);assert.deepEqual(results.en[4],['folder']);assert.deepEqual(results.en[6],['box']);
 run(`MapExport={members:()=>[{road:'Fiktiv Vej',number:'1',lng:10.005,lat:55.005,count:2},{road:'Fiktiv Vej',number:'1',lng:10.015,lat:55.015,count:1}]};OverviewMap.focus='folder';`);points.length=0;run('OverviewMap.draw()');assert.equal(points.length,3,'Overview map shows one red visit dot for each visit, including separate coordinates for the same house number');
-console.log('Map overview language preserves filter identifiers/results, numeric intervals, user text, counts, legend and read-only state.');
+(async()=>{
+ run("GeoUI.loaded=true;render=()=>{};closeRequested=async()=>{};page='Distrikter';status='Ledige kort';territoryKind='Land';territorySort='oldest';territoryFilterOpen=true;area='a';query=' 101 '");
+ const clickView=clicks.find(fn=>String(fn).includes("case 'view'"));
+ await clickView({target:{closest:selector=>selector==='[data-action]'?{dataset:{action:'view',view:'Kort'}}:null},preventDefault(){}});
+ assert.equal(run('page'),'Kortoversigt');
+ assert.deepEqual(Array.from(run('OverviewMap.filtered().map(c=>c.id)')),['folder']);
+ assert.equal(run('OverviewMap.filters.kind'),'Land');
+ assert.match(run('OverviewMap.page()'),/option value="Ledige kort" selected/);
+ run("query='Other page';area='';status='Alle';territoryKind='By';territorySort='number';territoryFilterOpen=false");
+ await run("Navigation.go('1:0')");
+ assert.equal(run('page'),'Distrikter');
+ assert.deepEqual(Array.from(run('[status,territoryKind,territorySort,territoryFilterOpen,area,query]')),['Ledige kort','Land','oldest',true,'a',' 101 ']);
+ let completeLoad;
+ c.mapLoad=new Promise(resolve=>completeLoad=resolve);
+ run('GeoUI.loaded=false;GeoUI.load=()=>mapLoad');
+ const openingMap=run('OverviewMap.open()');
+ await new Promise(resolve=>setImmediate(resolve));
+ await run("Navigation.go('0:0')");
+ completeLoad();
+ await openingMap;
+ assert.equal(run('page'),'Forside','A late map load must not reopen the map after another navigation');
+ c.mapLoad=new Promise(resolve=>completeLoad=resolve);
+ const sidebarMap=run("Navigation.go('1:1')");
+ await new Promise(resolve=>setImmediate(resolve));
+ await run("Navigation.go('1:0')");
+ completeLoad();
+ await sidebarMap;
+ assert.equal(run('page'),'Distrikter','A late map load from the sidebar must also respect newer navigation');
+ console.log('Map filters and list navigation preserve search, territory type, availability, sort and view preferences.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

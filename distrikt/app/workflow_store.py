@@ -1,4 +1,5 @@
 """Local workflow tools. Activity stores summaries only; undo payloads stay in RAM."""
+from calendar import monthrange
 import json
 import re
 import time
@@ -36,16 +37,60 @@ class WorkflowStore:
         target['last_completed']=max([d for d in [source.get('last_completed')]+[e['date'] for e in events] if d],default=None)
         self.put('cards',target)
 
+    @staticmethod
+    def task_next_due(rule, start):
+        frequency=rule['frequency']
+        if frequency=='weekly':
+            return (start+timedelta(days=(rule['weekday']-start.weekday())%7)).isoformat()
+        if frequency=='dates':
+            return next((day for day in rule['dates'] if day>=start.isoformat()),None)
+        first=start.replace(day=1)
+        while True:
+            last=monthrange(first.year,first.month)[1]
+            day={'first':1,'last':last,'monthly':min(rule.get('day',1),last)}[frequency]
+            due=first.replace(day=day)
+            if due>=start:
+                return due.isoformat()
+            first=first.replace(day=last)+timedelta(days=1)
+
     def task_configure(self,item,recurrence):
         if recurrence is None:
-            item.pop('recurrence',None);return
-        if not isinstance(recurrence,dict) or recurrence.get('frequency')!='weekly' or type(recurrence.get('weekday')) is not int or not 0<=recurrence['weekday']<=6:
-            raise ValueError('Vælg ingen gentagelse eller en ugedag.')
-        previous=item.get('recurrence') or {};weekday=recurrence['weekday']
-        due=previous.get('next_due') if previous.get('frequency')=='weekly' and previous.get('weekday')==weekday else None
+            item.pop('recurrence',None)
+            return
+        if not isinstance(recurrence,dict):
+            raise ValueError('Vælg en gyldig opgaveplan.')
+        frequency=recurrence.get('frequency')
+        rule={'frequency':frequency}
+        if frequency=='weekly':
+            weekday=recurrence.get('weekday')
+            if type(weekday) is not int or not 0<=weekday<=6:
+                raise ValueError('Vælg en ugedag.')
+            rule['weekday']=weekday
+        elif frequency=='monthly':
+            day=recurrence.get('day')
+            if type(day) is not int or not 1<=day<=31:
+                raise ValueError('Vælg en dag mellem 1 og 31.')
+            rule['day']=day
+        elif frequency=='dates':
+            values=recurrence.get('dates')
+            if not isinstance(values,list) or not 1<=len(values)<=366:
+                raise ValueError('Angiv mindst én og højst 366 faste datoer.')
+            try:
+                normalized=[date.fromisoformat(value).isoformat() for value in values]
+                if normalized!=values:
+                    raise ValueError()
+                rule['dates']=sorted(set(normalized))
+            except (TypeError,ValueError):
+                raise ValueError('Brug datoformatet ÅÅÅÅ-MM-DD.') from None
+        elif frequency not in ('first','last'):
+            raise ValueError('Vælg en gyldig opgaveplan.')
+        previous=item.get('recurrence') or {}
+        same_rule=all(previous.get(key)==value for key,value in rule.items())
+        due=previous.get('next_due') if same_rule else None
+        due=due or self.task_next_due(rule,date.today())
         if not due:
-            day=date.today();due=(day+timedelta(days=(weekday-day.weekday())%7)).isoformat()
-        item['recurrence']={'frequency':'weekly','weekday':weekday,'next_due':due}
+            raise ValueError('Angiv mindst én fast dato fra i dag og frem.')
+        item['recurrence']={**rule,'next_due':due}
         item['resolved']=False
 
     def workflow_init(self):
@@ -144,13 +189,18 @@ class WorkflowStore:
         from store import clean_text, now
         if action=='note.complete':
             item=self.require('notes',data.get('id'));recurrence=item.get('recurrence') or {}
-            if item.get('entity')=='activity' or recurrence.get('frequency')!='weekly':raise ValueError('Vælg en tilbagevendende opgave.')
+            if item.get('entity')=='activity' or not recurrence.get('next_due'):raise ValueError('Vælg en tilbagevendende opgave.')
             if item.get('card_id'):self.require('cards',item['card_id'])
             due=recurrence['next_due'];day=date.today()
             if data.get('due')!=due or due>day.isoformat():raise ValueError('Opgaven er ikke forfalden eller er allerede håndteret. Opdater oversigten.')
             self.record_task_completion(item,data,day.isoformat(),due)
-            delta=(recurrence['weekday']-day.weekday())%7 or 7
-            item.update(resolved=False,resolved_at=now(),recurrence={**recurrence,'next_due':(day+timedelta(days=delta)).isoformat()})
+            start=date.fromisoformat(due) if recurrence['frequency']=='dates' else day
+            next_due=self.task_next_due(recurrence,start+timedelta(days=1))
+            item.update(resolved=not next_due,resolved_at=now())
+            if next_due:
+                item['recurrence']={**recurrence,'next_due':next_due}
+            else:
+                item.pop('recurrence',None)
             self.put('notes',item);return {'id':item['id']}
         if action=='note.reply.read':
             from ui_errors import UIError
@@ -243,6 +293,8 @@ class WorkflowStore:
             pending=self.require('geo',data.get('id'))
             if pending.get('entity')!='address_change':raise ValueError('Vælg en adresseændring.')
             if data.get('decision') not in ('accept','reject'):raise ValueError('Vælg godkend eller afvis.')
+            if data.get('expected')!=self.address_change_token(pending):
+                raise ValueError('Adressen er ændret. Genindlæs kontrollen.')
             if data['decision']=='accept':
                 after=pending['after'];current=self.get('geo',after['id'])
                 if current!=pending.get('before'):raise ValueError('Adressen er ændret. Genindlæs kontrollen.')

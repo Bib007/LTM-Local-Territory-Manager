@@ -15,6 +15,7 @@ on:
       - 'scripts/check_native_desktop.py'
       - 'scripts/LTM.iss'
       - '.github/workflows/native-installers.yml'
+      - '.github/workflows/windows-installer.yml'
   workflow_dispatch:
     inputs:
       publish_direct_assets:
@@ -38,6 +39,10 @@ jobs:
   common:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_direct_assets && inputs.confirmed_installation == 'INSTALLERS-VERIFIED' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     uses: ./.github/workflows/check.yml
+  windows-installer:
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      artifact_name: ltm-native-Windows installer
   native:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
@@ -48,8 +53,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-latest
-            label: Windows installer
           - runner: macos-15-intel
             label: macOS Intel DMG
           - runner: macos-15
@@ -71,12 +74,8 @@ jobs:
       - name: Smoke-test isolated app with fictional records
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            python scripts/check_native_desktop.py --executable dist-native/LTM/LTM.exe
-          else
-            python -c "import ssl; from pathlib import Path; bundle = next(Path('dist-native/LTM.app/Contents').rglob('certifi/cacert.pem')); assert ssl.create_default_context(cafile=str(bundle)).cert_store_stats()['x509_ca'] > 0"
-            python scripts/check_native_desktop.py --executable dist-native/LTM.app/Contents/MacOS/LTM
-          fi
+          python -c "import ssl; from pathlib import Path; bundle = next(Path('dist-native/LTM.app/Contents').rglob('certifi/cacert.pem')); assert ssl.create_default_context(cafile=str(bundle)).cert_store_stats()['x509_ca'] > 0"
+          python scripts/check_native_desktop.py --executable dist-native/LTM.app/Contents/MacOS/LTM
       - name: Create styled macOS installer DMG
         if: runner.os == 'macOS'
         shell: bash
@@ -110,29 +109,17 @@ jobs:
             "dist-native/LTM-macOS-v${version}-${arch}.dmg" \
             "dist-native/_dmg"
           test -f "dist-native/LTM-macOS-v${version}-${arch}.dmg"
-      - name: Create free Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install innosetup --yes --no-progress
-          $version = python -c "import sys; sys.path.insert(0, 'scripts'); import build_native_desktop as b; print(b.version())"
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler not installed' }
-          & $iscc "scripts\LTM.iss" "/DAppVersion=$version" "/DBuildDir=$($PWD.Path)\dist-native" "/DOutputDir=$($PWD.Path)\dist-native"
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup packaging failed' }
       - name: Upload preview installer (not a Stable release)
         uses: actions/upload-artifact@v4
         with:
           name: ltm-native-${{ matrix.label }}
-          path: |
-            dist-native/*.dmg
-            dist-native/*-Setup.exe
+          path: dist-native/*.dmg
           if-no-files-found: error
 
   publish:
     name: Publish installer files directly (manual, verified only)
     if: github.event_name == 'workflow_dispatch' && inputs.publish_direct_assets && inputs.confirmed_installation == 'INSTALLERS-VERIFIED' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
-    needs: [native, common]
+    needs: [native, windows-installer, common]
     runs-on: ubuntu-latest
     permissions:
       contents: write

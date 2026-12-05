@@ -19,6 +19,40 @@ class StorageTests(unittest.TestCase):
     def issue(self,c,initial=False):
         return self.s.mutate('loan.issue',{'card_id':c,'publisher_id':self.publisher,'date':date.today().isoformat(),'initial':initial})['id']
 
+    def test_add_phone_only_preserves_publisher_and_rejects_overwrite(self):
+        person=self.s.mutate('publisher.save',{'name':'Fiktiv kontakt','group':'Fiktiv gruppe','pioneer':True})['id']
+        before=self.s.require('publishers',person)
+        self.s.mutate('publisher.save',{'id':person,'name':'Ændret fiktiv kontakt'})
+        self.s.mutate('publisher.phone.add',{'id':person,'contact_phone':'+45 12 34 56 78','name':'Stale'})
+        after=self.s.require('publishers',person)
+        self.assertEqual(after['name'],'Ændret fiktiv kontakt')
+        self.assertEqual(after['group'],before['group'])
+        self.assertEqual(after['pioneer'],before['pioneer'])
+        self.assertEqual(after['contact_phone'],'+4512345678')
+        self.s.mutate('publisher.phone.add',{'id':person,'contact_phone':'+4512345678'})
+        with self.assertRaises(ValueError):self.s.mutate('publisher.phone.add',{'id':person,'contact_phone':'+4587654321'})
+        self.assertEqual(self.s.require('publishers',person),after)
+        for value in ('','1234',None):
+            with self.assertRaises(ValueError):self.s.mutate('publisher.phone.add',{'id':self.publisher,'contact_phone':value})
+        self.assertNotIn('contact_phone',self.s.require('publishers',self.publisher))
+
+    def test_manual_reminder_counter_is_atomic_and_cycle_specific(self):
+        from concurrent.futures import ThreadPoolExecutor
+        card=self.make_card()
+        old=(date.today()-timedelta(days=180)).isoformat()
+        loan=self.s.mutate('loan.issue',{'card_id':card,'publisher_id':self.publisher,'date':old,'initial':True})['id']
+        args={'id':loan,'cycle_start':old,'publisher_id':self.publisher}
+        self.assertEqual(self.s.require('loans',loan).get('reminder_count',0),0)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:self.s.mutate('loan.reminder.add',args)['reminder_count'],range(4)))
+        self.assertEqual(sorted(results),[1,2,3,4])
+        self.assertEqual(self.s.require('loans',loan)['reminder_count'],4)
+        with self.assertRaises(ValueError):self.s.mutate('loan.reminder.add',dict(args,publisher_id='wrong'))
+        self.s.mutate('loan.finish',{'id':loan,'date':date.today().isoformat(),'complete':True,'retain':True})
+        self.assertEqual(self.s.require('loans',loan).get('reminder_count',0),0)
+        with self.assertRaises(ValueError):self.s.mutate('loan.reminder.add',args)
+        with self.assertRaises(ValueError):self.s.mutate('loan.reminder.add',dict(args,cycle_start=date.today().isoformat()))
+
     def test_batch_issue_rolls_back_and_undo_releases_every_card(self):
         first, second = (self.make_card(str(number)) for number in (101, 102))
         self.s.mutate('folder.set', {'ids': [first, second], 'in_folder': True})
@@ -96,6 +130,62 @@ class StorageTests(unittest.TestCase):
         self.assertIn(winner_name, names)
         self.assertNotIn(loser_name, names)
 
+    def test_interrupted_batch_recovers_cleanly_and_can_be_retried_after_restart(self):
+        import json
+        import subprocess
+        import textwrap
+
+        with tempfile.TemporaryDirectory(prefix='ltm-interrupted-issue-') as folder:
+            store = Store(folder)
+            first, second = [store.mutate('card.save', {
+                'number': str(number), 'temporary': True,
+            })['id'] for number in (401, 402)]
+            store.mutate('folder.set', {'ids': [first, second], 'in_folder': True})
+            store.close()
+            request = {
+                'card_id': first, 'additional_card_ids': [second],
+                'publisher_name': 'Fiktiv aktuel forkynder', 'date': date.today().isoformat(),
+            }
+            worker = textwrap.dedent('''
+                import json
+                import os
+                import sys
+                sys.path.insert(0, sys.argv[1])
+                from store import Store
+
+                store = Store(sys.argv[2])
+                request = json.loads(sys.argv[3])
+                save = store.put
+                def interrupt_after_first_assignment(module, item):
+                    result = save(module, item)
+                    if module == 'cards' and item['id'] == request['card_id']:
+                        # The publisher, loan and card have been written in SQLite,
+                        # but the full batch has not committed.
+                        os._exit(79)
+                    return result
+
+                store.put = interrupt_after_first_assignment
+                store.mutate('loan.issue', request)
+            ''')
+            app = Path(__file__).resolve().parents[1] / 'app'
+            process = subprocess.run(
+                [sys.executable, '-c', worker, str(app), folder, json.dumps(request)],
+                capture_output=True, timeout=15,
+            )
+            self.assertEqual(process.returncode, 79, process.stderr.decode(errors='replace'))
+
+            restarted = Store(folder)
+            try:
+                self.assertEqual(restarted.all('loans'), [])
+                self.assertEqual(restarted.all('publishers'), [])
+                self.assertTrue(all(restarted.require('cards', ident)['in_folder'] for ident in (first, second)))
+                result = restarted.mutate('loan.issue', request)
+                self.assertEqual(len(result['ids']), 2)
+                self.assertEqual(len(restarted.all('loans')), 2)
+                self.assertEqual(len(restarted.all('publishers')), 1)
+            finally:
+                restarted.close()
+
     def test_empty_recovery_skips_activity_log_scan(self):
         from unittest.mock import patch
         with patch.object(self.s,'activity',side_effect=AssertionError('unnecessary activity read')):
@@ -128,6 +218,23 @@ class StorageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.s.mutate('settings.save', {'overdue_message_template': bad})
                 self.assertEqual(self.s.get('settings', 'config')['overdue_message_template'], template)
+
+    def test_additional_overdue_templates_and_contact_phone(self):
+        extra=[{'name':'Fiktiv','body':'Hej {navn} {kort}','row':'{kortnummer} {kortnavn}'}]
+        self.s.mutate('settings.save', {'overdue_message_templates':extra,'overdue_message_row_template':'{kortnummer}'})
+        config=self.s.get('settings','config')
+        self.assertEqual(config['overdue_message_templates'],extra)
+        self.assertEqual(config['overdue_message_row_template'],'{kortnummer}')
+        with self.assertRaises(ValueError):
+            self.s.mutate('settings.save', {'overdue_message_templates':[{'name':'Fiktiv','body':'Ingen kort','row':'{kortnummer}'}]})
+        person=self.s.mutate('publisher.save',{'name':'Fiktiv telefon','contact_phone':'+45 12 34 56 78'})['id']
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'+4512345678')
+        self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon ændret'})
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'+4512345678')
+        with self.assertRaises(ValueError):
+            self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon','contact_phone':'1234'})
+        self.s.mutate('publisher.save',{'id':person,'name':'Fiktiv telefon','contact_phone':''})
+        self.assertEqual(self.s.get('publishers',person)['contact_phone'],'')
 
     def test_role_guidance_config_is_local_persistent_and_never_blocks_loan_issue(self):
         defaults = {'member': 1, 'pioneer': 2, 'assistant': 2, 'overseer': 3}

@@ -653,6 +653,17 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         if action in ('publisher.merge.preview', 'publisher.merge'):
             from publisher_data import merge
             return merge(self, data, preview=action.endswith('.preview'))
+        if action == 'publisher.phone.add':
+            from publisher_data import normalize_contact_phone
+            person=self.require('publishers',data.get('id'))
+            phone=normalize_contact_phone(data.get('contact_phone'))
+            if not phone:raise ValueError('Angiv et gyldigt telefonnummer med landekode.')
+            if person.get('contact_phone'):
+                if person['contact_phone']==phone:return {'id':person['id']}
+                raise ValueError('Telefonnummeret er allerede gemt. Åbn beskeden igen.')
+            person['contact_phone']=phone
+            self.put('publishers',person)
+            return {'id':person['id']}
         if action == 'publisher.save':
             from publisher_data import save
             return save(self,data)
@@ -759,6 +770,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             item.update(resolved=True,resolved_at=now())
             self.put('notes',item)
             return {'id':item['id']}
+        if action == 'loan.reminder.add':
+            from calendar import monthrange
+            loan=self.require('loans',data.get('id'))
+            if loan.get('returned') or loan.get('cycle_start')!=data.get('cycle_start') or loan.get('publisher_id')!=data.get('publisher_id'):
+                raise ValueError('Udleveringen er ændret. Opdater oversigten.')
+            start=date.fromisoformat(loan['cycle_start'])
+            year,month=divmod(start.year*12+start.month-1+4,12)
+            threshold=date(year,month+1,min(start.day,monthrange(year,month+1)[1]))
+            if threshold>=date.today():raise ValueError('Kortet er ikke udleveret for længe.')
+            card=self.require('cards',loan['card_id'])
+            if card.get('archived') or card.get('planned'):raise ValueError('Vælg et aktivt kort.')
+            count=loan.get('reminder_count',0)
+            if type(count) is not int or not 0<=count<999999:raise ValueError('Ugyldigt antal påmindelser.')
+            loan['reminder_count']=count+1
+            self.put('loans',loan)
+            return {'id':loan['id'],'reminder_count':loan['reminder_count']}
         if action == 'loan.finish':
             loan = self.require('loans', data['id'])
             if loan.get('returned'):
@@ -781,6 +808,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 self.create_completion(c, day, loan['id'])
             if retain:
                 loan['cycle_start'] = day
+                loan.pop('reminder_count',None)
             else:
                 loan['returned'] = day
                 c['in_folder'] = False
@@ -982,6 +1010,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 history_years=years)
             if template is not None:
                 c['overdue_message_template'] = template
+            from overdue_templates import validate_overdue_templates
+            c.update(validate_overdue_templates(data))
             if minimum!=self.require('settings','config')['folder_minimum'] or data.get('folder_minimum_confirmed') is True:
                 c['folder_minimum_configured']=True
             self.put('settings', c)

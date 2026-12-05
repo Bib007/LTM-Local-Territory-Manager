@@ -1,11 +1,15 @@
 """Fictional aggregate-only coverage regression for LTM #33."""
 import copy
 import sys
+import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
+from pdf_export import allocation_rows
 from profile_features import summaries
+from store import Store
 
 
 class ReportCoverageTests(unittest.TestCase):
@@ -61,8 +65,6 @@ class ReportCoverageTests(unittest.TestCase):
 
 
     def test_planned_territories_are_excluded_from_reports_and_s13(self):
-        from pdf_export import allocation_rows
-
         raw={
             'today':'2026-10-16','revision':'fictional',
             'cards':[
@@ -84,6 +86,36 @@ class ReportCoverageTests(unittest.TestCase):
         self.assertEqual([row['number'] for row in allocation_rows(raw,2027)],['10','30'])
         raw['cards'][1]['planned']=False
         self.assertEqual(summaries(raw,exclude_planned=True)['periods']['service']['territories'],2)
+
+    def test_corrected_history_and_reissue_survive_until_the_card_is_deleted(self):
+        with tempfile.TemporaryDirectory() as root, closing(Store(root)) as store:
+            card=store.mutate('card.save',{'number':'FIK-123'})['id']
+            publisher=store.mutate('publisher.save',{'name':'Fiktiv Forkynder'})['id']
+            loan=store.mutate('history.grid.add',{
+                'card_id':card,'publisher_id':publisher,'assigned':'2024-09-10',
+                'returned':'2024-09-20','completed':True,'revision':store.revision,
+            })['id']
+            store.mutate('history.grid.edit',{
+                'id':loan,'field':'returned','date':'2024-09-21','revision':store.revision,
+            })
+            store.mutate('history.grid.add',{
+                'card_id':card,'publisher_id':publisher,'assigned':'2024-10-10',
+                'revision':store.revision,
+            })
+            raw=dict(store.state(),today='2024-10-16')
+            service=summaries(raw,exclude_planned=True)['periods']['service']
+            self.assertEqual((service['territories'],service['completions'],service['completed_territories']),(1,1,1))
+            self.assertEqual(allocation_rows(raw,2025)[0]['allocations'],[
+                {'person':'Fiktiv Forkynder','assigned':'2024-09-10','completed':'2024-09-21'},
+                {'person':'Fiktiv Forkynder','assigned':'2024-10-10','completed':None},
+            ])
+
+            store.mutate('delete',{'module':'cards','id':card})
+            deleted=dict(store.state(),today='2024-10-16')
+            service=summaries(deleted,exclude_planned=True)['periods']['service']
+            self.assertEqual((service['territories'],service['completions'],service['completed_territories']),(0,0,0))
+            self.assertEqual(allocation_rows(deleted,2025),[])
+            self.assertEqual(len(store.all('completions',deleted=True)),1)
 
 
 if __name__=='__main__':

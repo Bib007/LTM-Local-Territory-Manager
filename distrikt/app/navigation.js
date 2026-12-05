@@ -1,7 +1,7 @@
 'use strict';
 const Navigation={
  groups:[
-  ['',[['Forside','Forside'],['Daglig brug','Udlevering']]],
+  ['',[['Forside','Forside'],['Daglig brug','Udlevering'],['Vagtplan','Vagtplan']]],
   ['Overblik',[['Distriktskort','Distrikter','Alle'],['Kortoversigt','Kortoversigt'],['Forkyndere','Forkyndere'],['Opgaver','Opgaver'],['Opfølgninger','Opfølgninger']]],
   ['Administration',[['Rapporter og historik','Rapporter','Rapport'],['Kort og adresser','Adresser','Mangler på kort'],['Indstillinger','Indstillinger','general']]],
   ['Hjælp',[]]
@@ -61,6 +61,7 @@ const Navigation={
    Udlevering:'<path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/>',
    Distrikter:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>',
    Kortoversigt:'<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zM9 3v15M15 6v15"/>',
+   Vagtplan:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v5m8-5v5M3 11h18m-14 5h4"/>',
    Forkyndere:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
    Opgaver:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 5-6"/>',
    Opfølgninger:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5m0 4h.01"/>',
@@ -111,11 +112,18 @@ const Navigation={
  },
  title(){return Workspace.title(page);},
  async go(index){const [i,j]=index.split(':').map(Number),item=this.groups[i]?.[1][j];if(!item||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(item[1])))return;
+  if(item[1]!=='Opfølgninger'&&!SettingsViewDrafts.canLeave())return;
   await closeRequested();if(el('dialog').open)return;
   if(page==='Kortopsætning'&&!GeoUI.canLeave())return;
   Workspace.remember();Workspace.menu(false,document.body?.classList.contains('menuOpen'));
+  if(item[1]==='Vagtplan')await DeskScheduleUI.refresh();
   if(item[1]==='Opfølgninger'){await Workspace.openFollowups();return;}
-  if(item[1]==='Kortoversigt'){if(!GeoUI.loaded)await GeoUI.load();MapBackground.mode='road';page='Kortoversigt';render();return;}
+  if(item[1]==='Kortoversigt'){
+   const origin=page,generation=openDialog.generation;
+   if(!GeoUI.loaded)await GeoUI.load();
+   if(page!==origin||openDialog.generation!==generation||el('dialog').open)return;
+   MapBackground.mode='road';page='Kortoversigt';render();return;
+  }
   if((item[1]==='Adresser'||item[1]==='Rapporter'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view')))&&!GeoUI.loaded)await GeoUI.load();
   GeoUI.dirty=false;page=item[1];Workspace.restore(page);render();
  },

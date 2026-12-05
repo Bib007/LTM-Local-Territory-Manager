@@ -56,7 +56,7 @@ def build(output,archive_output):
         for name,(raw,mode) in sorted(files.items()):
             info=zipfile.ZipInfo(name,date_time=(2026,1,1,0,0,0));info.create_system=3;info.external_attr=(0o100000|mode)<<16;info.compress_type=zipfile.ZIP_DEFLATED
             archive.writestr(info,raw)
-    checksum=target.with_suffix(target.suffix+'.sha256');checksum.write_text(hashlib.sha256(target.read_bytes()).hexdigest()+'  '+target.name+'\n')
+    checksum=target.with_suffix(target.suffix+'.sha256');checksum.write_bytes((hashlib.sha256(target.read_bytes()).hexdigest()+'  '+target.name+'\n').encode('ascii'))
     print(target)
     return target
 

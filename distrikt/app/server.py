@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.1'
+VERSION='1.15.2'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -118,11 +118,18 @@ class Server(ThreadingHTTPServer):
             result['offline_basemap']=offline_status(self.store.root,(self.store.main_boundary() or {}).get('points',[]))
             if self.profiles.enabled:
                 if profile_token is None:raise PermissionError('Profile session required')
-                return self.profiles.state(profile_token,result)
+                scoped=self.profiles.state(profile_token,result)
+                from desk_schedule import cover_view,view
+                with self.accounts.authorized_session(profile_token) as user:
+                    scoped['desk_schedule']=view(self.store,self.accounts,user)
+                    scoped['desk_cover']=cover_view(self.store,self.accounts,user)
+                return scoped
             from profile_features import summaries
             result['dashboard_summary']=summaries(result)
             result['report_summary']=summaries(result,exclude_planned=True)
             result['boundary_report']=self.store.boundary_report()
+            from desk_schedule import view
+            result['desk_schedule']=view(self.store,self.accounts,None)
             result['profiles_available']=True
             return result
 
@@ -251,7 +258,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if self.server.beta and '<b>LTM</b>' in html:html=html.replace('<b>LTM</b>','<b>LTM Beta</b>').replace('<body>','<body class="betaChannel">')
                 if self.server.access or profile:html=html.replace('<button class="stop" data-action="stop" data-ui="Luk den lokale app">Luk den lokale app</button>','<button class="stop" data-action="logout" data-ui="Log ud">Log ud</button>')
                 return self.send(html.encode(),'text/html')
-            if path in ('/profile-backup-ui.js','/profile-review-ui.js','/profiles-ui.js','/profile-guide.js','/profiles-ui.css','/theme.js','/theme.css','/updates.css','/updates.js','/app.js','/overdue-loans.js','/usage-stats.js','/front-label-ui.js','/i18n.js','/welcome.js','/onboarding.js','/column-import-ui.js','/card-import-ui.js','/territory-helper-ui.js','/publisher-import-ui.js','/photo-import-ui.js','/history-import-ui.js','/history-grid.js','/history-grid.css','/workspace.js','/ktm-report-ui.js','/split-suggestions.js','/setup-ui.js','/overview-map.js','/login.js','/transfer-ui.js','/readable-export-ui.js','/connection-backup-ui.js','/address-source-ui.js','/share-ui.js','/navigation.js','/ib-ui.js','/basemaps.js','/geo.js','/street-suggestions.js','/road-search.js','/publisher-search.js','/map-export.js','/s12-layout.js','/printing.js','/admin.js','/territory-numbering-ui.js','/district-map.js','/main-boundary.js','/boundary-import.js','/s13-template.js','/report-print.js','/report-map.js','/style.css','/workspace.css'):
+            if path in ('/profile-backup-ui.js','/profile-review-ui.js','/profiles-ui.js','/profile-guide.js','/profiles-ui.css','/theme.js','/theme.css','/updates.css','/updates.js','/app.js','/overdue-loans.js','/usage-stats.js','/front-label-ui.js','/i18n.js','/welcome.js','/onboarding.js','/column-import-ui.js','/card-import-ui.js','/territory-helper-ui.js','/publisher-import-ui.js','/photo-import-ui.js','/history-import-ui.js','/history-grid.js','/history-grid.css','/workspace.js','/ktm-report-ui.js','/split-suggestions.js','/setup-ui.js','/overview-map.js','/login.js','/transfer-ui.js','/readable-export-ui.js','/connection-backup-ui.js','/address-source-ui.js','/share-ui.js','/desk-schedule-ui.js','/navigation.js','/ib-ui.js','/basemaps.js','/geo.js','/street-suggestions.js','/road-search.js','/publisher-search.js','/map-export.js','/s12-layout.js','/printing.js','/admin.js','/territory-numbering-ui.js','/district-map.js','/main-boundary.js','/boundary-import.js','/s13-template.js','/report-print.js','/report-map.js','/style.css','/workspace.css'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
             if path in ('/vendor/leaflet.js','/vendor/leaflet.css','/vendor/connection-crypto.js'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
@@ -292,6 +299,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/setup/job':raise UIError('Automatisk kortinddeling er sat på pause. Brug korteditoren til at oprette kort.')
             if path=='/api/geo/job':return self.send(self.server.downloads.status(q.get('id',[''])[0]))
             if path=='/api/geo/suggest':return self.send(self.server.downloads.suggest(q.get('road',[''])[0],q.get('postcode',[''])[0]))
+            if path=='/api/desk-schedule':
+                from desk_schedule import view
+                with self.server.store.lock:
+                    return self.send(view(self.server.store,self.server.accounts,self.profile_user))
             if path=='/api/state':
                 self.server.store.purge_expired()
                 return self.send(self.server.app_state(self.profile_token()))
@@ -416,6 +427,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 owner=hmac.new(self.server.token.encode(),identity.encode(),hashlib.sha256).hexdigest()
                 data['data']={**payload,'_owner':owner}
             if self.profile_post(self.path,data):return
+            if self.path=='/api/desk-schedule':
+                from desk_schedule import write
+                return self.send(write(self.server.store,self.server.accounts,self.profile_user,data))
             if self.path=='/api/runtime/test':return self.send(self.server.runtime_status.test_notification())
             if self.path=='/api/photo/read':return self.send(self.server.photo_ocr.start(data))
             if self.path=='/api/photo/cancel':return self.send(self.server.photo_ocr.cancel(data.get('id')))

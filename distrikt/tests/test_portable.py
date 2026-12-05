@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
@@ -68,6 +69,25 @@ class PortableTests(unittest.TestCase):
         result=self.restore.apply(preview['token']);self.assertIsNone(self.t.get('cards',old));self.assertEqual(digest(self.s),digest(self.t))
         backup=self.t.root/'backups'/result['safety_backup'];self.assertTrue(backup.exists())
         before=Restores(self.s,'1.9.0').preview(backup.read_bytes());self.assertEqual(before['counts']['cards'],1)
+    def test_overdue_templates_and_contact_roundtrip(self):
+        extra=[{'name':'Fiktiv','body':'Hej {navn} {kort}','row':'{kortnummer} {kortnavn}'}]
+        self.s.mutate('settings.save',{'overdue_message_templates':extra,'overdue_message_row_template':'{kortnummer}'})
+        self.s.mutate('publisher.save',{'id':self.publisher,'name':'Fiktiv testperson','contact_phone':'+4512345678'})
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan);loan['reminder_count']=4;self.s.put('loans',loan)
+        preview=self.restore.preview(snapshot(self.s,'1.15.2-beta.6'))
+        self.restore.apply(preview['token'])
+        self.assertEqual(self.t.require('publishers',self.publisher)['contact_phone'],'+4512345678')
+        self.assertEqual(self.t.require('loans',self.loan)['reminder_count'],4)
+        self.assertEqual(self.t.require('settings','config')['overdue_message_templates'],extra)
+        with self.s.transaction():
+            person=self.s.require('publishers',self.publisher)
+            person['contact_phone']='not a phone'
+            self.s.put('publishers',person)
+        before=digest(self.t)
+        with self.assertRaises(ValueError):self.restore.preview(snapshot(self.s,'1.15.2-beta.6'))
+        self.assertEqual(digest(self.t),before)
+
     def test_changed_target_refuses_restore(self):
         result=self.restore.preview(self.backup);self.t.mutate('card.save',{'number':'7','temporary':True})
         before=digest(self.t)
@@ -116,6 +136,48 @@ class PortableTests(unittest.TestCase):
         before=digest(self.t)
         with self.assertRaises(ValueError):self.restore.preview(self.modified(lambda f:f.update({'ib.sqlite3':b'bad database'})))
         self.assertEqual(digest(self.t),before)
+    def test_preview_rejects_duplicate_ids_even_without_database_constraints(self):
+        path=Path(self.temp.name)/'duplicate.sqlite3'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('PRAGMA user_version=1')
+            db.execute('CREATE TABLE records (id TEXT, payload TEXT, deleted_at TEXT, batch TEXT)')
+            row=('fictional',json.dumps({'id':'fictional'}),None,None)
+            db.executemany('INSERT INTO records VALUES (?,?,?,?)',(row,row))
+        before=digest(self.t)
+        archive=self.modified(lambda files:files.update({'ib.sqlite3':path.read_bytes()}))
+        with self.assertRaisesRegex(ValueError,'Dubleret post-id'):
+            self.restore.preview(archive)
+        self.assertEqual(digest(self.t),before)
+
+    def test_preview_rejects_malformed_manifest_and_references(self):
+        before=digest(self.t)
+        archive=self.modified(lambda files:files.update({'manifest.json':b'[]'}))
+        with self.assertRaisesRegex(ValueError,'format understøttes ikke'):
+            self.restore.preview(archive)
+        loan=self.s.require('loans',self.loan)
+        for field,message in (('card_id','tilhørende kort'),('publisher_id','tilhørende forkynder')):
+            with self.subTest(field=field):
+                with self.s.transaction():
+                    self.s.put('loans',{**loan,'returned':'2026-01-02',field:['fictional']})
+                with self.assertRaisesRegex(ValueError,message):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(digest(self.t),before)
+
+    def test_completion_dates_are_validated_before_restoring(self):
+        before=digest(self.t)
+        completion={'id':'fictional-completion','card_id':self.card,'date':'2026-03-01'}
+        for field in ('date','assigned','previous_completed'):
+            with self.subTest(field=field):
+                with self.s.transaction():
+                    self.s.put('completions',{**completion,field:'2026-02-30'})
+                with self.assertRaisesRegex(ValueError,'gennemgange med ugyldige datoer'):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+                self.assertEqual(digest(self.t),before)
+        with self.s.transaction():
+            self.s.put('completions',{**completion,'assigned':'','previous_completed':None})
+        preview=self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(preview['counts']['completions'],1)
+
     def test_import_rolls_back_every_module_on_failure(self):
         p=self.restore.preview(self.backup);before=digest(self.t)
         original=self.t.alias
@@ -132,6 +194,74 @@ class PortableTests(unittest.TestCase):
         row=self.t.get('maps','publication:'+self.card);self.assertEqual(row['status'],'review');self.assertNotIn('queued_png',row)
 
     def test_active_public_links_block_import_to_avoid_orphans(self):
-        with self.t.transaction():self.t.put('maps',{'id':'publication:old','entity':'publication','card_id':'old','file_id':'OLD_FILE','status':'published','url':'https://drive.google.com/file/d/OLD_FILE/view'})
+        row={'id':'publication:old','entity':'publication','card_id':'old','file_id':'FICTIONAL_FILE'}
+        for status,extra in (
+            ('published',{}),
+            ('private',{'possibly_public':True}),
+            ('private',{'url':'https://drive.google.com/file/d/FICTIONAL_FILE/view'}),
+        ):
+            with self.subTest(status=status,extra=extra):
+                with self.t.transaction():self.t.put('maps',{**row,'status':status,**extra})
+                p=self.restore.preview(self.backup)
+                before=digest(self.t)
+                with self.assertRaisesRegex(ValueError,'offentlig adgang'):self.restore.apply(p['token'])
+                self.assertEqual(digest(self.t),before)
+        with self.t.transaction():
+            self.t.mark_deleted('maps',row['id'],'fictional-batch','2026-01-03T00:00:00Z')
         p=self.restore.preview(self.backup)
         with self.assertRaisesRegex(ValueError,'offentlig adgang'):self.restore.apply(p['token'])
+
+    def test_backup_cannot_restore_duplicate_active_assignments(self):
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan)
+            self.s.put('loans',{**loan,'id':'fictional-duplicate-loan'})
+        before=digest(self.t)
+        with self.assertRaisesRegex(ValueError,'flere aktive udlån'):
+            self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(digest(self.t),before)
+
+    def test_backup_cannot_restore_active_assignment_for_inactive_card(self):
+        original=self.s.require('cards',self.card)
+        for inactive in ('planned','archived','deleted'):
+            with self.subTest(inactive=inactive):
+                with self.s.transaction():
+                    if inactive=='deleted':
+                        self.s.mark_deleted('cards',self.card,'fictional-batch','2026-01-03T00:00:00Z')
+                    else:
+                        self.s.put('cards',{**original,inactive:True})
+                with self.assertRaisesRegex(ValueError,'aktivt udlån uden et aktivt kort'):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+
+    def test_backup_cannot_restore_an_active_assignment_to_a_deleted_publisher(self):
+        with self.s.transaction():
+            self.s.mark_deleted('publishers',self.publisher,'fictional-batch','2026-01-03T00:00:00Z')
+        before=digest(self.t)
+        with self.assertRaisesRegex(ValueError,'aktivt udlån til en slettet forkynder'):
+            self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.assertEqual(digest(self.t),before)
+
+    def test_backup_rejects_bad_assignment_dates_without_writing(self):
+        loan=self.s.require('loans',self.loan)
+        before=digest(self.t)
+        for changed,expected in (
+            ({'assigned':'2026-02-31'},'ugyldige datoer'),
+            ({'returned':False},'ugyldige datoer'),
+            ({'cycle_start':0},'ugyldige datoer'),
+            ({'cycle_start':'20260102'},'ugyldige datoer'),
+            ({'cycle_start':'2025-12-31'},'forkert rækkefølge'),
+            ({'cycle_start':'2026-01-03','returned':'2026-01-02'},'forkert rækkefølge'),
+        ):
+            with self.subTest(changed=changed):
+                with self.s.transaction():self.s.put('loans',{**loan,**changed})
+                with self.assertRaisesRegex(ValueError,expected):
+                    self.restore.preview(snapshot(self.s,'1.9.0'))
+                self.assertEqual(digest(self.t),before)
+
+    def test_backup_accepts_legacy_assignment_without_a_cycle_start(self):
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan)
+            loan.pop('cycle_start')
+            self.s.put('loans',loan)
+        preview=self.restore.preview(snapshot(self.s,'1.9.0'))
+        self.restore.apply(preview['token'])
+        self.assertEqual(self.t.active_loan(self.card),loan)

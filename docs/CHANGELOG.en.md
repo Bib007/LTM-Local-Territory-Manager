@@ -1,5 +1,64 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2 · 2026-12-05
+
+- **Overdue territories:** Search by publisher, territory number, name, area or street. See territory details in the list and printout, sort by date or publisher, and print a separate box for each publisher.
+- **Reminders:** Edit named message templates with automatic fields, generate messages for one or all overdue territories, copy to SMS or open WhatsApp. Add a phone number without losing the draft. Manually record sent reminders per coverage cycle using the new counter badge.
+- **Territory desk and tasks:** Optional duty schedule with suggested meeting dates, cover requests and claiming shifts from the home page. Repeat planned tasks weekly, monthly or on fixed dates, and sort by next due date.
+- **Maps and statistics:** View territory popularity across all time, see a subtle landscape rotation tip, and review Google Drive maps individually with house number and leader line options before batch publication.
+- **Security and backups:** Private, atomic safety backups before import/reset; restore validates dates, active assignments, references and duplicates, stops for potentially public Drive sharing, and rolls back connection changes on errors.
+- **History, reports and addresses:** Improved history search and pagination, shared date validation, correct S-13 handling of completions and open assignments, restored map viewport after print preparation, explicit DAR change approval, and preservation of manual addresses and visit counts.
+- **Workflow and handover:** Unsaved-change warnings, remembered filters, clear import results, and an illustrated manual handover guide with PDF, CSV and KML.
+- **Installation:** The Windows app release track includes a versioned Setup.exe and SHA-256 checksum.
+
+## 1.15.2-beta.7 · 2026-12-05
+
+- Show the reminder count in a rounded badge and the WhatsApp action as a green button with a phone/chat icon.
+- Add and save a missing phone number directly in the message dialog without losing the draft or territory selection. Existing phone numbers and other publisher details are not overwritten.
+
+## 1.15.2-beta.6 · 2026-12-05
+
+- Edit the default and multiple named reminder templates directly from overdue assignments. Insert publisher and username fields, territory number, name, area, street lines, assignment date and age. The territory template repeats automatically for each relevant card.
+- Save an optional international publisher phone number and explicitly open a prefilled WhatsApp conversation. Messages are never sent automatically. Phone numbers are protected by access checks and backup validation.
+- Record sent reminders manually with +1 for each territory and current coverage cycle. Generate a message about one territory or all overdue territories held by the publisher. Generating a message or opening WhatsApp does not count as sending it.
+
+- Show territory name, area and street lines directly below the territory number in the overdue list and both print sort modes. Search by area and street name as well.
+
+## 1.15.2-beta.5 · 2026-12-05
+
+- Printing by publisher gives each publisher a separate box with their name, territory count and assignments. Date sorting retains the combined list.
+
+## 1.15.2-beta.4 · 2026-12-05
+
+- The overdue territory list has a prominent print button with sorting by assignment date or publisher name. Printing respects the current search and supports saving as PDF.
+
+## 1.15.2-beta.3 · 2026-12-05
+
+- LTM warns about unsaved changes in more dialogs, remembers territory filters and shows what each import actually saved.
+- History finds internal territory numbers, restores pagination after a search and distinguishes empty history from recorded completions. Planned tasks are sorted by next due date.
+- The dashboard and reports use the same date validation. S-13 keeps completions with the correct territory and retains open assignments from older history.
+- DAR proposals require approval of the displayed change. Downloads preserve manual addresses and reject invalid visit counts.
+- Preparing a report restores the map viewport. Backup preview checks duplicate records, references and completion dates before restore.
+
+## 1.15.2-beta.2 · 2026-12-04
+
+- The phone rotation tip is shown at the bottom right of digital cards.
+- The desk schedule uses a table with a settings dialog in the tab. Open cover requests are highlighted in yellow and any signed-in user can claim one from the home page.
+- The readable archive includes an illustrated Danish handover guide for continuing manually with PDFs, CSV and KML.
+
+## 1.15.2-beta.1 · 2026-12-03
+
+- If a connection backup cannot be fully restored, existing connections are restored after a file write or database error.
+- Data restore stops if a card might still be publicly shared through Google Drive.
+- Backup preview rejects multiple active assignments of the same card and active assignments of inactive cards.
+- The automatic safety backup before data import or Beta reset is private and is saved only after the file has been fully written.
+- Backup validation now rejects assignments with invalid or out-of-order dates, and active assignments to deleted publishers.
+- Select All time to include the full history in territory card popularity.
+- Schedule tasks weekly, on a specific day of the month, on the first or last day of the month, or on fixed dates.
+- Digital cards show a tip to rotate the phone to landscape.
+- Review maps individually and publish approved maps to Google Drive in one batch. Choose house numbers and leader lines per card.
+- Enable the territory desk schedule in Settings. It suggests meeting dates and lets users request or volunteer to cover a shift.
+
 ## 1.15.1 · 2026-12-03
 
 - Issuance lists an exact card number first when you search.

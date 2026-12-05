@@ -4,8 +4,9 @@ The browser encrypts this small payload before it is downloaded. The server
 never receives the chosen passphrase and ordinary data/account backups never
 include these credentials.
 """
+from contextlib import ExitStack
 import json
-from access import write_private
+from access import write_private,write_private_bytes
 
 DRIVE_KEYS=('client_id','client_secret','refresh_token')
 
@@ -61,12 +62,24 @@ def restore(server,payload,confirmation):
         if not isinstance(picker,dict) or set(picker)!={'token'} or not isinstance(picker['token'],str) or not 1<=len(picker['token'].strip())<=300:raise ValueError('Adressevælger-forbindelsen har et ukendt format.')
         picker={'token':picker['token'].strip()}
     if not connections:raise ValueError('Forbindelsesbackupen indeholder ingen forbindelser.')
-    with server.sharing.lock,server.address_source.lock,server.store.transaction():
+    files=[]
+    if drive is not None:files.append((server.sharing.drive.path,drive))
+    if datafordeler is not None:
+        # A check on another installation cannot verify this connection.
+        files.append((server.address_source.path,{'api_key':datafordeler['api_key']}))
+    with server.sharing.lock,server.sharing.drive.lock,server.address_source.lock,server.store.lock,ExitStack() as rollback:
+        with server.store.transaction():
+            for path,value in files:
+                try:previous=path.read_bytes()
+                except FileNotFoundError:previous=None
+                write_private(path,value)
+                if previous is None:
+                    rollback.callback(path.unlink,missing_ok=True)
+                else:
+                    rollback.callback(write_private_bytes,path,previous)
+            if picker is not None:server.store.put('geo',{'id':'config',**picker})
+        rollback.pop_all()
         if drive is not None:
-            write_private(server.sharing.drive.path,drive);server.sharing.drive.access='';server.sharing.drive.expires=0
-        if datafordeler is not None:
-            # A restored timestamp describes a different connection check.
-            # Keep the key, but require a fresh verification on this installation.
-            write_private(server.address_source.path,{'api_key':datafordeler['api_key']})
-        if picker is not None:server.store.put('geo',{'id':'config',**picker})
+            server.sharing.drive.access=''
+            server.sharing.drive.expires=0
     return {'restored':sorted(connections)}

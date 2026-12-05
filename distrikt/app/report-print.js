@@ -49,13 +49,21 @@ async function printReport({withoutBackground=false,s13Only=false,omitMap=false}
   const modes=selection==='all'?['calendar','service','rolling']:[selection];if(!modes.every(mode=>['calendar','service','rolling'].includes(mode)))throw Error('Ugyldigt rapportperiodevalg.');
   win=PrintPreview.open(I18n.text('Forbereder den valgte rapport…'));if(!win)throw Error('Tillad et nyt vindue til rapportprint.');
   if(!win.embedded)win.document.write('<p>'+esc(I18n.text('Forbereder den valgte rapport…'))+'</p>');
-  else if(map?.getCenter&&map?.getZoom){const center=map.getCenter(),zoom=map.getZoom();let restored=false;restoreViewport=()=>{if(restored)return;restored=true;if(page===origin&&ReportMap.map===map&&year===originalYear&&Workspace.calendarYear===originalCalendarYear&&Workspace.reportPeriod===before)map.setView(center,zoom,{animate:false});};win.onClose=restoreViewport;}
   const maps={};
   if(!s13Only&&!omitMap){
    buildingMap=true;
    // Direct printing can start before any viewport exists. Use the same
    // offline vector map instead of waiting for unavailable map tiles.
    const offline=withoutBackground||!map;
+   if(!offline&&map.getCenter&&map.getZoom&&map.setView){
+    const center=map.getCenter(),zoom=map.getZoom();let restored=false;
+    restoreViewport=()=>{
+     if(restored)return;
+     restored=true;
+     if(page===origin&&ReportMap.map===map&&year===originalYear&&Workspace.calendarYear===originalCalendarYear&&Workspace.reportPeriod===before)map.setView(center,zoom,{animate:false});
+    };
+    if(win.embedded)win.onClose=restoreViewport;
+   }
    for(const mode of modes){
     if(!win.embedded){owned=Workspace.reportPeriod=mode;if(!offline)ReportMap.draw();}
     maps[mode]=await ReportMap.printable({withoutBackground:offline,...(win.embedded?{mode}:{})});
@@ -72,5 +80,5 @@ async function printReport({withoutBackground=false,s13Only=false,omitMap=false}
  }catch(error){if(win?.embedded&&win.closed)return;win?.close();if(buildingMap&&!withoutBackground&&page===origin&&state===originalState&&state.revision===revision&&typeof ReportMap.failed==='function'){
   ReportMap.failed(error,'print');return;
  }throw error;}
- finally{printReport.busy=false;if(win?.embedded)restoreViewport();else if(page===origin&&ReportMap.map===map&&year===originalYear&&Workspace.reportPeriod===owned){Workspace.reportPeriod=before;ReportMap.draw();}}
+ finally{printReport.busy=false;if(!win?.embedded&&page===origin&&ReportMap.map===map&&year===originalYear&&Workspace.reportPeriod===owned){Workspace.reportPeriod=before;restoreViewport();ReportMap.draw();}else if(win?.embedded)restoreViewport();}
 }

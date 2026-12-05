@@ -2,7 +2,6 @@
 import hashlib
 import io
 import json
-import os
 import secrets
 import shutil
 import sqlite3
@@ -11,7 +10,8 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from store import MODULES
+from access import write_private_bytes
+from store import MODULES,valid_day
 from task_images import validate_backup
 from ui_errors import UIError
 
@@ -75,7 +75,7 @@ class Restores:
                 if not {MODULES[m]+'.sqlite3' for m in CORE}<=set(names):raise ValueError('Der mangler nødvendige databasefiler. Vælg en samlet Distrikt-sikkerhedskopi.')
                 if 'manifest.json' in names:
                     manifest=json.loads(z.read('manifest.json'))
-                    if manifest.get('format')!='distrikt-backup' or manifest.get('schema')!=1:raise ValueError('Sikkerhedskopiens format understøttes ikke.')
+                    if not isinstance(manifest,dict) or manifest.get('format')!='distrikt-backup' or manifest.get('schema')!=1:raise ValueError('Sikkerhedskopiens format understøttes ikke.')
                 rows={};counts={}
                 with tempfile.TemporaryDirectory() as temp:
                     for module,name in MODULES.items():
@@ -96,9 +96,15 @@ class Restores:
                                 columns=[r[1] for r in db.execute('PRAGMA table_info(records)')]
                                 if columns!=['id','payload','deleted_at','batch']:raise UIError('Ugyldigt databaseformat: {file}',file=name)
                                 if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise UIError('Beskadiget database: {file}',file=name)
+                                seen=set()
                                 for row in db.execute('SELECT id,payload,deleted_at,batch FROM records'):
+                                    ident=row[0]
                                     item=json.loads(row[1])
-                                    if not isinstance(item,dict) or item.get('id')!=row[0]:raise UIError('Ugyldig post i {file}',file=name)
+                                    if not isinstance(ident,str) or not ident.strip() or not isinstance(item,dict) or item.get('id')!=ident:
+                                        raise UIError('Ugyldig post i {file}',file=name)
+                                    if ident in seen:
+                                        raise UIError('Dubleret post-id i {file}',file=name)
+                                    seen.add(ident)
                                     items.append(tuple(row))
                                 if has_images:
                                     if [r[1] for r in db.execute('PRAGMA table_info(task_images)')]!=columns:
@@ -110,12 +116,62 @@ class Restores:
                 validate_backup(rows['notes'], rows['task_images'])
                 settings=[json.loads(r[1]) for r in rows['settings'] if r[0]=='config' and r[2] is None]
                 if len(settings)!=1:raise ValueError('Sikkerhedskopien mangler indstillinger.')
-                cards={r[0] for r in rows['cards']};publishers={r[0] for r in rows['publishers']}
+                from overdue_templates import validate_overdue_templates
+                from publisher_data import normalize_contact_phone
+                validate_overdue_templates(settings[0])
+                for _,payload,_,_ in rows['publishers']:
+                    person=json.loads(payload)
+                    if 'contact_phone' in person and normalize_contact_phone(person['contact_phone'])!=person['contact_phone']:
+                        raise ValueError('Sikkerhedskopien indeholder et ugyldigt telefonnummer.')
+                cards={ident:json.loads(payload) for ident,payload,_,_ in rows['cards']}
+                publishers={r[0] for r in rows['publishers']}
+                active_publishers={r[0] for r in rows['publishers'] if r[2] is None}
+                active_cards={r[0] for r in rows['cards'] if r[2] is None
+                              and not (cards[r[0]].get('archived') or cards[r[0]].get('planned'))}
+                active_loans=set()
                 for module in ('loans','completions','ib','notes'):
-                    for row in rows.get(module,[]):
+                    for row in rows[module]:
+                        if row[2] is not None:continue
                         item=json.loads(row[1])
-                        if row[2] is None and not (module=='notes' and (item.get('entity')=='activity' or item.get('card_id') is None)) and item.get('card_id') not in cards:raise ValueError('Sikkerhedskopien har historik uden tilhørende kort.')
-                        if module=='loans' and row[2] is None and item.get('publisher_id') not in publishers:raise ValueError('Sikkerhedskopien har udlån uden tilhørende forkynder.')
+                        card_id=item.get('card_id')
+                        if not (module=='notes' and (item.get('entity')=='activity' or card_id is None)) and (not isinstance(card_id,str) or card_id not in cards):
+                            raise ValueError('Sikkerhedskopien har historik uden tilhørende kort.')
+                        if module=='completions':
+                            dates=[item.get('date')]
+                            dates.extend(item[field] for field in ('assigned','previous_completed')
+                                         if item.get(field) not in (None,''))
+                            try:
+                                if any(valid_day(day,future=True)!=day for day in dates):
+                                    raise ValueError()
+                            except ValueError:
+                                raise ValueError('Sikkerhedskopien har gennemgange med ugyldige datoer.') from None
+                        if module!='loans':continue
+                        count=item.get('reminder_count',0)
+                        if type(count) is not int or not 0<=count<=999999:raise ValueError('Ugyldigt antal påmindelser.')
+                        publisher_id=item.get('publisher_id')
+                        if not isinstance(publisher_id,str) or publisher_id not in publishers:
+                            raise ValueError('Sikkerhedskopien har udlån uden tilhørende forkynder.')
+                        assigned=item.get('assigned')
+                        cycle_start=item.get('cycle_start')
+                        if cycle_start in (None,''):cycle_start=assigned
+                        returned=item.get('returned')
+                        if returned=='':returned=None
+                        dates=(assigned,cycle_start,returned) if returned is not None else (assigned,cycle_start)
+                        try:
+                            if any(valid_day(day,future=True)!=day for day in dates):
+                                raise ValueError()
+                        except ValueError:
+                            raise ValueError('Sikkerhedskopien har udlån med ugyldige datoer.') from None
+                        if cycle_start<assigned or (returned and returned<cycle_start):
+                            raise ValueError('Sikkerhedskopien har udlån med datoer i forkert rækkefølge.')
+                        if returned:continue
+                        if publisher_id not in active_publishers:
+                            raise ValueError('Sikkerhedskopien har et aktivt udlån til en slettet forkynder.')
+                        if card_id not in active_cards:
+                            raise ValueError('Sikkerhedskopien har et aktivt udlån uden et aktivt kort.')
+                        if card_id in active_loans:
+                            raise ValueError('Sikkerhedskopien har flere aktive udlån for samme kort.')
+                        active_loans.add(card_id)
         except (zipfile.BadZipFile,sqlite3.Error,json.JSONDecodeError,RuntimeError,UnicodeError) as exc:
             raise ValueError('Sikkerhedskopien er ugyldig eller beskadiget.') from exc
         # Match the lists shown by Store.state(); retain raw counts for callers
@@ -127,9 +183,14 @@ class Restores:
         with self.store.lock:
             self.pending={token:{'rows':rows,'expires':time.monotonic()+600,'digest':digest(self.store)}}
         return {'token':token,'counts':counts,'visible_counts':visible_counts,'warning':'Import erstatter alle lokale registreringer. Der gemmes automatisk en sikkerhedskopi af de nuværende data først. Hvis denne installation allerede har delte kort, skal deres offentlige adgang fjernes under Deling og QR før import.'}
+    def _may_have_public_maps(self):
+        return any(row.get('entity')=='publication' and row.get('file_id') and
+                   (row.get('status')!='private' or row.get('possibly_public') or row.get('url'))
+                   for row in self.store.all('maps')+self.store.all('maps',deleted=True))
+
     def apply(self,token):
         with self.store.lock:
-            if any(r.get('entity')=='publication' and r.get('file_id') and r.get('status')!='private' for r in self.store.all('maps')):
+            if self._may_have_public_maps():
                 raise ValueError('Fjern først offentlig adgang til de nuværende kort under Deling og QR. Derefter kan du importere uden at efterlade delte billeder uden registrering.')
             data=self.pending.get(token)
             if not data or data['expires']<time.monotonic():raise ValueError('Forhåndsvisningen er udløbet. Vælg sikkerhedskopien igen.')
@@ -137,7 +198,7 @@ class Restores:
             local_geo_token=(self.store.get('geo','config') or {}).get('token')
             folder=self.store.root/'backups';folder.mkdir(mode=0o700,exist_ok=True)
             filename='foer-import-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'.zip'
-            target=folder/filename;target.write_bytes(snapshot(self.store,self.version));os.chmod(target,0o600)
+            write_private_bytes(folder/filename,snapshot(self.store,self.version))
             with self.store.transaction():
                 self.store._dirty_modules.update(MODULES)
                 for module,rows in data['rows'].items():
@@ -167,14 +228,11 @@ class Restores:
         with self.store.lock:
             if confirmation!='NULSTIL BETA':raise ValueError('Skriv NULSTIL BETA for at bekræfte.')
             if revision!=self.store.revision:raise ValueError('Data er ændret. Genindlæs og kontrollér nulstillingen igen.')
-            if any(r.get('entity')=='publication' and r.get('file_id') and
-                   (r.get('status')!='private' or r.get('possibly_public') or r.get('url'))
-                   for r in self.store.all('maps')+self.store.all('maps',deleted=True)):
+            if self._may_have_public_maps():
                 raise ValueError('Fjern først offentlig adgang til kortene under Deling og QR. Nulstilling må ikke efterlade offentlige billeder uden registrering.')
             folder=self.store.root/'backups';folder.mkdir(mode=0o700,exist_ok=True)
             filename='foer-beta-nulstilling-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'.zip'
-            target=folder/filename
-            target.write_bytes(snapshot(self.store,self.version));os.chmod(target,0o600)
+            write_private_bytes(folder/filename,snapshot(self.store,self.version))
             with self.store.transaction():
                 self.store._dirty_modules.update(MODULES)
                 for module in MODULES:self.store.db.execute('DELETE FROM '+self.store.alias(module)+'.records')

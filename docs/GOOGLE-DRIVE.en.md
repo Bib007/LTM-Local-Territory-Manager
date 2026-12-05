@@ -10,7 +10,7 @@ The installed app is currently Danish. The menu and file names below are the act
 
 ## Digital map and printable front
 
-Since Stable v1.12.16, LTM has shared the digital map and printable front in one PDF. The updated PDF also includes **page 3: a searchable address list**, grouped by street and postcode and sorted by house number, with floor/door details only where public sharing is permitted. Long lists continue automatically on page 4 and beyond. Page 1 remains the map and page 2 the printable front. The do-not-call list stays on the physical card back; protected apartment details do not appear in the shared address index.
+A new publication combines the digital map (page 1), printable card front (page 2) and searchable address list (page 3 onward). The list groups addresses by street and postcode and continues on further pages as needed. Only approved details appear. The separate **Save map image · PNG** action saves a map image instead of publishing a Drive PDF.
 
 Choose **Update Google Drive upload** and review all pages, including the address list, before approval. If a Drive file already exists, LTM sends the PDF as a new revision of that file. Check the current Drive link before printing QR codes. Date updates reuse the same approved printable front.
 
@@ -44,16 +44,15 @@ Delete the connection file from Downloads afterwards. Treat it like a password: 
 
 1. Open a card with saved geographical boundary and visit points.
 2. Choose **Publicér / opdater på Google Drive** in its geographical view.
-3. Wait for the OpenStreetMap preview and review the full image, including the card number/name and reminder to check the physical IB/DNC side.
-4. Explicitly approve publication. The server queues the approved image and handles uploading and link access.
-5. Check **Deling og QR** for its publication status. Print the card front to include its QR code, or use the separate QR output where appropriate.
-6. Open the preview link in a private browser without Google login and scan the printed QR with a phone.
+3. Review the digital map, printable front and every address-list page, including the card number and the reminder to check the physical DNC back.
+4. Approve publication. The server queues the PDF and manages upload and access.
+5. Check **Sharing & QR**. Before issue, a signed-out browser should show that access is closed. Issue the card and wait for LTM to confirm it is open. Then open the PDF in a signed-out browser and scan the printed QR with a phone.
 
-Sharing is read-only for anyone with the link. It is not an interactive territory app, and link recipients can save or forward the image. Keeping Drive's public discovery option off is not a promise that the content is confidential.
+Anyone with the open link can save or forward the PDF.
 
 ## Access follows the loan
 
-An approved image can be uploaded privately and its QR printed before the card is issued. LTM enables public read access when the card is issued and removes it when the card is returned. Completing a round while keeping the card leaves access open. Reissuing the card reopens the same approved file without uploading it again. If Google changes its actual viewer link, the front is marked for reprinting; check the QR after first enabling public access. Outdated images require a new approved preview. A manual withdrawal stays private until a new publication.
+An approved PDF can be uploaded privately and its QR printed before the card is issued. LTM enables public read access when the card is issued and removes it when the card is returned. Completing a round while keeping the card leaves access open. Reissuing the card reopens the same approved file without uploading it again. If Google changes its actual viewer link, the front is marked for reprinting; check the QR after first enabling public access. Outdated images require a new approved preview. A manual withdrawal stays private until a new publication.
 
 Only file-permission requests are sent to Google, not the loan history or publisher identity. The app must be running and connected to Google. The status distinguishes pending/failed changes from confirmed closure. After five unsuccessful attempts, use **Prøv adgangsændring igen**. Pending replacement uploads do not postpone the attempt to close the old image on return.
 
@@ -61,11 +60,11 @@ The same QR link works for everyone who has it, including former card holders wh
 
 Closed links show Google's own access page. LTM does not customize that page, approve access requests, or introduce another public website. Test privately with a non-sensitive fictional card: prepare, issue, return and reissue using the same QR, checking access in a signed-out browser at each step.
 
-## Updating the image
+## Updating the PDF
 
 The next approved publication updates the existing Drive file and preserves its ID/link. Do not manually delete that file if already printed QR codes must continue to work.
 
-Relevant card/IB changes mark the image as outdated. The app attempts to remove public access to the old image when it can reach Google. That is not instantaneous, and downloaded copies cannot be recalled. Check the status and resolve errors.
+Relevant card/IB changes mark the PDF as outdated. The app attempts to remove public access to the old image when it can reach Google. That is not instantaneous, and downloaded copies cannot be recalled. Check the status and resolve errors.
 
 Generate and approve a fresh preview in the browser to publish the updated image. The server can upload/retry an approved image after the browser closes, but it does not silently generate new OpenStreetMap images on its own. Automatic retries are bounded; after five failed attempts, use the displayed manual retry action.
 

@@ -8,7 +8,7 @@ Databaser, forkyndere, udleveringer, noter og IB-liste uploades ikke af funktion
 
 ## Digitalt kort og printforside
 
-Fra Stable v1.12.16 har LTM delt et digitalt kort og en printforside i én PDF. Den nye PDF har også **side 3: en adresseliste**, der viser hvert sikkert offentligt adressepunkt med vej, postnummer, husnummer og eventuelt etage/dør. Adresserne grupperes efter vej og sorteres efter husnummer. Ved mange adresser fortsætter listen automatisk på side 4 osv. Side 1 er fortsat det digitale vejkort, og side 2 den printbare forside. IB-listen hører kun til på papirkortets bagside; beskyttede lejlighedsoplysninger vises ikke i den offentlige adresseliste.
+En ny publicering samler det digitale kort (side 1), den printbare kortforside (side 2) og en søgbar adresseliste (fra side 3) i én PDF. Listen grupperer efter vej og postnummer og fortsætter på flere sider efter behov. Kun godkendte oplysninger vises, og den private IB-liste hører til på papirkortets bagside. **Gem kortbillede · PNG** henter et separat kortbillede til din enhed.
 
 Vælg **Opdater Google Drive-upload** og gennemse alle sider, inklusive adresselisten, før du godkender. LTM sender PDF’en som en ny revision af Drive-filen, hvis den allerede findes. Kontrollér det aktuelle Drive-link, før du trykker QR-koder. Datoopdateringer bruger den samme godkendte printforside.
 
@@ -22,7 +22,7 @@ Forbindelsen bruger **drive.file** til filer, som appen opretter eller får adga
 
 ## Adgang følger udleveringen
 
-Et godkendt kortbillede kan uploades og få en trykbar QR-kode, før kortet udleveres. Billedet opbevares da privat på din valgte Drive-konto. Når kortet udleveres i LTM, åbner appen offentlig læseadgang. Ved aflevering lukkes den igen. Gennemgået med **behold kort** holder adgangen åben. Ved genudlevering genåbnes samme godkendte fil uden nyt upload, så den trykte QR-kode bevares. Hvis Google ændrer selve visningslinket, markeres forsiden til genprint; kontrollér derfor QR efter første åbning.
+En godkendt kort-PDF kan uploades og få en trykbar QR-kode, før kortet udleveres. PDF’en opbevares da privat på din valgte Drive-konto. Når kortet udleveres i LTM, åbner appen offentlig læseadgang. Ved aflevering lukkes den igen. Gennemgået med **behold kort** holder adgangen åben. Ved genudlevering genåbnes samme godkendte fil uden nyt upload, så den trykte QR-kode bevares. Hvis Google ændrer selve visningslinket, markeres forsiden til genprint; kontrollér derfor QR efter første åbning.
 
 Styringen sender kun anmodninger om filrettigheder til Google; den uploader ikke udlånsregistre eller kortholderens navn. Forældede billeder genåbnes ikke, før et nyt preview er godkendt. **Fjern offentlig adgang** er et manuelt stop, som forbliver aktivt indtil ny publicering.
 
@@ -51,18 +51,17 @@ Filen giver fortsat adgang og skal behandles som en adgangskode. Den må ikke se
 
 1. Åbn et kort med gemt geografi og besøgspunkter.
 2. Vælg publicering/opdatering til Google Drive.
-3. Vent på preview, og kontrollér hele billedet, kortnummer/navn og IB-påmindelsen.
-4. Godkend publicering udtrykkeligt. Serveren uploader det godkendte billede.
-5. Følg status under **Deling og QR**, og brug kortets QR-kode.
-6. Inden kort udleveres, bør linket åbnes uden Google-login, og den trykte QR afprøves.
+3. Gennemgå det digitale kort, printforsiden og alle sider med adresser. Kontrollér kortnummer og IB-påmindelse.
+4. Godkend publiceringen. Serveren sætter PDF’en i kø til upload og styrer adgangen.
+5. Kontrollér status under **Deling og QR**. Før udlevering skal adgangen være lukket i en browser uden Google-login. Udlevér kortet, vent på status **Åbent · kortet er udleveret**, og prøv derefter PDF-linket og QR-koden på telefonen.
 
-Det er læseadgang til et billede, ikke en interaktiv distriktsapp. Billedet kan gemmes og videresendes.
+Alle med det åbne link kan gemme og videresende PDF’en.
 
 ## Opdatering og flytning
 
 Næste godkendte publicering opdaterer samme Drive-fil og bevarer linket. Slet ikke filen manuelt, hvis de trykte QR-koder skal virke.
 
-Relevante adresse-/IB-ændringer gør billedet forældet. Appen forsøger at fjerne gammel offentlig adgang, når Google kan nås. Det sker ikke nødvendigvis straks og kan ikke tilbagekalde downloadede kopier. Dan og godkend et nyt billede i browseren. Efter fem mislykkede uploadforsøg kræves den viste handling til nyt forsøg.
+Relevante adresse-/IB-ændringer gør PDF’en forældet. Appen forsøger at fjerne gammel offentlig adgang, når Google kan nås. Det sker ikke nødvendigvis straks og kan ikke tilbagekalde downloadede kopier. Dan og godkend et nyt billede i browseren. Efter fem mislykkede uploadforsøg kræves den viste handling til nyt forsøg.
 
 Afbrydelse af Google stopper uploads, men fjerner ikke allerede offentliggjorte filer. Fjern først deres offentlige adgang, hvis de skal trækkes tilbage.
 

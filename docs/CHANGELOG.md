@@ -1,5 +1,64 @@
 # Ændringslog
 
+## 1.15.2 · 2026-12-05
+
+- **For gamle distrikter:** Søg på forkynder, kortnummer, kortnavn, område og vej. Se kortoplysninger direkte i oversigten og på print, sortér efter dato eller forkynder, og få hver forkynder i sin egen printboks.
+- **Påmindelser:** Redigér navngivne beskedskabeloner med automatiske felter, generér beskeder for ét eller alle for gamle kort, kopiér til SMS eller åbn WhatsApp. Tilføj telefonnummer i beskeddialogen uden at miste kladden. Registrér manuelt sendte påmindelser pr. gennemgangscyklus i den nye tællerboks.
+- **Distriktsbord og opgaver:** Valgfri vagtplan med foreslåede mødedatoer, afløseropslag og overtagelse fra forsiden. Gentag planlagte opgaver ugentligt, månedligt eller på faste datoer, og sortér efter næste frist.
+- **Kort og statistik:** Se kortpopularitet for hele historikken, få et diskret tip om vandret telefonvisning, og gennemgå Google Drive-kort med individuelle valg af husnumre og streger før samlet udgivelse.
+- **Sikkerhed og backup:** Privat, atomisk sikkerhedskopi før import/nulstilling; gendannelse validerer datoer, aktive udlån, referencer og dubletter, stopper ved mulig offentlig Drive-deling og ruller forbindelsesændringer tilbage ved fejl.
+- **Historik, rapporter og adresser:** Bedre søgning og sidevalg i historik, fælles datokontrol, korrekt S-13-håndtering af gennemgange og åbne udlån, bevaret kortudsnit efter print, godkendelse af DAR-ændringer og beskyttelse af manuelle adresser og besøgstal.
+- **Arbejdsgang og overdragelse:** Advarsler om ugemte ændringer, bevarede filtre, tydeligt importresultat og illustreret guide til manuel overdragelse med PDF, CSV og KML.
+- **Installation:** Windows-appens udgivelsesspor indeholder en versioneret Setup.exe og SHA-256-kontrolsum.
+
+## 1.15.2-beta.7 · 2026-12-05
+
+- Vis antallet af sendte påmindelser i en afrundet boks og WhatsApp-handlingen som en grøn knap med telefon-/chatikon.
+- Tilføj og gem et manglende telefonnummer direkte i beskeddialogen uden at miste beskedkladden eller kortvalget. Eksisterende telefonnumre og andre forkynderoplysninger overskrives ikke.
+
+## 1.15.2-beta.6 · 2026-12-05
+
+- Rediger standardbeskeden og flere navngivne beskedskabeloner direkte fra for gamle distriktsudleveringer. Indsæt felter for navn, brugernavn, kortnummer, kortnavn, område, vejlinjer, udleveringsdato og alder. Kortlinjen gentages automatisk for alle relevante kort.
+- Gem et valgfrit telefonnummer med landekode på forkynderen. Åbn en færdigudfyldt WhatsApp-samtale ved et aktivt valg; beskeder sendes aldrig automatisk. Telefonnumre beskyttes af adgangsrettigheder og backupvalidering.
+- Registrér manuelt sendte påmindelser med +1 pr. kort og aktuel gennemgangscyklus. Vælg en besked om ét kort eller alle for gamle kort hos forkynderen. Generering eller åbning af WhatsApp tæller ikke som afsendelse.
+
+- Vis kortnavn, område og vejlinjer direkte under kortnummeret på listen og i begge printsorteringer for gamle udleveringer. Søg også efter område og vejnavn.
+
+## 1.15.2-beta.5 · 2026-12-05
+
+- Ved print efter forkynder vises hver forkynder i sin egen boks med navn, antal kort og udleveringer. Sortering efter dato bevarer den samlede liste.
+
+## 1.15.2-beta.4 · 2026-12-05
+
+- Listen over distrikter udleveret for længe har en tydelig printknap med valg af sortering efter udleveringsdato eller forkynderens navn. Udskriften følger den aktuelle søgning og kan gemmes som PDF.
+
+## 1.15.2-beta.3 · 2026-12-05
+
+- LTM advarer om ugemte ændringer i flere dialoger, husker distriktsfiltre og viser de registreringer, som importen faktisk gennemførte.
+- Historikken finder interne kortnumre, skifter side efter en søgning og skelner mellem tom historik og gemte gennemgange. Planlagte opgaver sorteres efter næste frist.
+- Forsiden og rapporten bruger samme datokontrol. S-13 holder gennemgange på det rigtige kort og bevarer åbne udleveringer fra ældre historik.
+- DAR-forslag kræver godkendelse af den viste ændring. Manuelle adresser bevares ved hentning, og ugyldige besøgstal afvises.
+- Når en rapport er gjort klar til print, vender kortet tilbage til det udsnit, du så før. Backup kontrollerer dubletter, referencer og gennemgangsdatoer før gendannelse.
+
+## 1.15.2-beta.2 · 2026-12-04
+
+- Telefonhintet på digitale kort vises nederst til højre.
+- Vagtplanen vises som tabel med opsætning under Indstillinger i fanen. Åbne afløseropslag markeres med gult og kan overtages fra forsiden af alle indloggede brugere.
+- Læsearkivet indeholder en illustreret guide til at overdrage distrikterne og fortsætte manuelt med PDF, CSV og KML.
+
+## 1.15.2-beta.1 · 2026-12-03
+
+- Hvis en forbindelsesbackup ikke kan gendannes helt, rulles allerede opdaterede forbindelser tilbage ved en skrive- eller databasefejl.
+- Gendannelse af en data-backup stopper, hvis et kort stadig kan være offentligt delt via Google Drive.
+- Forhåndsvisning af en backup afviser flere aktive udlån af samme kort og aktive udlån på inaktive kort.
+- Den automatiske sikkerhedskopi før dataimport eller Beta-nulstilling gemmes privat og først, når filen er skrevet færdig.
+- Backupkontrollen afviser nu udlån med ugyldige datoer eller datoer i forkert rækkefølge samt aktive udlån til slettede forkyndere.
+- Kortpopularitet kan vises for hele historikken med perioden Altid.
+- Planlagte opgaver kan gentages ugentligt, på en bestemt dag i måneden, først eller sidst på måneden eller på faste datoer.
+- Digitale kort viser et tip om at vende telefonen vandret.
+- Google Drive-upload kan gennemgås kort for kort og godkendes samlet. Husnumre og streger kan vælges for hvert kort.
+- Distriktsbordets vagtplan kan slås til i indstillinger. Den foreslår mødedatoer og giver brugere mulighed for at bede om eller overtage en vagt.
+
 ## 1.15.1 · 2026-12-03
 
 - Udlevering viser et præcist kortnummer øverst, når du søger.

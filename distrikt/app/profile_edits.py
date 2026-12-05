@@ -7,11 +7,11 @@ from workflow_store import is_ib_review
 
 SAVE={
  'card.save':('cards',set('number internal_number internal_name name area_id kind temporary map_color addresses'.split())),
- 'publisher.save':('publishers',{'name','group','group_role','pioneer'}),
+ 'publisher.save':('publishers',{'name','group','group_role','pioneer','contact_phone'}),
  'note.save':('notes',{'text','card_id','recurrence'}),
  'ib.save':('ib',{'address_id','road','number','date','date_text','postcode'}),
  'area.save':('settings',{'name','map_color'}),
- 'settings.save':('settings',{'congregation','folder_minimum','rural_minimum','rural_mode','require_revision','publisher_card_guidance','folder_enabled','location_labels','history_years','overdue_message_template','ib_auto_match_threshold','external_data_enabled'}),
+ 'settings.save':('settings',{'congregation','folder_minimum','rural_minimum','rural_mode','require_revision','publisher_card_guidance','folder_enabled','location_labels','history_years','overdue_message_template','overdue_message_row_template','overdue_message_templates','ib_auto_match_threshold','external_data_enabled'}),
  'visit.save':('visits',{'date','note'}),
  'card.color':('cards',{'map_color'}),
  'geo.boundary':('cards',{'geo_polygon'}),
@@ -20,10 +20,10 @@ SAVE={
 }
 REVIEW_FIELDS={
  'cards':set('number internal_number internal_name name area_id kind temporary map_color addresses geo_polygon address_ids geo_addresses imported_addresses polygon in_folder last_completed front_revision back_revision'.split()),
- 'publishers':{'name','group','group_role','pioneer'},'notes':{'text','card_id','recurrence','resolved'},
+ 'publishers':{'name','group','group_role','pioneer','contact_phone'},'notes':{'text','card_id','recurrence','resolved'},
  'ib':{'address_id','road','number','date','date_text','postcode'},
  'visits':{'date','note'},'loans':{'assigned','cycle_start','returned','publisher_id'},
- 'settings':set('congregation folder_minimum rural_minimum rural_mode require_revision publisher_card_guidance folder_enabled location_labels history_years overdue_message_template name map_color print_profiles saved_views'.split()),
+ 'settings':set('congregation folder_minimum rural_minimum rural_mode require_revision publisher_card_guidance folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates name map_color print_profiles saved_views'.split()),
  'maps':{'image','name'},
 }
 
@@ -65,13 +65,14 @@ class ReviewedMutation:
         original=self.base['records'].get(module,{}).get(ident)
         if original is None:raise ValueError('Åbn redigeringen igen for at hente dens udgangspunkt.')
         def canonical(field,value):
-            if field=='recurrence' and isinstance(value,dict):return {k:value.get(k) for k in ('frequency','weekday')}
+            if field=='recurrence' and isinstance(value,dict):return {k:value.get(k) for k in ('frequency','weekday','day','dates')}
             if field=='address_ids' and isinstance(value,list) and all(isinstance(v,str) for v in value):return sorted(value)
             if field=='map_color' and isinstance(value,str):return value.lower()
             if field in ('name','number','text','road','overdue_message_template') and isinstance(value,str):return value.strip()
             if field in ('area_id','address_id','card_id'):return value or None
             if field in ('group','group_role') and value is None:return ''
             if field=='pioneer' and value is None:return False
+            if field=='contact_phone':return ''.join(str(value or '').split()).replace('-','').replace('(','').replace(')','')
             if field=='postcode':return value or ''
             return value
         unchanged={f for f in fields if f in draft and _equal(canonical(f,draft[f]),canonical(f,original.get(f)))}

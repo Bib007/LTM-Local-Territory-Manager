@@ -514,3 +514,13 @@ dialog:has(form[data-work-form="partition-edit"]){width:min(1180px,calc(100vw - 
 #partitionEditMap{background:var(--surface);border:1px solid var(--line);border-radius:8px}
 #partitionHouseActions[hidden]{display:none}
 @media(max-width:850px){.partitionColumns{grid-template-columns:minmax(0,1fr);gap:8px}.partitionSummary{padding-top:4px}.partitionCount{padding:2px 6px}.partitionCount b{font-size:1rem}.partitionTools button{font-size:12px;padding:7px 9px}.partitionSummary #partitionToolHint{font-size:12px}}
+
+.deskScheduleAssignment{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap;margin:0}
+.deskScheduleAssignment label{margin:0}
+
+.deskScheduleTable th[scope="row"]{white-space:nowrap;font-weight:600}
+.deskCoverRequested{background:#ffdf75;color:#352600}
+.deskScheduleTable .deskCoverRequested>td,.deskScheduleTable .deskCoverRequested>th{background:#ffdf75;color:#352600}
+.deskCoverFlag{display:block;color:#624600}
+.deskCoverLine{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.65rem .85rem;margin:.5rem 0;border-radius:.5rem}
+.deskCoverLine a{color:inherit;text-decoration:underline;display:block}
