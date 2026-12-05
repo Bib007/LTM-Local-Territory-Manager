@@ -329,6 +329,8 @@ const I18n={
   "Opfølgning efter fire kalendermåneder uden registreret gennemgang. Ingen ændringer sker automatisk.":"Follow up after four calendar months without a recorded completion. Nothing changes automatically.",
   "Vis efter":"Show by",
   "Ældste udlevering først":"Oldest assignment first",
+  "Print liste":"Print list",
+  "Forkynder (alfabetisk)":"Publisher (alphabetical)",
   "Hvor længe":"How long",
   "Handling":"Action",
   "Generer besked":"Generate message",
