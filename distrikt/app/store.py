@@ -967,6 +967,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 transparency=data['drive_map_transparency']
                 if type(transparency) is not int or not 0<=transparency<=100:raise ValueError('Gennemsigtigheden skal være 0–100 %.')
                 c['drive_map_transparency']=transparency
+            if 'publisher_suggestion_limit' in data:
+                count=data['publisher_suggestion_limit']
+                if type(count) is not int or not 0<=count<=15:raise ValueError('Vælg mellem 0 og 15 forkynderforslag.')
+                c['publisher_suggestion_limit']=count
             if 'ib_auto_match_threshold' in data:
                 threshold=data['ib_auto_match_threshold']
                 if type(threshold) is not int or not 80<=threshold<=99:raise ValueError('IB-matchgrænsen skal være 80–99 %.')
