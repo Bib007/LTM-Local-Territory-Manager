@@ -233,7 +233,7 @@ const FormDrafts={forms:new WeakMap(),
   for(const form of root.querySelectorAll?.('form')||[]){
    const recordsAction=['issueForm','finishForm','completionForm'].includes(form.id);
    if(this.forms.has(form)||!(recordsAction||['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm','ibMatchSettings','overdueTemplatesForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
-   this.forms.set(form,{confirmed:this.signature(form),pending:null,submitUnchanged:recordsAction||(!form.dataset.id&&form.id!=='settingsForm')});
+   this.forms.set(form,{confirmed:this.signature(form),pending:null,submitUnchanged:recordsAction||(!form.dataset.id&&!['settingsForm','ibMatchSettings'].includes(form.id))});
    if(['settingsForm','ibMatchSettings'].includes(form.id)&&!form.closest?.('#dialog'))EditorBases.attach(form);
   }
  },
