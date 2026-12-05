@@ -125,21 +125,22 @@ const OverdueLoans={
   const p=state.publishers.find(person=>person.id===id);
   const templates=this.templates();
   const chooser=templates.length>1?'<label for="overdueMessageTemplate">'+ui('Beskedskabelon')+'</label><select id="overdueMessageTemplate">'+templates.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+'</option>').join('')+'</select><button type="button" data-overdue="use-template" data-id="'+esc(id)+'">'+ui('Brug skabelon')+'</button>':'';
-  const whatsapp=this.whatsappURL(p.contact_phone,'')?'<p class="hint">'+ui('WhatsApp er en ekstern tjeneste. Telefonnummer og besked overføres først, når du vælger at åbne WhatsApp.')+'</p><button type="button" data-overdue="whatsapp" data-id="'+esc(id)+'">'+ui('Åbn WhatsApp')+'</button>':'';
+  const whatsapp=this.whatsappURL(p.contact_phone,'')?'<p class="hint">'+ui('WhatsApp er en ekstern tjeneste. Telefonnummer og besked overføres først, når du vælger at åbne WhatsApp.')+'</p><button type="button" data-overdue="whatsapp" data-id="'+esc(id)+'" data-phone="'+esc(p.contact_phone)+'">'+ui('Åbn WhatsApp')+' · '+esc(p.contact_phone)+'</button>':'';
   openDialog('<h2>'+ui('Besked til')+' '+esc(p.name)+'</h2>'+chooser+'<p class="hint">'+ui('Du kan rette beskeden her, skrive dine initialer efter Kh og kopiere den til en SMS.')+'</p><label for="overdueMessage">'+ui('SMS-besked')+'</label><textarea id="overdueMessage" rows="13" spellcheck="true">'+esc(message)+'</textarea>'+whatsapp+'<div class="actions"><button class="primary" data-overdue="copy">'+ui('Kopiér besked')+'</button><button data-action="close">'+ui('Luk')+'</button></div>',I18n.language());
  },
  whatsappURL(phone,message){
   if(typeof phone!=='string'||!/^\+[1-9]\d{6,14}$/.test(phone))return null;
   return 'https://wa.me/'+phone.slice(1)+'?text='+encodeURIComponent(message);
  },
- openWhatsApp(id){
+ openWhatsApp(id,expectedPhone){
   if(!this.allowed())return;
   const person=state.publishers.find(p=>p.id===id),field=el('overdueMessage');
-  if(!person||!field||!this.items().some(r=>r.loan.publisher_id===id))return;
+  if(!person||!field||person.contact_phone!==expectedPhone||!this.items().some(r=>r.loan.publisher_id===id))return;
   const url=this.whatsappURL(person.contact_phone,field.value);
   if(url)window.open(url,'_blank','noopener,noreferrer');
  },
  async copy(){
+  if(!this.allowed())return;
   const field=el('overdueMessage');if(!field)return;
   const value=field.value;
   try{
@@ -167,7 +168,7 @@ document.addEventListener('click',e=>{
    const message=OverdueLoans.allowed()?OverdueLoans.message(target.dataset.id,Number(el('overdueMessageTemplate')?.value||0)):null;
    if(message!==null&&el('overdueMessage'))el('overdueMessage').value=message;break;
   }
-  case 'whatsapp':OverdueLoans.openWhatsApp(target.dataset.id);break;
+  case 'whatsapp':OverdueLoans.openWhatsApp(target.dataset.id,target.dataset.phone);break;
   case 'print-options':OverdueLoans.printOptions();break;
   case 'print-confirm':OverdueLoans.print();break;
  }
