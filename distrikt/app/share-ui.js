@@ -1,8 +1,4 @@
 'use strict';
-Object.assign(I18n.english,{
- 'Jeg har kontrolleret begge PDF-sider og godkender deling samt automatisk opdatering af datoerne.':'I have reviewed both PDF pages and approve sharing and automatic date updates.',
- 'Del en godkendt PDF uden login, mens kortet er udleveret. Side 1 er kortet, og side 2 er printforsiden. IB-listen bliver på det fysiske korts bagside.':'Share an approved PDF without sign-in while a card is issued. Page 1 is the map, and page 2 is the print front. The do-not-call list stays on the physical card back.'
-});
 const ShareUI={loadSequence:0,qrSequence:0,connecting:false,publishing:false,data:null,busy:false,timer:null,pending:null,
  connection:null,connectionSequence:0,connectionChecking:false,activity:null,failedHouseChoice:null,retryingIds:new Set(),
  uploadRequestId(){return 'ltm-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)+'-'+Math.random().toString(36).slice(2);},
