@@ -159,9 +159,9 @@ const OverdueLoans={
  },
  async savePhone(id,loanId,button){
   const host=el('overduePhoneActions'),field=el('overduePhoneInput'),error=el('overduePhoneError'),generation=openDialog.generation;
-  if(!host||!field||!this.canAddPhone()||button.disabled||!this.items().some(r=>r.loan.publisher_id===id&&(!loanId||r.loan.id===loanId)))return;
+  if(!host||!field||!error||!this.canAddPhone()||button.disabled||!this.items().some(r=>r.loan.publisher_id===id&&(!loanId||r.loan.id===loanId)))return;
   const person=state.publishers.find(p=>p.id===id);if(!person)return;
-  const phone=field.value.replace(/[\\s()\\-]/g,'');
+  const phone=field.value.replace(/[\s()\-]/g,'');
   if(!this.whatsappURL(phone,'')){error.textContent=I18n.text('Angiv et gyldigt telefonnummer med landekode.');field.focus();return;}
   if(person.contact_phone){error.textContent=I18n.text('Telefonnummeret er allerede gemt. Åbn beskeden igen.');return;}
   button.disabled=true;field.disabled=true;error.textContent='';
