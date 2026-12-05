@@ -96,7 +96,7 @@ GROUPS={
  ('cards.view','cards.front_text'):'card.front_labels.save',
  ('cards.view','print.approve'):'revision.approve revision.approve_many',
  ('loans.view','loans.manage','publishers.view','publishers.manage'):'loan.correct.preview loan.correct publisher.merge.preview publisher.merge',
- ('publishers.view','publishers.manage'):'publisher.save setup.publisher-import.preview setup.publisher-import.apply',
+ ('publishers.view','publishers.manage'):'publisher.save publisher.phone.add setup.publisher-import.preview setup.publisher-import.apply',
  ('notes.view','notes.edit'):'note.save note.resolve note.task note.complete note.reply.delete',
  ('notes.view',):'note.reply.read',
  ('cards.view','history.view','history.edit'):'completion.record',
