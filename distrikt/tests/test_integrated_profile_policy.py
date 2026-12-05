@@ -35,6 +35,32 @@ class IntegratedPolicyTests(unittest.TestCase):
             self.assertEqual(result['areas'][0]['map_color'], '#123456')
             self.assertNotIn('overdue_message_template', result['settings'])
 
+    def test_overdue_contact_and_templates_are_permission_filtered(self):
+        from profile_workspace import can_view_conflict_field
+        with tempfile.TemporaryDirectory() as root:
+            store=Store(root)
+            self.addCleanup(store.close)
+            person=store.mutate('publisher.save',{'name':'Fiktiv','contact_phone':'+4512345678'})['id']
+            store.mutate('settings.save',{'overdue_message_row_template':'{kortnummer}','overdue_message_templates':[{'name':'Fiktiv','body':'{kort}','row':'{kortnummer}'}]})
+            raw=dict(store.state(),beta=True,address_task={})
+            user={'id':'fictional','name':'Fiktiv','onboarded':True,'revision':1,'permissions':{'publishers.view'}}
+            self.assertNotIn('contact_phone',state_for(raw,user)['publishers'][0])
+            self.assertNotIn('overdue_message_templates',state_for(raw,user)['settings'])
+            self.assertFalse(can_view_conflict_field(user,'publishers','contact_phone'))
+            viewer=dict(user,permissions={'publishers.view','loans.view'})
+            self.assertEqual(state_for(raw,viewer)['publishers'][0]['contact_phone'],'+4512345678')
+            self.assertEqual(state_for(raw,viewer)['settings']['overdue_message_row_template'],'{kortnummer}')
+            self.assertTrue(can_view_conflict_field(viewer,'publishers','contact_phone'))
+            desk=dict(viewer,desk_only=True,permissions={'publishers.view','loans.view','publishers.manage'})
+            self.assertNotIn('contact_phone',state_for(raw,desk)['publishers'][0])
+            self.assertFalse(can_view_conflict_field(desk,'publishers','contact_phone'))
+            with self.assertRaises(PermissionError):
+                mutation(desk,'publisher.save',{'id':person,'contact_phone':'+4512345678'},store)
+            base=capture(store)
+            store.mutate('publisher.save',{'id':person,'name':'Fiktiv','contact_phone':'+4587654321'})
+            store.mutate('publisher.save',{'id':person,'name':'Fiktiv ny','contact_phone':'+45 12 34 56 78'},review=ReviewedMutation(base,'fictional'))
+            self.assertEqual(store.require('publishers',person)['contact_phone'],'+4587654321')
+
     def test_workflow_settings_follow_profile_access_and_remain_reviewable(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
