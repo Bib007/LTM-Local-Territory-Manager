@@ -146,6 +146,8 @@ class Restores:
                             except ValueError:
                                 raise ValueError('Sikkerhedskopien har gennemgange med ugyldige datoer.') from None
                         if module!='loans':continue
+                        count=item.get('reminder_count',0)
+                        if type(count) is not int or not 0<=count<=999999:raise ValueError('Ugyldigt antal påmindelser.')
                         publisher_id=item.get('publisher_id')
                         if not isinstance(publisher_id,str) or publisher_id not in publishers:
                             raise ValueError('Sikkerhedskopien har udlån uden tilhørende forkynder.')
