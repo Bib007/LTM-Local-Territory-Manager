@@ -32,13 +32,42 @@ def digest(store):
         h.update(json.dumps(tuple(row),ensure_ascii=False).encode())
     return h.hexdigest()
 
+def require_task_archive_access(notes,actor_id):
+    from workflow_store import task_visible
+    if any(not task_visible(note,actor_id) for note in notes):
+        raise PermissionError('Du har ikke rettighed til denne handling.')
+
+
+def require_store_archive_access(store,actor_id):
+    with store.lock:
+        require_task_archive_access(store.all('notes')+store.all('notes',deleted=True),actor_id)
+
+
+def checked_safety_archive(path,actor_id):
+    with path.open('rb') as source, zipfile.ZipFile(source) as archive:
+        database=MODULES['notes']+'.sqlite3'
+        if database in archive.namelist():
+            with tempfile.TemporaryDirectory() as folder:
+                target=Path(folder)/database
+                with archive.open(database) as entry,target.open('wb') as output:
+                    shutil.copyfileobj(entry,output,1024*1024)
+                db=sqlite3.connect(target.as_uri()+'?mode=ro&immutable=1',uri=True)
+                try:
+                    db.execute('PRAGMA trusted_schema=OFF')
+                    require_task_archive_access((json.loads(row[0]) for row in db.execute('SELECT payload FROM records')),actor_id)
+                finally:db.close()
+        source.seek(0)
+        return source.read()
+
+
 def snapshot(store,version):
     out=io.BytesIO()
     write_snapshot(store,version,out)
     return out.getvalue()
 
-def write_snapshot(store,version,out):
+def write_snapshot(store,version,out,*,browser=False,actor_id=None):
     with store.lock, tempfile.TemporaryDirectory() as temp:
+        if browser:require_store_archive_access(store,actor_id)
         with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
             for module,name in MODULES.items():
                 target=Path(temp)/(name+'.sqlite3')
