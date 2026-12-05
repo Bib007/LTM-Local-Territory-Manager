@@ -25,6 +25,12 @@ def task_reply_target(item):
     return signature([item['id'],item.get('assignee_id'),item.get('assigned_by')])
 
 
+def task_visible(note,user_id=None):
+    if not note or not note.get('private_creator_id'):
+        return True
+    return bool(user_id) and user_id in (note['private_creator_id'],note.get('assignee_id'))
+
+
 class WorkflowStore:
     def copy_split_completions(self, source, target_id, events):
         """Inherit actual completion dates, not loans or historic visit totals."""

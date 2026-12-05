@@ -1,5 +1,23 @@
 # Ændringslog
 
+## 1.15.3-beta.1 · 2026-12-05
+
+- **Sket siden sidst:** Se antal udleverede og indleverede kort siden din forrige login. Åbn detaljer med kort og tidspunkt samt de navne, din profil har adgang til.
+- **Private opgaver:** Vælg privat ved oprettelse. Opgaven vises kun til opretteren og den ansvarshavende.
+- **Indstillinger:** Redigér beskedskabeloner samlet under Indstillinger. IB-matchgrænsen er flyttet til IB-fanen under Kort og adresser.
+- **Google Drive:** Nye kort-PDF’er indeholder digitalt kort og printforside. Opdatér en tidligere upload for at erstatte PDF’en på samme link.
+
+## 1.15.2 · 2026-12-05
+
+- **For gamle distrikter:** Søg på forkynder, kortnummer, kortnavn, område og vej. Se kortoplysninger direkte i oversigten og på print, sortér efter dato eller forkynder, og få hver forkynder i sin egen printboks.
+- **Påmindelser:** Redigér navngivne beskedskabeloner med automatiske felter, generér beskeder for ét eller alle for gamle kort, kopiér til SMS eller åbn WhatsApp. Tilføj telefonnummer i beskeddialogen uden at miste kladden. Registrér manuelt sendte påmindelser pr. gennemgangscyklus i den nye tællerboks.
+- **Distriktsbord og opgaver:** Valgfri vagtplan med foreslåede mødedatoer, afløseropslag og overtagelse fra forsiden. Gentag planlagte opgaver ugentligt, månedligt eller på faste datoer, og sortér efter næste frist.
+- **Kort og statistik:** Se kortpopularitet for hele historikken, få et diskret tip om vandret telefonvisning, og gennemgå Google Drive-kort med individuelle valg af husnumre og streger før samlet udgivelse.
+- **Sikkerhed og backup:** Privat, atomisk sikkerhedskopi før import/nulstilling; gendannelse validerer datoer, aktive udlån, referencer og dubletter, stopper ved mulig offentlig Drive-deling og ruller forbindelsesændringer tilbage ved fejl.
+- **Historik, rapporter og adresser:** Bedre søgning og sidevalg i historik, fælles datokontrol, korrekt S-13-håndtering af gennemgange og åbne udlån, bevaret kortudsnit efter print, godkendelse af DAR-ændringer og beskyttelse af manuelle adresser og besøgstal.
+- **Arbejdsgang og overdragelse:** Advarsler om ugemte ændringer, bevarede filtre, tydeligt importresultat og illustreret guide til manuel overdragelse med PDF, CSV og KML.
+- **Installation:** Windows-appens udgivelsesspor indeholder en versioneret Setup.exe og SHA-256-kontrolsum.
+
 ## 1.15.2-beta.7 · 2026-12-05
 
 - Vis antallet af sendte påmindelser i en afrundet boks og WhatsApp-handlingen som en grøn knap med telefon-/chatikon.

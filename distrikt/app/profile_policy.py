@@ -6,7 +6,7 @@ All checks run under the accounts lock, before the Store lock is acquired.
 from copy import deepcopy
 import json
 from profile_accounts import PERMISSIONS, SPLIT_PERMISSIONS
-from workflow_store import is_ib_review, is_ib_review_id
+from workflow_store import task_visible,is_ib_review, is_ib_review_id
 from profile_features import summaries
 
 READ_ALL=frozenset(('cards.view','publishers.view','loans.view','ib.view','notes.view',
@@ -28,6 +28,7 @@ GET={
  '/api/runtime/status':('settings.manage',),
  '/api/update-check':(),
  '/task-image.png':('notes.view',),
+ '/api/profiles/since-login':(),
  '/api/activity':('activity.view',), '/api/usage-statistics':('settings.manage','activity.view'), '/api/address-source/status':('connections.manage',),
  '/api/share/status':('sharing.manage','cards.view'),
  '/api/share/qr':('sharing.manage','cards.view'), '/card-qr.svg':('sharing.manage','cards.view'),
@@ -130,9 +131,15 @@ def mutation(user,action,data,store):
          or (action=='delete' and data.get('module')=='notes'))
             and is_ib_review_id(data.get('id'))):
         raise PermissionError('Du har ikke rettighed til denne handling.')
+    if action.startswith('note.') or (action=='delete' and data.get('module')=='notes'):
+        if not task_visible(store.get('notes',data.get('id'),deleted=True),user['id']):
+            raise PermissionError('Du har ikke rettighed til denne handling.')
     needed=ACTIONS.get(action)
     if action=='delete':needed=DELETE.get(data.get('module'))
-    if action in ('restore','recovery.purge'):needed=READ_ALL|WRITE_ALL|{'backup.restore'}
+    if action in ('restore','recovery.purge'):
+        needed=READ_ALL|WRITE_ALL|{'backup.restore'}
+        if any(note['_batch']==data.get('batch') and not task_visible(note,user['id']) for note in store.all('notes',deleted=True)):
+            raise PermissionError('Du har ikke rettighed til denne handling.')
     if action=='workflow.undo':
         entry=store._undo or {}
         if entry.get('actor_id')!=user['id']:raise PermissionError('Fortryd findes kun for din egen seneste handling.')
@@ -191,7 +198,7 @@ def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
     for module,right in MODULE_RIGHT.items():
         result[module]=[{k:deepcopy(v) for k,v in row.items() if k in FIELDS[module]}
-                        for row in raw[module] if module!='notes' or not is_ib_review(row)] if right in p else []
+                        for row in raw[module] if module!='notes' or (not is_ib_review(row) and task_visible(row,user['id']))] if right in p else []
     if user.get('desk_only') or not ('publishers.manage' in p or 'loans.view' in p):
         for publisher in result['publishers']:publisher.pop('contact_phone',None)
     # Follow-up identity without exposing the full private task/notes module.
@@ -222,6 +229,7 @@ def state_for(raw,user):
         source=source_notes[note['id']]
         if import_review and 'territory_helper_diagnostics' in source:
             note['territory_helper_diagnostics']=deepcopy(source['territory_helper_diagnostics'])
+        note['private_task']=bool(source.get('private_creator_id'))
         assigned_by=source.get('assigned_by')
         if assigned_by and note['assigned']:note['assigned_by_name']=assigned_by['name']
         note['reply_target']=task_reply_target(source)

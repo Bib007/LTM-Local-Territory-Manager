@@ -1,9 +1,13 @@
-# LTM 1.15.2-beta.7
+# LTM 1.15.3-beta.1
 
-- Vis antallet af sendte påmindelser i en afrundet boks og WhatsApp-handlingen som en grøn knap med telefon-/chatikon.
-- Tilføj og gem et manglende telefonnummer direkte i beskeddialogen uden at miste beskedkladden eller kortvalget. Eksisterende telefonnumre og andre forkynderoplysninger overskrives ikke.
+- **Sket siden sidst:** Se antal udleverede og indleverede kort siden din forrige login. Åbn detaljer med kort og tidspunkt samt de navne, din profil har adgang til.
+- **Private opgaver:** Vælg privat ved oprettelse. Opgaven vises kun til opretteren og den ansvarshavende.
+- **Indstillinger:** Redigér beskedskabeloner samlet under Indstillinger. IB-matchgrænsen er flyttet til IB-fanen under Kort og adresser.
+- **Google Drive:** Nye kort-PDF’er indeholder digitalt kort og printforside. Opdatér en tidligere upload for at erstatte PDF’en på samme link.
 
 ## English
 
-- Show the reminder count in a rounded badge and the WhatsApp action as a green button with a phone/chat icon.
-- Add and save a missing phone number directly in the message dialog without losing the draft or territory selection. Existing phone numbers and other publisher details are not overwritten.
+- **Since your last login:** See counts of issued and returned cards, with card numbers, timestamps and the names your profile can access.
+- **Private tasks:** Mark a task private when creating it. Only its creator and assignee can see it.
+- **Settings:** Edit message templates together in Settings. The IB match threshold is now on the IB tab under Cards and addresses.
+- **Google Drive:** New card PDFs contain the digital map and printable front. Update a previous upload to replace the PDF at the same link.

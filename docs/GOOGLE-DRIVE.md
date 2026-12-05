@@ -8,9 +8,9 @@ Databaser, forkyndere, udleveringer, noter og IB-liste uploades ikke af funktion
 
 ## Digitalt kort og printforside
 
-En ny publicering samler det digitale kort (side 1), den printbare kortforside (side 2) og en søgbar adresseliste (fra side 3) i én PDF. Listen grupperer efter vej og postnummer og fortsætter på flere sider efter behov. Kun godkendte oplysninger vises, og den private IB-liste hører til på papirkortets bagside. **Gem kortbillede · PNG** henter et separat kortbillede til din enhed.
+En ny publicering samler det digitale kort (side 1) og den printbare kortforside (side 2) i én PDF. Kun godkendte oplysninger vises, og den private IB-liste hører til på papirkortets bagside. **Gem kortbillede · PNG** henter et separat kortbillede til din enhed.
 
-Vælg **Opdater Google Drive-upload** og gennemse alle sider, inklusive adresselisten, før du godkender. LTM sender PDF’en som en ny revision af Drive-filen, hvis den allerede findes. Kontrollér det aktuelle Drive-link, før du trykker QR-koder. Datoopdateringer bruger den samme godkendte printforside.
+Vælg **Opdater Google Drive-upload** og gennemse begge sider før du godkender. LTM sender PDF’en som en ny revision af Drive-filen, hvis den allerede findes. Kontrollér det aktuelle Drive-link, før du trykker QR-koder. Datoopdateringer bruger den samme godkendte printforside.
 
 ## 1. Opret egen Google-klient
 
@@ -76,6 +76,6 @@ Ved flytning beholdes samme Google-konto og klient, hvis QR-links skal bevares. 
 
 ## Kortforside og samlet godkendelse
 
-Drive-PDF’ens side 2 bruger samme printskabelon og vejinddeling som almindeligt print. Adresselisten fra side 3 indeholder kun offentligt tilladte oplysninger. Kort uden præcise geoadresser viser sikre manuelle vejlinjer og nummerintervaller nøjagtigt, som de er registreret; LTM gætter ikke manglende husnumre. Opdatér kortets Drive-upload og kontrollér alle sider for at erstatte den tidligere forside. Efter print kan du vælge »Bekræft print i appen« og bekræfte de kontrollerede og printede for- og bagsider samlet. En ændret side kræver nyt print. Det gælder også ved »Print alle«. Ingen siders printstatus ændres automatisk.
+Drive-PDF’ens side 2 bruger samme printskabelon og vejinddeling som almindeligt print. Kort uden præcise geoadresser viser sikre manuelle vejlinjer og nummerintervaller nøjagtigt, som de er registreret; LTM gætter ikke manglende husnumre. Opdatér kortets Drive-upload og kontrollér alle sider for at erstatte den tidligere forside. Efter print kan du vælge »Bekræft print i appen« og bekræfte de kontrollerede og printede for- og bagsider samlet. En ændret side kræver nyt print. Det gælder også ved »Print alle«. Ingen siders printstatus ændres automatisk.
 
 I forhåndsvisningen kan du slå **Vis husnumre og streger på kortet** til/fra. Alle røde prikker bevares. Valget ændrer kun det nye billede; godkend det igen før upload. PDF-læsearkivets forsider bruger nu samme printvisning som de almindelige kort.

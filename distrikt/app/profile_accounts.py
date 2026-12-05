@@ -224,13 +224,25 @@ class ProfileAccounts(GuideAccounts):
             if not user or user.get('disabled') or not valid:raise PermissionError('Incorrect login')
             self.attempts.pop(client,None);self.account_attempts.pop(account,None)
             if _verify_only:return user['id']
+            previous_login=user.get('last_login')
+            login_at=datetime.fromtimestamp(self.wall_clock(),timezone.utc).isoformat(timespec='microseconds')
+            data=self._copy()
+            data['users'][user['id']]['last_login']=login_at
+            write_private(self.path,data)
+            self.data=data
             token=secrets.token_urlsafe(40)
             self.sessions={k:v for k,v in self.sessions.items() if v['expires']>now}
             if len(self.sessions)>=100:self.sessions.pop(next(iter(self.sessions)))
             if remember:self.remembered.issue(token,user['id'],self._credential_id(user),user.get('intro',{}).get('assigned'))
             self.sessions[token]={'user':user['id'],'expires':now+(REMEMBER_LIFETIME if remember else SESSION_LIFETIME),'seen':now,'guide_assignment':deepcopy(user.get('intro',{}).get('assigned')),
                                   **({'remembered_credential':self._credential_id(user)} if remember else {})}
+            self.sessions[token]['login_window']=(previous_login,login_at)
             return token
+
+    def login_window(self,token):
+        with self.lock:
+            session,_=self._session(token)
+            return session.get('login_window',(None,None))
 
     def logout(self,token):
         with self.lock:
@@ -300,7 +312,7 @@ class ProfileAccounts(GuideAccounts):
             if not old and password is None:raise ValueError('Choose an initial password')
             credential=_credential(password) if password is not None else {k:old[k] for k in ('salt','hash','iterations')}
             proposed={'id':ident,'name':name,'roles':roles,'disabled':disabled,**credential,
-                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro') if k in old} if old else {})}
+                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login') if k in old} if old else {})}
             if old and base is not None and password is None:
                 # No password field in the form means the editor did not change
                 # the observed credential, even if another admin just reset it.

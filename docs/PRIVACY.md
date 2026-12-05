@@ -11,10 +11,10 @@ Maskinen, som kører Python-appen, opbevarer de private SQLite-filer. Desktopver
 | Online vejforslag | De offentlige vej-/postnummerdele, der søges efter | Adressetjenesten |
 | Hentning af adresser og bygninger | Vej/postnummer eller et geografisk rektangel | Officielle danske adressetjenester / OSM |
 | Valgfri Google-forbindelse | OAuth-godkendelse og API-kald | Google |
-| Godkendt offentligt kort | En godkendt PDF med digitalt kort, printforside og adresseliste | Den valgte Google Drive-konto |
+| Godkendt offentligt kort | En godkendt PDF med digitalt kort og printforside | Den valgte Google Drive-konto |
 | Privat backup | En fil, der hentes til browser/enhed | Det sted, hvor operatøren efterfølgende gemmer den |
 
-Delte kort-PDF’er viser alle tilladte adressepunkter med ens røde prikker og husnumre og har derudover en adresseliste fra side 3. Listen indeholder vej, husnummer, eventuelt postnummer og kun de etage-/dørdetaljer, som allerede er godkendt til offentlig visning. IB-tilknyttede enheder vises højst på husnummerniveau uden etage/dør, og den private IB-liste bliver på det fysiske korts bagside. Det digitale kort viser datoerne for seneste gennemgang og den aktuelle udlevering, når datoerne findes. Efter godkendelse kan appen opdatere dem automatisk. PDF’en udelader IB-status, private noter, forkyndernavne, tidligere udleveringer og databasefiler.
+Delte kort-PDF’er viser alle tilladte adressepunkter med ens røde prikker og husnumre. IB-tilknyttede enheder vises højst på husnummerniveau uden etage/dør, og den private IB-liste bliver på det fysiske korts bagside. Det digitale kort viser datoerne for seneste gennemgang og den aktuelle udlevering, når datoerne findes. Efter godkendelse kan appen opdatere dem automatisk. PDF’en udelader IB-status, private noter, forkyndernavne, tidligere udleveringer og databasefiler.
 
 IB-ændringer kræver et nyt billede dannet i browseren og en ny godkendelse. Serveren kan uploade et godkendt billede, men danner ikke selv nye OSM-billeder. Fjernelse af forældet offentlig adgang kræver kontakt til Google. Følg delingsstatus og løs eventuelle fejl.
 

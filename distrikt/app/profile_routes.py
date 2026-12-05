@@ -69,7 +69,9 @@ class ProfileRuntime:
     def state(self,token,raw):
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
-            result['recovery']=self.authors(result.get('recovery',[]))
+            from workflow_store import task_visible
+            hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
+            result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])
             permissions=user['permissions']
             if 'reports.view' in permissions:
                 result['report_congregation']=raw['settings'].get('congregation','')
@@ -110,6 +112,8 @@ class ProfileRuntime:
                 current=store.get('notes',data.get('id')) or {}
                 if (not owner or owner.get('disabled')) and data['assignee_id']!=current.get('assignee_id'):
                     raise ValueError('Vælg en aktiv bruger som ansvarshavende.')
+                if data.get('private_task') is True and 'notes.view' not in self.accounts._permissions(self.accounts.data,owner):
+                    raise ValueError('Den ansvarshavende skal have adgang til opgaver.')
             if action.endswith('.preview'):return store.mutate(action,data),None
             with self.bases.claim(snapshot,token,'workspace','workspace') as base:
                 reserved=[]
@@ -223,6 +227,24 @@ class ProfileRoutes:
     def profile_get(self,path):
         if not self.server.profiles.enabled:return False
         runtime=self.server.profiles;token=self.profile_token()
+        if path=='/api/profiles/since-login':
+            permissions=self.profile_user['permissions']
+            previous,current=runtime.accounts.login_window(token)
+            events=[]
+            if previous and {'cards.view','loans.view'}<=permissions:
+                for item in runtime.authors(self.server.store.activity(limit=None)):
+                    if not previous < item['at'] <= current or item['action'] not in ('loan.issue','loan.finish'):
+                        continue
+                    for entry in item.get('assignments',[]):
+                        if item['action']=='loan.finish' and entry.get('position')!='Kort i kassen':
+                            continue
+                        event={'card':entry['card'],'at':item['at'],'action':item['action']}
+                        if 'publishers.view' in permissions:
+                            event['publisher']=entry.get('publisher','')
+                        if 'activity.view' in permissions:
+                            event['actor']=item.get('actor_name','')
+                        events.append(event)
+            self.send({'events':events,'login_at':current});return True
         if path=='/api/profiles/guide':
             self.send(self.server.accounts.guide_current(token));return True
         if path=='/api/profiles/backup':

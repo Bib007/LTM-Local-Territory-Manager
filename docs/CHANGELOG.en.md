@@ -1,5 +1,23 @@
 # Changelog (English and original historical notes)
 
+## 1.15.3-beta.1 · 2026-12-05
+
+- **Since your last login:** See counts of issued and returned cards, with card numbers, timestamps and the names your profile can access.
+- **Private tasks:** Mark a task private when creating it. Only its creator and assignee can see it.
+- **Settings:** Edit message templates together in Settings. The IB match threshold is now on the IB tab under Cards and addresses.
+- **Google Drive:** New card PDFs contain the digital map and printable front. Update a previous upload to replace the PDF at the same link.
+
+## 1.15.2 · 2026-12-05
+
+- **Overdue territories:** Search by publisher, territory number, name, area or street. See territory details in the list and printout, sort by date or publisher, and print a separate box for each publisher.
+- **Reminders:** Edit named message templates with automatic fields, generate messages for one or all overdue territories, copy to SMS or open WhatsApp. Add a phone number without losing the draft. Manually record sent reminders per coverage cycle using the new counter badge.
+- **Territory desk and tasks:** Optional duty schedule with suggested meeting dates, cover requests and claiming shifts from the home page. Repeat planned tasks weekly, monthly or on fixed dates, and sort by next due date.
+- **Maps and statistics:** View territory popularity across all time, see a subtle landscape rotation tip, and review Google Drive maps individually with house number and leader line options before batch publication.
+- **Security and backups:** Private, atomic safety backups before import/reset; restore validates dates, active assignments, references and duplicates, stops for potentially public Drive sharing, and rolls back connection changes on errors.
+- **History, reports and addresses:** Improved history search and pagination, shared date validation, correct S-13 handling of completions and open assignments, restored map viewport after print preparation, explicit DAR change approval, and preservation of manual addresses and visit counts.
+- **Workflow and handover:** Unsaved-change warnings, remembered filters, clear import results, and an illustrated manual handover guide with PDF, CSV and KML.
+- **Installation:** The Windows app release track includes a versioned Setup.exe and SHA-256 checksum.
+
 ## 1.15.2-beta.7 · 2026-12-05
 
 - Show the reminder count in a rounded badge and the WhatsApp action as a green button with a phone/chat icon.

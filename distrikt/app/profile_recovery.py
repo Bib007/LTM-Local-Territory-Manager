@@ -4,6 +4,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+from datetime import datetime
 import re
 from profile_accounts import ProfileAccounts,PERMISSIONS,PERMISSION_SCHEMA,_name
 from profile_features import guide_valid
@@ -33,7 +34,11 @@ def validated(data):
     names=set();admin=False
     for ident,user in data['users'].items():
         if not isinstance(ident,str) or not re.fullmatch(r'user-[a-f0-9]{32}',ident):raise ValueError('Ugyldig bruger.')
-        if set(user)-{'onboarded','intro'}!={'id','name','roles','disabled','salt','hash','iterations'} or user['id']!=ident or _name(user['name'])!=user['name']:raise ValueError('Ugyldig bruger.')
+        if set(user)-{'onboarded','intro','last_login'}!={'id','name','roles','disabled','salt','hash','iterations'} or user['id']!=ident or _name(user['name'])!=user['name']:raise ValueError('Ugyldig bruger.')
+        if 'last_login' in user:
+            try:valid_login=datetime.fromisoformat(user['last_login']).utcoffset() is not None
+            except (TypeError,ValueError):valid_login=False
+            if not valid_login:raise ValueError('Ugyldig logintid.')
         if 'intro' in user:guide_valid(user['intro'])
         if 'onboarded' in user and type(user['onboarded']) is not bool:raise ValueError('Ugyldig introduktionsstatus.')
         if user['name'].casefold() in names:raise ValueError('Dubleret brugernavn.')
@@ -47,7 +52,9 @@ def validated(data):
 
 def backup_value(accounts):
     with accounts.lock:
-        value={'format':'ltm-account-backup','schema':1,'accounts':validated(accounts._copy())}
+        data=accounts._copy()
+        for user in data['users'].values():user.pop('last_login',None)
+        value={'format':'ltm-account-backup','schema':1,'accounts':validated(data)}
         if len(json.dumps(value).encode())>MAX_ACCOUNT_BACKUP:raise ValueError('Kontobackup er for stor.')
         return value
 
