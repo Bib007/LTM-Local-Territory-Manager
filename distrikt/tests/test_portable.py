@@ -73,9 +73,12 @@ class PortableTests(unittest.TestCase):
         extra=[{'name':'Fiktiv','body':'Hej {navn} {kort}','row':'{kortnummer} {kortnavn}'}]
         self.s.mutate('settings.save',{'overdue_message_templates':extra,'overdue_message_row_template':'{kortnummer}'})
         self.s.mutate('publisher.save',{'id':self.publisher,'name':'Fiktiv testperson','contact_phone':'+4512345678'})
+        with self.s.transaction():
+            loan=self.s.require('loans',self.loan);loan['reminder_count']=4;self.s.put('loans',loan)
         preview=self.restore.preview(snapshot(self.s,'1.15.2-beta.6'))
         self.restore.apply(preview['token'])
         self.assertEqual(self.t.require('publishers',self.publisher)['contact_phone'],'+4512345678')
+        self.assertEqual(self.t.require('loans',self.loan)['reminder_count'],4)
         self.assertEqual(self.t.require('settings','config')['overdue_message_templates'],extra)
         with self.s.transaction():
             person=self.s.require('publishers',self.publisher)
