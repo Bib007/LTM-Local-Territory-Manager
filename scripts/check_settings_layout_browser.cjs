@@ -27,8 +27,8 @@ module.exports=async(chromium,out)=>{
       const geometry=await heading.evaluate(n=>{const p=n.closest('.panel'),r=p.getBoundingClientRect(),main=document.getElementById('app').getBoundingClientRect();return {left:r.left,right:r.right,mainLeft:main.left,mainRight:main.right,overflow:p.scrollWidth-p.clientWidth};});
       assert.ok(geometry.left>=geometry.mainLeft-1&&geometry.right<=geometry.mainRight+1&&geometry.overflow<=2,engine+' '+width+' '+theme+' '+key+' '+JSON.stringify(geometry));
       if(key==='general'){
-       const sms=await tab.locator('#overdueTemplate').evaluate(n=>({width:n.getBoundingClientRect().width,parent:n.parentElement.clientWidth,form:n.form.id}));
-       assert.equal(sms.form,'settingsForm');assert.ok(sms.width>=sms.parent-2,'SMS template fills its section');
+       assert.ok(await tab.locator('#settingsForm [data-overdue="edit-templates"]').isVisible());
+       assert.equal(await tab.locator('#overdueTemplate').count(),0);
        assert.ok(await tab.locator('#saveState').isVisible());
        await tab.locator('#settingsCongregation').focus();await tab.keyboard.press('Tab');
        assert.equal(await tab.evaluate(()=>document.activeElement.id),'settingsFolderEnabled');

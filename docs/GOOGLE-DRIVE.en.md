@@ -10,9 +10,9 @@ The installed app is currently Danish. The menu and file names below are the act
 
 ## Digital map and printable front
 
-A new publication combines the digital map (page 1), printable card front (page 2) and searchable address list (page 3 onward). The list groups addresses by street and postcode and continues on further pages as needed. Only approved details appear. The separate **Save map image · PNG** action saves a map image instead of publishing a Drive PDF.
+A new publication combines the digital map (page 1) and printable card front (page 2). Only approved details appear. The separate **Save map image · PNG** action saves a map image instead of publishing a Drive PDF.
 
-Choose **Update Google Drive upload** and review all pages, including the address list, before approval. If a Drive file already exists, LTM sends the PDF as a new revision of that file. Check the current Drive link before printing QR codes. Date updates reuse the same approved printable front.
+Choose **Update Google Drive upload** and review both pages before approval. If a Drive file already exists, LTM sends the PDF as a new revision of that file. Check the current Drive link before printing QR codes. Date updates reuse the same approved printable front.
 
 ## 1. Create your own Google client
 
@@ -85,6 +85,6 @@ For Danish instructions included with the program, see [GOOGLE-DRIVE-OPSAETNING.
 
 ## Card front and batch approval
 
-Page 2 of the Drive PDF uses the normal print template and street grouping. Page 3 and any continuation pages list approved public addresses. For manually entered cards, only safely verified street lines and number ranges are listed as recorded; missing individual addresses are never guessed. Update the Drive upload and review every page to replace the previous front. After printing, choose “Confirm printing in the app” to confirm the reviewed and printed fronts and backs together, including after printing all cards. Changed content requires a new print. No side's print status changes automatically.
+Page 2 of the Drive PDF uses the normal print template and street grouping. For manually entered cards, only safely verified street lines and number ranges are listed as recorded; missing individual addresses are never guessed. Update the Drive upload and review every page to replace the previous front. After printing, choose “Confirm printing in the app” to confirm the reviewed and printed fronts and backs together, including after printing all cards. Changed content requires a new print. No side's print status changes automatically.
 
 In the preview, switch **Show house numbers and lines on the map** on/off. Every red dot stays. This changes the new image only; approve it again before uploading. Readable-archive fronts now use the same print view as ordinary cards.

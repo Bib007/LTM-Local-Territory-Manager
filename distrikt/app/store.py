@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from geo_store import GeoStore, address_key
 from admin_store import AdminStore
-from workflow_store import WorkflowStore, is_ib_review, is_ib_review_id
+from workflow_store import WorkflowStore, is_ib_review, is_ib_review_id, task_visible
 from followup_store import FollowupStore
 from setup_store import SetupStore
 from ui_errors import UIError
@@ -469,6 +469,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             # Cross-tab revision rejection is paused until user profiles are designed.
             self._tracking={}
             try:
+                note_action=action.startswith('note.') or (action=='delete' and data.get('module')=='notes')
+                previous_note=self.get('notes',data.get('id')) if note_action else None
+                if not task_visible(previous_note,review.actor if review else None):
+                    raise PermissionError('Du har ikke rettighed til denne handling.')
                 if review:data=review.prepare(self,action,data)
                 if action == 'followup.ignore':
                     # Identity is trusted only from the authenticated profile session.
@@ -483,7 +487,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 touched=self._tracking
                 if review:review.finish(self,dict(touched))
                 changed=any(before!=tuple(after) if after else before is not None for (m,i),before in touched.items() for after in [self.db.execute('SELECT id,payload,deleted_at,batch FROM '+self.record_table(m)+' WHERE id=?',(i,)).fetchone()])
-                if changed and not action.startswith(('geo.import','geo.postcode','geo.main.download')):
+                private_task_change=note_action and (bool((previous_note or {}).get('private_creator_id')) or data.get('private_task') is True)
+                if changed and not private_task_change and not action.startswith(('geo.import','geo.postcode','geo.main.download')):
                     self._tracking=None
                     targets=set();fields=set();assignments=[];changes=[]
                     for (module,ident),previous in touched.items():
@@ -724,10 +729,23 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if 'assignee_before' not in data or data['assignee_before']!=item.get('assignee_id'):
                     raise ValueError('Den ansvarshavende er ændret. Opdater oversigten, og vælg igen.')
                 if owner!=item.get('assignee_id'):
+                    if item.get('private_creator_id'):
+                        raise ValueError('Den ansvarshavende kan ikke ændres på en privat opgave.')
                     item.pop('assigned_by',None)
                     if owner and data.get('_task_actor_id'):
                         item['assigned_by']={'id':data['_task_actor_id'],'name':data['_task_actor_name']}
                 item['assignee_id']=owner
+            if 'private_task' in data:
+                if data.get('id') or type(data['private_task']) is not bool:
+                    raise ValueError('Privat synlighed kan kun vælges ved oprettelse.')
+                if data['private_task']:
+                    if not item.get('assignee_id') or not data.get('_task_actor_id'):
+                        raise ValueError('Vælg en ansvarshavende til den private opgave.')
+                    item['private_creator_id']=data['_task_actor_id']
+            if item.get('private_creator_id') and not item.get('assignee_id'):
+                raise ValueError('Vælg en ansvarshavende til den private opgave.')
+            if item.get('private_creator_id') and (item.get('followup_key') or data.get('followup_key')):
+                raise ValueError('En opfølgning på en fælles oversigt kan ikke være privat.')
             if 'followup_key' in data:
                 key=data['followup_key']
                 try:parts=json.loads(key) if isinstance(key,str) and len(key)<=1000 else None
@@ -949,6 +967,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 transparency=data['drive_map_transparency']
                 if type(transparency) is not int or not 0<=transparency<=100:raise ValueError('Gennemsigtigheden skal være 0–100 %.')
                 c['drive_map_transparency']=transparency
+            if 'publisher_suggestion_limit' in data:
+                count=data['publisher_suggestion_limit']
+                if type(count) is not int or not 0<=count<=15:raise ValueError('Vælg mellem 0 og 15 forkynderforslag.')
+                c['publisher_suggestion_limit']=count
             if 'ib_auto_match_threshold' in data:
                 threshold=data['ib_auto_match_threshold']
                 if type(threshold) is not int or not 80<=threshold<=99:raise ValueError('IB-matchgrænsen skal være 80–99 %.')

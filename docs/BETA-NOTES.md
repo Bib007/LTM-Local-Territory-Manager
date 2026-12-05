@@ -1,9 +1,9 @@
-# LTM 1.15.2-beta.7
+# LTM 1.15.3-beta.2
 
-- Vis antallet af sendte påmindelser i en afrundet boks og WhatsApp-handlingen som en grøn knap med telefon-/chatikon.
-- Tilføj og gem et manglende telefonnummer direkte i beskeddialogen uden at miste beskedkladden eller kortvalget. Eksisterende telefonnumre og andre forkynderoplysninger overskrives ikke.
+- **Sket siden sidst:** Separate tællebokse og et kort for hver hændelse.
+- **Udlevering:** Udelad enkelte forkyndere fra de oftest valgte, og vælg, hvor mange forslag der vises (0–15).
 
 ## English
 
-- Show the reminder count in a rounded badge and the WhatsApp action as a green button with a phone/chat icon.
-- Add and save a missing phone number directly in the message dialog without losing the draft or territory selection. Existing phone numbers and other publisher details are not overwritten.
+- **Since your last login:** Separate count tiles and a card for each event.
+- **Issuing cards:** Exclude individual publishers from quick suggestions and choose how many to show (0–15).

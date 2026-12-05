@@ -123,6 +123,58 @@ class ProfilesIntegrationTests(unittest.TestCase):
                     self.store.mutate('settings.save', {'external_data_enabled': True})
             self.assertEqual(preview.call_count, 2)
 
+    def test_login_summary_uses_profile_window_and_existing_permissions(self):
+        reader,_,_=self.reader(['cards.view','loans.view'])
+        self.assertEqual(self.value('/api/profiles/since-login',session=reader)['events'],[])
+        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv person'})['id']
+        day=self.state(self.admin)['today']
+        self.change(self.admin,self.state(self.admin),'loan.issue',
+                    {'card_id':self.card,'publisher_id':publisher,'date':day,'initial':True})
+        loan=self.store.all('loans')[0]['id']
+        self.change(self.admin,self.state(self.admin),'loan.finish',{'id':loan,'date':day})
+        reader=self.login('Fiktiv bruger','Fiktiv-password-456')
+        events=self.value('/api/profiles/since-login',session=reader)['events']
+        self.assertEqual([event['action'] for event in events],['loan.finish','loan.issue'])
+        self.assertEqual({event['card'] for event in events},{'F101'})
+        self.assertTrue(all('publisher' not in event and 'actor' not in event for event in events))
+        admin=self.login('Fiktiv admin','Fiktiv-password-123')
+        admin_events=self.value('/api/profiles/since-login',session=admin)['events']
+        self.assertEqual({event['actor'] for event in admin_events},{'Fiktiv admin'})
+        self.assertEqual({event['publisher'] for event in admin_events},{'Fiktiv person'})
+
+    def test_private_task_access_checks_creator_and_assignee_even_for_admin(self):
+        import base64
+        from test_task_images import test_png
+        reader,_,assignee=self.reader(['notes.view','notes.edit'])
+        admin_role=self.value('/api/profiles/admin',session=self.admin)['roles'][0]['id']
+        self.value('/api/profiles/users/save',{'name':'Fiktiv anden admin',
+                   'password':'Fiktiv-password-789','roles':[admin_role]},self.admin)
+        outsider=self.login('Fiktiv anden admin','Fiktiv-password-789')
+        attachment={'name':'Fiktiv.png','png':base64.b64encode(test_png()).decode()}
+        self.change(self.admin,self.state(self.admin),'note.save',
+                    {'text':'Privat fiktiv prøve','private_task':True,'attachments':{'add':[attachment]},
+                     'assignee_id':assignee,'assignee_before':None})
+        note=next(note for note in self.state(self.admin)['notes'] if note.get('private_task'))
+        ident=note['id']
+        self.assertIn(ident,{n['id'] for n in self.state(reader)['notes']})
+        self.assertNotIn(ident,{n['id'] for n in self.state(outsider)['notes']})
+        self.assertNotIn(ident,{n['id'] for n in self.server.profiles.workspace.overview(outsider['token'])['records']['notes']})
+        self.assertNotIn('private_creator_id',note)
+        path='/task-image.png?task='+ident+'&id='+note['images'][0]['id']
+        with self.request(path,session=reader) as response:
+            self.assertEqual(response.read(),test_png())
+        with self.assertRaises(urllib.error.HTTPError) as hidden:
+            self.request(path,session=outsider)
+        self.assertEqual(hidden.exception.code,404)
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(outsider,self.state(outsider),'note.resolve',{'id':ident,'resolved':True})
+        self.assertEqual(denied.exception.code,403)
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.request('/api/export/backup',session=outsider)
+        self.assertEqual(denied.exception.code,403)
+        self.change(reader,self.state(reader),'note.resolve',{'id':ident,'resolved':True})
+        self.assertTrue(self.store.require('notes',ident)['resolved'])
+
     def test_return_only_role_cannot_issue_move_or_record_completion(self):
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv person'})['id']
         day=self.state(self.admin)['today']

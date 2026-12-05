@@ -32,7 +32,8 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
   assert.equal((html.match(/<form id="settingsForm">/g)||[]).length,1);
   assert.match(html,/id="settings-connections"[\s\S]*?<form id="externalDataForm">[\s\S]*?role="switch"/);
   assert.match(html,/<fieldset id="folderWorkflowOptions"[^>]*><legend>/);
-  assert.match(html,/<textarea id="overdueTemplate" name="overdue_message_template" rows="11" maxlength="3000" required>/);
+  assert.match(html,/data-overdue="edit-templates"/);
+  assert.doesNotMatch(html,/id="overdueTemplate"|id="ibAutoMatchThreshold"/);
   assert.match(html,/<div class="actions settingsSaveActions"><button class="primary">/);
   assert.match(html,/value="manual" selected/);assert.match(html,/name="rural_minimum"[^>]*max="30"/);
   for(const role of ['member','pioneer','assistant','overseer'])assert.match(html,new RegExp('name="guide_'+role+'"[^>]*min="0"[^>]*max="100"'));assert.match(html,language==='en'?/>Save settings<\//:/>Gem indstillinger<\//);
@@ -47,6 +48,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
   await submit({target:form('externalDataForm',[]),preventDefault(){}});
   await submit({target:form('driveTransparencyForm',[['drive_map_transparency','45']]),preventDefault(){}});
   await submit({target:form('areaForm',[['name','Menighed og mappe <invented>']],{id:'area-1'}),preventDefault(){}});
+  await submit({target:form('ibMatchSettings',[['ib_auto_match_threshold','91']]),preventDefault(){}});
   payloads[language]=JSON.parse(JSON.stringify(writes.slice(start).map(({action,data})=>({action,data}))));
   const before=writes.length;await run('TransferUI.preview({size:12})');assert.equal(writes.length,before,'Preview must never import data');
   contracts[language].push(contract(get('dialog').innerHTML));assert.match(get('dialog').innerHTML,/id="restoreApply"[^>]*disabled/);assert.match(get('dialog').innerHTML,/Servertekst &lt;invented&gt;/);
@@ -55,6 +57,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
  }
  assert.deepEqual(contracts.en,contracts.da,'Translated labels must keep values, keys, limits and confirmation actions');
  assert.deepEqual(payloads.en,payloads.da);assert.equal(payloads.en[0].data.folder_minimum,30);assert.equal('external_data_enabled' in payloads.en[0].data,false);assert.equal('external_data_enabled' in payloads.en[1].data,false);assert.deepEqual(payloads.en[3].data,{external_data_enabled:true});assert.deepEqual(payloads.en[4].data,{external_data_enabled:false});assert.deepEqual(payloads.en[5].data,{drive_map_transparency:45});assert.equal(payloads.en[0].data.require_revision,true);assert.equal(payloads.en[1].data.require_revision,false);assert.equal(payloads.en[1].data.rural_mode,'auto');
+ assert.deepEqual(payloads.en.at(-1),{action:'settings.save',data:{ib_auto_match_threshold:91}});
  assert.equal(payloads.en[2].action,'settings.save');
  assert.equal(payloads.en[2].data.history_years,7);
  assert.deepEqual(payloads.en[0].data.publisher_card_guidance,{member:1,pioneer:2,assistant:3,overseer:4});

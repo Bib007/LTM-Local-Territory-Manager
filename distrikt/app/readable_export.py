@@ -209,6 +209,7 @@ class ReadableExport:
     def prepare(self,editable=False):
         with self.lock,self.store.lock:
             state=self.store.state();geo=self.store.all('geo');view=SnapshotView(state,geo);cards=[]
+            state['notes']=[note for note in state['notes'] if not note.get('private_creator_id')]
             from overture_licenses import card_notices, check_output, OUTPUT_ERROR
             # Address CSV includes the complete local address cache.
             check_output([*state['cards'],*state.get('archived_cards',[]),

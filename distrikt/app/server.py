@@ -27,7 +27,7 @@ from pdf_export import s13_pdf
 from readable_export import ReadableExport
 from geodata import Downloads
 from access import Access, LOGIN, private_client, write_private
-from portable import Restores, write_snapshot, archive_limit_error, MAX_ARCHIVE
+from portable import Restores, write_snapshot, archive_limit_error, MAX_ARCHIVE, checked_safety_archive, require_store_archive_access
 from sharing import Publications
 from address_source import Datafordeler
 from address_schedule import AddressSchedule
@@ -42,7 +42,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.15.2'
+VERSION='1.15.3'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -124,6 +124,8 @@ class Server(ThreadingHTTPServer):
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
                     scoped['desk_cover']=cover_view(self.store,self.accounts,user)
                 return scoped
+            from workflow_store import task_visible
+            result['notes']=[note for note in result['notes'] if task_visible(note)]
             from profile_features import summaries
             result['dashboard_summary']=summaries(result)
             result['report_summary']=summaries(result,exclude_planned=True)
@@ -272,7 +274,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/s13-background.jpg':return self.send((APP.parent/'templates'/'S-13-background.jpg').read_bytes(),'image/jpeg')
             if path=='/task-image.png':
                 from task_images import read_image
-                image=read_image(self.server.store,q.get('task',[''])[0],q.get('id',[''])[0])
+                from workflow_store import task_visible
+                task_id=q.get('task',[''])[0]
+                with self.server.store.lock:
+                    note=self.server.store.get('notes',task_id)
+                    image=read_image(self.server.store,task_id,q.get('id',[''])[0]) if task_visible(note,(self.profile_user or {}).get('id')) else None
                 if image is None:return self.send({'error':'Opgavebilledet findes ikke.'},status=404)
                 return self.send(image,'image/png',headers={'Cross-Origin-Resource-Policy':'same-origin'})
             if path=='/card-qr.svg':return self.send(self.server.sharing.qr(q.get('card_id',[''])[0],require_current=True),'image/svg+xml')
@@ -334,7 +340,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 year=int(q.get('year',['0'])[0])
                 if not 2000<=year<=2200:raise ValueError('Ugyldigt tjenesteår.')
                 return self.send(s13_pdf(self.server.store.state(),year,q.get('language',['da'])[0]),'application/pdf')
-            if path=='/api/export/backup':return self.archive_response('Distrikt-sikkerhedskopi.zip',lambda out:write_snapshot(self.server.store,VERSION,out))
+            if path=='/api/export/backup':return self.archive_response('Distrikt-sikkerhedskopi.zip',lambda out:write_snapshot(self.server.store,VERSION,out,browser=True,actor_id=(self.profile_user or {}).get('id')))
             if path=='/api/address-source/status':return self.send(self.server.address_source.status())
             if path=='/api/connections/backup':return self.send(export_connections(self.server),headers={'Cache-Control':'no-store'})
             if path=='/api/connections/drive':
@@ -348,7 +354,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/restore/safety':
                 name=q.get('name',[''])[0]
                 if not name.startswith(('foer-import-','foer-beta-nulstilling-')) or Path(name).name!=name or not name.endswith('.zip'):raise ValueError('Ukendt sikkerhedskopi.')
-                return self.send((self.server.store.root/'backups'/name).read_bytes(),'application/zip')
+                return self.send(checked_safety_archive(self.server.store.root/'backups'/name,(self.profile_user or {}).get('id')),'application/zip')
             if path=='/api/data-info':return self.send({'path':str(self.server.store.root),'cutoff':self.server.store.history_cutoff(),'server_mode':bool(self.server.access),'address':self.server.public_url})
             return self.send({'error':'Siden findes ikke.'},status=404)
         except PermissionError:self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
@@ -457,6 +463,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     if self.server.address_schedule.busy():raise ValueError('Vent på den automatiske adressekontrol før nulstilling eller gendannelse.')
                     if self.server.downloads.active:raise ValueError('Vent på adressehentningen, eller sæt den på pause før nulstilling.')
                     with self.server.sharing.lock:
+                        require_store_archive_access(self.server.store,(self.profile_user or {}).get('id'))
                         result=self.server.restores.reset_beta(data.get('confirmation'),data.get('revision'))
                     self.server.downloads.jobs.clear();self.server.downloads.suggestion_cache.clear();self.server.profiles.bases.clear()
                 return self.send(result)
@@ -465,6 +472,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     if self.server.address_schedule.busy():raise ValueError('Vent på den automatiske adressekontrol før nulstilling eller gendannelse.')
                     if self.server.downloads.active:raise ValueError('Sæt adressehentningen på pause før import.')
                     with self.server.sharing.lock:
+                        require_store_archive_access(self.server.store,(self.profile_user or {}).get('id'))
                         result=self.server.restores.apply(data.get('token'));self.server.profiles.bases.clear()
                         return self.send(result)
             if self.path in ('/api/address-source/overture-preview','/api/address-source/connect','/api/address-source/check','/api/address-source/diagnose','/api/geo/download'):
