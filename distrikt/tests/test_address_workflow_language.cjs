@@ -22,6 +22,20 @@ const click=listeners.click.find(fn=>String(fn).includes("case 'confirm-approve'
   assert.equal(run('JSON.stringify(state)'),original);
  }
  assert.deepEqual(contracts.en,contracts.da);assert.deepEqual(payloads.en,payloads.da);assert.equal(payloads.en[0].data.decision,'accept');assert.equal(payloads.en[1].data.decision,'reject');assert.equal(payloads.en[2].data.side,'front');
+ run(`const originalAddresses=GeoUI.addresses;
+  GeoUI.addresses=()=>[...originalAddresses(),{id:'flat',road:'Fiktivvej',number:'42B',floor:'st',door:'th',postcode:'7000',type:'Lejlighed',count:1},
+    {id:'retired-marked',road:'Historisk vej',number:'2',postcode:'6000',retired:true,type:'Hus',count:1}];
+  GeoUI.data.status['retired-marked']={tracking:'other'};
+  addressTab='Mangler på kort';addressPostcode='7000';query='  st   th  42B Fiktivvej  ';`);
+ assert.match(run('addressesPage()'),/data-id="flat"/);
+ assert.doesNotMatch(run('addressesPage()'),/data-id="a2"/);
+ run("addressTab='Markerede adresser';addressPostcode='6000';query=''");
+ const marked=run('addressesPage()');
+ assert.match(marked,/<option value="6000" selected>6000<\/option>/);
+ assert.match(marked,/data-id="retired-marked"/);
+ assert.doesNotMatch(marked,/data-id="a2"/);
+ run("addressPostcode='0000';addressesPage()");
+ assert.equal(run('addressPostcode'),'','A disappeared postcode clears the stale filter');
  c.window.confirm=()=>false;const before=writes.length;await run("Workspace.handle('accept-address',{id:'change'})");assert.equal(writes.length,before);
  let release;c.pendingLoad=new Promise(r=>release=r);run('GeoUI.load=()=>pendingLoad');const pending=run("Workspace.inspect('addressChanges')");run("openDialog('<form>NEWER UNSAVED DRAFT</form>')");release();await pending;assert.match(get('dialog').innerHTML,/NEWER UNSAVED DRAFT/);
  c.window.confirm=()=>true;c.pendingWrite=new Promise(r=>release=r);run('mutate=()=>pendingWrite');const review=run("Workspace.handle('accept-address',{id:'change'})");run("openDialog('<form>NEWER REVIEW DRAFT</form>')");release();await review;assert.match(get('dialog').innerHTML,/NEWER REVIEW DRAFT/);

@@ -36,6 +36,10 @@ run(`state={today:'2026-10-23',cards:[
   contracts.push(html.match(/(?:data-work|data-action|data-side|data-id|data-followup)="[^"]*"/g));
   assert.match(html,lang==='en'?/Follow-up items: 9/:/Til opfølgning: 9/);
   run("Workspace.followupQuery='Street <fictional>'");assert.equal((run('Workspace.followups()').match(/data-followup=/g)||[]).length,4);
+  run("Workspace.followupQuery='Before <fictional>'");
+  const previousAddress=run('Workspace.followups()');
+  assert.equal((previousAddress.match(/data-followup=/g)||[]).length,1,'An address change is searchable by its previous label');
+  assert.match(previousAddress,/After &lt;fictional&gt;/);
   run("Workspace.followupQuery='';Workspace.followupFilter='reprint'");assert.equal((run('Workspace.followups()').match(/data-followup=/g)||[]).length,2);
   const selected=run('Workspace.followups()');assert.match(selected,lang==='en'?/Reprint/i:/Genprint/);assert.match(selected,/data-value="reprint" class="active" aria-pressed="true"/);
   run("Workspace.followupFiltersExpanded=true;Workspace.followupQuery='fictional'");
