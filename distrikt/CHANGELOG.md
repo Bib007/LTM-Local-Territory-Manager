@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.15.2-beta.6 · 2026-12-05
+
+- Rediger standardbeskeden og flere navngivne beskedskabeloner direkte fra for gamle distriktsudleveringer. Indsæt felter for navn, brugernavn, kortnummer, kortnavn, område, vejlinjer, udleveringsdato og alder. Kortlinjen gentages automatisk for alle relevante kort.
+- Gem et valgfrit telefonnummer med landekode på forkynderen. Åbn en færdigudfyldt WhatsApp-samtale ved et aktivt valg; beskeder sendes aldrig automatisk. Telefonnumre beskyttes af adgangsrettigheder og backupvalidering.
+
 ## 1.15.2-beta.5 · 2026-12-05
 
 - Ved print efter forkynder vises hver forkynder i sin egen boks med navn, antal kort og udleveringer. Sortering efter dato bevarer den samlede liste.
