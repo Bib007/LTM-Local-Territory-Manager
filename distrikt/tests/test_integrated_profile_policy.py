@@ -51,6 +51,8 @@ class IntegratedPolicyTests(unittest.TestCase):
             self.assertEqual(state_for(raw,viewer)['publishers'][0]['contact_phone'],'+4512345678')
             self.assertEqual(state_for(raw,viewer)['settings']['overdue_message_row_template'],'{kortnummer}')
             self.assertTrue(can_view_conflict_field(viewer,'publishers','contact_phone'))
+            with self.assertRaises(PermissionError):mutation(viewer,'publisher.phone.add',{'id':person,'contact_phone':'+4512345678'},store)
+            mutation(dict(viewer,permissions={'publishers.view','publishers.manage','loans.view'}),'publisher.phone.add',{'id':person,'contact_phone':'+4512345678'},store)
             with self.assertRaises(PermissionError):mutation(viewer,'loan.reminder.add',{},store)
             mutation(dict(viewer,permissions={'cards.view','publishers.view','loans.view','loans.manage'}),'loan.reminder.add',{},store)
             desk=dict(viewer,desk_only=True,permissions={'publishers.view','loans.view','publishers.manage'})
@@ -58,6 +60,7 @@ class IntegratedPolicyTests(unittest.TestCase):
             self.assertFalse(can_view_conflict_field(desk,'publishers','contact_phone'))
             with self.assertRaises(PermissionError):
                 mutation(desk,'publisher.save',{'id':person,'contact_phone':'+4512345678'},store)
+            with self.assertRaises(PermissionError):mutation(desk,'publisher.phone.add',{'id':person,'contact_phone':'+4512345678'},store)
             base=capture(store)
             store.mutate('publisher.save',{'id':person,'name':'Fiktiv','contact_phone':'+4587654321'})
             store.mutate('publisher.save',{'id':person,'name':'Fiktiv ny','contact_phone':'+45 12 34 56 78'},review=ReviewedMutation(base,'fictional'))
