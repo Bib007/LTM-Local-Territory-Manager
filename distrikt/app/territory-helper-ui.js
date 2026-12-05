@@ -86,7 +86,7 @@ const TerritoryHelperUI = {
       const response = await api('/api/mutate', {action: 'setup.territory-helper.preview', data: {uploads}});
       const {result} = await response.json();
       if (!active()) return;
-      this.session = {...result, saved: new Set(), index: 0};
+      this.session = {...result, saved: new Map(), index: 0};
       this.show();
     } catch (error) {
       if (active()) I18n.errorContent(el('formError'), error.status === 404
@@ -167,6 +167,8 @@ const TerritoryHelperUI = {
   show() {
     const session = this.session, card = session.cards[session.index];
     const finished = session.bulkDone || session.saved.size === session.cards.length;
+    const outcome = session.saved.get(session.index);
+    const labels = {created: 'Oprettet', updated: 'Opdateret', unchanged: 'Uændret'};
     const address = row => esc([row.road, row.number, row.floor, row.door, row.postcode, row.date, row.note].filter(Boolean).join(' · '));
     const warnings = this.fields.filter(([name]) => session.unmatched[name]).map(([name, label]) =>
       `<li>${ui(label)} · ${session.unmatched[name]}</li>`).join('');
@@ -174,7 +176,7 @@ const TerritoryHelperUI = {
       `<li>${ui(label)} · ${esc(session.sources[name])}</li>`).join('');
     openDialog(`<h2>${ui('Gennemgå importen kort for kort')}</h2>
       <p>${ui('Godkendte kort')} · ${session.saved.size} / ${session.cards.length}</p>
-      ${session.skipped?.length ? `<p class="hint">${ui('Kort sprunget over på grund af ugyldige eller optagede kortnumre: {count}', {count: session.skipped.length})}</p>` : ''}
+      ${session.skipped?.length ? `<p class="hint">${ui('Kort sprunget over: {count}', {count: session.skipped.length})}</p>` : ''}
       ${session.main_boundary?`<section class="panel"><h3>${ui('Samlet distriktsgrænse')}</h3>${this.outline(session.main_boundary.points,[])}<label><input id="thSaveMainBoundary" type="checkbox" ${session.boundarySaved?'checked disabled':(session.saveBoundary??!session.main_boundary.existing)?'checked':''}> ${ui(session.main_boundary.existing?'Erstat eksisterende samlet distriktsgrænse':'Gem samlet distriktsgrænse sammen med importen')}</label></section>`:''}
       ${sources ? `<details><summary>${ui('Genkendte eksportfiler')}</summary><ul>${sources}</ul></details>` : ''}
       ${warnings ? `<details><summary>${ui('Rækker og KML-grænser, som LTM ikke kunne knytte til et kort')}</summary>
@@ -182,9 +184,14 @@ const TerritoryHelperUI = {
         ${session.unmatched_details?.length ? `<ol>${session.unmatched_details.map(row => `<li>${this.diagnostic(row)}</li>`).join('')}</ol>` : ''}
         ${Object.values(session.unmatched).reduce((sum, count) => sum + count, 0) > 100 ? `<p>${ui('Forhåndsvisningen viser de første 100. Alle rækker gemmes under Opfølgninger.')}</p>` : ''}</details>` : ''}
       <label for="thReviewCard">${ui('Distriktskort')}</label>
-      <select id="thReviewCard">${session.cards.map((item, i) =>
-        `<option value="${i}"${i === session.index ? ' selected' : ''}>${esc(item.number)} ${esc(item.name)}${session.saved.has(i) ? ' ✓' : session.skipped?.some(row => row.index === i) ? ' · ' + esc(I18n.text('Sprunget over')) : ''}</option>`).join('')}</select>
-      <h3>${esc(card.number)} ${esc(card.name)}</h3>${this.outline(card.polygon, card.locations)}
+      <select id="thReviewCard">${session.cards.map((item, i) => {
+        const saved = session.saved.get(i);
+        const status = saved ? labels[saved.status] || 'Godkendt' : session.skipped?.some(row => row.index === i) ? 'Sprunget over' : '';
+        return `<option value="${i}"${i === session.index ? ' selected' : ''}>${esc(saved?.number || item.number)} ${esc(item.name)}${status ? ' · ' + esc(I18n.text(status)) : ''}</option>`;
+      }).join('')}</select>
+      <h3>${esc(outcome?.number || card.number)} ${esc(card.name)}</h3>
+      ${outcome ? `<p role="status">${ui(labels[outcome.status] || 'Godkendt')}${outcome.number !== card.number ? ' · ' + ui('Kortnummer i importfilen: {number}', {number: card.number || '—'}) : ''}</p>` : ''}
+      ${this.outline(card.polygon, card.locations)}
       ${card.note ? `<details><summary>${ui('Importeret kortnotat')}</summary><p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(card.note)}</p></details>` : ''}
       ${this.list('Lokationer', card.locations, address)}
       ${this.list('IB', card.ib, address)}
@@ -209,9 +216,9 @@ const TerritoryHelperUI = {
     const generation = openDialog.generation;
     button.disabled = true;
     try {
-      await mutate('setup.territory-helper.apply', {token: session.token, index, save_main_boundary:session.saveBoundary}, {close: false});
+      const result = await mutate('setup.territory-helper.apply', {token: session.token, index, save_main_boundary:session.saveBoundary}, {close: false});
       if(session.saveBoundary)session.boundarySaved=true;
-      session.saved.add(index);
+      session.saved.set(index, result);
       if (this.session !== session || openDialog.generation !== generation || !el('dialog').open) return;
       if (index < session.cards.length - 1) session.index++;
       this.show();
@@ -227,7 +234,10 @@ const TerritoryHelperUI = {
     try {
       const result = await mutate('setup.territory-helper.apply', {token: session.token, all: true, save_main_boundary:session.saveBoundary}, {close: false});
       if(session.saveBoundary)session.boundarySaved=true;
-      result.saved.forEach(row => session.saved.add(row.index));
+      for (const row of result.saved) {
+        const prior = session.saved.get(row.index);
+        session.saved.set(row.index, row.status === 'unchanged' && prior ? {...row, status: prior.status} : row);
+      }
       session.skipped = result.skipped.filter(row => !session.saved.has(row.index));
       session.bulkDone = true;
       if (this.session === session && openDialog.generation === generation && el('dialog').open) this.show();

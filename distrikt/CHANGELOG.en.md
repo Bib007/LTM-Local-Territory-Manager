@@ -1,5 +1,13 @@
 # Changelog (English and original historical notes)
 
+## 1.15.2-beta.3 · 2026-12-05
+
+- LTM warns about unsaved changes in more dialogs, remembers territory filters and shows what each import actually saved.
+- History finds internal territory numbers, restores pagination after a search and distinguishes empty history from recorded completions. Planned tasks are sorted by next due date.
+- The dashboard and reports use the same date validation. S-13 keeps completions with the correct territory and retains open assignments from older history.
+- DAR proposals require approval of the displayed change. Downloads preserve manual addresses and reject invalid visit counts.
+- Preparing a report restores the map viewport. Backup preview checks duplicate records, references and completion dates before restore.
+
 ## 1.15.2-beta.2 · 2026-12-04
 
 - The phone rotation tip is shown at the bottom right of digital cards.

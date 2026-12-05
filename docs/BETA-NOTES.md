@@ -1,11 +1,15 @@
-# LTM 1.15.2-beta.2
+# LTM 1.15.2-beta.3
 
-- Telefonhintet på digitale kort vises nederst til højre.
-- Vagtplanen vises som tabel med opsætning under Indstillinger i fanen. Åbne afløseropslag markeres med gult og kan overtages fra forsiden af alle indloggede brugere.
-- Læsearkivet indeholder en illustreret guide til manuel overdragelse af distrikterne.
+- LTM advarer om ugemte ændringer i flere dialoger, husker distriktsfiltre og viser de registreringer, som importen faktisk gennemførte.
+- Historikken finder interne kortnumre, skifter side efter en søgning og skelner mellem tom historik og gemte gennemgange. Planlagte opgaver sorteres efter næste frist.
+- Forsiden og rapporten bruger samme datokontrol. S-13 holder gennemgange på det rigtige kort og bevarer åbne udleveringer fra ældre historik.
+- DAR-forslag kræver godkendelse af den viste ændring. Manuelle adresser bevares ved hentning, og ugyldige besøgstal afvises.
+- Når en rapport er gjort klar til print, vender kortet tilbage til det udsnit, du så før. Backup kontrollerer dubletter, referencer og gennemgangsdatoer før gendannelse.
 
 ## English
 
-- The phone rotation tip is shown at the bottom right of digital cards.
-- The desk schedule uses a table with a settings dialog in the tab. Open cover requests are highlighted in yellow and any signed-in user can claim one from the home page.
-- The readable archive includes an illustrated Danish guide to a manual handover.
+- LTM warns about unsaved changes in more dialogs, remembers territory filters and shows what each import actually saved.
+- History finds internal territory numbers, restores pagination after a search and distinguishes empty history from recorded completions. Planned tasks are sorted by next due date.
+- The dashboard and reports use the same date validation. S-13 keeps completions with the correct territory and retains open assignments from older history.
+- DAR proposals require approval of the displayed change. Downloads preserve manual addresses and reject invalid visit counts.
+- Preparing a report restores the map viewport. Backup preview checks duplicate records, references and completion dates before restore.

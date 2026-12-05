@@ -1,5 +1,13 @@
 # Ændringslog
 
+## 1.15.2-beta.3 · 2026-12-05
+
+- LTM advarer om ugemte ændringer i flere dialoger, husker distriktsfiltre og viser de registreringer, som importen faktisk gennemførte.
+- Historikken finder interne kortnumre, skifter side efter en søgning og skelner mellem tom historik og gemte gennemgange. Planlagte opgaver sorteres efter næste frist.
+- Forsiden og rapporten bruger samme datokontrol. S-13 holder gennemgange på det rigtige kort og bevarer åbne udleveringer fra ældre historik.
+- DAR-forslag kræver godkendelse af den viste ændring. Manuelle adresser bevares ved hentning, og ugyldige besøgstal afvises.
+- Når en rapport er gjort klar til print, vender kortet tilbage til det udsnit, du så før. Backup kontrollerer dubletter, referencer og gennemgangsdatoer før gendannelse.
+
 ## 1.15.2-beta.2 · 2026-12-04
 
 - Telefonhintet på digitale kort vises nederst til højre.

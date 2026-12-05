@@ -773,15 +773,17 @@ def apply(store, data):
     for card in plan['cards'] if bulk else [plan['cards'][index]]:
         if card['import_id'] in by_import:
             old = by_import[card['import_id']]
+            status = 'unchanged'
             if (card['import_id'] in kml_import_ids and old['id'] in active_ids
                     and not old.get('archived') and not old.get('geo_polygon') and not old.get('geo_updated')):
                 store.put('cards', dict(old, geo_polygon=card['polygon'], geo_outline_source='manual'))
-            saved.append({'index': card['index'], 'id': old['id'], 'number': old['number']})
+                status = 'updated'
+            saved.append({'index': card['index'], 'id': old['id'], 'number': old['number'], 'status': status})
             continue
         number = card['number']
         old = active_by_number.get(norm(number))
         if old and not old.get('territory_helper_import_id') and legacy_match(card, old, imported_numbers):
-            saved.append({'index': card['index'], **recover_legacy(store, card, old)})
+            saved.append({'index': card['index'], 'status': 'updated', **recover_legacy(store, card, old)})
             continue
         if not number or len(number) > 30 or norm(number) in occupied:
             suffix = 1
@@ -789,7 +791,7 @@ def apply(store, data):
             while norm(number) in occupied or norm(number) in requested_numbers:
                 suffix += 1
                 number = f'TH-{card["index"] + 1}-{suffix}'
-        saved.append({'index': card['index'], **save_card(store, card, number)})
+        saved.append({'index': card['index'], 'status': 'created', **save_card(store, card, number)})
         occupied.add(norm(number))
     key = json.dumps(['checks', plan['batch_id'], 'territory-helper'], separators=(',', ':'))
     prior = next((note for note in store.all('notes') if note.get('followup_key') == key), None)

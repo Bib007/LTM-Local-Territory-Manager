@@ -8,7 +8,10 @@ const HistoryImportUI={generation:0,writeSequence:0,preview:null,busy:false,
    if(!current())return;const result=await(await api('/api/mutate',{action:'setup.history-import.preview',data:{name,content}})).json();if(!current())return;this.preview=result.result;el('historyImportText').value=this.preview.csv;this.paint();
   }catch(error){if(current()){I18n.errorContent(el('formError'),error);el('historyImportStatus').innerHTML=ui('Historikken blev ikke importeret.');}}
  },
+ skippedRows(preview){return (preview.rows||[]).filter(row=>['duplicate','outside'].includes(row.status)).length;},
  paint(){const p=this.preview;if(!p||!el('historyImportPreview'))return;const changes=p.count+(p.loan_count||0)+(p.linked_count||0);el('historyImportStatus').innerHTML=ui('{count} nye gennemgange · {loans} nye udlån · {people} nye forkyndere · {errors} fejl',{count:p.count,loans:p.loan_count||0,people:p.publisher_count||0,errors:p.errors});
+  const linked=p.linked_count||0,skipped=this.skippedRows(p);
+  if(linked||skipped)el('historyImportStatus').innerHTML+=' · '+ui('Tilknyttede gennemgange {linked} · oversprungne rækker {skipped}',{linked,skipped});
   const blockReason=p.errors?ui('Ret fejlene i tabellen og kontrollér importen igen. Godkendelse kræver en fejlfri kontrol.'):!changes?ui('Ingen nye gennemgange eller udlån kan importeres. Rækkerne kan være dubletter eller ligge uden for perioden.'):'';
   const blocked=Boolean(blockReason);
   const labels={ready:'Medtages',duplicate:'Dublet',outside:'Uden for perioden',error:'Fejl'};
@@ -17,7 +20,7 @@ const HistoryImportUI={generation:0,writeSequence:0,preview:null,busy:false,
  async apply(){const p=this.preview;if(this.busy||!p||p.errors||!(p.count+(p.loan_count||0)+(p.linked_count||0)))return;if(el('historyImportConfirm').value!=='IMPORTÉR HISTORIK')throw Error(I18n.text('Skriv IMPORTÉR HISTORIK for at fortsætte.'));this.busy=true;
   const sequence=++this.writeSequence,generation=this.generation,dialog=openDialog.generation,origin=page,current=()=>sequence===this.writeSequence&&generation===this.generation&&dialog===openDialog.generation&&page===origin&&el('dialog').open&&this.preview===p;
   const controls=[...el('dialog').querySelectorAll('input,textarea,[data-history-import]')];controls.forEach(c=>c.disabled=true);
-  try{return await confirmedWrite('/api/mutate',{action:'setup.history-import.apply',data:{token:p.token,confirm:'IMPORTÉR HISTORIK'}},async response=>{const result=await response.json();if(!current())return false;const updated=await refresh({guard:current});if(updated===false||!current())return false;this.preview=null;this.generation++;closeDialog();render();toast(I18n.format('Historik tilføjet: {count} gennemgange og {loans} udlån.',{count:result.result.count,loans:result.result.loans||0}));return result;});}
+  try{return await confirmedWrite('/api/mutate',{action:'setup.history-import.apply',data:{token:p.token,confirm:'IMPORTÉR HISTORIK'}},async response=>{const result=await response.json();if(!current())return false;const updated=await refresh({guard:current});if(updated===false||!current())return false;this.preview=null;this.generation++;closeDialog();render();toast(I18n.format('Historik gemt · nye gennemgange {count} · nye udlån {loans} · tilknyttede gennemgange {linked} · oversprungne rækker {skipped}',{count:result.result.count,loans:result.result.loans||0,linked:result.result.linked||0,skipped:this.skippedRows(p)}));return result;});}
   finally{if(sequence===this.writeSequence)this.busy=false;controls.forEach(c=>{if(c.isConnected)c.disabled=false;});}
  },
  async templateXlsx(){const response=await api('/api/setup/history-template.xlsx'),blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='LTM-historik-5-perioder.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},

@@ -188,4 +188,33 @@ class BoundaryDownloadTests(unittest.TestCase):
         self.mock_source([]);self.run_download();self.assertTrue(self.s.get('geo','dar:old')['retired'])
         self.assertEqual(before,self.s.get('cards',c));self.assertFalse(next(a for a in self.s.geo_state()['addresses'] if a['road']=='Manuel testvej').get('retired'))
 
+    def test_first_boundary_download_reviews_dar_matches_to_manual_addresses(self):
+        from postcode import rest_addresses
+        rows=[unit('changed'),unit('same',number='2')]
+        matching=rest_addresses(rows,None,None)
+        for raw,ident in zip(matching,['manual:changed','manual:same']):
+            changed=ident=='manual:changed'
+            self.s.mutate('geo.manual',{
+                'id':ident,'road':raw['road'],'number':raw['number'],'postcode':raw['postcode'],
+                'lng':raw['lng']+.001 if changed else raw['lng'],'lat':raw['lat'],
+                'count':4 if changed else 1,
+            })
+        card=self.s.mutate('geo.assign',{'number':'121','address_ids':['manual:changed','manual:same']})['id']
+        self.s.mutate('geo.address_tracking',{'address_id':'manual:changed','status':'construction'})
+        before=self.s.get('cards',card)
+        addresses={ident:self.s.get('geo',ident) for ident in ('manual:changed','manual:same')}
+        for refresh in (False,True):
+            with self.subTest(refresh=refresh):
+                self.mock_source(rows)
+                self.assertTrue(self.d.boundary({'refresh':refresh},lambda **kw:None)['complete'])
+                self.assertEqual(self.s.get('cards',card),before)
+                self.assertEqual({ident:self.s.get('geo',ident) for ident in addresses},addresses)
+                change,=self.s.geo_state()['changes']
+                self.assertEqual(change['kind'],'changed')
+                self.assertEqual(change['before'],addresses['manual:changed'])
+                self.assertEqual(change['after']['source_id'],'dar:changed')
+                self.assertEqual(change['after']['count'],1)
+                self.assertEqual(self.s.geo_state()['status']['manual:changed']['tracking'],'construction')
+                self.assertEqual(self.s.geo_info()['addresses'],2)
+
 if __name__=='__main__':unittest.main()
