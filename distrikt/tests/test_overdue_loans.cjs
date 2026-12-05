@@ -77,6 +77,19 @@ assert.match(message,/Kh $/);
 assert.equal(run("OverdueLoans.whatsappURL('+4512345678','Hej & æ\\nOK')"),'https://wa.me/4512345678?text=Hej%20%26%20%C3%A6%0AOK');
 assert.equal(run("OverdueLoans.whatsappURL('12345678','test')"),null);
 run("state.cards[0].name='Fiktivt kort';state.cards[0].addresses=[{road:'Eksempelvej',numbers:'1–9'}];state.settings.overdue_message_templates=[{name:'Kort',body:'Hej {navn}\\n{kort}\\n{brugernavn}',row:'{kortnummer} {kortnavn} {vejlinjer} {udleveringsdato}'}]");
+run("state.areas=[{id:'fictional-area',name:'Fiktivt område <test>'}];state.cards[0].area_id='fictional-area'");
+for(const sort of ['publisher','oldest']){
+ const details=run("OverdueLoans.sort="+JSON.stringify(sort)+";OverdueLoans.render()");
+ assert.match(details,/Fiktivt kort/);
+ assert.match(details,/Fiktivt område &lt;test&gt;/);
+ assert.match(details,/Eksempelvej 1–9/);
+ assert.doesNotMatch(details,/Fiktivt område <test>/);
+}
+run("query='eksempelvej'");
+assert.equal(run("OverdueLoans.filteredRows().length"),1);
+run("query='fiktivt område'");
+assert.equal(run("OverdueLoans.filteredRows().length"),1);
+run("query='';delete state.cards[0].area_id;delete state.areas");
 const custom=run("OverdueLoans.message('a',1)");
 assert.match(custom,/11 Fiktivt kort Eksempelvej 1–9/);
 assert.match(custom,/12 /);
