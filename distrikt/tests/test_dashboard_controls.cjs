@@ -98,6 +98,18 @@ run("state.archived_cards[0].addresses=[{count:35}]");
 assert.equal(run("Workspace.stats('2026-09-01','2026-10-16').visits"),107,'Archived territory totals count where known');
 assert.equal(run("Workspace.coverageVisitEstimate(Workspace.stats('2026-09-01','2026-10-16').events,state.cards).value"),37,'Archived cards never increase current-year coverage visits');
 run(`state=${original}`);
+run(`state.cards[2].last_completed='2026-09-12';
+ state.cards[2].addresses=[{count:12}];state.ib=[{card_id:'c2'}];
+ state.completions.push({card_id:'c2',date:'2026-09-15x',visits:99},
+                       {card_id:'old',date:'2026-10-17',visits:99},
+                       {card_id:'old',date:'2025-09-15x',visits:99});`);
+assert.equal(run("Workspace.stats('2026-09-01','2026-10-16').events.length"),4,'Invalid or future dates never count as completions');
+assert.equal(run("Workspace.stats('2026-09-01','2026-10-16').done.size"),3,'A retained valid date counts for unique coverage');
+assert.equal(run("Workspace.reportInventory('2026-09-01','2026-10-16').covered"),3,'The report agrees with the dashboard');
+assert.match(run('Workspace.dashboard()'),/aria-valuenow="100"/);
+assert.match(run('Workspace.dashboard()'),/class="dashboardCoverageVisits"[\s\S]*?<strong>17<\/strong>/,'The covered card contributes its estimated 12 points less one IB');
+assert.deepEqual(JSON.parse(run("JSON.stringify(Workspace.monthlyComparison('2026-09-01','2027-08-31').slice(0,2).map(m=>[m.count,m.previousCount]))")),[[1,null],[3,null]]);
+run(`state=${original}`);
 run("state.loans.push({card_id:'old',returned:null})");
 assert.match(run('Workspace.dashboard()'),/data-ui="Udleveret nu"[\s\S]*?<\/span><\/span><strong>1<\/strong>/,'Archived territory loans do not inflate current placement');
 run("state.settings.folder_enabled=false");

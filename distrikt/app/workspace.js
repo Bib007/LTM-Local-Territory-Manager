@@ -342,19 +342,18 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  chart(start,end){const events=this.reportEvents(start,end),first=new Date(start+'T12:00:00Z'),last=new Date(end+'T12:00:00Z'),months=[];let d=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth(),1,12));while(d<=last){const key=d.toISOString().slice(0,7);months.push({key,label:d.toLocaleDateString('da-DK',{month:'short',year:'2-digit',timeZone:'UTC'}),count:events.filter(e=>e.date.startsWith(key)).length});d.setUTCMonth(d.getUTCMonth()+1);}const max=Math.max(1,...months.map(m=>m.count)),step=660/Math.max(1,months.length),ktm=state.visits.filter(v=>v.date>=start&&v.date<=end).sort((a,b)=>cmp(a.date,b.date)),lastVisit=ktm[ktm.length-1];return `<div class="reportchart"><h3>Gennemgange pr. måned</h3><svg viewBox="0 0 760 270" role="img" aria-label="Gennemgange pr. måned; sidste KTM-besøg markeret med gul pil"><line x1="45" y1="210" x2="720" y2="210" stroke="#c9d7e1"/>${months.map((m,i)=>{const bar=Math.min(36,step*.6),x=55+i*step+(step-bar)/2,h=m.count/max*145;return `<rect x="${x}" y="${210-h}" width="${bar}" height="${Math.max(1,h)}" rx="5" fill="#628db3"/><text x="${x+bar/2}" y="${201-h}" text-anchor="middle" font-size="12" fill="#54718a">${m.count}</text><text x="${x+bar/2}" y="235" text-anchor="middle" font-size="10" fill="#71889a">${m.label}</text>`;}).join('')}${lastVisit?(()=>{const i=months.findIndex(m=>m.key===lastVisit.date.slice(0,7)),x=55+(i+.5)*step;return `<line x1="${x}" y1="51" x2="${x}" y2="212" stroke="#c69a25" stroke-width="2" stroke-dasharray="4 4"/><path d="M${x-5} 53L${x} 46L${x+5} 53" fill="none" stroke="#c69a25" stroke-width="2"/><text x="${Math.max(130,Math.min(630,x))}" y="22" text-anchor="middle" font-size="12" fill="#a17b1c">Sidste KTM besøg</text><text x="${Math.max(130,Math.min(630,x))}" y="39" text-anchor="middle" font-size="10" fill="#a17b1c">${fmt(lastVisit.date)}</text>`;})():''}</svg></div>`;},
  reportTitle(mode,localized=false){const t=key=>localized?ui(key):key;return mode==='calendar'?t('Kalenderår')+' '+(this.calendarYear??state.today.slice(0,4)):mode==='rolling'?t('Seneste 12 måneder'):t('Tjenesteår')+' '+yearLabel(year);},
  printPeriodPicker(){return `<label for="reportPrintPeriod">${ui('Udskriv periode')}</label><select id="reportPrintPeriod">${[['calendar','Kalenderår'],['service','Tjenesteår'],['rolling','Seneste 12 måneder'],['all','Alle tre perioder']].map(([mode,label])=>`<option value="${mode}" ${this.reportPeriod===mode?'selected':''}>${ui(label)}</option>`).join('')}</select>`;},
- reportDay(day){
+ reportDay(day,today=state.today){
   if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day.startsWith('0000-'))return false;
   const parsed=new Date(day+'T00:00:00Z');
-  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===day&&day<=state.today;
+  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===day&&day<=today;
  },
  plannedReportIds(){return new Set([...state.cards,...(state.archived_cards||[])].filter(c=>c.planned).map(c=>c.id));},
  reportEvents(start,end,{includePlanned=false}={}){
   const planned=includePlanned?new Set():this.plannedReportIds();
   return state.completions.filter(e=>!planned.has(e.card_id)&&this.reportDay(e.date)&&e.date>=start&&e.date<=end);
  },
- reportInventory(start,end,cards=state.cards){
-  cards=cards.filter(c=>!c.planned);
-  const ids=new Set(cards.map(c=>c.id)),events=this.reportEvents(start,end),done=new Set(),lastCompleted=new Map(),assigned=new Set(state.loans.filter(l=>!l.returned&&ids.has(l.card_id)).map(l=>l.card_id));
+ completionCoverage(cards,start,end){
+  const ids=new Set(cards.map(c=>c.id)),done=new Set(),lastCompleted=new Map();
   // A dated historical completion can be entered after a more recent one.
   // Preserve both dates; the latest known date alone cannot establish period coverage.
   const record=(id,day)=>{
@@ -364,6 +363,12 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   };
   for(const c of cards)record(c.id,c.last_completed);
   for(const e of state.completions){record(e.card_id,e.date);record(e.card_id,e.previous_completed);}
+  return {ids,done,lastCompleted};
+ },
+ reportInventory(start,end,cards=state.cards){
+  cards=cards.filter(c=>!c.planned);
+  const {ids,done,lastCompleted}=this.completionCoverage(cards,start,end);
+  const events=this.reportEvents(start,end),assigned=new Set(state.loans.filter(l=>!l.returned&&ids.has(l.card_id)).map(l=>l.card_id));
   return {total:ids.size,events:events.length,covered:done.size,missing:ids.size-done.size,assigned:assigned.size,home:ids.size-assigned.size,missingAssigned:[...assigned].filter(id=>!done.has(id)).length,missingHome:[...ids].filter(id=>!done.has(id)&&!assigned.has(id)).length,missingCards:cards.filter(c=>!done.has(c.id)),lastCompleted,completedIds:done};
  },
  reportRings(summary,localized=false){return KtmReportUI.ring(summary,localized);},
@@ -397,19 +402,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return `<div class="reportchart"><h3>${ui('Gennemgange pr. måned')}</h3><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Gennemgange pr. måned. Tallene findes også i tabellen nedenfor.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#c9d7e1"/>${months.map((m,i)=>{const bar=Math.min(36,step*.6),x=55+i*step+(step-bar)/2,h=m.count/max*145;return `<rect x="${x}" y="${210-h}" width="${bar}" height="${Math.max(1,h)}" rx="5" fill="#628db3"/><text x="${x+bar/2}" y="${201-h}" text-anchor="middle" font-size="12" fill="#54718a">${m.count}</text><text x="${x+bar/2}" y="235" text-anchor="middle" font-size="10" fill="#71889a" ${attrs(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${lastVisit?(()=>{const i=months.findIndex(m=>m.key===lastVisit.date.slice(0,7)),x=55+(i+.5)*step,params={date:fmt(lastVisit.date)};return `<line x1="${x}" y1="51" x2="${x}" y2="212" stroke="#c69a25" stroke-width="2" stroke-dasharray="4 4"/><path d="M${x-5} 53L${x} 46L${x+5} 53" fill="none" stroke="#c69a25" stroke-width="2"/><text x="${Math.max(130,Math.min(630,x))}" y="22" text-anchor="middle" font-size="12" fill="#a17b1c" ${attrs('Sidste KTM besøg',{})}>${ui('Sidste KTM besøg')}</text><text x="${Math.max(130,Math.min(630,x))}" y="39" text-anchor="middle" font-size="10" fill="#a17b1c">${fmt(lastVisit.date)}</text>`;})():''}</svg>${!events.length?`<p class="hint">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Gennemgange')}</th></tr></thead><tbody>${months.map(m=>`<tr><td>${ui(m.label,{year:m.year})}</td><td>${m.count}</td></tr>`).join('')}</tbody></table></div></details></div>`;
  },
  stats(start,end){
-  const events=state.completions.filter(e=>e.date>=start&&e.date<=end),done=new Set(events.map(e=>e.card_id));
-  // The dashboard estimates each completed territory from the card's current known visit total, less IB.
-  // Historic values remain untouched; use a recorded value only when the card's total is unknown.
-  const estimate=e=>{
-   const territory=card(e.card_id)||(state.archived_cards||[]).find(c=>c.id===e.card_id);
-   if(territory&&visitsKnown(territory)){
-    // Each listed do-not-call address is excluded from the estimate for every completion.
-    const ib=(state.ib||[]).filter(item=>item.card_id===territory.id).length;
-    return Math.max(0,visitsCount(territory)-ib);
-   }
-   return !e.visits_unknown&&Number.isInteger(e.visits)&&e.visits>=0?e.visits:null;
-  };
-  const estimates=events.map(estimate);
+  const events=this.reportEvents(start,end,{includePlanned:true});
+  const {done}=this.completionCoverage(state.cards,start,end);
+  const cardsById=new Map([...(state.archived_cards||[]),...state.cards].map(c=>[c.id,c]));
+  const ibByCard=this.visitEstimateIB();
+  const estimates=events.map(e=>this.visitEstimate(cardsById.get(e.card_id),e,ibByCard.get(e.card_id)||0));
   return {events,done,unknownVisits:estimates.filter(value=>value===null).length,
    visits:estimates.reduce((sum,value)=>sum+(value??0),0)};
  },
@@ -418,7 +415,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const names=['jan','feb','mar','apr','maj','jun','jul','aug','sep','okt','nov','dec'],months=[],iso=d=>d.toISOString().slice(0,10);
   const previousDay=stamp=>{const d=new Date(stamp+'T12:00:00Z'),y=d.getUTCFullYear()-1,m=d.getUTCMonth(),day=Math.min(d.getUTCDate(),new Date(Date.UTC(y,m+1,0,12)).getUTCDate());return iso(new Date(Date.UTC(y,m,day,12)));};
   const counts=new Map();
-  for(const entry of state.completions)counts.set(entry.date,(counts.get(entry.date)||0)+1);
+  for(const entry of state.completions)if(this.reportDay(entry.date,today))counts.set(entry.date,(counts.get(entry.date)||0)+1);
   const count=(from,to)=>{let n=0;for(const [day,total] of counts)if(day>=from&&day<=to)n+=total;return n;};
   const first=new Date(start+'T12:00:00Z');first.setUTCDate(1);
   for(let d=first;iso(d)<=end;d.setUTCMonth(d.getUTCMonth()+1)){
@@ -528,22 +525,29 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return ui(months===1?(days===1?'{months} måned og {days} dag':'{months} måned og {days} dage'):(days===1?'{months} måneder og {days} dag':'{months} måneder og {days} dage'),{months,days});
  },
 
- coverageVisitEstimate(events,cards){
+ visitEstimateIB(){
+  const counts=new Map();
+  for(const item of state.ib||[])counts.set(item.card_id,(counts.get(item.card_id)||0)+1);
+  return counts;
+ },
+ visitEstimate(territory,entry,ibCount){
+  if(territory&&visitsKnown(territory))return Math.max(0,visitsCount(territory)-ibCount);
+  // A completion may retain the estimated visit points saved with the record.
+  return entry&&!entry.visits_unknown&&Number.isInteger(entry.visits)&&entry.visits>=0?entry.visits:null;
+ },
+ coverageVisitEstimate(events,cards,covered=new Set(events.map(entry=>entry.card_id))){
   // The progress bar measures distinct CURRENT territories: only one visit
   // estimate per completed territory, even if it was completed many times.
-  const latest=new Map(),ibByCard=new Map();
-  const active=new Set(cards.map(c=>c.id));
-  for(const item of state.ib||[])ibByCard.set(item.card_id,(ibByCard.get(item.card_id)||0)+1);
-  for(const entry of events)if(active.has(entry.card_id)){
+  const latest=new Map(),ibByCard=this.visitEstimateIB();
+  for(const entry of events)if(covered.has(entry.card_id)){
    const prior=latest.get(entry.card_id);
    if(!prior||entry.date>=prior.date)latest.set(entry.card_id,entry);
   }
   let value=0,unknown=0;
   for(const c of cards){
-   const entry=latest.get(c.id);
-   if(!entry)continue;
-   if(visitsKnown(c))value+=Math.max(0,visitsCount(c)-(ibByCard.get(c.id)||0));
-   else if(!entry.visits_unknown&&Number.isInteger(entry.visits)&&entry.visits>=0)value+=entry.visits;
+   if(!covered.has(c.id))continue;
+   const estimate=this.visitEstimate(c,latest.get(c.id),ibByCard.get(c.id)||0);
+   if(estimate!==null)value+=estimate;
    else unknown++;
   }
   return {value,unknown};
@@ -761,12 +765,12 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  dashboard(){
   if(state.dashboard_summary&&!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view'))return this.dashboardSummary(state.dashboard_summary);
   const y=serviceYear(state.today),start=`${y-1}-09-01`,s=this.stats(start,state.today),ids=new Set(state.cards.map(c=>c.id));
-  const out=new Set(state.loans.filter(l=>!l.returned&&ids.has(l.card_id)).map(l=>l.card_id)).size,total=state.cards.length,home=total-out,covered=state.cards.filter(c=>s.done.has(c.id)).length;
+  const out=new Set(state.loans.filter(l=>!l.returned&&ids.has(l.card_id)).map(l=>l.card_id)).size,total=state.cards.length,home=total-out,covered=s.done.size;
   const returnAverage=this.completedReturnAverage(),avg=returnAverage===null?ui('Ikke nok historik endnu'):this.intervalLabel(returnAverage),oldest=this.oldestQueueCard();
   const open=this.actionableTasks().length,folder=state.settings.folder_enabled===false?0:state.cards.filter(c=>c.in_folder&&!loanFor(c.id)).length,box=Math.max(0,home-folder);
   return `<div class="dashboardHome" data-dashboard-layout="compact">
     <div class="dashboardPrimary">
-      ${this.dashboardCoverage(covered,total,this.coverageVisitEstimate(s.events,state.cards),true)}
+      ${this.dashboardCoverage(covered,total,this.coverageVisitEstimate(s.events,state.cards,s.done),true)}
       <section class="panel dashboardSpotlight dashboardQueue">
        <small>${ui('Ældste kort i rækken')}</small>
        <strong class="dashboardAverageValue dashboardQueueValue">${oldest.card?`<button class="link" data-action="show-oldest-cards" data-id="${esc(oldest.card.id)}" ${I18n.attribute('aria','Vis ældste ledige kort')}>${oldest.value}</button>`:oldest.value}</strong>
