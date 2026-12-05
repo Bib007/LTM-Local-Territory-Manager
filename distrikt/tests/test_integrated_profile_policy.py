@@ -51,6 +51,8 @@ class IntegratedPolicyTests(unittest.TestCase):
             self.assertEqual(state_for(raw,viewer)['publishers'][0]['contact_phone'],'+4512345678')
             self.assertEqual(state_for(raw,viewer)['settings']['overdue_message_row_template'],'{kortnummer}')
             self.assertTrue(can_view_conflict_field(viewer,'publishers','contact_phone'))
+            with self.assertRaises(PermissionError):mutation(viewer,'loan.reminder.add',{},store)
+            mutation(dict(viewer,permissions={'cards.view','publishers.view','loans.view','loans.manage'}),'loan.reminder.add',{},store)
             desk=dict(viewer,desk_only=True,permissions={'publishers.view','loans.view','publishers.manage'})
             self.assertNotIn('contact_phone',state_for(raw,desk)['publishers'][0])
             self.assertFalse(can_view_conflict_field(desk,'publishers','contact_phone'))
