@@ -35,7 +35,7 @@ class ColumnHTTPTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as error:self.request('/api/mutate',{'action':'setup.card-import.inspect','data':self.data()})
         self.assertIn(error.exception.code,(401,403))
     def test_permission_revocation_stale_data_and_duplicate_card_block_apply(self):
-        reader,role,_=self.reader(['cards.view','cards.edit','geo.view']);d=self.data()
+        reader,role,_=self.reader(['cards.view','cards.import','geo.view']);d=self.data()
         p=self.change(reader,self.state(reader),'setup.card-import.preview',d)['result']
         role_value=next(r for r in self.value('/api/profiles/admin',session=self.admin)['roles'] if r['id']==role)
         self.value('/api/profiles/roles/save',{**role_value,'permissions':['cards.view','geo.view']},self.admin)

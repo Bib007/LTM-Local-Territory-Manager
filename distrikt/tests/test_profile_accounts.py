@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from profile_accounts import ProfileAccounts,SESSION_LIFETIME,ONLINE_WINDOW,PERMISSIONS,SPLIT_PERMISSIONS
+from profile_accounts import ProfileAccounts,SESSION_LIFETIME,ONLINE_WINDOW,PERMISSIONS,SPLIT_PERMISSIONS,GRANULAR_PERMISSIONS
 from profile_recovery import validated
 from portable import snapshot
 from store import Store
@@ -69,12 +69,13 @@ class ProfileAccountsTests(unittest.TestCase):
         self.a.path.write_text(json.dumps(legacy))
         upgraded=ProfileAccounts(self.root)
         rights=upgraded._permissions(upgraded.data,upgraded.data['users'][user])
-        self.assertEqual(rights, {'cards.view','loans.view','loans.manage'} | SPLIT_PERMISSIONS['loans.manage'])
+        self.assertEqual(rights, {'cards.view','loans.view','loans.manage'} | SPLIT_PERMISSIONS['loans.manage'] | GRANULAR_PERMISSIONS['loans.manage'] | GRANULAR_PERMISSIONS['loans.view'])
         validated(upgraded._copy())
         admin=upgraded.login('Fiktiv Admin','Fiktiv-Password-123','fictional-client')
-        upgraded.save_role(admin,'Fiktiv rolle',sorted(rights-{'loans.issue'}),role)
+        upgraded.save_role(admin,'Fiktiv rolle',sorted(rights-{'loans.issue','loans.reminders'}),role)
         restarted=ProfileAccounts(self.root)
         self.assertNotIn('loans.issue', restarted.data['roles'][role]['permissions'])
+        self.assertNotIn('loans.reminders', restarted.data['roles'][role]['permissions'])
         self.assertIn('folder.manage', restarted.data['roles'][role]['permissions'])
 
     def test_disabling_or_resetting_an_account_invalidates_all_sessions(self):

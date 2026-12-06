@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-task-') as root:
     server=Server(('127.0.0.1',0),store);accounts=server.accounts
     accounts.bootstrap('Fictional admin','Fictional-password-123')
     admin=accounts.login('Fictional admin','Fictional-password-123','fictional-admin')
-    role=accounts.save_role(admin,'Fictional note editor',['cards.view','notes.view','notes.edit'])
+    role=accounts.save_role(admin,'Fictional note editor',['cards.view','notes.view','notes.edit','notes.complete'])
     reader=accounts.save_user(admin,'Fictional reader <test>',[role],password='Fictional-password-456')
     token=accounts.login('Fictional reader <test>','Fictional-password-456','fictional-reader')
     cookie=lambda value:{'name':server.profiles.cookie,'value':value,'url':server.origin}

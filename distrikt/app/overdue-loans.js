@@ -28,7 +28,7 @@ const OverdueLoans={
   return I18n.format('{months} måned'+(parts.months===1?'':'er')+' og {days} dag'+(parts.days===1?'':'e')+' siden',parts);
  },
  reminderPending:new Set(),
- canCountReminders(){return this.allowed()&&!state.profile?.desk_only&&(!state.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.has('cards.view','loans.manage')));},
+ canCountReminders(){return this.allowed()&&!state.profile?.desk_only&&(!state.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.canAction('loan.reminder.add')));},
  reminderCount(loan){return Number.isSafeInteger(loan.reminder_count)&&loan.reminder_count>=0?loan.reminder_count:0;},
  async addReminder(id,cycle,publisher,button){
   if(!this.canCountReminders()||this.reminderPending.has(id)||!this.items().some(r=>r.loan.id===id&&r.loan.cycle_start===cycle&&r.loan.publisher_id===publisher))return;
@@ -140,7 +140,7 @@ const OverdueLoans={
   const list=rows.map(r=>{const details=this.cardDetails(r.card);return this.replaceVariables(template.row,{kortnummer:r.card.number,kortnavn:details.name,område:details.area,vejlinjer:details.lines.join(', '),tid_siden_udlevering:this.loanAge(r.loan),udleveringsdato:fmt(r.loan.assigned)});}).join('\n');
   return this.replaceVariables(template.body,{fornavn:first,navn:person.name,kort:list,brugernavn:username,initialer:initials});
  },
- canAddPhone(){return this.allowed()&&!state.profile?.desk_only&&(!state.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.has('publishers.view','publishers.manage')));},
+ canAddPhone(){return this.allowed()&&!state.profile?.desk_only&&(!state.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.canAction('publisher.phone.add')));},
  phoneIcon(){return '<svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20l1.2-4.7A8.5 8.5 0 1 1 20.5 11.5Z"/><path d="m8 7 2 3-1.1 1.1a7 7 0 0 0 4 4L14 14l3 2c-.2 1.5-1.4 2-2.7 1.6A12 12 0 0 1 6.4 9.7C6 8.4 6.5 7.2 8 7Z"/></svg>';},
  phoneActions(person,loanId=''){
   const id=esc(person.id),loan=esc(loanId),icon=this.phoneIcon();
