@@ -1,0 +1,275 @@
+"""B09 synthetic server-policy tests; no HTTP authentication bypass."""
+import copy
+import sqlite3
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+from portal.access_policy import (
+    AccessDenied, AccessPolicy, Authorization, DIGITAL, PHYSICAL, Freshness, Projection, Session,
+)
+from portal.fixtures import fixture_id, generate
+from portal.storage import initialize_fresh
+
+ROLES = ("publisher", "group_assistant", "group_overseer", "administrator")
+NOW = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+
+
+class Evidence:
+    """Synthetic stand-in for future trusted server adapters, NOT an auth path."""
+    def __init__(self):
+        self.auth = {}
+        self.cards = {}
+        self.groups = {}
+        self.stats = None
+        self.deadlines = {}
+        self.approve_statistics = False
+
+    def authorization(self, account_id):
+        return self.auth.get(account_id)
+
+    def card(self, card_id):
+        return self.cards.get(card_id)
+
+    def group(self, group_id):
+        return self.groups.get(group_id)
+
+    def overdue_deadline(self, group_id, card_id, group_revision, as_of, cycle_start):
+        return self.deadlines.get((group_id, card_id, group_revision, as_of, cycle_start))
+
+    def statistics(self):
+        return self.stats
+
+    def disclosure_safe(self, projection):
+        # Only a synthetic seam test. Never a production privacy verifier.
+        return self.approve_statistics
+
+
+class AccessPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(self.db.close)
+        initialize_fresh(self.db, generate("small"))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.install, self.epoch, _ = self.db.execute("SELECT * FROM instance").fetchone()
+        self.fresh = Freshness(self.install, self.epoch, NOW - timedelta(minutes=5),
+                               NOW + timedelta(minutes=5), True)
+        self.evidence = Evidence()
+        self.policy = AccessPolicy(self.db, self.evidence, clock=lambda: NOW)
+        self.g1, self.g2 = [fixture_id("group", i) for i in (1, 2)]
+        self.p1, self.p2, self.paper = [fixture_id("publisher", i) for i in (1, 2, 3)]
+        self.a1, self.a2 = [fixture_id("account", i) for i in (1, 2)]
+        self.c1, self.c2, self.c3, self.c4 = [fixture_id("card", i) for i in (1, 2, 3, 4)]
+        self.l1, self.l2 = [fixture_id("loan", i) for i in (1, 2)]
+        self.s1 = Session(self.a1, self.p1, self.install, self.epoch, 1, "authenticated")
+        self.s2 = replace(self.s1, account_id=self.a2, publisher_id=self.p2)
+        for a, p, g in ((self.a1, self.p1, self.g1), (self.a2, self.p2, self.g2)):
+            self.db.execute("INSERT INTO accounts VALUES (?,?,1,1)", (a, p))
+            self.evidence.auth[a] = Authorization(a, p, g, "publisher", 1, True, False, self.fresh)
+        self.db.execute("""INSERT INTO assignments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                        (self.l1, self.c1, self.p1, self.a1, DIGITAL, 1, 1, 1, 1, 1, "2026-07-01", "2026-11-01"))
+        self.db.execute("""INSERT INTO assignments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                        (self.l2, self.c2, self.p2, self.a2, PHYSICAL, None, 1, 1, 1, 1, "2026-07-01", "2026-07-01"))
+        for cid in (self.c1, self.c3):
+            data = self.card(cid, DIGITAL)
+            data.update(generation=1, handover_id=fixture_id("handover", 1))
+            grant = {k: data[k] for k in ("card_id", "card_revision", "projection_revision", "generation", "handover_id")}
+            self.evidence.cards[cid] = Projection(data, 1, self.fresh, True, grant, True)
+        physical = self.card(self.c2, PHYSICAL)
+        physical.update(loan_id=self.l2, account_id=self.a2, publisher_id=self.p2, auth_revision=1,
+                        loan_revision=1, cycle_revision=1, issued_date="2026-07-01", cycle_start="2026-07-01",
+                        expires_at=(NOW + timedelta(minutes=3)).isoformat())
+        self.evidence.cards[self.c2] = Projection(physical, 1, self.fresh, True, front_verified=True)
+        for g in (self.g1, self.g2):
+            members = [{"publisher_id": p, "display_name": label, "physical_loans": [],
+                        "phone": "TEST-PRIVATE", "ib_count": 99}
+                       for p, label in self.db.execute("SELECT publisher_id,label FROM publishers WHERE group_id=?", (g,))]
+            self.evidence.groups[g] = Projection({"projection_version": "1.0.0", "group_id": g,
+                "group_revision": 1, "as_of": "2026-12-11", "overdue_days": 120, "members": members},
+                1, self.fresh, True)
+        paper = next(m for m in self.evidence.groups[self.g1].payload["members"] if m["publisher_id"] == self.paper)
+        paper["physical_loans"].append({"card_id": self.c4, "card_number": "TEST-004",
+            "issued_date": "2026-07-01", "loan_type": "physical", "address": "TEST-PRIVATE"})
+        self.evidence.deadlines[(self.g1, self.c4, 1, "2026-12-11", None)] = "2026-11-01"
+        self.evidence.deadlines[(self.g1, self.c1, 1, "2026-12-11", "2026-11-01")] = "2027-03-01"
+
+    def card(self, cid, scope):
+        return {"projection_version": "1.0.0", "card_id": cid, "projection_revision": 1, "card_revision": 1,
+                "scope": scope, "ib_count": 17, "ib_entries": ["TEST-PRIVATE"], "card": {
+                    "base": {"name": "TEST-CARD", "number": "TEST", "area": "", "visit_count": 4,
+                             "last_completed_date": None, "boundary_simplified": [[[0,0],[1,0],[1,1],[0,0]]],
+                             "previous_publisher": "TEST-PRIVATE", "ib_count": 17},
+                    "addresses": [{"address_id": fixture_id("address", 1), "address_revision": 1,
+                                   "label": "TEST-ADDRESS", "ib": "TEST-PRIVATE"}],
+                    "street_lines": ["TEST-STREET"], "s12_front": {
+                        "asset_id": fixture_id("asset", 1), "asset_revision": 1,
+                        "media_type": "application/pdf", "content_sha256": "0"*64,
+                        "content_b64": "VEVTVA==", "byte_length": 4, "s12_ib_back": "TEST-PRIVATE"}}}
+
+    def role(self, value):
+        self.evidence.auth[self.a1] = replace(self.evidence.auth[self.a1], role=value)
+
+    def denied(self, function, *args, **kwargs):
+        with self.assertRaisesRegex(AccessDenied, "^Access denied$"):
+            function(*args, **kwargs)
+
+    def revisions(self):
+        return dict(card_revision=1, loan_revision=1, cycle_revision=1, auth_revision=1, projection_revision=1)
+
+    def test_role_matrix_and_no_superuser(self):
+        group_results = []
+        for role in ROLES:
+            with self.subTest(role=role):
+                self.role(role)
+                self.evidence.auth[self.a2] = replace(self.evidence.auth[self.a2], role=role)
+                self.assertEqual(self.policy.available(self.s1, self.c3)["card_id"], self.c3)
+                self.policy.claim(self.s1, self.c3, card_revision=1, projection_revision=1, generation=1)
+                self.assertEqual(self.policy.own_card(self.s1, self.l1)["loan_type"], "digital")
+                self.assertEqual(self.policy.own_card(self.s2, self.l2)["loan_type"], "physical")
+                self.denied(self.policy.own_card, self.s1, self.l2)
+                self.denied(self.policy.own_card, self.s2, self.l1)
+                self.denied(self.policy.own_front, self.s1, self.l2)
+                self.denied(self.policy.available, self.s1, self.c2)
+                self.denied(self.policy.available, self.s1, self.c1)
+                self.denied(self.policy.group_status, self.s1, self.g2)
+                if role in ("group_assistant", "group_overseer"):
+                    group_results.append(self.policy.group_status(self.s1, self.g1))
+                    proposal = self.policy.group_proposal(self.s1, self.g1,
+                        {"proposal_kind": "card_followup", "description": "TEST"})
+                    self.assertEqual(proposal["actor_account_id"], self.a1)
+                else:
+                    self.denied(self.policy.group_status, self.s1, self.g1)
+                    self.denied(self.policy.group_proposal, self.s1, self.g1, {})
+        self.assertEqual(group_results[0], group_results[1])
+        self.assertEqual(len(group_results[0]), 3)
+        paper = next(p for p in group_results[0] if p["publisher_id"] == self.paper)
+        self.assertTrue(paper["loans"][0]["overdue_boolean"])
+        own = next(p for p in group_results[0] if p["publisher_id"] == self.p1)
+        self.assertFalse(own["loans"][0]["overdue_boolean"])  # retained, new cycle
+        self.assertNotIn("TEST-PRIVATE", str(group_results))
+
+    def test_minimized_nested_fields_and_asset(self):
+        available = self.policy.available(self.s1, self.c3)
+        self.assertEqual(set(available), {"card_id","number","name","area","boundary_simplified",
+                                         "visit_count","last_completed_date"})
+        own = self.policy.own_card(self.s1, self.l1)
+        self.assertEqual(set(own["addresses"][0]), {"address_id","address_revision","label"})
+        for value in (available, own, self.policy.own_front(self.s1, self.l1)):
+            self.assertNotIn("TEST-PRIVATE", str(value))
+            self.assertNotIn("ib_", str(value))
+        self.evidence.cards[self.c1] = replace(self.evidence.cards[self.c1], front_verified=False)
+        self.denied(self.policy.own_front, self.s1, self.l1)
+
+    def test_mutation_scopes_and_revision_guards(self):
+        for action in ("digital_retain", "digital_return"):
+            self.policy.loan_action(self.s1, self.l1, action, **self.revisions())
+            self.denied(self.policy.loan_action, self.s2, self.l2, action, **self.revisions())
+        self.policy.loan_action(self.s2, self.l2, "physical_retain_request", **self.revisions())
+        self.denied(self.policy.loan_action, self.s1, self.l1, "physical_retain_request", **self.revisions())
+        for action in ("self_upgrade", "delegate", "return_on_behalf", "ib_report", "unknown"):
+            self.denied(self.policy.loan_action, self.s1, self.l1, action, **self.revisions())
+        for key in self.revisions():
+            self.denied(self.policy.loan_action, self.s1, self.l1, "digital_return",
+                        **(self.revisions() | {key: 2}))
+        self.role("group_assistant")
+        for extra in ("role", "actor_account_id", "publisher_id", "group_id"):
+            self.denied(self.policy.group_proposal, self.s1, self.g1,
+                        {"proposal_kind": "card_followup", "description": "TEST", extra: self.a2})
+        self.denied(self.policy.group_proposal, self.s1, self.g1,
+                    {"proposal_kind": "self_upgrade", "description": "TEST"})
+
+    def test_invalid_identity_and_freshness(self):
+        original = self.evidence.auth[self.a1]
+        for session in (replace(self.s1, publisher_id=self.p2), replace(self.s1, account_id=self.a2),
+                        replace(self.s1, auth_revision=2), replace(self.s1, epoch_id=self.g2),
+                        replace(self.s1, kind="recovery_only"), replace(self.s1, kind="pre_auth"),
+                        replace(self.s1, account_id="' OR 1=1 --"), None):
+            self.denied(self.policy.available, session, self.c3)
+        for auth in (replace(original, role="superuser"), replace(original, role=None),
+                     replace(original, enabled=False), replace(original, local_deny=True),
+                     replace(original, group_id=self.g2), replace(original, revision=2),
+                     replace(original, freshness=replace(self.fresh, expires_at=NOW)),
+                     replace(original, freshness=replace(self.fresh, issued_at=NOW+timedelta(seconds=1))),
+                     replace(original, freshness=replace(self.fresh, verified=False)),
+                     replace(original, freshness=replace(self.fresh, epoch_id=self.g2)), None):
+            self.evidence.auth[self.a1] = auth
+            self.denied(self.policy.available, self.s1, self.c3)
+        self.evidence.auth[self.a1] = original
+        self.db.execute("UPDATE accounts SET enabled=0 WHERE account_id=?", (self.a1,))
+        self.denied(self.policy.available, self.s1, self.c3)
+        self.db.execute("UPDATE accounts SET enabled=1,auth_revision=2 WHERE account_id=?", (self.a1,))
+        self.denied(self.policy.available, self.s1, self.c3)
+
+    def test_projection_and_binding_rejections(self):
+        original = self.evidence.cards[self.c1]
+        for altered in (replace(original, active=False), replace(original, grant=None),
+                        replace(original, current_revision=2),
+                        replace(original, freshness=replace(self.fresh, expires_at=NOW)),
+                        replace(original, grant=original.grant | {"generation": 2}),
+                        replace(original, payload=original.payload | {"card_id": self.c2}),
+                        replace(original, payload=original.payload | {"card_revision": 2}), None):
+            self.evidence.cards[self.c1] = altered
+            self.denied(self.policy.own_card, self.s1, self.l1)
+        self.evidence.cards[self.c1] = original
+        physical = self.evidence.cards[self.c2]
+        for key, wrong in (("loan_id", self.l1), ("account_id", self.a1), ("publisher_id", self.p1),
+                           ("loan_revision", 2), ("cycle_revision", 2), ("auth_revision", 2),
+                           ("expires_at", NOW.isoformat()), ("scope", DIGITAL)):
+            self.evidence.cards[self.c2] = replace(physical, payload=physical.payload | {key: wrong})
+            self.denied(self.policy.own_card, self.s2, self.l2)
+        self.evidence.cards[self.c2] = physical
+        self.db.execute("UPDATE assignments SET closed_at='2026-12-11' WHERE loan_id=?", (self.l2,))
+        self.denied(self.policy.own_card, self.s2, self.l2)
+        self.denied(self.policy.own_card, self.s1, "invalid")
+        self.db.rollback()
+        self.denied(self.policy.available, self.s1, self.c3)
+
+    def test_group_scope_missing_members_and_deadline(self):
+        self.role("group_overseer")
+        original = self.evidence.groups[self.g1]
+        bad = copy.deepcopy(original.payload)
+        bad["members"][0]["publisher_id"] = self.p2
+        for projection in (replace(original, payload=bad), replace(original, current_revision=2),
+                           replace(original, active=False), replace(original, payload=original.payload | {
+                               "members": original.payload["members"][:-1]}), None):
+            self.evidence.groups[self.g1] = projection
+            self.denied(self.policy.group_status, self.s1, self.g1)
+        self.evidence.groups[self.g1] = original
+        bad = copy.deepcopy(original.payload)
+        paper = next(m for m in bad["members"] if m["publisher_id"] == self.paper)
+        paper["physical_loans"][0].update(card_id=self.c2, card_number="TEST-002")
+        self.evidence.groups[self.g1] = replace(original, payload=bad)
+        self.denied(self.policy.group_status, self.s1, self.g1)
+        self.evidence.groups[self.g1] = original
+        self.evidence.deadlines.clear()
+        self.denied(self.policy.group_status, self.s1, self.g1)
+
+    def test_statistics_deny_by_default_and_no_differencing_filters(self):
+        counts = dict.fromkeys(("completions","territories","completed_territories","missing",
+                                "assigned","home","missing_assigned","missing_home"), 1)
+        period = {"start":"2026-01-01","end":"2026-12-11", **counts, "ib_count":99}
+        totals = dict.fromkeys(("visit_points","unknown_visit_cards","complete_visit_points","temporary_cards"), 1)
+        data = {"projection_version":"1.0.0","statistics_revision":1,"as_of":"2026-12-11",
+                "periods":dict.fromkeys(("calendar","service","rolling"), period),
+                "territory_totals":totals | {"ib_total":99}, "ib_totals":{"ib_total":99}}
+        self.evidence.stats = Projection(data, 1, self.fresh, True)
+        for role in ROLES:
+            self.role(role)
+            self.denied(self.policy.congregation_statistics, self.s1)
+            for filters in ({}, {"group_id":self.g2}, {"exclude_group":self.g1},
+                            {"publisher_id":self.p2}, {"start":"2026-12-10"}):
+                self.denied(self.policy.congregation_statistics, self.s1, filters=filters)
+        # Positive seam only: a separate disclosure implementation must certify
+        # exact releases, including past releases and all recipient side information.
+        self.evidence.approve_statistics = True
+        first = self.policy.congregation_statistics(self.s1)
+        self.assertEqual(first, self.policy.congregation_statistics(self.s2))
+        self.assertNotIn("ib_", str(first))
+        self.evidence.approve_statistics = False
+        self.evidence.stats = replace(self.evidence.stats, current_revision=2,
+                                      payload=data | {"statistics_revision":2})
+        self.denied(self.policy.congregation_statistics, self.s1)
+
+
+if __name__ == "__main__":
+    unittest.main()

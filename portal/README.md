@@ -92,3 +92,42 @@ Existing release builders allowlist Desktop paths; portal/shared contracts remai
 outside them. The portal-smoke PR workflow checks Python 3.13, A05 regression,
 Desktop tests and actual package manifests. No release or HAOS package changes.
 A61 physical/mobile/tunnel/crypto/restore gates remain open.
+
+
+## B09 – browser access policy (internal only)
+
+`portal.access_policy.AccessPolicy` is a transaction-bound authorization and
+field projection service, not an HTTP API. A05 role names: publisher,
+group_assistant, group_overseer, administrator. Both group roles have the same
+own-group read/proposal access, including publishers without an account. All
+four roles have the same ordinary own-loan/card permissions; administrator has
+no additional mobile access. Proposals are not domain mutations. Physical
+retain is request-only; physical return/claim and delegation are not allowed.
+Unknown actions/roles, wrong IDs, revoked/disabled/stale sessions or projections,
+recovery-only, pre-auth, absent grants and unverified evidence are denied.
+IB remains off, including nested fields and aggregates. No new routes.
+
+The caller supplies a trusted verified Session and an Authority adapter, never
+request JSON, and must call inside the same transaction and writer lock as the
+read/mutation. The adapter MUST read current committed role, deny, freshness,
+projection high-water/tombstone, grant/fence and verified S-12 evidence under
+that lock; no cached or user-supplied evidence. B08 has no durable provider for
+these yet; no production provider or session is installed. Mutating operations
+must also implement their domain CAS, idempotency, journal and transaction.
+The policy does not create sessions, issue grants or mutate data.
+
+Group status uses the D group snapshot plus P active digital loan status.
+Desktop uses a strict calendar deadline from cycle_start (not issued_date);
+A05 group physical rows omit cycle_start and only carry overdue_days. Until
+B69/D provides an authoritative per-card deadline bound to current group
+revision/date, group status is denied, never guessed using a fixed day count.
+The disclosure service must certify the exact fixed congregation projection
+against small cells, complementary and historical differencing and all scoped
+information visible to recipients. No filter is accepted; no disclosure service
+is provided by B08/B09, so statistics remain denied absent that evidence.
+This deliberately does not claim that a synthetic positive guard or minimum
+group size proves privacy. No wire schema or migration changes.
+S-12 and free-text content must be sanitized by the authoritative adapter;
+a field allowlist alone cannot identify sensitive text hidden in an allowed
+field. Actual PDF validation, authenticated provider, clock/restore guard,
+session lifecycle and transport remain dependent on later tasks.
