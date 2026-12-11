@@ -8,7 +8,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const out=process.env.LTM_BROWSER_OUTPUT||'/tmp/ltm-street-suggestions';fs.mkdirSync(out,{recursive:true});
   for(const [index,language,width]of [[0,'en',390],[1,'da',1440]]){
    const context=await browser.newContext({viewport:{width,height:1000}});await context.addCookies([fixture.cookie]);await context.route('**/*',r=>{const u=new URL(r.request().url());if(u.hostname==='tile.openstreetmap.org')return r.abort();assert.equal(u.origin,fixture.origin);return r.continue();});
-   const p=await context.newPage(),errors=[],writes=[],downloads=[];p.setDefaultTimeout(15000);p.on('pageerror',e=>errors.push(e.stack||e.message));p.on('dialog',d=>d.accept());p.on('request',r=>{if(r.url().endsWith('/api/geo/download'))downloads.push(r.url());if(r.url().endsWith('/api/mutate')&&r.method()==='POST')writes.push(r.postDataJSON());});
+   const p=await context.newPage(),errors=[],writes=[],downloads=[];let keepDraft=false;
+   p.setDefaultTimeout(15000);p.on('pageerror',e=>errors.push(e.stack||e.message));p.on('dialog',d=>keepDraft?d.dismiss():d.accept());p.on('request',r=>{if(r.url().endsWith('/api/geo/download'))downloads.push(r.url());if(r.url().endsWith('/api/mutate')&&r.method()==='POST')writes.push(r.postDataJSON());});
    await p.goto(fixture.origin);await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');
    if(await p.locator('[data-profile=welcome-done]').count())await p.locator('[data-profile=welcome-done]').click();
    
@@ -102,6 +103,17 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(await numbers.inputValue(),'');
    await street.fill('Side entrance');
    await numbers.fill('Gate B');
+   keepDraft=true;
+   await p.locator('#dialog .dialogClose').click();
+   assert.equal(await form.isVisible(),true,'Declining close must keep the front label editor open');
+   const [reloadWarning]=await Promise.all([
+    p.waitForEvent('dialog'),
+    p.evaluate(()=>{setTimeout(()=>location.reload(),0);})
+   ]);
+   assert.equal(reloadWarning.type(),'beforeunload');
+   assert.equal(await street.inputValue(),'Side entrance');
+   assert.equal(await numbers.inputValue(),'Gate B');
+   keepDraft=false;
    await form.locator('button.primary').click();
    const front=p.locator('#dialog .cardDisplay:not(#frontLabelPreview) .cardPreview .streets');
    await front.waitFor();
