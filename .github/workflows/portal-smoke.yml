@@ -1,0 +1,49 @@
+name: LTM 2.0.0 portal smoke (synthetic only)
+on:
+  push:
+    branches: [feature/ltm2-a06-isolation, develop-2.0.0]
+    paths: ['portal/**', 'shared/contracts/**', 'ltm_portal/**', 'tests/integration/**', '.github/workflows/portal-smoke.yml']
+  pull_request:
+    branches: [develop-2.0.0]
+    paths: ['portal/**', 'shared/contracts/**', 'ltm_portal/**', 'tests/integration/**', '.github/workflows/portal-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --only-binary=:all: -r portal/requirements-test.txt
+      - run: python -m pip check
+      - run: python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+      - name: A05 exact contract regression
+        run: |
+          python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"
+          grep -F '204 validation cases, 31 fixture relation checks' "$RUNNER_TEMP/a05.log"
+        shell: bash
+  desktop-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Existing Desktop synthetic regressions (no portal dependencies)
+        run: python -m unittest discover -s distrikt/tests -v
+      - name: Existing release builders and explicit portal exclusion
+        run: |
+          python scripts/test_build_release.py
+          python scripts/check_release_smoke.py
+          python -m unittest discover -s scripts -p test_build_beta.py -v
+          python -m unittest discover -s scripts -p test_build_tracks.py -v
+          python -m unittest discover -s tests/integration -p test_package_isolation.py -v
