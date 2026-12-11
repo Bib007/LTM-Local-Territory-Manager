@@ -136,6 +136,25 @@ class BrowserInterop(unittest.TestCase):
                         self.assertEqual(result["result"]["ib"],"SYNTHETIC_IB_CANARY")
                         self.assertEqual(result["result"]["error"],"SYNTHETIC_ERROR_CANARY")
                         self.assertEqual(page.evaluate("()=>client.send('cards.claim',data,ids)"),result)
+                        # Advance only the browser clock during the asynchronous
+                        # response-payload digest (not the request hash or JOSE KDF).
+                        late=page.evaluate("""async()=>{
+                            const original=crypto.subtle.digest.bind(crypto.subtle),clock=Date.now;
+                            let crossed=false,returned=false;
+                            crypto.subtle.digest=async (algorithm,input)=>{
+                                const digest=await original(algorithm,input);
+                                if(new TextDecoder().decode(input).includes('SYNTHETIC_CARD_CANARY')){
+                                    crossed=true;Date.now=()=>clock()+31000;
+                                }
+                                return digest;
+                            };
+                            try{await client.send('cards.claim',data,ids);returned=true;}
+                            catch(e){if(e.message!=='UNKNOWN_OUTCOME')throw e;}
+                            finally{crypto.subtle.digest=original;Date.now=clock;}
+                            return {crossed,returned};
+                        }""")
+                        self.assertEqual(late,{"crossed":True,"returned":False})
+                        self.assertEqual(page.evaluate("()=>client.send('cards.claim',data,ids)"),result)
                         rejected=page.evaluate("()=>client.send('cards.claim',{...data,value:'conflicting'},ids)")
                         self.assertEqual(rejected["status"],"rejected")
                         self.assertEqual(page.evaluate("()=>client.send('session.rotate',{})")["kind"],"authenticated")

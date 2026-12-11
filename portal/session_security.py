@@ -130,7 +130,7 @@ class SessionSecurity:
 
     def __init__(self, db, authority, *, origin, verify_passkey=None,
                  verify_recovery=None, challenge=None, verify_client=None,
-                 monotonic=None, clock=None):
+                 monotonic=None, clock=None, request_deadline=None):
         self._origin = _origin(origin)
         require(not db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
         self._db = db
@@ -139,6 +139,8 @@ class SessionSecurity:
         self._verify_recovery = verify_recovery
         self._challenge = challenge
         self._verify_client = verify_client
+        # Optional trusted B62 deadline check, never a proof-consumption callback.
+        self._request_deadline = request_deadline
         self._mono = monotonic or time.monotonic
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._key = secrets.token_bytes(32)
@@ -162,6 +164,11 @@ class SessionSecurity:
         require(type(now) in (int, float) and isfinite(now) and now >= self._last)
         self._last = now
         return now
+
+    def _request_now(self, request):
+        if self._request_deadline is not None:
+            self._request_deadline(request.evidence)
+        return self._now()
 
     def _digest(self, purpose, value):
         return hmac.digest(self._key, purpose + _token(value).encode("ascii"), hashlib.sha256)
@@ -265,7 +272,7 @@ class SessionSecurity:
         """
         anchor = self._now()
         bounds = tuple(anchor + self._remaining(d) for d in deadlines) + tuple(caps)
-        now = self._now()
+        now = self._request_now(request)
         _, ctx, until = self._load(request, now, kinds)
         require(ctx == expected and all(now < bound for bound in bounds))
         return now, min((until, *bounds)), bounds
@@ -308,7 +315,7 @@ class SessionSecurity:
 
     def _recover_locked(self, request, now):
         require(self._db.in_transaction)
-        digest, old, _ = self._load(request, now, ("pre_auth",))
+        digest, old, _ = self._load(request, self._request_now(request), ("pre_auth",))
         require(callable(self._verify_recovery))
         result = self._verify_recovery(old, request.evidence)
         ctx = self._binding(result, old, "recovery_only")
@@ -334,7 +341,7 @@ class SessionSecurity:
     def _options_locked(self, request, now):
         require(self._db.in_transaction)
         kinds = ("pre_auth", "recovery_only")
-        digest, ctx, _ = self._load(request, now, kinds)
+        digest, ctx, _ = self._load(request, self._request_now(request), kinds)
         caps = ()
         if ctx.kind == "recovery_only":
             _, _, fresh = self._policy(ctx)
@@ -360,7 +367,7 @@ class SessionSecurity:
     def _complete_locked(self, request, now):
         require(self._db.in_transaction)
         kinds = ("pre_auth", "recovery_only")
-        digest, old, _ = self._load(request, now, kinds)
+        digest, old, _ = self._load(request, self._request_now(request), kinds)
         caps = ()
         if old.kind == "recovery_only":
             _, _, fresh = self._policy(old)
@@ -379,7 +386,7 @@ class SessionSecurity:
         return self._issue(ctx, checked, until)
 
     def _authenticated(self, request, now, operation, body):
-        digest, ctx, until = self._load(request, now, ("authenticated",))
+        digest, ctx, until = self._load(request, self._request_now(request), ("authenticated",))
         _, _, fresh = self._policy(ctx)
         _, cap, _ = self._recheck(request, ("authenticated",), ctx, deadlines=(fresh,))
         require(type(operation) is str and 0 < len(operation) <= 100
@@ -435,7 +442,7 @@ class SessionSecurity:
 
     def _logout_locked(self, request, now):
         require(self._db.in_transaction)
-        digest, ctx, _ = self._load(request, now, ("pre_auth", "recovery_only", "authenticated"))
+        digest, ctx, _ = self._load(request, self._request_now(request), ("pre_auth", "recovery_only", "authenticated"))
         if ctx.kind == "authenticated":
             self._authenticated(request, now, "logout", b"")
         self._delete(digest)

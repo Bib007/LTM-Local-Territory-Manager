@@ -135,7 +135,8 @@ class ContentTransport:
 
         self._b11 = SessionSecurity(db, authority, origin=origin, clock=self._clock,
             monotonic=monotonic, verify_passkey=passkey, verify_recovery=verify_recovery,
-            challenge=challenge, verify_client=self._verify_client)
+            challenge=challenge, verify_client=self._verify_client,
+            request_deadline=self._check_evidence_deadline)
         db.execute("""CREATE TEMP TABLE b62_bindings (
             session_id TEXT PRIMARY KEY NOT NULL, client_id TEXT UNIQUE NOT NULL,
             signing BLOB NOT NULL, encryption BLOB NOT NULL, server_kid TEXT NOT NULL,
@@ -199,7 +200,7 @@ class ContentTransport:
         """LOCAL trusted admin export only. Never serve as online trust root."""
         with self._b11._transaction(None, self._origin) as now:
             p.require(self._active is not None)
-            self._select(self._active.encryption_kid, now)
+            self._select(self._active.encryption_kid)
             return self._descriptor(self._active, self._b11._instance())
 
     def rotate_keys(self, keys, *, overlap_seconds=0):
@@ -210,9 +211,9 @@ class ContentTransport:
         with self._b11._lock:
             now = self._b11._now()
             db = self._db
+            self._expire_keys(now)
             db.execute("BEGIN IMMEDIATE")
             try:
-                self._expire_keys(now)
                 signing, encryption = map(p.kid, keys.public())
                 used = {kid for s,e in db.execute("SELECT signing_kid,encryption_kid FROM b62_server_keys") for kid in (s,e)}
                 p.require(not (used & {signing,encryption}))
@@ -239,11 +240,30 @@ class ContentTransport:
             self._active = keys
 
     def _expire_keys(self, now):
-        for kid, (keys, until) in list(self._retiring.items()):
-            if now >= until:
-                self._db.execute("UPDATE b62_server_keys SET state='revoked' WHERE encryption_kid=?", (kid,))
-                self._revoked.update(p.kid(k) for k in keys.public())
-                del self._retiring[kid]
+        # Caller holds the B11 lock, OUTSIDE a request/rotation transaction.
+        # Publish RAM changes only after the independent durable commit.
+        db = self._db
+        p.require(not db.in_transaction)
+        expired = [(kid, tuple(p.kid(k) for k in keys.public()))
+                   for kid, (keys, until) in self._retiring.items() if now >= until]
+        if not expired:
+            return
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for kid, _ in expired:
+                db.execute("UPDATE b62_server_keys SET state='revoked' WHERE encryption_kid=?", (kid,))
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+        for kid, fingerprints in expired:
+            self._revoked.update(fingerprints)
+            del self._retiring[kid]
+
+    def _maintain_keys(self):
+        with self._b11._lock:
+            self._expire_keys(self._b11._now())
 
     def revoke_key(self, kid):
         """Trusted server-only generation revocation, serialized and durable."""
@@ -268,8 +288,8 @@ class ContentTransport:
     def revoke_account(self, account_id):
         self._b11.revoke_account(account_id)
 
-    def _select(self, kid, now):
-        self._expire_keys(now)
+    def _select(self, kid):
+        # Pure lookup: never mutate DB or RAM within a request transaction.
         p.require(kid not in self._revoked)
         row = self._db.execute("SELECT installation_id,epoch_id,state FROM b62_server_keys WHERE encryption_kid=?",(kid,)).fetchone()
         p.require(row is not None and row[:2] == self._b11._instance())
@@ -277,7 +297,28 @@ class ContentTransport:
             p.require(row[2] == "active")
             return self._active
         p.require(kid in self._retiring and row[2] == "retiring")
-        return self._retiring[kid][0]
+        keys, until = self._retiring[kid]
+        p.require(self._b11._now() < until)
+        return keys
+
+    def _check_deadline(self, kid, issued_at, expires_at):
+        # A fresh UTC sample after crypto/callback work; _select independently
+        # samples monotonic at the retiring-key decision. Never renew a cap.
+        p.require(issued_at <= self._time() < expires_at)
+        keys = self._select(kid)
+        p.require(issued_at <= self._time() < expires_at)
+        # UTC sampling itself may take time.
+        if kid in self._retiring:
+            p.require(self._b11._now() < self._retiring[kid][1])
+        return keys
+
+    def _check_evidence_deadline(self, evidence):
+        p.require(type(evidence) is VerifiedEnvelope)
+        return self._check_deadline(evidence.server_encryption_kid,
+                                    evidence.issued_at, evidence.expires_at)
+
+    def _check_message_deadline(self, m):
+        return self._check_deadline(m["server_encryption_kid"], m["issued_at"], m["expires_at"])
 
     def _cleanup(self):
         self._db.execute("""DELETE FROM temp.b62_bindings
@@ -351,6 +392,7 @@ class ContentTransport:
         p.require(keys is self._active and m["auth_revision"] is None and m["session_id"] is None)
         self._journal.reserve(m)
         self._journal.bootstrap(m)
+        p.require(self._check_message_deadline(m) is keys)
         secret = self._b11._start_locked(now)
         ctx = self._new_context(secret)
         challenge = secrets.token_urlsafe(32)
@@ -366,6 +408,9 @@ class ContentTransport:
         self._journal.reserve(m)
         if op in AUTH:
             self._journal.bootstrap(m)
+        # Retain original request-start 'now' for B11 issuance caps, but
+        # re-load the original context using freshly sampled deadlines.
+        self._b11._recheck(request, (ctx.kind,), ctx)
         if op == "bootstrap.confirm":
             p.require(ctx.kind == "pre_auth" and not binding.confirmed
                       and set(payload) == {"server_challenge"}
@@ -397,17 +442,19 @@ class ContentTransport:
         # supports sensitive JSON but no actual IB access can be enabled here.
         p.require(ctx.kind == "authenticated" and op in self._routes and not op.startswith("ib."))
         route = self._routes[op]
+        p.require(route.validate(evidence.body) is True)
         idem = None
         if op in MUTATIONS:
             idem = p.uuid(payload.get("idempotency_key"), random=True)
         def handler(policy, session, body):
             # B11 has checked current B09/B10 authority, revision and expiry under
             # the writer lock. Retry branch never calls the mutating handler.
-            p.require(body == evidence.body and self._time() < evidence.expires_at
-                      and route.validate(body) is True)
+            p.require(body == evidence.body)
             duplicate = self._journal.domain(ctx, m, idem)
             fn = route.retry if duplicate else route.handler
+            self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
+            self._check_evidence_deadline(evidence)
             p.require(type(result) is dict)
             return result
         return self._b11._protected_locked(request, now, op, evidence.body, handler), None
@@ -417,13 +464,15 @@ class ContentTransport:
         verified = None
         try:
             p.require(type(compact) is str and 0 < len(compact) <= p.LIMIT)
+            self._maintain_keys()
             with self._b11._transaction("content", origin, token) as now:
                 self._cleanup()
-                keys = self._select(p.outer_header(compact)["kid"], now)
+                keys = self._select(p.outer_header(compact)["kid"])
                 descriptor = self._descriptor(keys, self._b11._instance())
                 parsed = p.decrypt(compact, keys.encryption)
                 peek = p.validate_message(parsed.peek(), self._time())
-                p.require(peek["direction"] == p.B2P)
+                p.require(peek["direction"] == p.B2P
+                          and self._check_message_deadline(peek) is keys)
                 if peek["operation"] == "bootstrap.begin":
                     self._b11._rate(now, "start")
                     p.require(set(peek["payload"]) == {"signing_jwk", "encryption_jwk", "client_challenge"})
@@ -432,12 +481,13 @@ class ContentTransport:
                     p.unb64(peek["payload"]["client_challenge"], 32)
                     m = parsed.verify(signing, self._time())
                     self._match(m, descriptor, signing, encryption)
+                    p.require(self._check_message_deadline(m) is keys)
                     result, cookie = self._begin(m, keys, signing, encryption, now)
                 else:
                     # Untrusted decrypted data may select only a B11 lookup.
                     # Nothing is dispatched until verified with the stored keys.
                     req = Request(origin, token, peek["csrf"])
-                    _, ctx, _ = self._b11._load(req, now,
+                    _, ctx, _ = self._b11._load(req, self._b11._now(),
                                                ("pre_auth", "recovery_only", "authenticated"))
                     binding = self._binding(ctx.session_id)
                     signing, encryption = binding.keys()
@@ -446,29 +496,36 @@ class ContentTransport:
                     p.require(m["client_id"] == binding.client_id
                               and binding.server_kid == keys.encryption_kid)
                     verified = (m, keys, encryption)
-                    self._b11._rate(now, "protected" if ctx.kind == "authenticated" else "bootstrap",
+                    self._b11._rate(self._b11._now(), "protected" if ctx.kind == "authenticated" else "bootstrap",
                                     self._b11._digest(b"rate:", token))
                     evidence = self._verified(m)
                     req = Request(origin, token, m["csrf"], evidence)
                     result, cookie = self._dispatch(m, ctx, binding, req, evidence, now)
                 # Recheck profile TTL after trusted callbacks; fail closed if
                 # encryption/validation cannot finish before request expiry.
-                p.require(self._time() < m["expires_at"] and type(result) is dict)
+                p.require(type(result) is dict and self._check_message_deadline(m) is keys)
                 response = self._response(m, keys, encryption, result, cookie)
-                p.require(self._time() < m["expires_at"])
                 self._cleanup()
+                p.require(self._check_message_deadline(m) is keys)
                 return response  # contextmanager commits BEFORE the caller receives it.
         except (p.Denied, AccessDenied, RateLimited):
             # No recipient available on unverified/malformed input. If the
             # request was authenticated to a live B11 binding, encrypt even denial.
-            if verified is not None:
-                try:
+            try:
+                # The failed request has rolled back. Expire generations in a
+                # separate committed transaction, even if the request was denied.
+                self._maintain_keys()
+                if verified is not None:
                     m, keys, encryption = verified
-                    return self._response(m, keys, encryption,
-                        {"status": "rejected", "error": {"code": "DENIED", "message": "Denied",
-                         "retryable": False, "correlation_id": m["request_id"]}})
-                except Exception:
-                    pass
+                    with self._b11._transaction(None, origin, token):
+                        p.require(self._check_message_deadline(m) is keys)
+                        response = self._response(m, keys, encryption,
+                            {"status": "rejected", "error": {"code": "DENIED", "message": "Denied",
+                             "retryable": False, "correlation_id": m["request_id"]}})
+                        p.require(self._check_message_deadline(m) is keys)
+                        return response
+            except Exception:
+                pass
             return Reply(400, "DENIED")
         except Exception:
             # Unknown outcome/commit failure: no success, exception or plaintext details.

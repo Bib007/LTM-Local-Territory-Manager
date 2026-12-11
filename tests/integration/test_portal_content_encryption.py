@@ -9,6 +9,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
+from unittest.mock import patch
+from portal.session_security import PRE_AUTH, IDLE
 
 from portal import content_profile as p
 from portal.access_policy import AccessDenied, Freshness
@@ -337,6 +339,216 @@ class ContentTests(unittest.TestCase):
         self.f.transport.rotate_keys(new)
         self.assertEqual(self.f.transport.descriptor()["security_epoch_id"],new_epoch)
         self.assertEqual(self.f.count("test_receipts"),0)
+
+
+    def test_clock_advance_during_decrypt_and_verify_pre_auth(self):
+        for op, body, confirm, stage in (
+                ("bootstrap.confirm", None, False, "verify"),
+                ("session.logout", {}, True, "verify"),
+                ("auth.options", {"account":"SYNTHETIC_AUTH_CANARY"}, True, "decrypt"),
+                ("auth.complete", {"assertion":"SYNTHETIC_ASSERTION_CANARY"}, True, "verify"),
+                ("auth.recover", {"otp":"SYNTHETIC_OTP_CANARY"}, True, "verify")):
+            with self.subTest(op=op,stage=stage):
+                f=Fixture()
+                try:
+                    c=Client(f);begin=c.begin(confirm=confirm)
+                    if body is None:
+                        body={"server_challenge":begin["server_challenge"]}
+                    f.advance(PRE_AUTH-1)
+                    m=c.prepare(op,body);compact=c.seal(m)
+                    before=f.count("b62_nonces")
+                    target, name=(p,"decrypt") if stage=="decrypt" else (p.Parsed,"verify")
+                    original=getattr(target,name)
+                    def slow(*args,**kwargs):
+                        result=original(*args,**kwargs)
+                        f.advance(1)
+                        return result
+                    b11=f.transport._b11
+                    with patch.object(target,name,slow), \
+                         patch.object(b11,"_challenge",wraps=b11._challenge) as challenge, \
+                         patch.object(b11,"_verify_passkey",wraps=b11._verify_passkey) as proof, \
+                         patch.object(b11,"_verify_recovery",wraps=b11._verify_recovery) as recovery:
+                        self.rejected(c,m,c.wire(m,compact=compact))
+                        challenge.assert_not_called();proof.assert_not_called();recovery.assert_not_called()
+                    self.assertEqual(f.count("b62_nonces"),before)
+                    self.assertEqual(f.count("test_proofs"),0)
+                    self.assertEqual(f.db.execute("SELECT confirmed FROM temp.b62_bindings WHERE session_id=?",
+                                                  (c.session,)).fetchone(),(int(confirm),))
+                finally:
+                    f.close()
+
+    def test_freshness_callback_cannot_outlive_overlap_before_dispatch(self):
+        c=Client(self.f).login()
+        old=c.d["encryption_kid"]
+        self.f.transport.rotate_keys(keys(),overlap_seconds=3)
+        m=c.prepare("cards.claim",payload());compact=c.seal(m)
+        authority=self.f.transport._b11._authority
+        original=authority._freshness_for
+        calls=[0]
+        def slow(*args):
+            calls[0]+=1
+            if calls[0]==2:
+                self.f.advance(3)
+            return original(*args)
+        with patch.object(authority,"_freshness_for",slow):
+            reply=c.wire(m,compact=compact)
+        self.assertEqual((reply.status,reply.body,reply.encrypted),(400,"DENIED",False))
+        self.assertEqual(calls[0],2)
+        self.assertEqual(self.f.calls,0)
+        self.assertEqual(self.f.count("b62_domain_requests"),0)
+        self.assertEqual(self.f.db.execute("SELECT state FROM b62_server_keys WHERE encryption_kid=?",
+                                           (old,)).fetchone(),("revoked",))
+
+    def test_b12_callback_crosses_key_or_profile_deadline(self):
+        for overlap in (True,False):
+            with self.subTest(overlap=overlap):
+                f=Fixture()
+                try:
+                    c=Client(f);c.begin()
+                    old=c.d["encryption_kid"]
+                    if overlap:
+                        f.transport.rotate_keys(keys(),overlap_seconds=2)
+                    m=c.prepare("auth.complete",{"assertion":"SYNTHETIC_ASSERTION_CANARY"})
+                    compact=c.seal(m)
+                    before=f.count("b62_nonces")
+                    b11=f.transport._b11
+                    original=b11._verify_passkey
+                    def slow(*args):
+                        result=original(*args)
+                        f.advance(2 if overlap else p.TTL)
+                        return result
+                    with patch.object(b11,"_verify_passkey",slow):
+                        reply=c.wire(m,compact=compact)
+                    self.assertEqual((reply.status,reply.body,reply.encrypted),(400,"DENIED",False))
+                    self.assertEqual(f.count("test_proofs"),0)
+                    self.assertEqual(f.count("b62_nonces"),before)
+                    self.assertEqual(f.db.execute("SELECT kind FROM temp.b11_sessions WHERE session_id=?",
+                                                  (c.session,)).fetchone(),("pre_auth",))
+                    if overlap:
+                        self.assertEqual(f.db.execute("SELECT state FROM b62_server_keys WHERE encryption_kid=?",
+                                                      (old,)).fetchone(),("revoked",))
+                finally:
+                    f.close()
+
+    def test_domain_and_response_deadline_rollback_and_restart(self):
+        for stage in ("handler","response","verify","profile"):
+            with self.subTest(stage=stage):
+                f=Fixture()
+                try:
+                    c=Client(f).login()
+                    old=c.d["encryption_kid"]
+                    new=keys()
+                    if stage!="profile":
+                        f.transport.rotate_keys(new,overlap_seconds=2)
+                    m=c.prepare("cards.claim",payload());compact=c.seal(m)
+                    before=f.count("b62_nonces")
+                    route=f.transport._routes["cards.claim"]
+                    if stage in ("handler","profile"):
+                        def slow(*args):
+                            result=route.handler(*args)
+                            f.advance(p.TTL if stage=="profile" else 2)
+                            return result
+                        target=patch.dict(f.transport._routes,{"cards.claim":Route(route.validate,slow,route.retry)})
+                    elif stage=="response":
+                        original=f.transport._response
+                        def slow(*args,**kwargs):
+                            result=original(*args,**kwargs)
+                            f.advance(2)
+                            return result
+                        target=patch.object(f.transport,"_response",slow)
+                    else:
+                        original=p.Parsed.verify
+                        def slow(*args,**kwargs):
+                            result=original(*args,**kwargs)
+                            f.advance(2)
+                            return result
+                        target=patch.object(p.Parsed,"verify",slow)
+                    with target:
+                        reply=c.wire(m,compact=compact)
+                    self.assertEqual((reply.status,reply.body,reply.encrypted),(400,"DENIED",False))
+                    self.assertEqual(f.calls,0 if stage=="verify" else 1)
+                    self.assertEqual(f.count("test_receipts"),0)
+                    self.assertEqual(f.count("b62_domain_requests"),0)
+                    self.assertEqual(f.count("b62_nonces"),before)
+                    if stage!="profile":
+                        self.assertEqual(f.db.execute("SELECT state FROM b62_server_keys WHERE encryption_kid=?",
+                                                      (old,)).fetchone(),("revoked",))
+                        self.assertNotIn(old,f.transport._retiring)
+                        self.assertIn(old,f.transport._revoked)
+                        f.server=new
+                    f.restart()
+                    self.assertEqual(f.count("b62_nonces"),before)
+                    self.assertEqual(f.count("test_receipts"),0)
+                    self.assertFalse(c.wire(m,compact=compact).encrypted)
+                finally:
+                    f.close()
+
+    def test_idle_deadline_crossed_in_verify_and_original_start_cap(self):
+        c=Client(self.f).login()
+        self.f.advance(IDLE-1)
+        m=c.prepare("cards.claim",payload());compact=c.seal(m)
+        original=p.Parsed.verify
+        def slow(*args,**kwargs):
+            result=original(*args,**kwargs)
+            self.f.advance(1)
+            return result
+        with patch.object(p.Parsed,"verify",slow):
+            self.rejected(c,m,c.wire(m,compact=compact))
+        self.assertEqual(self.f.calls,0)
+        # A successful but slow bootstrap must retain the transaction-start cap.
+        new=Client(self.f)
+        start=self.f.mono
+        with patch.object(p.Parsed,"verify",slow):
+            new.begin(confirm=False)
+        self.assertEqual(self.f.db.execute("SELECT absolute_until FROM temp.b11_sessions WHERE session_id=?",
+                                           (new.session,)).fetchone(),(start+PRE_AUTH,))
+
+    def test_expiry_maintenance_commit_failure_and_restart(self):
+        c=Client(self.f).login()
+        old=c.d["encryption_kid"]
+        new=keys();self.f.transport.rotate_keys(new,overlap_seconds=2)
+        self.f.advance(2)
+        db=self.f.db
+        db.execute("""CREATE TRIGGER test_fail_expiry BEFORE UPDATE ON b62_server_keys
+                      WHEN NEW.state='revoked' BEGIN SELECT RAISE(ABORT,'synthetic'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.f.transport._maintain_keys()
+        self.assertFalse(db.in_transaction)
+        self.assertIn(old,self.f.transport._retiring)
+        self.assertNotIn(old,self.f.transport._revoked)
+        self.assertEqual(db.execute("SELECT state FROM b62_server_keys WHERE encryption_kid=?",
+                                    (old,)).fetchone(),("retiring",))
+        # Expired keys cannot be selected even if cleanup failed.
+        with self.f.transport._b11._transaction(None,self.f.origin):
+            with self.assertRaises(p.Denied):
+                self.f.transport._select(old)
+        m=c.prepare("cards.claim",payload());compact=c.seal(m)
+        reply=c.wire(m,compact=compact)
+        self.assertFalse(reply.encrypted)
+        self.assertEqual(self.f.calls,0)
+        db.execute("DROP TRIGGER test_fail_expiry")
+        self.f.server=new
+        self.f.restart()
+        self.assertEqual(self.f.db.execute("SELECT state FROM b62_server_keys WHERE encryption_kid=?",
+                                           (old,)).fetchone(),("revoked",))
+        self.assertFalse(c.wire(m,compact=compact).encrypted)
+
+    def test_denial_never_sealed_after_explicit_revocation(self):
+        c=Client(self.f).login()
+        self.f.fail=True
+        m=c.prepare("cards.claim",payload());compact=c.seal(m)
+        original=self.f.transport._maintain_keys
+        calls=[0]
+        def revoke_between_transactions():
+            calls[0]+=1
+            if calls[0]==2:
+                self.f.transport.revoke_key(c.d["encryption_kid"])
+            original()
+        with patch.object(self.f.transport,"_maintain_keys",revoke_between_transactions):
+            reply=c.wire(m,compact=compact)
+        self.assertEqual((reply.status,reply.body,reply.encrypted),(400,"DENIED",False))
+        self.assertEqual(self.f.count("test_receipts"),0)
+        self.assertEqual(self.f.count("b62_domain_requests"),0)
 
     def test_missing_b12_denies(self):
         f=Fixture(b12=False);self.addCleanup(f.close)

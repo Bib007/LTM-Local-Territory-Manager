@@ -148,6 +148,9 @@ export async function createContentClient(descriptor, trustedFingerprint) {
       && out.payload!==null && typeof out.payload==='object' && !Array.isArray(out.payload)
       && encoder.encode(canonical(out.payload)).length<=32768
       && out.payload_sha256===await digest(out.payload));
+    // The final payload digest is asynchronous; expiry may cross while waiting.
+    const checked=now();
+    require(out.issued_at<=checked && checked<out.expires_at);
     require(seen.size<100000); seen.add(out.nonce_id);
     return out.payload;
   }
