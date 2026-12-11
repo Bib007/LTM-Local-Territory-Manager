@@ -1,0 +1,36 @@
+name: B62 synthetic content encryption
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths: ['portal/**', 'tests/integration/test_portal_content*.py', '.github/workflows/portal-content-encryption.yml', 'docs/ltm2/B62-content-encryption.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  b62:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Pinned portal dependencies and isolated browser toolchain
+        run: |
+          python -m pip install --only-binary=:all: -r portal/requirements-test.txt playwright==1.65.3 greenlet==3.5.6
+          python -m pip check
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$RUNNER_TEMP/b62-content.js"
+          python -m playwright install --with-deps chromium
+      - name: B62 Python and real browser/TLS proxy tests
+        run: |
+          B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal_content*.py' -v
+      - name: A05 exact regression
+        run: |
+          python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"
+          grep -F '204 validation cases, 31 fixture relation checks' "$RUNNER_TEMP/a05.log"

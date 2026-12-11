@@ -1,0 +1,151 @@
+"""B62 actual Chromium/Web Crypto over real TLS-terminating loopback proxy.
+
+Only synthetic fixtures; the proxy records request and response bytes in RAM.
+Requires the isolated browser CI bundle and Playwright; no public network.
+"""
+import base64
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import tempfile
+from threading import Thread
+import time
+import unittest
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, HTMLResponse
+import uvicorn
+
+from portal import content_profile as p
+from portal.content_http import install_content_route
+from test_portal_content_encryption import Fixture
+
+BUNDLE = os.environ.get("B62_BROWSER_BUNDLE")
+
+
+def cert(directory,name):
+    certfile,keyfile=directory/(name+".pem"),directory/(name+".key")
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                    "-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost",
+                    "-keyout",str(keyfile),"-out",str(certfile)],check=True,
+                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return certfile,keyfile
+
+
+@unittest.skipUnless(BUNDLE,"B62 isolated browser workflow supplies bundle")
+class BrowserInterop(unittest.TestCase):
+    def test_browser_tls_proxy_and_pre_auth_canaries(self):
+        from playwright.sync_api import sync_playwright, Error
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            origin_cert,origin_key=cert(directory,"origin")
+            edge_cert,edge_key=cert(directory,"edge")
+            seen=[]
+            listener=socket.socket()
+            listener.bind(("127.0.0.1",0))
+            listener.listen(128)
+            origin_port=listener.getsockname()[1]
+
+            class Proxy(BaseHTTPRequestHandler):
+                def log_message(self,*args):
+                    pass
+                def forward(self):
+                    raw=self.rfile.read(int(self.headers.get("Content-Length","0")))
+                    headers={k:v for k,v in self.headers.items()
+                             if k.lower() not in ("host","connection","content-length","accept-encoding")}
+                    conn=http.client.HTTPSConnection("localhost",origin_port,
+                        context=ssl.create_default_context(cafile=str(origin_cert)),timeout=10)
+                    try:
+                        conn.request(self.command,self.path,body=raw,headers=headers)
+                        res=conn.getresponse();out=res.read()
+                        seen.append((self.command,self.path,dict(self.headers),raw,res.status,dict(res.headers),out))
+                        self.send_response(res.status)
+                        for k,v in res.getheaders():
+                            if k.lower() not in ("server","date","connection","transfer-encoding","content-length"):
+                                self.send_header(k,v)
+                        self.send_header("Content-Length",str(len(out)))
+                        self.end_headers();self.wfile.write(out)
+                    finally:
+                        conn.close()
+                do_GET=do_POST=forward
+
+            proxy=ThreadingHTTPServer(("127.0.0.1",0),Proxy)
+            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(edge_cert,edge_key)
+            proxy.socket=tls.wrap_socket(proxy.socket,server_side=True)
+            origin=f"https://localhost:{proxy.server_port}"
+            f=Fixture(origin,live=True)
+            self.addCleanup(f.close)
+            app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None,debug=False)
+            install_content_route(app,f.transport)
+            @app.get("/")
+            def index():
+                return HTMLResponse("<html><body>synthetic</body></html>",headers={"Cache-Control":"no-store"})
+            @app.get("/content.js")
+            def bundle():
+                return FileResponse(BUNDLE,media_type="text/javascript",headers={"Cache-Control":"no-store"})
+            server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=origin_port,
+                ssl_certfile=str(origin_cert),ssl_keyfile=str(origin_key),access_log=False,
+                log_level="critical",proxy_headers=False,server_header=False,ws="none"))
+            origin_thread=Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
+            proxy_thread=Thread(target=proxy.serve_forever,daemon=True)
+            origin_thread.start();proxy_thread.start()
+            try:
+                deadline=time.monotonic()+10
+                while not server.started and time.monotonic()<deadline: time.sleep(.02)
+                self.assertTrue(server.started)
+                descriptor=f.transport.descriptor();fingerprint=p.digest(descriptor)
+                pem=subprocess.check_output(["openssl","x509","-in",str(edge_cert),"-pubkey","-noout"])
+                der=subprocess.check_output(["openssl","pkey","-pubin","-outform","DER"],input=pem)
+                pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+pin])
+                    try:
+                        page=browser.new_page();page.goto(origin)
+                        page.evaluate("async()=>{window.mod=await import('/content.js')}")
+                        with self.assertRaises(Error):
+                            page.evaluate("async ([d,p])=>mod.createContentClient(d,p)",[descriptor,"0"*64])
+                        page.evaluate("async ([d,p])=>{window.client=await mod.createContentClient(d,p);await client.bootstrap()}",[descriptor,fingerprint])
+                        # OTP/recovery, options and assertion all cross the same neutral route.
+                        self.assertEqual(page.evaluate("()=>client.send('auth.recover',{otp:'SYNTHETIC_OTP_CANARY'})")["kind"],"recovery_only")
+                        self.assertEqual(page.evaluate("()=>client.send('auth.options',{account:'SYNTHETIC_AUTH_CANARY'})")["challenge"],"SYNTHETIC_OPTIONS_CANARY")
+                        self.assertEqual(page.evaluate("()=>client.send('auth.complete',{assertion:'SYNTHETIC_ASSERTION_CANARY'})")["kind"],"authenticated")
+                        result=page.evaluate("""async()=>{
+                            window.ids=mod.newIds();window.data={idempotency_key:crypto.randomUUID(),value:'SYNTHETIC_REQUEST_CANARY'};
+                            return client.send('cards.claim',data,ids);
+                        }""")
+                        self.assertEqual(result["result"]["card"],"SYNTHETIC_CARD_CANARY")
+                        self.assertEqual(result["result"]["ib"],"SYNTHETIC_IB_CANARY")
+                        self.assertEqual(result["result"]["error"],"SYNTHETIC_ERROR_CANARY")
+                        self.assertEqual(page.evaluate("()=>client.send('cards.claim',data,ids)"),result)
+                        rejected=page.evaluate("()=>client.send('cards.claim',{...data,value:'conflicting'},ids)")
+                        self.assertEqual(rejected["status"],"rejected")
+                        self.assertEqual(page.evaluate("()=>client.send('session.rotate',{})")["kind"],"authenticated")
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                    finally:
+                        browser.close()
+                exchanges=[entry for entry in seen if entry[0]=="POST"]
+                self.assertGreaterEqual(len(exchanges),10)
+                for method,path,headers,raw,status,response_headers,out in exchanges:
+                    self.assertEqual(path,"/v1/content")
+                    self.assertEqual(status,200)
+                    self.assertEqual({k.lower():v for k,v in response_headers.items()}["cache-control"],"no-store")
+                    self.assertEqual(len(raw.split(b".")),5)
+                    self.assertEqual(len(out.split(b".")),5)
+                    for marker in (b"SYNTHETIC_OTP_CANARY",b"SYNTHETIC_AUTH_CANARY",b"SYNTHETIC_ASSERTION_CANARY",
+                                   b"SYNTHETIC_OPTIONS_CANARY",b"SYNTHETIC_REQUEST_CANARY",b"SYNTHETIC_CARD_CANARY",
+                                   b"SYNTHETIC_IB_CANARY",b"SYNTHETIC_ERROR_CANARY",b"cards.claim",b"auth.recover"):
+                        self.assertNotIn(marker,repr((headers,raw,response_headers,out)).encode())
+                self.assertEqual(f.count("test_receipts"),1)
+            finally:
+                proxy.shutdown();proxy.server_close();proxy_thread.join()
+                server.should_exit=True;origin_thread.join(timeout=10)
+                listener.close()
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -5,6 +5,7 @@ all bootstrap, client binding, replay metadata and domain dispatch share its
 BEGIN IMMEDIATE. No plaintext result escapes exchange().
 """
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -110,7 +111,11 @@ class ContentTransport:
         self._revoked = set()
         self._origin = origin
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._clock_lock = threading.Lock()
+        self._last_utc = -1
+        self._clock_failed = False
         self._db = db
+        self._provision_keys(keys)
         self._routes = dict(routes or {})
         p.require(set(self._routes) <= DOMAIN and all(
             type(r) is Route and all(callable(f) for f in (r.validate, r.handler, r.retry))
@@ -132,10 +137,47 @@ class ContentTransport:
             challenge TEXT, confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1))
         ) STRICT""")
 
+    def _provision_keys(self, keys):
+        # Main-DB public generation metadata survives restart. Live private
+        # keys are supplied by trusted local setup, never loaded from SQLite.
+        db = self._db
+        p.require(not db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+                  and db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+                  and db.execute("PRAGMA synchronous").fetchone()[0] >= 2
+                  and bool(db.execute("PRAGMA database_list").fetchone()[2]))
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            instance = db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
+            p.require(len(instance) == 1 and instance[0][2] == 0)
+            i, e = map(p.uuid, instance[0][:2])
+            signing, encryption = map(p.kid, keys.public())
+            rows = db.execute("SELECT signing_kid,encryption_kid,installation_id,epoch_id,state FROM b62_server_keys").fetchall()
+            if not rows:
+                db.execute("INSERT INTO b62_server_keys VALUES (?,?,?,?,?)",
+                           (signing,encryption,i,e,"active"))
+            else:
+                p.require([r for r in rows if r[4] == "active"] == [(signing,encryption,i,e,"active")])
+            # No retiring private keys survive this process. Never revive them.
+            db.execute("UPDATE b62_server_keys SET state='revoked' WHERE state='retiring'")
+            self._revoked.update(k for s, e in db.execute(
+                "SELECT signing_kid,encryption_kid FROM b62_server_keys WHERE state='revoked'") for k in (s,e))
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+
     def _time(self):
-        value = self._clock()
-        p.require(isinstance(value, datetime) and value.tzinfo is timezone.utc)
-        return int(value.timestamp())
+        with self._clock_lock:
+            p.require(not self._clock_failed)
+            value = self._clock()
+            p.require(isinstance(value, datetime) and value.tzinfo is timezone.utc)
+            current = int(value.timestamp())
+            if current < self._last_utc:
+                self._clock_failed = True
+                raise p.Denied()
+            self._last_utc = current
+            return current
 
     def _descriptor(self, keys, instance):
         s, e = keys.public()
@@ -145,8 +187,9 @@ class ContentTransport:
 
     def descriptor(self):
         """LOCAL trusted admin export only. Never serve as online trust root."""
-        with self._b11._transaction(None, self._origin):
+        with self._b11._transaction(None, self._origin) as now:
             p.require(self._active is not None)
+            self._select(self._active.encryption_kid, now)
             return self._descriptor(self._active, self._b11._instance())
 
     def rotate_keys(self, keys, *, overlap_seconds=0):
@@ -156,18 +199,29 @@ class ContentTransport:
         keys.public()
         with self._b11._lock:
             now = self._b11._now()
-            self._expire_keys(now)
-            new = keys.encryption_kid
-            p.require(new not in self._revoked and new not in self._retiring
-                      and (self._active is None or new != self._active.encryption_kid))
-            # Never reuse a signing or encryption key across generations or usages.
-            used = set(self._revoked)
-            for old in ([self._active] if self._active is not None else []) + [
-                    item[0] for item in self._retiring.values()]:
-                used.update(p.kid(k) for k in old.public())
-            p.require(not (used & {p.kid(k) for k in keys.public()}))
-            if self._active is not None:
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self._expire_keys(now)
+                signing, encryption = map(p.kid, keys.public())
+                used = {kid for s,e in db.execute("SELECT signing_kid,encryption_kid FROM b62_server_keys") for kid in (s,e)}
+                p.require(not (used & {signing,encryption}))
+                i,e = self._b11._instance()
                 old = self._active
+                if old is not None:
+                    row = db.execute("SELECT installation_id,epoch_id,state FROM b62_server_keys WHERE encryption_kid=?",
+                                     (old.encryption_kid,)).fetchone()
+                    p.require(row is not None and row[2] == "active")
+                    p.require(not overlap_seconds or row[:2] == (i,e))
+                    db.execute("UPDATE b62_server_keys SET state=? WHERE encryption_kid=?",
+                               ("retiring" if overlap_seconds else "revoked",old.encryption_kid))
+                db.execute("INSERT INTO b62_server_keys VALUES (?,?,?,?,?)",(signing,encryption,i,e,"active"))
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            if old is not None:
                 if overlap_seconds:
                     self._retiring[old.encryption_kid] = (old, now + overlap_seconds)
                 else:
@@ -177,20 +231,29 @@ class ContentTransport:
     def _expire_keys(self, now):
         for kid, (keys, until) in list(self._retiring.items()):
             if now >= until:
+                self._db.execute("UPDATE b62_server_keys SET state='revoked' WHERE encryption_kid=?", (kid,))
                 self._revoked.update(p.kid(k) for k in keys.public())
                 del self._retiring[kid]
 
     def revoke_key(self, kid):
-        """Trusted server-only key generation revocation, serialized with B11."""
+        """Trusted server-only generation revocation, serialized and durable."""
         p.unb64(kid, 32)
         with self._b11._lock:
+            db = self._db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT signing_kid,state FROM b62_server_keys WHERE encryption_kid=?",(kid,)).fetchone()
+                p.require(row is not None)
+                db.execute("UPDATE b62_server_keys SET state='revoked' WHERE encryption_kid=?", (kid,))
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            self._revoked.update((kid,row[0]))
             if self._active is not None and self._active.encryption_kid == kid:
-                self._revoked.update(p.kid(k) for k in self._active.public())
                 self._active = None
-            if kid in self._retiring:
-                keys, _ = self._retiring.pop(kid)
-                self._revoked.update(p.kid(k) for k in keys.public())
-            self._revoked.add(kid)
+            self._retiring.pop(kid,None)
 
     def revoke_account(self, account_id):
         self._b11.revoke_account(account_id)
@@ -198,9 +261,12 @@ class ContentTransport:
     def _select(self, kid, now):
         self._expire_keys(now)
         p.require(kid not in self._revoked)
+        row = self._db.execute("SELECT installation_id,epoch_id,state FROM b62_server_keys WHERE encryption_kid=?",(kid,)).fetchone()
+        p.require(row is not None and row[:2] == self._b11._instance())
         if self._active is not None and self._active.encryption_kid == kid:
+            p.require(row[2] == "active")
             return self._active
-        p.require(kid in self._retiring)
+        p.require(kid in self._retiring and row[2] == "retiring")
         return self._retiring[kid][0]
 
     def _cleanup(self):
@@ -315,16 +381,18 @@ class ContentTransport:
             self._b11._logout_locked(request, now)
             self._cleanup()
             return {"closed": True}, clear_cookie_header()
-        p.require(ctx.kind == "authenticated" and op in self._routes)
+        # IB stays disabled in the B08/B11 synthetic installation. The codec
+        # supports sensitive JSON but no actual IB access can be enabled here.
+        p.require(ctx.kind == "authenticated" and op in self._routes and not op.startswith("ib."))
         route = self._routes[op]
-        p.require(route.validate(evidence.body) is True)
         idem = None
         if op in MUTATIONS:
             idem = p.uuid(payload.get("idempotency_key"), random=True)
         def handler(policy, session, body):
             # B11 has checked current B09/B10 authority, revision and expiry under
             # the writer lock. Retry branch never calls the mutating handler.
-            p.require(body == evidence.body and self._time() < evidence.expires_at)
+            p.require(body == evidence.body and self._time() < evidence.expires_at
+                      and route.validate(body) is True)
             duplicate = self._journal.domain(ctx, m, idem)
             fn = route.retry if duplicate else route.handler
             result = fn(policy, session, evidence)

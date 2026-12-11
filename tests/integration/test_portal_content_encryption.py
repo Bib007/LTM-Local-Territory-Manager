@@ -163,8 +163,8 @@ class Client:
         return p.seal(m,self.keys.signing,self.d["encryption_jwk"],int(self.f.clock().timestamp()))
 
     def wire(self,m,**kwargs):
-        return self.f.transport.exchange(kwargs.get("origin",self.d["origin"]),kwargs.get("token",self.token),
-                                         kwargs.get("compact",self.seal(m)))
+        compact=kwargs["compact"] if "compact" in kwargs else self.seal(m)
+        return self.f.transport.exchange(kwargs.get("origin",self.d["origin"]),kwargs.get("token",self.token),compact)
 
     def open(self,reply,m):
         if not reply.encrypted:
@@ -309,6 +309,8 @@ class ContentTests(unittest.TestCase):
         old_wire=n.prepare("cards.claim",payload());compact=n.seal(old_wire)
         count=self.f.count("b62_nonces")
         self.f.restart()
+        self.assertEqual(self.f.db.execute("SELECT state FROM b62_server_keys WHERE encryption_kid=?",
+                                           (old["encryption_kid"],)).fetchone(),("revoked",))
         self.rejected(n,old_wire,n.wire(old_wire,compact=compact))
         self.assertEqual(self.f.count("b62_nonces"),count)
         new_client=Client(self.f).login()

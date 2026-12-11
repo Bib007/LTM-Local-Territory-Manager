@@ -283,3 +283,24 @@ Synthetic limits only; restart resets counters, and B12/edge
 must add durable per-account/invitation attempt and abuse controls before
 production. No raw tokens, IPs, passwords or credentials in logs or backups.
 No session schema change, real data, release or production access.
+
+## B62 – synthetic content-encryption boundary
+
+See [B62 profile](../docs/ltm2/B62-content-encryption.md). The default app
+does **not** mount the neutral content route. A trusted synthetic test host
+can explicitly install ContentTransport and install_content_route; no actual
+B12 verifier or authorized production domain adapters exist. The browser
+module requires an independently authenticated descriptor fingerprint and
+uses nonextractable volatile keys. No real data, active-proxy guarantee,
+secure private-key provisioning, public listener or release approval.
+
+Migration 004 adds durable replay/idempotency and public key generation
+metadata; prior numbered migrations are unchanged. B11's owned transaction
+includes journal, bound context transition, authorized domain result and
+response encryption before commit. Live session/key binding remains TEMP
+MEMORY. Explicit restart revokes retiring generations and invalidates every
+live session; revoked keys cannot be re-provisioned as active. Restore guard,
+production key custody, mobile testing, retention and B12/domain adapters
+remain open. Run the synthetic tests in the B62 workflow; the normal
+portal-smoke job runs Python cases and skips the isolated browser test
+unless its bundle environment is supplied.

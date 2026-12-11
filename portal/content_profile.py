@@ -108,7 +108,8 @@ def public_key(value):
 
 def public_jwk(key):
     try:
-        obj = key.as_dict(private=False)
+        raw = key.as_dict(private=False)
+        obj = {name: raw[name] for name in JWK_FIELDS}
         public_key(obj)
         return obj
     except Exception:
