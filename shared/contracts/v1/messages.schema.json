@@ -75,7 +75,15 @@
             "ib.delete.request",
             "ib.date.request",
             "ib.case.result",
-            "group.proposal"
+            "group.proposal",
+            "card.projection.upsert",
+            "physical.loan.project",
+            "projection.invalidate",
+            "group.status.project",
+            "congregation.statistics.project",
+            "digital.revoke.result",
+            "reservation.fence.result",
+            "account.recovery.authorize"
           ]
         },
         "payload_sha256": {
@@ -120,6 +128,559 @@
         "event_type",
         "payload_sha256",
         "payload"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "reservation.freeze"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/0/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "reservation.grant"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/1/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "reservation.fence"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/2/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "reservation.surrender"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/3/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "reservation.release"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/4/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "digital.claim"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/5/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "digital.retain"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/6/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "digital.return"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/7/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "digital.revoke"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/8/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "physical.retain.request"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/9/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "physical.retain.result"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/10/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "authorization.snapshot"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/11/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "authorization.revoke"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/12/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "account.invite"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/13/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "account.disable"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/14/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "ib.address.report"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/15/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "ib.note.request"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/16/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "ib.delete.request"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/17/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "ib.date.request"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/18/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "ib.case.result"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/19/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "group.proposal"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/20/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "card.projection.upsert"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/21/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "physical.loan.project"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/22/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "projection.invalidate"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/23/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "group.status.project"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/24/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "congregation.statistics.project"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/25/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "digital.revoke.result"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/26/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "reservation.fence.result"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/27/properties/payload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_type": {
+                "const": "account.recovery.authorize"
+              }
+            },
+            "required": [
+              "event_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "https://localterritorymanager.com/contracts/v1/events.schema.json#/oneOf/28/properties/payload"
+              }
+            }
+          }
+        }
       ]
     },
     "request": {
@@ -192,6 +753,108 @@
         "idempotency_key",
         "payload_sha256",
         "body"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/hello"
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/syncHelloBody"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/exchange"
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/syncExchangeBody"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/ack"
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/syncAckBody"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/reconcile"
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/syncReconcileBody"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "pattern": "^/v1/sync(?:/|$)"
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "then": {
+            "properties": {
+              "endpoint": {
+                "enum": [
+                  "/v1/sync/hello",
+                  "/v1/sync/exchange",
+                  "/v1/sync/ack",
+                  "/v1/sync/reconcile"
+                ]
+              }
+            }
+          }
+        }
       ]
     },
     "error": {
@@ -452,9 +1115,6 @@
           "items": {
             "$ref": "#/$defs/event"
           }
-        },
-        "ack": {
-          "$ref": "#/$defs/ack"
         }
       },
       "required": [
@@ -499,6 +1159,714 @@
         "key_id",
         "request_id"
       ]
+    },
+    "syncCursor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stream_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "stream_id",
+        "sequence"
+      ]
+    },
+    "syncGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "intact",
+            "pending",
+            "quarantined"
+          ]
+        },
+        "guard_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "commit_watermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "journal_head_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "state",
+        "guard_revision",
+        "commit_watermark",
+        "journal_head_sha256"
+      ]
+    },
+    "syncState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "guard": {
+          "$ref": "#/$defs/syncGuard"
+        },
+        "outbound": {
+          "$ref": "#/$defs/syncCursor"
+        },
+        "inbound": {
+          "$ref": "#/$defs/syncCursor"
+        }
+      },
+      "required": [
+        "guard",
+        "outbound",
+        "inbound"
+      ]
+    },
+    "syncHelloBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/syncState"
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "syncExchangeBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receive_after": {
+          "$ref": "#/$defs/syncCursor"
+        },
+        "max_events": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "batch": {
+          "$ref": "#/$defs/desktopBatch"
+        },
+        "ack": {
+          "$ref": "#/$defs/ack"
+        }
+      },
+      "required": [
+        "receive_after",
+        "max_events"
+      ]
+    },
+    "syncAckBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ack": {
+          "$ref": "#/$defs/ack"
+        }
+      },
+      "required": [
+        "ack"
+      ]
+    },
+    "recoveryProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recovery_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "expected_epoch_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "expected_guard_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "proof_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "proof_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "admin_verification_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "operation": {
+          "const": "verify_only"
+        }
+      },
+      "required": [
+        "recovery_id",
+        "expected_epoch_id",
+        "expected_guard_revision",
+        "proof_id",
+        "proof_sha256",
+        "admin_verification_id",
+        "operation"
+      ]
+    },
+    "syncReconcileBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proof": {
+          "$ref": "#/$defs/recoveryProof"
+        }
+      },
+      "required": [
+        "proof"
+      ]
+    },
+    "syncHelloResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/syncState"
+        },
+        "outcome": {
+          "enum": [
+            "ready",
+            "quarantined"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "outcome"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "ready"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "properties": {
+                  "guard": {
+                    "properties": {
+                      "state": {
+                        "const": "intact"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "syncExchangeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/syncState"
+        },
+        "more_available": {
+          "type": "boolean"
+        },
+        "batch": {
+          "$ref": "#/$defs/portalBatch"
+        },
+        "ack": {
+          "$ref": "#/$defs/ack"
+        }
+      },
+      "required": [
+        "state",
+        "more_available"
+      ],
+      "allOf": [
+        {
+          "properties": {
+            "state": {
+              "properties": {
+                "guard": {
+                  "properties": {
+                    "state": {
+                      "const": "intact"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "syncAckResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accepted_ack": {
+          "$ref": "#/$defs/ack"
+        }
+      },
+      "required": [
+        "accepted_ack"
+      ]
+    },
+    "syncStatusResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/syncState"
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "conflict_id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "stream_id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "code": {
+                "enum": [
+                  "SEQUENCE_GAP",
+                  "CONFLICT",
+                  "STALE_REVISION",
+                  "GENERATION_FENCED",
+                  "QUARANTINED",
+                  "UNSUPPORTED_VERSION",
+                  "IDEMPOTENCY_CONFLICT"
+                ]
+              },
+              "card_id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              }
+            },
+            "required": [
+              "conflict_id",
+              "stream_id",
+              "sequence",
+              "code"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 100
+        },
+        "more_conflicts": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "conflicts",
+        "more_conflicts"
+      ]
+    },
+    "syncReconcileResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recovery_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "proof_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "outcome": {
+          "enum": [
+            "quarantined",
+            "verified_for_manual_resolution"
+          ]
+        }
+      },
+      "required": [
+        "recovery_id",
+        "proof_sha256",
+        "outcome"
+      ]
+    },
+    "syncResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "pending",
+            "rejected"
+          ]
+        },
+        "committed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "result": {
+          "type": "object"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "endpoint": {
+          "enum": [
+            "/v1/sync/hello",
+            "/v1/sync/exchange",
+            "/v1/sync/ack",
+            "/v1/sync/status",
+            "/v1/sync/reconcile"
+          ]
+        }
+      },
+      "required": [
+        "contract_version",
+        "request_id",
+        "operation_id",
+        "status",
+        "endpoint"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "committed"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "committed_at",
+              "result"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "error"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "rejected"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "error"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "committed_at"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "committed_at"
+                  ]
+                },
+                {
+                  "required": [
+                    "error"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "pending",
+                  "rejected"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "result"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/hello"
+              },
+              "status": {
+                "const": "committed"
+              }
+            },
+            "required": [
+              "endpoint",
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/syncHelloResult"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/exchange"
+              },
+              "status": {
+                "const": "committed"
+              }
+            },
+            "required": [
+              "endpoint",
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/syncExchangeResult"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/ack"
+              },
+              "status": {
+                "const": "committed"
+              }
+            },
+            "required": [
+              "endpoint",
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/syncAckResult"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/status"
+              },
+              "status": {
+                "const": "committed"
+              }
+            },
+            "required": [
+              "endpoint",
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/syncStatusResult"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "endpoint": {
+                "const": "/v1/sync/reconcile"
+              },
+              "status": {
+                "const": "committed"
+              }
+            },
+            "required": [
+              "endpoint",
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/syncReconcileResult"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "desktopBatch": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/syncBatch"
+        },
+        {
+          "properties": {
+            "events": {
+              "items": {
+                "properties": {
+                  "event_type": {
+                    "enum": [
+                      "reservation.freeze",
+                      "reservation.grant",
+                      "reservation.fence",
+                      "reservation.release",
+                      "digital.revoke",
+                      "physical.retain.result",
+                      "authorization.snapshot",
+                      "authorization.revoke",
+                      "account.invite",
+                      "account.disable",
+                      "ib.case.result",
+                      "card.projection.upsert",
+                      "physical.loan.project",
+                      "projection.invalidate",
+                      "group.status.project",
+                      "congregation.statistics.project",
+                      "account.recovery.authorize"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "portalBatch": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/syncBatch"
+        },
+        {
+          "properties": {
+            "events": {
+              "items": {
+                "properties": {
+                  "event_type": {
+                    "enum": [
+                      "reservation.surrender",
+                      "digital.claim",
+                      "digital.retain",
+                      "digital.return",
+                      "physical.retain.request",
+                      "ib.address.report",
+                      "ib.note.request",
+                      "ib.delete.request",
+                      "ib.date.request",
+                      "group.proposal",
+                      "digital.revoke.result",
+                      "reservation.fence.result"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "oneOf": [
@@ -516,6 +1884,9 @@
     },
     {
       "$ref": "#/$defs/joseEnvelope"
+    },
+    {
+      "$ref": "#/$defs/syncResponse"
     }
   ]
 }

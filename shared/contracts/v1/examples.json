@@ -17,7 +17,8 @@
         "card_id": "00000000-0000-4000-8000-000000000101",
         "generation": 1,
         "card_revision": 1,
-        "handover_id": "00000000-0000-4000-8000-000000000104"
+        "handover_id": "00000000-0000-4000-8000-000000000104",
+        "projection_revision": 1
       }
     },
     {
@@ -35,7 +36,9 @@
         "generation": 1,
         "handover_id": "00000000-0000-4000-8000-000000000103",
         "closing_watermark": 1,
-        "tombstone": true
+        "tombstone": true,
+        "closing_stream_id": "00000000-0000-4000-8000-000000000231",
+        "closing_commit_id": "00000000-0000-4000-8000-000000000370"
       }
     },
     {
@@ -45,7 +48,11 @@
         "generation": 1,
         "handover_id": "00000000-0000-4000-8000-000000000103",
         "closing_watermark": 1,
-        "target": "in_box"
+        "target": "in_box",
+        "proof_event_id": "00000000-0000-4000-8000-000000000225",
+        "proof_kind": "surrender",
+        "closing_stream_id": "00000000-0000-4000-8000-000000000231",
+        "closing_commit_id": "00000000-0000-4000-8000-000000000370"
       }
     },
     {
@@ -220,6 +227,251 @@
         "description": "Synthetic",
         "case_revision": 1
       }
+    },
+    {
+      "event_type": "card.projection.upsert",
+      "payload": {
+        "projection_version": "1.0.0",
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "projection_revision": 1,
+        "card_revision": 1,
+        "generation": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000104",
+        "scope": "digital_reservation",
+        "card": {
+          "base": {
+            "number": "TEST-01",
+            "name": "Synthetic card",
+            "area": "Synthetic area",
+            "boundary_simplified": [
+              [
+                [
+                  9,
+                  55
+                ],
+                [
+                  9,
+                  56
+                ],
+                [
+                  10,
+                  56
+                ],
+                [
+                  9,
+                  55
+                ]
+              ]
+            ],
+            "visit_count": 1,
+            "last_completed_date": null
+          },
+          "addresses": [
+            {
+              "address_id": "00000000-0000-4000-8000-000000000211",
+              "address_revision": 1,
+              "label": "Synthetic address"
+            }
+          ],
+          "street_lines": [
+            "Synthetic road"
+          ],
+          "s12_front": {
+            "asset_id": "00000000-0000-4000-8000-000000000210",
+            "asset_revision": 1,
+            "media_type": "application/pdf",
+            "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+            "content_b64": "JVBERi1maXh0dXJl",
+            "byte_length": 12
+          }
+        }
+      }
+    },
+    {
+      "event_type": "physical.loan.project",
+      "payload": {
+        "projection_version": "1.0.0",
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "projection_revision": 1,
+        "card_revision": 1,
+        "scope": "own_physical_loan",
+        "loan_id": "00000000-0000-4000-8000-000000000102",
+        "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+        "account_id": "00000000-0000-4000-8000-000000000104",
+        "auth_revision": 1,
+        "loan_revision": 1,
+        "cycle_revision": 1,
+        "issued_date": "2026-12-11",
+        "cycle_start": "2026-12-11",
+        "expires_at": "2026-12-11T12:05:00Z",
+        "card": {
+          "base": {
+            "number": "TEST-01",
+            "name": "Synthetic card",
+            "area": "Synthetic area",
+            "boundary_simplified": [
+              [
+                [
+                  9,
+                  55
+                ],
+                [
+                  9,
+                  56
+                ],
+                [
+                  10,
+                  56
+                ],
+                [
+                  9,
+                  55
+                ]
+              ]
+            ],
+            "visit_count": 1,
+            "last_completed_date": null
+          },
+          "addresses": [
+            {
+              "address_id": "00000000-0000-4000-8000-000000000211",
+              "address_revision": 1,
+              "label": "Synthetic address"
+            }
+          ],
+          "street_lines": [
+            "Synthetic road"
+          ],
+          "s12_front": {
+            "asset_id": "00000000-0000-4000-8000-000000000210",
+            "asset_revision": 1,
+            "media_type": "application/pdf",
+            "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+            "content_b64": "JVBERi1maXh0dXJl",
+            "byte_length": 12
+          }
+        }
+      }
+    },
+    {
+      "event_type": "projection.invalidate",
+      "payload": {
+        "projection_version": "1.0.0",
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "previous_projection_revision": 1,
+        "projection_revision": 2,
+        "scope": "own_physical_loan",
+        "loan_id": "00000000-0000-4000-8000-000000000102",
+        "account_id": "00000000-0000-4000-8000-000000000104",
+        "reason": "physical_return"
+      }
+    },
+    {
+      "event_type": "group.status.project",
+      "payload": {
+        "projection_version": "1.0.0",
+        "group_id": "00000000-0000-4000-8000-000000000222",
+        "group_revision": 1,
+        "as_of": "2026-12-11",
+        "overdue_days": 180,
+        "members": [
+          {
+            "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+            "display_name": "Synthetic publisher",
+            "physical_loans": []
+          }
+        ]
+      }
+    },
+    {
+      "event_type": "congregation.statistics.project",
+      "payload": {
+        "projection_version": "1.0.0",
+        "statistics_revision": 1,
+        "as_of": "2026-12-11",
+        "periods": {
+          "calendar": {
+            "start": "2026-12-11",
+            "end": "2026-12-11",
+            "completions": 0,
+            "territories": 0,
+            "completed_territories": 0,
+            "missing": 0,
+            "assigned": 0,
+            "home": 0,
+            "missing_assigned": 0,
+            "missing_home": 0
+          },
+          "service": {
+            "start": "2026-12-11",
+            "end": "2026-12-11",
+            "completions": 0,
+            "territories": 0,
+            "completed_territories": 0,
+            "missing": 0,
+            "assigned": 0,
+            "home": 0,
+            "missing_assigned": 0,
+            "missing_home": 0
+          },
+          "rolling": {
+            "start": "2026-12-11",
+            "end": "2026-12-11",
+            "completions": 0,
+            "territories": 0,
+            "completed_territories": 0,
+            "missing": 0,
+            "assigned": 0,
+            "home": 0,
+            "missing_assigned": 0,
+            "missing_home": 0
+          }
+        },
+        "territory_totals": {
+          "visit_points": 0,
+          "unknown_visit_cards": 0,
+          "complete_visit_points": 0,
+          "temporary_cards": 0
+        }
+      }
+    },
+    {
+      "event_type": "digital.revoke.result",
+      "payload": {
+        "source_request_id": "00000000-0000-4000-8000-000000000220",
+        "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "status": "closed",
+        "return_event_id": "00000000-0000-4000-8000-000000000221",
+        "return_sequence": 2,
+        "final_loan_revision": 2
+      }
+    },
+    {
+      "event_type": "reservation.fence.result",
+      "payload": {
+        "source_request_id": "00000000-0000-4000-8000-000000000220",
+        "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000103",
+        "status": "fenced",
+        "tombstone": true
+      }
+    },
+    {
+      "event_type": "account.recovery.authorize",
+      "payload": {
+        "account_id": "00000000-0000-4000-8000-000000000104",
+        "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+        "auth_revision": 2,
+        "recovery_id": "00000000-0000-4000-8000-000000000223",
+        "admin_verification_id": "00000000-0000-4000-8000-000000000224",
+        "purpose": "passkey_recovery",
+        "expires_at": "2026-12-11T12:05:00Z"
+      }
     }
   ],
   "negative_event_payloads": [
@@ -258,7 +510,8 @@
           "card_id": "00000000-0000-4000-8000-000000000101",
           "generation": -1,
           "card_revision": 1,
-          "handover_id": "00000000-0000-4000-8000-000000000104"
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "projection_revision": 1
         }
       }
     },
@@ -329,6 +582,845 @@
           "status": "new_in_desktop"
         }
       }
+    },
+    {
+      "name": "physical projection missing borrower",
+      "data": {
+        "event_type": "physical.loan.project",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "scope": "own_physical_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000102",
+          "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+          "auth_revision": 1,
+          "loan_revision": 1,
+          "cycle_revision": 1,
+          "issued_date": "2026-12-11",
+          "cycle_start": "2026-12-11",
+          "expires_at": "2026-12-11T12:05:00Z",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "physical projection cannot grant",
+      "data": {
+        "event_type": "physical.loan.project",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "scope": "own_physical_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000102",
+          "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "auth_revision": 1,
+          "loan_revision": 1,
+          "cycle_revision": 1,
+          "issued_date": "2026-12-11",
+          "cycle_start": "2026-12-11",
+          "expires_at": "2026-12-11T12:05:00Z",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          },
+          "generation": 1
+        }
+      }
+    },
+    {
+      "name": "physical projection cannot include IB",
+      "data": {
+        "event_type": "physical.loan.project",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "scope": "own_physical_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000102",
+          "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "auth_revision": 1,
+          "loan_revision": 1,
+          "cycle_revision": 1,
+          "issued_date": "2026-12-11",
+          "cycle_start": "2026-12-11",
+          "expires_at": "2026-12-11T12:05:00Z",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          },
+          "ib_count": 1
+        }
+      }
+    },
+    {
+      "name": "wrong projection version",
+      "data": {
+        "event_type": "card.projection.upsert",
+        "payload": {
+          "projection_version": "2.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "scope": "digital_reservation",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "digital projection no generation",
+      "data": {
+        "event_type": "card.projection.upsert",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "scope": "digital_reservation",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalidation missing old revision",
+      "data": {
+        "event_type": "projection.invalidate",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 2,
+          "scope": "own_physical_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000102",
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "reason": "physical_return"
+        }
+      }
+    },
+    {
+      "name": "physical invalidation cannot fence generation",
+      "data": {
+        "event_type": "projection.invalidate",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "previous_projection_revision": 1,
+          "projection_revision": 2,
+          "scope": "own_physical_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000102",
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "reason": "physical_return",
+          "generation": 1
+        }
+      }
+    },
+    {
+      "name": "revoke result without return proof",
+      "data": {
+        "event_type": "digital.revoke.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "status": "closed",
+          "return_sequence": 2,
+          "final_loan_revision": 2
+        }
+      }
+    },
+    {
+      "name": "revoke rejected cannot claim closure",
+      "data": {
+        "event_type": "digital.revoke.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "status": "rejected",
+          "return_event_id": "00000000-0000-4000-8000-000000000221",
+          "return_sequence": 2,
+          "final_loan_revision": 2,
+          "reason": "wrong_loan"
+        }
+      }
+    },
+    {
+      "name": "fence result without tombstone",
+      "data": {
+        "event_type": "reservation.fence.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000103",
+          "status": "fenced"
+        }
+      }
+    },
+    {
+      "name": "recovery cannot authorize ordinary login",
+      "data": {
+        "event_type": "account.recovery.authorize",
+        "payload": {
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+          "auth_revision": 2,
+          "recovery_id": "00000000-0000-4000-8000-000000000223",
+          "admin_verification_id": "00000000-0000-4000-8000-000000000224",
+          "purpose": "normal_login",
+          "expires_at": "2026-12-11T12:05:00Z"
+        }
+      }
+    },
+    {
+      "name": "recovery cannot carry OTP",
+      "data": {
+        "event_type": "account.recovery.authorize",
+        "payload": {
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+          "auth_revision": 2,
+          "recovery_id": "00000000-0000-4000-8000-000000000223",
+          "admin_verification_id": "00000000-0000-4000-8000-000000000224",
+          "purpose": "passkey_recovery",
+          "expires_at": "2026-12-11T12:05:00Z",
+          "otp": "synthetic"
+        }
+      }
+    },
+    {
+      "name": "group forbidden card detail",
+      "data": {
+        "event_type": "group.status.project",
+        "payload": {
+          "projection_version": "1.0.0",
+          "group_id": "00000000-0000-4000-8000-000000000222",
+          "group_revision": 1,
+          "as_of": "2026-12-11",
+          "overdue_days": 180,
+          "members": [
+            {
+              "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+              "display_name": "Synthetic publisher",
+              "physical_loans": []
+            }
+          ],
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "statistics cannot include group filter",
+      "data": {
+        "event_type": "congregation.statistics.project",
+        "payload": {
+          "projection_version": "1.0.0",
+          "statistics_revision": 1,
+          "as_of": "2026-12-11",
+          "periods": {
+            "calendar": {
+              "start": "2026-12-11",
+              "end": "2026-12-11",
+              "completions": 0,
+              "territories": 0,
+              "completed_territories": 0,
+              "missing": 0,
+              "assigned": 0,
+              "home": 0,
+              "missing_assigned": 0,
+              "missing_home": 0
+            },
+            "service": {
+              "start": "2026-12-11",
+              "end": "2026-12-11",
+              "completions": 0,
+              "territories": 0,
+              "completed_territories": 0,
+              "missing": 0,
+              "assigned": 0,
+              "home": 0,
+              "missing_assigned": 0,
+              "missing_home": 0
+            },
+            "rolling": {
+              "start": "2026-12-11",
+              "end": "2026-12-11",
+              "completions": 0,
+              "territories": 0,
+              "completed_territories": 0,
+              "missing": 0,
+              "assigned": 0,
+              "home": 0,
+              "missing_assigned": 0,
+              "missing_home": 0
+            }
+          },
+          "territory_totals": {
+            "visit_points": 0,
+            "unknown_visit_cards": 0,
+            "complete_visit_points": 0,
+            "temporary_cards": 0
+          },
+          "group_id": "00000000-0000-4000-8000-000000000222"
+        }
+      }
+    },
+    {
+      "name": "revoke return cannot create completion",
+      "data": {
+        "event_type": "digital.return",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "expected_loan_revision": 1,
+          "expected_cycle_revision": 1,
+          "complete": true,
+          "revoke_request_id": "00000000-0000-4000-8000-000000000220",
+          "completion_id": "00000000-0000-4000-8000-000000000230",
+          "completion_date": "2026-12-11"
+        }
+      }
+    },
+    {
+      "name": "physical no S12 back",
+      "data": {
+        "event_type": "physical.loan.project",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "scope": "own_physical_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000102",
+          "publisher_id": "f17e0000-0000-4000-8000-000000000103",
+          "account_id": "00000000-0000-4000-8000-000000000104",
+          "auth_revision": 1,
+          "loan_revision": 1,
+          "cycle_revision": 1,
+          "issued_date": "2026-12-11",
+          "cycle_start": "2026-12-11",
+          "expires_at": "2026-12-11T12:05:00Z",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          },
+          "s12_ib_back": {
+            "asset_id": "00000000-0000-4000-8000-000000000210",
+            "asset_revision": 1,
+            "media_type": "application/pdf",
+            "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+            "content_b64": "JVBERi1maXh0dXJl",
+            "byte_length": 12
+          }
+        }
+      }
+    },
+    {
+      "name": "digital no untyped data",
+      "data": {
+        "event_type": "card.projection.upsert",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "scope": "digital_reservation",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          },
+          "raw_card": {}
+        }
+      }
+    },
+    {
+      "name": "fence active cannot assert tombstone",
+      "data": {
+        "event_type": "reservation.fence.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000103",
+          "status": "active_loan",
+          "tombstone": true,
+          "loan_id": "00000000-0000-4000-8000-000000000103"
+        }
+      }
+    },
+    {
+      "name": "IB entry cannot be both address and note",
+      "data": {
+        "event_type": "card.projection.upsert",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "scope": "digital_reservation",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          },
+          "ib_entries": [
+            {
+              "ib_id": "00000000-0000-4000-8000-000000000360",
+              "ib_revision": 1,
+              "ib_date": "2026-12-11",
+              "address_id": "00000000-0000-4000-8000-000000000211",
+              "approved_note": "Synthetic"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "surrender missing durable closing commit",
+      "data": {
+        "event_type": "reservation.surrender",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000103",
+          "closing_watermark": 1,
+          "tombstone": true,
+          "closing_stream_id": "00000000-0000-4000-8000-000000000231"
+        }
+      }
+    },
+    {
+      "name": "release missing closing stream",
+      "data": {
+        "event_type": "reservation.release",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000103",
+          "closing_watermark": 1,
+          "target": "in_box",
+          "proof_event_id": "00000000-0000-4000-8000-000000000225",
+          "proof_kind": "surrender",
+          "closing_commit_id": "00000000-0000-4000-8000-000000000370"
+        }
+      }
     }
   ],
   "positive_transport": {
@@ -343,12 +1435,1013 @@
     "stream_id": "00000000-0000-4000-8000-000000000009",
     "stream_sequence": 1,
     "event_type": "reservation.grant",
-    "payload_sha256": "6895d3c908e86a64b58bd04d4bfe0e5cb3f153558788d988ca5481fe6d4cda38",
+    "payload_sha256": "4ee67e936fd644246fd619c2606fe56d70b1c086f8679dc464275931c0d4c062",
     "payload": {
       "card_id": "00000000-0000-4000-8000-000000000101",
       "generation": 1,
       "card_revision": 1,
-      "handover_id": "00000000-0000-4000-8000-000000000104"
+      "handover_id": "00000000-0000-4000-8000-000000000104",
+      "projection_revision": 1
     }
-  }
+  },
+  "positive_sync": [
+    {
+      "contract_version": "1.0.0",
+      "installation_id": "00000000-0000-4000-8000-000000000002",
+      "peer_id": "00000000-0000-4000-8000-000000000003",
+      "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+      "operation_id": "00000000-0000-4000-8000-000000000310",
+      "request_id": "00000000-0000-4000-8000-000000000300",
+      "occurred_at": "2026-12-11T12:00:00Z",
+      "idempotency_key": "00000000-0000-4000-8000-000000000320",
+      "endpoint": "/v1/sync/hello",
+      "body": {
+        "state": {
+          "guard": {
+            "state": "intact",
+            "guard_revision": 1,
+            "commit_watermark": 0,
+            "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "outbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "sequence": 1
+          },
+          "inbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          }
+        }
+      },
+      "payload_sha256": "26f1810e7406cf8220f04680e093ed0d74b4d7c596e8e896b8d6e21bbd337217"
+    },
+    {
+      "contract_version": "1.0.0",
+      "installation_id": "00000000-0000-4000-8000-000000000002",
+      "peer_id": "00000000-0000-4000-8000-000000000003",
+      "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+      "operation_id": "00000000-0000-4000-8000-000000000311",
+      "request_id": "00000000-0000-4000-8000-000000000301",
+      "occurred_at": "2026-12-11T12:00:00Z",
+      "idempotency_key": "00000000-0000-4000-8000-000000000321",
+      "endpoint": "/v1/sync/exchange",
+      "body": {
+        "receive_after": {
+          "stream_id": "00000000-0000-4000-8000-000000000231",
+          "sequence": 0
+        },
+        "max_events": 100,
+        "batch": {
+          "contract_version": "1.0.0",
+          "installation_id": "00000000-0000-4000-8000-000000000002",
+          "peer_id": "00000000-0000-4000-8000-000000000003",
+          "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "stream_id": "00000000-0000-4000-8000-000000000009",
+          "from_sequence": 1,
+          "to_sequence": 1,
+          "events": [
+            {
+              "contract_version": "1.0.0",
+              "installation_id": "00000000-0000-4000-8000-000000000002",
+              "peer_id": "00000000-0000-4000-8000-000000000003",
+              "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+              "operation_id": "00000000-0000-4000-8000-000000000005",
+              "request_id": "00000000-0000-4000-8000-000000000006",
+              "occurred_at": "2026-12-11T12:00:00Z",
+              "event_id": "00000000-0000-4000-8000-000000000008",
+              "stream_id": "00000000-0000-4000-8000-000000000009",
+              "stream_sequence": 1,
+              "event_type": "reservation.grant",
+              "payload_sha256": "4ee67e936fd644246fd619c2606fe56d70b1c086f8679dc464275931c0d4c062",
+              "payload": {
+                "card_id": "00000000-0000-4000-8000-000000000101",
+                "generation": 1,
+                "card_revision": 1,
+                "handover_id": "00000000-0000-4000-8000-000000000104",
+                "projection_revision": 1
+              }
+            }
+          ]
+        },
+        "ack": {
+          "stream_id": "00000000-0000-4000-8000-000000000231",
+          "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "contiguous_sequence": 0,
+          "committed_watermark": 0,
+          "commit_id": "00000000-0000-4000-8000-000000000232"
+        }
+      },
+      "payload_sha256": "9374b77827896cf68f510a323cd52c22ba63ed8eae27256bed1d3bde88cc373e"
+    },
+    {
+      "contract_version": "1.0.0",
+      "installation_id": "00000000-0000-4000-8000-000000000002",
+      "peer_id": "00000000-0000-4000-8000-000000000003",
+      "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+      "operation_id": "00000000-0000-4000-8000-000000000312",
+      "request_id": "00000000-0000-4000-8000-000000000302",
+      "occurred_at": "2026-12-11T12:00:00Z",
+      "idempotency_key": "00000000-0000-4000-8000-000000000322",
+      "endpoint": "/v1/sync/exchange",
+      "body": {
+        "receive_after": {
+          "stream_id": "00000000-0000-4000-8000-000000000231",
+          "sequence": 0
+        },
+        "max_events": 1
+      },
+      "payload_sha256": "47626be9418520c2743b01f669067edbc3934821dd629346169552ee362743e4"
+    },
+    {
+      "contract_version": "1.0.0",
+      "installation_id": "00000000-0000-4000-8000-000000000002",
+      "peer_id": "00000000-0000-4000-8000-000000000003",
+      "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+      "operation_id": "00000000-0000-4000-8000-000000000313",
+      "request_id": "00000000-0000-4000-8000-000000000303",
+      "occurred_at": "2026-12-11T12:00:00Z",
+      "idempotency_key": "00000000-0000-4000-8000-000000000323",
+      "endpoint": "/v1/sync/ack",
+      "body": {
+        "ack": {
+          "stream_id": "00000000-0000-4000-8000-000000000231",
+          "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "contiguous_sequence": 0,
+          "committed_watermark": 0,
+          "commit_id": "00000000-0000-4000-8000-000000000232"
+        }
+      },
+      "payload_sha256": "8e58d35b6bd918f8e70e794417155b96ad0552d8f7af9a561815000c319336f9"
+    },
+    {
+      "contract_version": "1.0.0",
+      "installation_id": "00000000-0000-4000-8000-000000000002",
+      "peer_id": "00000000-0000-4000-8000-000000000003",
+      "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+      "operation_id": "00000000-0000-4000-8000-000000000314",
+      "request_id": "00000000-0000-4000-8000-000000000304",
+      "occurred_at": "2026-12-11T12:00:00Z",
+      "idempotency_key": "00000000-0000-4000-8000-000000000324",
+      "endpoint": "/v1/sync/reconcile",
+      "body": {
+        "proof": {
+          "recovery_id": "00000000-0000-4000-8000-000000000233",
+          "expected_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "expected_guard_revision": 1,
+          "proof_id": "00000000-0000-4000-8000-000000000234",
+          "proof_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "admin_verification_id": "00000000-0000-4000-8000-000000000235",
+          "operation": "verify_only"
+        }
+      },
+      "payload_sha256": "ac677ba585dc35e345dd8c43e71b67cd7922514ebb1f02c482bbc324990c151f"
+    },
+    {
+      "contract_version": "1.0.0",
+      "request_id": "00000000-0000-4000-8000-000000000300",
+      "operation_id": "00000000-0000-4000-8000-000000000310",
+      "endpoint": "/v1/sync/hello",
+      "status": "committed",
+      "committed_at": "2026-12-11T12:00:00Z",
+      "result": {
+        "state": {
+          "guard": {
+            "state": "intact",
+            "guard_revision": 1,
+            "commit_watermark": 0,
+            "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "outbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "inbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "sequence": 0
+          }
+        },
+        "outcome": "ready"
+      }
+    },
+    {
+      "contract_version": "1.0.0",
+      "request_id": "00000000-0000-4000-8000-000000000301",
+      "operation_id": "00000000-0000-4000-8000-000000000311",
+      "endpoint": "/v1/sync/exchange",
+      "status": "committed",
+      "committed_at": "2026-12-11T12:00:00Z",
+      "result": {
+        "state": {
+          "guard": {
+            "state": "intact",
+            "guard_revision": 1,
+            "commit_watermark": 0,
+            "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "outbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 1
+          },
+          "inbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "sequence": 1
+          }
+        },
+        "more_available": false,
+        "ack": {
+          "stream_id": "00000000-0000-4000-8000-000000000009",
+          "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "contiguous_sequence": 1,
+          "committed_watermark": 1,
+          "commit_id": "00000000-0000-4000-8000-000000000330"
+        },
+        "batch": {
+          "contract_version": "1.0.0",
+          "installation_id": "00000000-0000-4000-8000-000000000003",
+          "peer_id": "00000000-0000-4000-8000-000000000002",
+          "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "stream_id": "00000000-0000-4000-8000-000000000231",
+          "from_sequence": 1,
+          "to_sequence": 1,
+          "events": [
+            {
+              "contract_version": "1.0.0",
+              "installation_id": "00000000-0000-4000-8000-000000000003",
+              "peer_id": "00000000-0000-4000-8000-000000000002",
+              "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+              "operation_id": "00000000-0000-4000-8000-000000000005",
+              "request_id": "00000000-0000-4000-8000-000000000006",
+              "occurred_at": "2026-12-11T12:00:00Z",
+              "event_id": "00000000-0000-4000-8000-000000000350",
+              "stream_id": "00000000-0000-4000-8000-000000000231",
+              "stream_sequence": 1,
+              "event_type": "digital.return",
+              "payload_sha256": "9fe7efe009bab02efd34138d803e7a2779a4e39d5fe8c5e9c841d5211f01ec89",
+              "payload": {
+                "card_id": "00000000-0000-4000-8000-000000000101",
+                "generation": 1,
+                "loan_id": "00000000-0000-4000-8000-000000000103",
+                "expected_loan_revision": 1,
+                "expected_cycle_revision": 1,
+                "complete": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "contract_version": "1.0.0",
+      "request_id": "00000000-0000-4000-8000-000000000303",
+      "operation_id": "00000000-0000-4000-8000-000000000313",
+      "endpoint": "/v1/sync/ack",
+      "status": "committed",
+      "committed_at": "2026-12-11T12:00:00Z",
+      "result": {
+        "accepted_ack": {
+          "stream_id": "00000000-0000-4000-8000-000000000231",
+          "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+          "contiguous_sequence": 0,
+          "committed_watermark": 0,
+          "commit_id": "00000000-0000-4000-8000-000000000232"
+        }
+      }
+    },
+    {
+      "contract_version": "1.0.0",
+      "request_id": "00000000-0000-4000-8000-000000000340",
+      "operation_id": "00000000-0000-4000-8000-000000000341",
+      "endpoint": "/v1/sync/status",
+      "status": "committed",
+      "committed_at": "2026-12-11T12:00:00Z",
+      "result": {
+        "state": {
+          "guard": {
+            "state": "intact",
+            "guard_revision": 1,
+            "commit_watermark": 0,
+            "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "outbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "inbound": {
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "sequence": 0
+          }
+        },
+        "conflicts": [],
+        "more_conflicts": false
+      }
+    },
+    {
+      "contract_version": "1.0.0",
+      "request_id": "00000000-0000-4000-8000-000000000304",
+      "operation_id": "00000000-0000-4000-8000-000000000314",
+      "endpoint": "/v1/sync/reconcile",
+      "status": "committed",
+      "committed_at": "2026-12-11T12:00:00Z",
+      "result": {
+        "recovery_id": "00000000-0000-4000-8000-000000000233",
+        "proof_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "outcome": "verified_for_manual_resolution"
+      }
+    }
+  ],
+  "negative_sync": [
+    {
+      "name": "empty hello",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/hello",
+        "body": {},
+        "payload_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      }
+    },
+    {
+      "name": "unbounded exchange",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/exchange",
+        "body": {
+          "receive_after": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "max_events": 101
+        },
+        "payload_sha256": "52ec3dc5ca7b8f84481f969158462aaa771325c88940807f11cc4f9b2bb6a51e"
+      }
+    },
+    {
+      "name": "exchange unknown field",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/exchange",
+        "body": {
+          "receive_after": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "max_events": 1,
+          "override": true
+        },
+        "payload_sha256": "e1a4754ef34f8bda8994d4c016bedf16a96c90f23f36161d4108ee3348df837f"
+      }
+    },
+    {
+      "name": "ack missing durable commit",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/ack",
+        "body": {
+          "ack": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "contiguous_sequence": 0,
+            "committed_watermark": 0
+          }
+        },
+        "payload_sha256": "67ea321ba30f5e60f6356dbe5f32c7aad9cc7b12fed8f124628ea53088b22b3b"
+      }
+    },
+    {
+      "name": "reconcile cannot release",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/reconcile",
+        "body": {
+          "proof": {
+            "recovery_id": "00000000-0000-4000-8000-000000000233",
+            "expected_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "expected_guard_revision": 1,
+            "proof_id": "00000000-0000-4000-8000-000000000234",
+            "proof_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "admin_verification_id": "00000000-0000-4000-8000-000000000235",
+            "operation": "release"
+          }
+        },
+        "payload_sha256": "0f226565235167e4e4a93eba12af1f83b34e5e1b0af1375982a9c3816078f489"
+      }
+    },
+    {
+      "name": "unknown sync endpoint",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/mutate",
+        "body": {},
+        "payload_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      }
+    },
+    {
+      "name": "GET status not POST body",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/status",
+        "body": {},
+        "payload_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      }
+    },
+    {
+      "name": "empty sync result",
+      "data": {
+        "contract_version": "1.0.0",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "endpoint": "/v1/sync/exchange",
+        "status": "committed",
+        "committed_at": "2026-12-11T12:00:00Z",
+        "result": {}
+      }
+    },
+    {
+      "name": "reconcile cannot unlock",
+      "data": {
+        "contract_version": "1.0.0",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "endpoint": "/v1/sync/reconcile",
+        "status": "committed",
+        "committed_at": "2026-12-11T12:00:00Z",
+        "result": {
+          "recovery_id": "00000000-0000-4000-8000-000000000233",
+          "proof_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "outcome": "unlocked"
+        }
+      }
+    },
+    {
+      "name": "status forbidden raw payload",
+      "data": {
+        "contract_version": "1.0.0",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "endpoint": "/v1/sync/status",
+        "status": "committed",
+        "committed_at": "2026-12-11T12:00:00Z",
+        "result": {
+          "state": {
+            "guard": {
+              "state": "intact",
+              "guard_revision": 1,
+              "commit_watermark": 0,
+              "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "outbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000009",
+              "sequence": 0
+            },
+            "inbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000231",
+              "sequence": 0
+            }
+          },
+          "conflicts": [],
+          "more_conflicts": false,
+          "raw_data": {}
+        }
+      }
+    },
+    {
+      "name": "batch nested ACK",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/exchange",
+        "body": {
+          "receive_after": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "max_events": 1,
+          "batch": {
+            "contract_version": "1.0.0",
+            "installation_id": "00000000-0000-4000-8000-000000000002",
+            "peer_id": "00000000-0000-4000-8000-000000000003",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "from_sequence": 1,
+            "to_sequence": 1,
+            "events": [
+              {
+                "contract_version": "1.0.0",
+                "installation_id": "00000000-0000-4000-8000-000000000002",
+                "peer_id": "00000000-0000-4000-8000-000000000003",
+                "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+                "operation_id": "00000000-0000-4000-8000-000000000005",
+                "request_id": "00000000-0000-4000-8000-000000000006",
+                "occurred_at": "2026-12-11T12:00:00Z",
+                "event_id": "00000000-0000-4000-8000-000000000008",
+                "stream_id": "00000000-0000-4000-8000-000000000009",
+                "stream_sequence": 1,
+                "event_type": "reservation.grant",
+                "payload_sha256": "4ee67e936fd644246fd619c2606fe56d70b1c086f8679dc464275931c0d4c062",
+                "payload": {
+                  "card_id": "00000000-0000-4000-8000-000000000101",
+                  "generation": 1,
+                  "card_revision": 1,
+                  "handover_id": "00000000-0000-4000-8000-000000000104",
+                  "projection_revision": 1
+                }
+              }
+            ],
+            "ack": {
+              "stream_id": "00000000-0000-4000-8000-000000000231",
+              "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+              "contiguous_sequence": 0,
+              "committed_watermark": 0,
+              "commit_id": "00000000-0000-4000-8000-000000000232"
+            }
+          }
+        },
+        "payload_sha256": "64aaf8dadee3cb6d7178db08e923897a1dc6119c76565576629b534c7fdc88c6"
+      }
+    },
+    {
+      "name": "batch wrong event payload",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000005",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000236",
+        "endpoint": "/v1/sync/exchange",
+        "body": {
+          "receive_after": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "max_events": 1,
+          "batch": {
+            "contract_version": "1.0.0",
+            "installation_id": "00000000-0000-4000-8000-000000000002",
+            "peer_id": "00000000-0000-4000-8000-000000000003",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "from_sequence": 1,
+            "to_sequence": 1,
+            "events": [
+              {
+                "contract_version": "1.0.0",
+                "installation_id": "00000000-0000-4000-8000-000000000002",
+                "peer_id": "00000000-0000-4000-8000-000000000003",
+                "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+                "operation_id": "00000000-0000-4000-8000-000000000005",
+                "request_id": "00000000-0000-4000-8000-000000000006",
+                "occurred_at": "2026-12-11T12:00:00Z",
+                "event_id": "00000000-0000-4000-8000-000000000008",
+                "stream_id": "00000000-0000-4000-8000-000000000009",
+                "stream_sequence": 1,
+                "event_type": "reservation.grant",
+                "payload_sha256": "4ee67e936fd644246fd619c2606fe56d70b1c086f8679dc464275931c0d4c062",
+                "payload": {}
+              }
+            ]
+          }
+        },
+        "payload_sha256": "0b77dd42278d9f2321429bbf4abd7e6fabf240dc17b5ab4cfd2151b68bb35735"
+      }
+    },
+    {
+      "name": "D cannot send P event",
+      "data": {
+        "contract_version": "1.0.0",
+        "installation_id": "00000000-0000-4000-8000-000000000002",
+        "peer_id": "00000000-0000-4000-8000-000000000003",
+        "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+        "operation_id": "00000000-0000-4000-8000-000000000311",
+        "request_id": "00000000-0000-4000-8000-000000000301",
+        "occurred_at": "2026-12-11T12:00:00Z",
+        "idempotency_key": "00000000-0000-4000-8000-000000000321",
+        "endpoint": "/v1/sync/exchange",
+        "body": {
+          "receive_after": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "sequence": 0
+          },
+          "max_events": 100,
+          "batch": {
+            "contract_version": "1.0.0",
+            "installation_id": "00000000-0000-4000-8000-000000000003",
+            "peer_id": "00000000-0000-4000-8000-000000000002",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "from_sequence": 1,
+            "to_sequence": 1,
+            "events": [
+              {
+                "contract_version": "1.0.0",
+                "installation_id": "00000000-0000-4000-8000-000000000003",
+                "peer_id": "00000000-0000-4000-8000-000000000002",
+                "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+                "operation_id": "00000000-0000-4000-8000-000000000005",
+                "request_id": "00000000-0000-4000-8000-000000000006",
+                "occurred_at": "2026-12-11T12:00:00Z",
+                "event_id": "00000000-0000-4000-8000-000000000350",
+                "stream_id": "00000000-0000-4000-8000-000000000231",
+                "stream_sequence": 1,
+                "event_type": "digital.return",
+                "payload_sha256": "9fe7efe009bab02efd34138d803e7a2779a4e39d5fe8c5e9c841d5211f01ec89",
+                "payload": {
+                  "card_id": "00000000-0000-4000-8000-000000000101",
+                  "generation": 1,
+                  "loan_id": "00000000-0000-4000-8000-000000000103",
+                  "expected_loan_revision": 1,
+                  "expected_cycle_revision": 1,
+                  "complete": false
+                }
+              }
+            ]
+          },
+          "ack": {
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "contiguous_sequence": 0,
+            "committed_watermark": 0,
+            "commit_id": "00000000-0000-4000-8000-000000000232"
+          }
+        },
+        "payload_sha256": "9374b77827896cf68f510a323cd52c22ba63ed8eae27256bed1d3bde88cc373e"
+      }
+    },
+    {
+      "name": "P cannot send D event",
+      "data": {
+        "contract_version": "1.0.0",
+        "request_id": "00000000-0000-4000-8000-000000000301",
+        "operation_id": "00000000-0000-4000-8000-000000000311",
+        "endpoint": "/v1/sync/exchange",
+        "status": "committed",
+        "committed_at": "2026-12-11T12:00:00Z",
+        "result": {
+          "state": {
+            "guard": {
+              "state": "intact",
+              "guard_revision": 1,
+              "commit_watermark": 0,
+              "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "outbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000231",
+              "sequence": 1
+            },
+            "inbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000009",
+              "sequence": 1
+            }
+          },
+          "more_available": false,
+          "ack": {
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "contiguous_sequence": 1,
+            "committed_watermark": 1,
+            "commit_id": "00000000-0000-4000-8000-000000000330"
+          },
+          "batch": {
+            "contract_version": "1.0.0",
+            "installation_id": "00000000-0000-4000-8000-000000000002",
+            "peer_id": "00000000-0000-4000-8000-000000000003",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "from_sequence": 1,
+            "to_sequence": 1,
+            "events": [
+              {
+                "contract_version": "1.0.0",
+                "installation_id": "00000000-0000-4000-8000-000000000002",
+                "peer_id": "00000000-0000-4000-8000-000000000003",
+                "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+                "operation_id": "00000000-0000-4000-8000-000000000005",
+                "request_id": "00000000-0000-4000-8000-000000000006",
+                "occurred_at": "2026-12-11T12:00:00Z",
+                "event_id": "00000000-0000-4000-8000-000000000008",
+                "stream_id": "00000000-0000-4000-8000-000000000009",
+                "stream_sequence": 1,
+                "event_type": "reservation.grant",
+                "payload_sha256": "4ee67e936fd644246fd619c2606fe56d70b1c086f8679dc464275931c0d4c062",
+                "payload": {
+                  "card_id": "00000000-0000-4000-8000-000000000101",
+                  "generation": 1,
+                  "card_revision": 1,
+                  "handover_id": "00000000-0000-4000-8000-000000000104",
+                  "projection_revision": 1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "ready hello with pending guard",
+      "data": {
+        "contract_version": "1.0.0",
+        "request_id": "00000000-0000-4000-8000-000000000300",
+        "operation_id": "00000000-0000-4000-8000-000000000310",
+        "endpoint": "/v1/sync/hello",
+        "status": "committed",
+        "committed_at": "2026-12-11T12:00:00Z",
+        "result": {
+          "state": {
+            "guard": {
+              "state": "pending",
+              "guard_revision": 1,
+              "commit_watermark": 0,
+              "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "outbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000231",
+              "sequence": 0
+            },
+            "inbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000009",
+              "sequence": 0
+            }
+          },
+          "outcome": "ready"
+        }
+      }
+    },
+    {
+      "name": "exchange while guard quarantined",
+      "data": {
+        "contract_version": "1.0.0",
+        "request_id": "00000000-0000-4000-8000-000000000301",
+        "operation_id": "00000000-0000-4000-8000-000000000311",
+        "endpoint": "/v1/sync/exchange",
+        "status": "committed",
+        "committed_at": "2026-12-11T12:00:00Z",
+        "result": {
+          "state": {
+            "guard": {
+              "state": "quarantined",
+              "guard_revision": 1,
+              "commit_watermark": 0,
+              "journal_head_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "outbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000231",
+              "sequence": 1
+            },
+            "inbound": {
+              "stream_id": "00000000-0000-4000-8000-000000000009",
+              "sequence": 1
+            }
+          },
+          "more_available": false,
+          "ack": {
+            "stream_id": "00000000-0000-4000-8000-000000000009",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "contiguous_sequence": 1,
+            "committed_watermark": 1,
+            "commit_id": "00000000-0000-4000-8000-000000000330"
+          },
+          "batch": {
+            "contract_version": "1.0.0",
+            "installation_id": "00000000-0000-4000-8000-000000000003",
+            "peer_id": "00000000-0000-4000-8000-000000000002",
+            "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+            "stream_id": "00000000-0000-4000-8000-000000000231",
+            "from_sequence": 1,
+            "to_sequence": 1,
+            "events": [
+              {
+                "contract_version": "1.0.0",
+                "installation_id": "00000000-0000-4000-8000-000000000003",
+                "peer_id": "00000000-0000-4000-8000-000000000002",
+                "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+                "operation_id": "00000000-0000-4000-8000-000000000005",
+                "request_id": "00000000-0000-4000-8000-000000000006",
+                "occurred_at": "2026-12-11T12:00:00Z",
+                "event_id": "00000000-0000-4000-8000-000000000350",
+                "stream_id": "00000000-0000-4000-8000-000000000231",
+                "stream_sequence": 1,
+                "event_type": "digital.return",
+                "payload_sha256": "9fe7efe009bab02efd34138d803e7a2779a4e39d5fe8c5e9c841d5211f01ec89",
+                "payload": {
+                  "card_id": "00000000-0000-4000-8000-000000000101",
+                  "generation": 1,
+                  "loan_id": "00000000-0000-4000-8000-000000000103",
+                  "expected_loan_revision": 1,
+                  "expected_cycle_revision": 1,
+                  "complete": false
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "positive_event_variants": [
+    {
+      "name": "digital invalidation",
+      "data": {
+        "event_type": "projection.invalidate",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "previous_projection_revision": 1,
+          "projection_revision": 2,
+          "scope": "digital_reservation",
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "reason": "fenced"
+        }
+      }
+    },
+    {
+      "name": "already closed revoke",
+      "data": {
+        "event_type": "digital.revoke.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "status": "already_closed",
+          "return_event_id": "00000000-0000-4000-8000-000000000221",
+          "return_sequence": 2,
+          "final_loan_revision": 2
+        }
+      }
+    },
+    {
+      "name": "rejected revoke",
+      "data": {
+        "event_type": "digital.revoke.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "status": "rejected",
+          "reason": "wrong_loan"
+        }
+      }
+    },
+    {
+      "name": "fence active loan",
+      "data": {
+        "event_type": "reservation.fence.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000220",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000103",
+          "status": "active_loan",
+          "loan_id": "00000000-0000-4000-8000-000000000103"
+        }
+      }
+    },
+    {
+      "name": "revoke return",
+      "data": {
+        "event_type": "digital.return",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "expected_loan_revision": 1,
+          "expected_cycle_revision": 1,
+          "complete": false,
+          "revoke_request_id": "00000000-0000-4000-8000-000000000220"
+        }
+      }
+    },
+    {
+      "name": "G02 gated digital IB shape",
+      "data": {
+        "event_type": "card.projection.upsert",
+        "payload": {
+          "projection_version": "1.0.0",
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "projection_revision": 1,
+          "card_revision": 1,
+          "generation": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104",
+          "scope": "digital_reservation",
+          "card": {
+            "base": {
+              "number": "TEST-01",
+              "name": "Synthetic card",
+              "area": "Synthetic area",
+              "boundary_simplified": [
+                [
+                  [
+                    9,
+                    55
+                  ],
+                  [
+                    9,
+                    56
+                  ],
+                  [
+                    10,
+                    56
+                  ],
+                  [
+                    9,
+                    55
+                  ]
+                ]
+              ],
+              "visit_count": 1,
+              "last_completed_date": null
+            },
+            "addresses": [
+              {
+                "address_id": "00000000-0000-4000-8000-000000000211",
+                "address_revision": 1,
+                "label": "Synthetic address"
+              }
+            ],
+            "street_lines": [
+              "Synthetic road"
+            ],
+            "s12_front": {
+              "asset_id": "00000000-0000-4000-8000-000000000210",
+              "asset_revision": 1,
+              "media_type": "application/pdf",
+              "content_sha256": "ed41915c09594a9cfbd60c7094cde97444d46c73277d2d84947f73edfc251742",
+              "content_b64": "JVBERi1maXh0dXJl",
+              "byte_length": 12
+            }
+          },
+          "ib_count": 1,
+          "ib_entries": [
+            {
+              "ib_id": "00000000-0000-4000-8000-000000000360",
+              "ib_revision": 1,
+              "ib_date": "2026-12-11",
+              "address_id": "00000000-0000-4000-8000-000000000211"
+            }
+          ]
+        }
+      }
+    }
+  ]
 }
