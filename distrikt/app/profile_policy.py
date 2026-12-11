@@ -19,8 +19,8 @@ HISTORY_IMPORT_PERMISSIONS=('cards.view','cards.edit','loans.view','loans.manage
 GET={
  '/api/desk-schedule':(),
  '/api/state':(), '/api/profiles/guide':(), '/api/profiles/session':(), '/api/profiles/conflicts':(),
- '/api/profiles/admin':('users.manage',), '/api/profiles/online':('presence.view',),
- '/api/profiles/backup':('users.manage',),
+ '/api/profiles/admin':(), '/api/profiles/online':('presence.view',),
+ '/api/profiles/backup':('users.manage','roles.manage'),
  '/api/connections/drive':('connections.manage',), '/api/connections/backup':('connections.manage',),
  '/offline-map-tile.svg':('cards.view','geo.view'), '/api/geo':('cards.view','geo.view'), '/api/geo/job':('geo.view',),
  '/api/geo/suggest':('geo.view',), '/api/map':('cards.view','geo.view'),
@@ -34,25 +34,26 @@ GET={
  '/api/share/qr':('sharing.manage','cards.view'), '/card-qr.svg':('sharing.manage','cards.view'),
  '/api/export/s13':('history.view','loans.view','publishers.view','cards.view'),
  '/api/export/backup':READ_ALL|{'backup.export'}, '/api/restore/safety':READ_ALL|{'backup.export'},
- '/api/setup/card-template.xlsx':('cards.edit',), '/api/setup/card-template.csv':('cards.edit',),
- '/api/setup/publisher-template.csv':('publishers.view','publishers.manage'),
- '/api/setup/publisher-template.xlsx':('publishers.view','publishers.manage'),
+ '/api/setup/card-template.xlsx':('cards.import',), '/api/setup/card-template.csv':('cards.import',),
+ '/api/setup/publisher-template.csv':('publishers.view','publishers.import'),
+ '/api/setup/publisher-template.xlsx':('publishers.view','publishers.import'),
  '/api/setup/history-template.xlsx':HISTORY_IMPORT_PERMISSIONS,
- '/api/setup/ib-template.csv':('ib.edit',),
- '/api/setup/ib-template.xlsx':('ib.edit',),
+ '/api/setup/ib-template.csv':('ib.import',),
+ '/api/setup/ib-template.xlsx':('ib.import',),
  '/api/photo/status':('ib.view','ib.edit'), '/api/photo/job':('ib.view','ib.edit'),
 }
 POST={
  '/api/desk-schedule':(),
  '/api/logout':(), '/api/profiles/heartbeat':(),
+ '/api/profiles/since-login/ack':(), '/api/profiles/since-login/reset':('users.manage',),
  '/api/profiles/edit-base':(), '/api/profiles/edit-base/release':(),
  '/api/runtime/test':('settings.manage',),
  '/api/profiles/intro/complete':(), '/api/profiles/guide/progress':(), '/api/profiles/guide/replay':(),
  '/api/profiles/guide/assign':('users.manage',), '/api/profiles/guide/preview':('users.manage',),
- '/api/profiles/users/save':('users.manage',), '/api/profiles/roles/save':('users.manage',),
+ '/api/profiles/users/save':('users.manage',), '/api/profiles/roles/save':('roles.manage',),
  '/api/profiles/conflicts/acknowledge':(),
  '/api/profiles/conflicts/resolve':(),
- '/api/profiles/backup/preview':('users.manage',), '/api/profiles/backup/apply':('users.manage',),
+ '/api/profiles/backup/preview':('users.manage','roles.manage'), '/api/profiles/backup/apply':('users.manage','roles.manage'),
  '/api/mutate':(),
  '/api/restore/preview':READ_ALL|WRITE_ALL|{'backup.restore'},
  '/api/restore/apply':READ_ALL|WRITE_ALL|{'backup.restore'},
@@ -85,7 +86,9 @@ def route(permissions,path,post=False):
     require(permissions,(POST if post else GET).get(path))
 
 GROUPS={
- ('cards.view','cards.edit'):'card.save card.color card.bulk.preview card.bulk.create card.bulk.edit.preview card.bulk.edit card.numbering.preview card.numbering.apply card.numbering.undo.preview card.numbering.undo',
+ ('cards.view','cards.edit'):'card.save card.color',
+ ('cards.view','cards.bulk'):'card.bulk.preview card.bulk.create card.bulk.edit.preview card.bulk.edit',
+ ('cards.view','cards.numbering'):'card.numbering.preview card.numbering.apply card.numbering.undo.preview card.numbering.undo',
  ('cards.view','geo.view','geo.edit','cards.edit'):'geo.assign geo.boundary geo.preview map.save map.outline card.restructure.preview card.restructure.apply',
  ('geo.view','geo.edit','cards.view','ib.view'):'geo.manual geo.type geo.import geo.import_file geo.postcode.save geo.postcode.road geo.main.save geo.main.prune.preview geo.main.prune address.change.outside.preview address.change.outside.reject geo.main.download.save geo.main.download.tile geo.main.import.preview geo.main.suggest.preview ignore.save address.change.review',
  ('cards.view','geo.view','geo.edit'):'followup.ignore geo.address_tracking',
@@ -93,31 +96,40 @@ GROUPS={
  ('cards.view','loans.view','folder.manage'):'folder.set folder.set_many',
  ('cards.view','loans.view','publishers.view','loans.issue'):'loan.issue',
  ('cards.view','loans.view','loans.return'):'loan.finish',
- ('cards.view','loans.view','publishers.view','loans.manage'):'loan.reminder.add',
+ ('cards.view','loans.view','publishers.view','loans.reminders'):'loan.reminder.add',
  ('cards.view','cards.front_text'):'card.front_labels.save',
  ('cards.view','print.approve'):'revision.approve revision.approve_many',
  ('loans.view','loans.manage','publishers.view','publishers.manage'):'loan.correct.preview loan.correct publisher.merge.preview publisher.merge',
- ('publishers.view','publishers.manage'):'publisher.save publisher.phone.add setup.publisher-import.preview setup.publisher-import.apply',
- ('notes.view','notes.edit'):'note.save note.resolve note.task note.complete note.reply.delete',
+ ('publishers.view','publishers.manage'):'publisher.save',
+ ('publishers.view','publishers.phone'):'publisher.phone.add',
+ ('publishers.view','publishers.import'):'setup.publisher-import.preview setup.publisher-import.apply',
+ ('notes.view','notes.edit'):'note.save note.task',
+ ('notes.view','notes.complete'):'note.resolve note.complete',
+ ('notes.view','notes.reply_delete'):'note.reply.delete',
  ('notes.view',):'note.reply.read',
- ('cards.view','history.view','history.edit'):'completion.record',
+ ('cards.view','history.view','history.record_completion'):'completion.record',
  ('history.view','history.edit'):'visit.save',
  ('history.view','history.cleanup','loans.view','loans.manage'):'history.cleanup',
   ('cards.view','loans.view','loans.manage','publishers.view','history.view','history.edit'):'history.grid.add history.grid.edit',
- ('cards.view','ib.view','ib.edit'):'ib.save ib.bulk.preview ib.bulk.apply ib.global.preview ib.global.apply setup.ib.inspect setup.ib.preview setup.ib.apply ib.review.resolve',
- ('settings.manage',):'settings.save print.profile.save split.suggestion.ignore split.suggestion.restore area.save area.delete area.numbering.preview area.numbering.save filter.save filter.delete setup.onboarding.save setup.onboarding.task setup.defaults',
+ ('cards.view','ib.view','ib.edit'):'ib.save ib.review.resolve',
+ ('cards.view','ib.view','ib.bulk'):'ib.bulk.preview ib.bulk.apply ib.global.preview ib.global.apply',
+ ('cards.view','ib.view','ib.import'):'setup.ib.inspect setup.ib.preview setup.ib.apply',
+ ('settings.manage',):'settings.save split.suggestion.ignore split.suggestion.restore setup.onboarding.save setup.onboarding.task setup.defaults',
+ ('print.profiles',):'print.profile.save',
+ ('areas.manage',):'area.save area.delete area.numbering.preview area.numbering.save',
+ ('views.manage',):'filter.save filter.delete',
  ('settings.manage','geo.view','geo.edit','connections.manage'):'address.task.configure',
  ('backup.export',):'backup.record backup.snooze',
- ('cards.view','cards.edit','geo.view'):'setup.card-import.inspect setup.card-import.preview setup.card-import.apply',
+ ('cards.view','cards.import','geo.view'):'setup.card-import.inspect setup.card-import.preview setup.card-import.apply',
  HISTORY_IMPORT_PERMISSIONS:'setup.history-import.preview setup.history-import.apply',
  HISTORY_IMPORT_PERMISSIONS+('geo.view','geo.edit','ib.view','ib.edit','notes.view','notes.edit','settings.manage'):'setup.territory-helper.preview setup.territory-helper.apply setup.territory-helper.review setup.territory-helper.repair',
 }
 ACTIONS={action:frozenset(rights) for rights,actions in GROUPS.items() for action in actions.split()}
 CASCADE=frozenset(('cards.view','cards.edit','loans.view','loans.manage','history.view','history.edit','ib.view','ib.edit','notes.view','notes.edit','geo.view','geo.edit'))
 ACTIONS.update({'card.restructure.preview':CASCADE,'card.restructure.apply':CASCADE})
-DELETE={'cards':CASCADE,'ib':{'cards.view','ib.view','ib.edit'},
-        'notes':{'notes.view','notes.edit'},'visits':{'history.view','history.edit'},
-        'loans':{'cards.view','history.view','publishers.view','loans.view','loans.manage'},'completions':{'history.view','history.edit'},
+DELETE={'cards':CASCADE, 'ib':{'cards.view','ib.view','ib.delete'},
+        'notes':{'notes.view','notes.delete'},'visits':{'history.view','history.delete'},
+        'loans':{'cards.view','history.view','publishers.view','loans.view','loans.delete'},'completions':{'history.view','history.delete'},
         'publishers':{'publishers.view','publishers.delete','loans.view'},
         'ignored':{'geo.view','geo.edit'}}
 
@@ -151,10 +163,10 @@ def mutation(user,action,data,store):
         needed=set(ACTIONS[original])
         for (module,ident),previous in entry.get('rows',{}).items():
             if module=='notes' and is_ib_review_id(ident):needed.update(('cards.view','ib.view','ib.edit'))
-            if module=='notes' and (json.loads(previous[1]) if previous else {}).get('assignee_id')!=(store.get('notes',ident) or {}).get('assignee_id'):needed.add('users.manage')
+            if module=='notes' and (json.loads(previous[1]) if previous else {}).get('assignee_id')!=(store.get('notes',ident) or {}).get('assignee_id'):needed.add('notes.assign')
     require(user['permissions'],needed)
     if action=='note.save' and 'assignee_id' in data:
-        require(user['permissions'],('users.manage',))
+        require(user['permissions'],('notes.assign',))
     # Authorize the secondary modules changed by composite operations too.
     if action=='card.save' and data.get('initial_completed') and not data.get('id'):
         require(user['permissions'],('history.view','history.edit'))
@@ -166,9 +178,9 @@ def mutation(user,action,data,store):
     if action=='setup.card-import.apply':
         plan=store.setup_require_preview(data,'card-import')
         if any(not area['existing'] for area in plan['areas']):
-            require(user['permissions'],('settings.manage',))
+            require(user['permissions'],('areas.manage',))
     # A write that creates a publisher or note also needs that module's right.
-    if action=='publisher.save' and 'contact_phone' in data and user.get('desk_only'):raise PermissionError('Telefonnumre kan ikke redigeres i vagtprofilen.')
+    if action=='publisher.save' and 'contact_phone' in data:require(user['permissions'],('publishers.phone',))
     if action=='loan.issue':
         if not data.get('publisher_id'):
             from store import clean_text
@@ -199,7 +211,7 @@ def state_for(raw,user):
     for module,right in MODULE_RIGHT.items():
         result[module]=[{k:deepcopy(v) for k,v in row.items() if k in FIELDS[module]}
                         for row in raw[module] if module!='notes' or (not is_ib_review(row) and task_visible(row,user['id']))] if right in p else []
-    if user.get('desk_only') or not ('publishers.manage' in p or 'loans.view' in p):
+    if user.get('desk_only') or not ({'publishers.phone_view','publishers.phone'} & p):
         for publisher in result['publishers']:publisher.pop('contact_phone',None)
     # Follow-up identity without exposing the full private task/notes module.
     visible_cards={c['id'] for c in result['cards']}
@@ -239,7 +251,7 @@ def state_for(raw,user):
             if recipient==user['id']:
                 completion['recipient_self']=True
                 completion['read']=bool(read_at)
-        if 'users.manage' not in p:note.pop('assignee_id',None)
+        if 'notes.assign' not in p:note.pop('assignee_id',None)
         if 'geo.view' not in p:note.pop('followup_key',None)
     result['settings']={k:deepcopy(v) for k,v in raw['settings'].items() if k in CONFIG_FIELDS} if 'settings.manage' in p else {'congregation':'','folder_minimum':0,'rural_minimum':0,'rural_mode':'auto','require_revision':False}
     result['settings']['external_data_enabled']=raw['settings'].get('external_data_enabled',True)
@@ -270,7 +282,11 @@ def state_for(raw,user):
         for key in ('last_backup','backup_snoozed_until','backup_history'):result['settings'].pop(key,None)
     result['backup_status']=({'last_day':raw['backup_last_day'],'snoozed_until':raw['settings'].get('backup_snoozed_until')} if 'backup.notify' in p else None)
     result['areas']=[{k:deepcopy(v) for k,v in r.items() if k in ('id','name','numbering','map_color')} for r in raw['areas']] if 'cards.view' in p else []
-    result['numbering_last_batch']=deepcopy(raw.get('numbering_last_batch')) if {'cards.view','cards.edit'}<=p else None
+    if 'areas.manage' in p and 'cards.view' not in p:
+        result['areas']=[{k:deepcopy(v) for k,v in row.items() if k in ('id','name','numbering','map_color')} for row in raw['areas']]
+    for right,key in (('print.profiles','print_profiles'),('views.manage','saved_views')):
+        if right in p and key in raw['settings']:result['settings'][key]=deepcopy(raw['settings'][key])
+    result['numbering_last_batch']=deepcopy(raw.get('numbering_last_batch')) if {'cards.view','cards.numbering'}<=p else None
     result.update(ignored=[],followup_ignores=[],maps=[],recovery=[],public_maps=[],geo_info={},address_task={},backup_last_day=None,undo_available=False)
     if 'geo.view' in p:
         result['geo_info']=deepcopy(raw['geo_info'])

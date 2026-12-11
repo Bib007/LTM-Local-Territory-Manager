@@ -16,7 +16,7 @@ from profile_workspace import ProfileWorkspace
 ERRORS={
  'A name is required':'Udfyld et navn på højst 100 tegn.',
  'Password must contain 12–1024 characters':'Adgangskoden skal være mellem 12 og 1.024 tegn.',
- 'At least one active account must manage users':'Den sidste aktive brugeradministrator kan ikke fjernes.',
+ 'At least one active account must manage users and roles':'Mindst én aktiv konto skal kunne administrere både brugere og roller.',
  'Select existing roles':'Vælg mindst én eksisterende rolle.',
  'Unknown permission':'Vælg gyldige rettigheder fra listen.',
  'Role not found':'Rollen findes ikke længere. Åbn brugeradministrationen igen.',
@@ -80,15 +80,15 @@ class ProfileRuntime:
                 result['boundary_report']=None if totals is None else {
                     key:value for key,value in totals.items() if key not in ('ib','ib_total') or 'ib.view' in permissions
                 }
-            if {'users.manage','notes.view'}<=user['permissions']:
+            if {'notes.assign','notes.view'}<=user['permissions']:
                 result['task_users']=[{'id':u['id'],'name':u['name']} for u in self.accounts.data['users'].values() if not u.get('disabled')]
             from profile_policy import MODULE_RIGHT
             modules={m for m,right in MODULE_RIGHT.items() if right in user['permissions']}
-            if 'settings.manage' in user['permissions']:modules.add('settings')
+            if {'settings.manage','areas.manage','print.profiles','views.manage'} & user['permissions']:modules.add('settings')
             if {'geo.view','cards.view'}<=user['permissions']:modules.add('maps')
             self.bases.limit_session(token)
             result['profile']['snapshot']=self.bases.create(token,'workspace','workspace',capture(self.server.store,modules,loaded=raw))
-            result['profile']['conflicts']=len(self.workspace.conflicts(token))+(len(self.accounts.reviews(token)) if 'users.manage' in user['permissions'] else 0)
+            result['profile']['conflicts']=len(self.workspace.conflicts(token))+(len(self.accounts.reviews(token)) if {'users.manage','roles.manage'} & user['permissions'] else 0)
             from profile_policy import ACTIONS
             if ACTIONS['history.cleanup']<=permissions:
                 result['history_cleanup_cutoff']=self.server.store.history_cutoff()
@@ -228,23 +228,9 @@ class ProfileRoutes:
         if not self.server.profiles.enabled:return False
         runtime=self.server.profiles;token=self.profile_token()
         if path=='/api/profiles/since-login':
-            permissions=self.profile_user['permissions']
-            previous,current=runtime.accounts.login_window(token)
-            events=[]
-            if previous and {'cards.view','loans.view'}<=permissions:
-                for item in runtime.authors(self.server.store.activity(limit=None)):
-                    if not previous < item['at'] <= current or item['action'] not in ('loan.issue','loan.finish'):
-                        continue
-                    for entry in item.get('assignments',[]):
-                        if item['action']=='loan.finish' and entry.get('position')!='Kort i kassen':
-                            continue
-                        event={'card':entry['card'],'at':item['at'],'action':item['action']}
-                        if 'publishers.view' in permissions:
-                            event['publisher']=entry.get('publisher','')
-                        if 'activity.view' in permissions:
-                            event['actor']=item.get('actor_name','')
-                        events.append(event)
-            self.send({'events':events,'login_at':current});return True
+            from profile_recap import recap
+            previous,current,forced=runtime.accounts.login_window(token)
+            self.send(recap(runtime,self.profile_user,previous,current,forced));return True
         if path=='/api/profiles/guide':
             self.send(self.server.accounts.guide_current(token));return True
         if path=='/api/profiles/backup':
@@ -254,9 +240,10 @@ class ProfileRoutes:
             self.send({'user':{k:v for k,v in self.profile_user.items() if k!='permissions'},'permissions':sorted(self.profile_user['permissions']),'enabled':True});return True
         if path=='/api/profiles/admin':
             from copy import deepcopy
+            overview=runtime.accounts.overview(token)
             runtime.bases.limit_session(token)
-            edit=runtime.bases.create(token,'accounts','accounts',{'id':'accounts','data':deepcopy(self.server.accounts.data)})
-            self.send({**self.server.accounts.overview(token),'permissions':sorted(PERMISSIONS),'edit_snapshot':edit});return True
+            edit=runtime.bases.create(token,'accounts','accounts',{'id':'accounts','data':deepcopy(runtime.accounts.data)})
+            self.send({**overview,'permissions':sorted(PERMISSIONS),'edit_snapshot':edit});return True
         if path=='/api/profiles/online':self.send(self.server.accounts.online(token));return True
         if path=='/api/profiles/conflicts':
             self.send(runtime.reviews.list(token));return True
@@ -270,6 +257,12 @@ class ProfileRoutes:
             self.server.accounts.bootstrap(data.get('name'),data.get('password'))
             self.send({'ok':True,'login_required':True});return True
         if not runtime.enabled:return False
+        if path=='/api/profiles/since-login/reset':
+            runtime.accounts.reset_recap(token,data.get('user_id'))
+            self.send({'ok':True});return True
+        if path=='/api/profiles/since-login/ack':
+            runtime.accounts.acknowledge_recap(token,data.get('login_at'))
+            self.send({'ok':True});return True
         if path=='/api/profiles/edit-base':
             self.send({'snapshot':runtime.bases.fork(data.get('snapshot'),token)});return True
         if path=='/api/profiles/edit-base/release':
@@ -308,6 +301,7 @@ class ProfileRoutes:
             from copy import deepcopy
             user=self.server.accounts.data['users'].get(data.get('user_id'))
             if not user:raise ValueError('Account not found')
+            runtime.accounts.require_user_edit(token,user,user['roles'])
             rights=self.server.accounts._permissions(self.server.accounts.data,user)
             self.send({'preview':True,'steps':[deepcopy(s) for s in STEPS if set(s['requires'])<=rights]});return True
         if path=='/api/profiles/guide/assign':
@@ -321,7 +315,7 @@ class ProfileRoutes:
             self.server.accounts.heartbeat(token)
             runtime.bases.keep_workspace_alive(token,data.get('edit_bases'))
             status={'ok':True,'language':self.profile_user['language'],'desk_only':self.profile_user['desk_only'],'permissions':sorted(self.profile_user['permissions']),'auth_revision':self.server.accounts.generation,
-                    'conflicts':len(runtime.workspace.conflicts(token))+(len(self.server.accounts.reviews(token)) if 'users.manage' in self.profile_user['permissions'] else 0)}
+                    'conflicts':len(runtime.workspace.conflicts(token))+(len(self.server.accounts.reviews(token)) if {'users.manage','roles.manage'} & self.profile_user['permissions'] else 0)}
             from desk_schedule import cover_view
             with self.server.store.lock:
                 status['desk_cover']=cover_view(self.server.store,self.server.accounts,self.profile_user)

@@ -24,6 +24,7 @@ def command(row,current):
     if module=='cards' and field=='addresses' and (current.get('address_ids') or current.get('geo_addresses')):return None
     if not action or field not in SAVE[action][1]:return None
     data=deepcopy(current)
+    if module=='publishers' and field!='contact_phone':data.pop('contact_phone',None)
     if module=='notes':
         # Assignment has its own explicit comparison; text review must retain it.
         data.pop('assignee_id',None)
@@ -51,13 +52,14 @@ class ProfileResolutions:
         r=self.runtime
         with r.accounts.authorized_session(token) as user,r.server.store.lock:
             rows=r.workspace.conflicts(token)
-            if 'users.manage' in user['permissions']:rows+=r.accounts.reviews(token)
+            if {'users.manage','roles.manage'} & user['permissions']:rows+=r.accounts.reviews(token)
             r.bases.limit_session(token)
             result=[]
             for row in rows[:100]:
                 item=deepcopy(row);account=row['module'] in ('users','roles')
                 current=(r.accounts.data[row['module']].get(row['record_id']) if account else r.server.store.get(row['module'],row['record_id']))
-                writable=('users.manage' in user['permissions'] if account else EDIT.get(row['module']) in user['permissions'])
+                right={'users':'users.manage','roles':'roles.manage'}.get(row['module'],EDIT.get(row['module']))
+                writable=right in user['permissions']
                 item['can_ack']=writable
                 item['can_choose']=bool(writable and current and (account or command(row,current)))
                 if item['can_choose']:
@@ -71,13 +73,21 @@ class ProfileResolutions:
         if choice not in ('saved','incoming'):raise ValueError('Vælg en af de to gemte rettelser.')
         with r.accounts.authorized_session(token) as user,store.lock,r.bases.claim(data.get('review_snapshot'),token,'review',ident) as observed:
             if ident.startswith('account-review-'):
-                r.accounts._admin(token)
                 accounts=r.accounts._copy();row=next((v for v in accounts.get('reviews',[]) if v['id']==ident),None)
                 if not row or row['resolved']:raise ValueError('Rettelsen er allerede gennemgået. Opdater oversigten.')
+                if not r.accounts._account_review_visible(row,user['permissions']):raise PermissionError()
                 current=accounts[row['module']].get(row['record_id'])
                 if not current:raise ValueError('Brugeren eller rollen findes ikke længere.')
                 view=account_record(current) if row['module']=='users' else current
                 if not _equal(_value(view,row['field']),observed['current']):raise ValueError('Oplysningen er ændret igen. Åbn gennemgangen, og vælg ud fra den aktuelle værdi.')
+                if row['module']=='roles':
+                    suggested=deepcopy(current)
+                    value=row[choice]
+                    if value['present']:suggested[row['field']]=value['value']
+                    r.accounts.require_role_edit(token,current,suggested)
+                elif row['module']=='users':
+                    selected_roles=row[choice]['value'] if row['field']=='roles' and row[choice]['present'] else current['roles']
+                    r.accounts.require_user_edit(token,current,selected_roles)
                 selected=row[choice]
                 if not selected['present']:raise ValueError('Denne oplysning kan ikke fjernes. Ret den i sin formular.')
                 if row['field']=='credential':current.update(deepcopy(selected['value']))

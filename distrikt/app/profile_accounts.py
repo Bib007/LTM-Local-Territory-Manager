@@ -9,7 +9,7 @@ import time
 import unicodedata
 import uuid
 from copy import deepcopy
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 from concurrent_edits import reconcile
 from pathlib import Path
 from contextlib import contextmanager
@@ -24,14 +24,30 @@ SPLIT_PERMISSIONS = {
     'cards.edit': {'print.approve', 'cards.front_text'},
     'history.edit': {'history.cleanup'},
 }
+# Migrated once. Newly saved roles select each permission independently.
+GRANULAR_PERMISSIONS = {
+    'loans.view': {'activity.recap','publishers.phone_view'},
+    'loans.manage': {'loans.reminders','loans.delete'},
+    'cards.edit': {'cards.bulk','cards.numbering','cards.import'},
+    'publishers.manage': {'publishers.import','publishers.phone','publishers.phone_view'},
+    'notes.edit': {'notes.complete','notes.delete','notes.reply_delete'},
+    'users.manage': {'notes.assign','roles.manage'},
+    'settings.manage': {'areas.manage','print.profiles','views.manage'},
+    'ib.edit': {'ib.import','ib.bulk','ib.delete'},
+    'history.edit': {'history.record_completion','history.delete'},
+}
 LEGACY_PERMISSIONS=frozenset(('cards.view','cards.edit','loans.manage','publishers.manage',
     'ib.view','ib.edit','history.view','settings.manage','users.manage','activity.view','presence.view',
     'notes.view','notes.edit','publishers.view','loans.view','history.edit',
     'geo.view','geo.edit','backup.export','backup.restore','backup.notify','connections.manage','sharing.manage','dashboard.view','reports.view'))
 DESK_SCHEDULE_EDIT='desk_schedule.edit'
-PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),{DESK_SCHEDULE_EDIT})
-PERMISSION_SCHEMA=4
+PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),*GRANULAR_PERMISSIONS.values(),{DESK_SCHEDULE_EDIT})
+PERMISSION_SCHEMA=5
 DESK_PERMISSIONS=frozenset(('cards.view','loans.view','loans.manage','loans.issue','loans.return','publishers.view','dashboard.view'))
+
+def can_see_recap(rights):
+    return 'activity.recap' in rights or {'users.manage','roles.manage'}<=rights
+
 SESSION_LIFETIME=12*60*60
 ONLINE_WINDOW=90
 KDF_ITERATIONS=600000
@@ -90,22 +106,26 @@ class ProfileAccounts(GuideAccounts):
                     compatibility[extra]=ident
                 user['roles'].append(compatibility[extra])
             data['permission_schema']=3
-        if data.get('permission_schema')==3:
+        for schema, additions in ((3,SPLIT_PERMISSIONS),(4,GRANULAR_PERMISSIONS)):
+            if data.get('permission_schema')!=schema:continue
             def upgrade(permissions):
                 rights=set(permissions)
-                for previous, added in SPLIT_PERMISSIONS.items():
+                for previous, added in additions.items():
                     if previous in rights:
                         rights.update(added)
                 return sorted(rights)
             for role in data['roles'].values():
                 role['permissions']=upgrade(role['permissions'])
+                if schema==4 and role.get('desk_only') and 'activity.recap' not in role['permissions']:
+                    role['permissions'].append('activity.recap')
+                    role['permissions'].sort()
             for review in data.get('reviews', []):
                 if review.get('field')=='permissions':
                     for version in ('base', 'saved', 'incoming'):
                         value=review[version]
                         if value['present'] and isinstance(value['value'], list):
                             value['value']=upgrade(value['value'])
-            data['permission_schema']=PERMISSION_SCHEMA
+            data['permission_schema']=schema+1
         self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
         os.chmod(self.root,0o700)
         write_private(self.path,data)
@@ -119,17 +139,20 @@ class ProfileAccounts(GuideAccounts):
         roles = [data['roles'].get(ident,{}) for ident in user['roles']]
         if any(role.get('desk_only') for role in roles):
             allowed=set(DESK_PERMISSIONS)
+            if any(role.get('desk_only') and 'activity.recap' in role['permissions'] for role in roles):
+                allowed.add('activity.recap')
             for role in roles:
                 rights=set(role.get('permissions',[]))
-                if DESK_SCHEDULE_EDIT in rights and (role.get('desk_only') or rights<=DESK_PERMISSIONS|{DESK_SCHEDULE_EDIT}):
+                if DESK_SCHEDULE_EDIT in rights and (role.get('desk_only') or rights<=DESK_PERMISSIONS|{DESK_SCHEDULE_EDIT,'activity.recap'}):
                     allowed.add(DESK_SCHEDULE_EDIT)
                     break
             return allowed
         return {p for role in roles for p in role.get('permissions',[]) if p in PERMISSIONS}
 
     def _require_admin_remaining(self,data):
-        if not any('users.manage' in self._permissions(data,u) for u in data['users'].values()):
-            raise ValueError('At least one active account must manage users')
+        required={'users.manage','roles.manage'}
+        if not any(required<=self._permissions(data,user) for user in data['users'].values()):
+            raise ValueError('At least one active account must manage users and roles')
 
     def _role_list(self,data,roles):
         if not isinstance(roles,list) or not roles or any(not isinstance(r,str) or r not in data['roles'] for r in roles):
@@ -224,10 +247,12 @@ class ProfileAccounts(GuideAccounts):
             if not user or user.get('disabled') or not valid:raise PermissionError('Incorrect login')
             self.attempts.pop(client,None);self.account_attempts.pop(account,None)
             if _verify_only:return user['id']
-            previous_login=user.get('last_login')
+            previous_login=(user.get('recap_since') or user.get('last_login')) if can_see_recap(self._permissions(self.data,user)) else None
             login_at=datetime.fromtimestamp(self.wall_clock(),timezone.utc).isoformat(timespec='microseconds')
             data=self._copy()
-            data['users'][user['id']]['last_login']=login_at
+            account=data['users'][user['id']]
+            account['last_login']=login_at
+            account['recap_since']=previous_login
             write_private(self.path,data)
             self.data=data
             token=secrets.token_urlsafe(40)
@@ -236,13 +261,44 @@ class ProfileAccounts(GuideAccounts):
             if remember:self.remembered.issue(token,user['id'],self._credential_id(user),user.get('intro',{}).get('assigned'))
             self.sessions[token]={'user':user['id'],'expires':now+(REMEMBER_LIFETIME if remember else SESSION_LIFETIME),'seen':now,'guide_assignment':deepcopy(user.get('intro',{}).get('assigned')),
                                   **({'remembered_credential':self._credential_id(user)} if remember else {})}
-            self.sessions[token]['login_window']=(previous_login,login_at)
             return token
 
     def login_window(self,token):
         with self.lock:
-            session,_=self._session(token)
-            return session.get('login_window',(None,None))
+            _,user=self._session(token)
+            upper=max(filter(None,(user.get('last_login'),user.get('recap_reset_at'))),default=None)
+            return user.get('recap_since'),upper,bool(user.get('recap_reset_at'))
+
+    def reset_recap(self,token,ident):
+        with self.lock:
+            self.authorize(token,'users.manage')
+            user=self.data['users'].get(ident) if isinstance(ident,str) else None
+            if not user:raise ValueError('Account not found')
+            self.require_user_edit(token,user,user['roles'])
+            if not can_see_recap(self._permissions(self.data,user)):
+                raise ValueError('Brugeren skal have adgang til Sket siden sidst.')
+            current=datetime.fromtimestamp(self.wall_clock(),timezone.utc)
+            data=self._copy()
+            account=data['users'][ident]
+            account['recap_since']=(user.get('recap_since') or user.get('recap_last_since')
+                                    or (current-timedelta(days=7)).isoformat(timespec='microseconds'))
+            account['recap_reset_at']=current.isoformat(timespec='microseconds')
+            write_private(self.path,data)
+            self.data=data
+
+    def acknowledge_recap(self,token,login_at):
+        with self.lock:
+            _,user=self._session(token)
+            since,upper,_=self.login_window(token)
+            if not can_see_recap(self._permissions(self.data,user)) or not isinstance(login_at,str) or login_at!=upper or not since:
+                return
+            data=self._copy()
+            account=data['users'][user['id']]
+            account['recap_last_since']=since
+            account['recap_since']=None
+            account.pop('recap_reset_at',None)
+            write_private(self.path,data)
+            self.data=data
 
     def logout(self,token):
         with self.lock:
@@ -279,9 +335,19 @@ class ProfileAccounts(GuideAccounts):
         if module=='users':merged.update(merged.pop('credential'))
         return merged
 
+    def require_role_edit(self,token,current,proposed):
+        ident=self.authorize(token,'roles.manage')
+        _,user=self._session(token)
+        rights=self._permissions(self.data,user)
+        if 'users.manage' not in rights:
+            for role in (current or {},proposed):
+                if role.get('desk_only') or not set(role.get('permissions',()))<=rights:
+                    raise PermissionError('Role exceeds delegated authority')
+        return ident
+
     def save_role(self,token,name,permissions,ident=None,*,base=None,language=None,desk_only=None):
         with self.lock:
-            self._admin(token);name=_name(name)
+            self.authorize(token,'roles.manage');name=_name(name)
             if not isinstance(permissions,list) or any(p not in PERMISSIONS for p in permissions):raise ValueError('Unknown permission')
             data=self._copy()
             if ident is not None and ident not in data['roles']:raise ValueError('Role not found')
@@ -298,9 +364,22 @@ class ProfileAccounts(GuideAccounts):
                 proposed['language']=language
             if desk_only:
                 proposed['desk_only']=True
-            data['roles'][ident]=self._review_account(data,'roles',data['roles'].get(ident),proposed,base,self.authorize(token,'users.manage'))
+            current=data['roles'].get(ident)
+            actor=self.require_role_edit(token,current,proposed)
+            data['roles'][ident]=self._review_account(data,'roles',current,proposed,base,actor)
             if any(r['id']!=ident and r['name'].casefold()==data['roles'][ident]['name'].casefold() for r in data['roles'].values()):raise ValueError('Role name already exists')
             self._require_admin_remaining(data);self._write(data);return ident
+
+    def _may_manage_roles(self,role_ids,rights):
+        return all(set(self.data['roles'][ident]['permissions'])<=rights for ident in role_ids)
+
+    def require_user_edit(self,token,current,role_ids):
+        ident=self.authorize(token,'users.manage')
+        _,actor=self._session(token)
+        rights=self._permissions(self.data,actor)
+        if 'roles.manage' not in rights and not self._may_manage_roles([*(current or {}).get('roles',[]),*role_ids],rights):
+            raise PermissionError('Account exceeds delegated authority')
+        return ident
 
     def save_user(self,token,name,roles,ident=None,disabled=False,password=None,*,base=None):
         with self.lock:
@@ -310,14 +389,15 @@ class ProfileAccounts(GuideAccounts):
             ident=ident or 'user-'+uuid.uuid4().hex;old=data['users'].get(ident)
             if any(u['id']!=ident and u['name'].casefold()==name.casefold() for u in data['users'].values()):raise ValueError('Account name already exists')
             if not old and password is None:raise ValueError('Choose an initial password')
+            actor=self.require_user_edit(token,old,roles)
             credential=_credential(password) if password is not None else {k:old[k] for k in ('salt','hash','iterations')}
             proposed={'id':ident,'name':name,'roles':roles,'disabled':disabled,**credential,
-                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login') if k in old} if old else {})}
+                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','recap_since','recap_last_since','recap_reset_at') if k in old} if old else {})}
             if old and base is not None and password is None:
                 # No password field in the form means the editor did not change
                 # the observed credential, even if another admin just reset it.
                 proposed.update({k:base[k] for k in ('salt','hash','iterations')})
-            data['users'][ident]=self._review_account(data,'users',old,proposed,base,self.authorize(token,'users.manage'))
+            data['users'][ident]=self._review_account(data,'users',old,proposed,base,actor)
             if any(u['id']!=ident and u['name'].casefold()==data['users'][ident]['name'].casefold() for u in data['users'].values()):raise ValueError('Account name already exists')
             self._require_admin_remaining(data)
             if disabled or password is not None:self.remembered.revoke_user(ident)
@@ -327,15 +407,35 @@ class ProfileAccounts(GuideAccounts):
 
     def overview(self,token):
         with self.lock:
-            self._admin(token);data=self._copy()
+            _,actor=self._session(token)
+            rights=self._permissions(self.data,actor)
+            if not {'users.manage','roles.manage'} & rights:raise PermissionError('Permission denied')
+            data=self._copy()
             users=[{**{k:u[k] for k in ('id','name','roles','disabled')},'guide':{'onboarded':bool(u.get('onboarded')),'assigned':deepcopy(u.get('intro',{}).get('assigned')),'completed_assignment':u.get('intro',{}).get('completed_assignment','')}} for u in data['users'].values()]
-            return {'users':users,'roles':list(data['roles'].values())}
+            if 'roles.manage' not in rights:
+                users=[user for user in users if self._may_manage_roles(user['roles'],rights)]
+            roles=list(data['roles'].values())
+            editable=[role['id'] for role in roles if 'roles.manage' in rights and (
+                'users.manage' in rights or not role.get('desk_only') and set(role['permissions'])<=rights)]
+            return {'users':users if 'users.manage' in rights else [],'roles':roles,'editable_roles':editable,
+                    'assignable_roles':[role['id'] for role in roles if 'roles.manage' in rights or self._may_manage_roles([role['id']],rights)]}
+
+    def _account_review_visible(self,row,rights):
+        module=row['module']
+        current=self.data[module].get(row['record_id'])
+        if module=='roles':
+            return 'roles.manage' in rights and ('users.manage' in rights or bool(
+                current and not current.get('desk_only') and set(current['permissions'])<=rights))
+        return 'users.manage' in rights and ('roles.manage' in rights or bool(
+            current and self._may_manage_roles(current['roles'],rights)))
 
     def reviews(self,token):
         with self.lock:
-            self._admin(token);result=[]
+            result=[]
+            _,actor=self._session(token)
+            rights=self._permissions(self.data,actor)
             for row in self.data.get('reviews',[]):
-                if row.get('resolved'):continue
+                if row.get('resolved') or not self._account_review_visible(row,rights):continue
                 item=deepcopy(row)
                 current=self.data[item['module']].get(item['record_id'],{})
                 item['record_label']=('Bruger ' if item['module']=='users' else 'Rolle ')+current.get('name','')
@@ -348,10 +448,12 @@ class ProfileAccounts(GuideAccounts):
 
     def acknowledge_review(self,token,ident):
         with self.lock:
-            self._admin(token);data=self._copy()
+            data=self._copy()
             row=next((r for r in data.get('reviews',[]) if r['id']==ident),None)
-            if not row:raise ValueError('Kontorettelsen findes ikke.')
-            row.update(resolved=True,reviewed_by=self.authorize(token,'users.manage'),reviewed_at=datetime.now(timezone.utc).isoformat())
+            _,actor=self._session(token)
+            if not row or not self._account_review_visible(row,self._permissions(self.data,actor)):
+                raise ValueError('Kontorettelsen findes ikke.')
+            row.update(resolved=True,reviewed_by=actor['id'],reviewed_at=datetime.now(timezone.utc).isoformat())
             self._write(data)
 
     def online(self,token):
