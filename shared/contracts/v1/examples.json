@@ -275,6 +275,60 @@
           "reason_code": "loan_closed"
         }
       }
+    },
+    {
+      "name": "return complete missing completion",
+      "data": {
+        "event_type": "digital.return",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "expected_loan_revision": 1,
+          "expected_cycle_revision": 1,
+          "complete": true
+        }
+      }
+    },
+    {
+      "name": "return false with completion",
+      "data": {
+        "event_type": "digital.return",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": 1,
+          "loan_id": "00000000-0000-4000-8000-000000000103",
+          "expected_loan_revision": 1,
+          "expected_cycle_revision": 1,
+          "complete": false,
+          "completion_id": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "physical committed missing revisions",
+      "data": {
+        "event_type": "physical.retain.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000101",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000103",
+          "loan_id": "00000000-0000-4000-8000-000000000104",
+          "status": "committed",
+          "reason_code": "none"
+        }
+      }
+    },
+    {
+      "name": "IB new registration missing IB ID",
+      "data": {
+        "event_type": "ib.case.result",
+        "payload": {
+          "case_id": "00000000-0000-4000-8000-000000000101",
+          "case_revision": 1,
+          "status": "new_in_desktop"
+        }
+      }
     }
   ],
   "positive_transport": {
