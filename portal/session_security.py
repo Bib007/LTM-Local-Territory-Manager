@@ -149,7 +149,8 @@ class SessionSecurity:
         self._window = None
         self._counts = {}
         # No live session data in main DB, its rollback journal or backup.
-        db.execute("PRAGMA temp_store=MEMORY")
+        if db.execute("PRAGMA temp_store").fetchone()[0] != 2:
+            db.execute("PRAGMA temp_store=MEMORY")
         require(db.execute("PRAGMA temp_store").fetchone()[0] == 2)
         db.execute("""CREATE TEMP TABLE b11_sessions (
             token_hash BLOB PRIMARY KEY NOT NULL, csrf_hash BLOB NOT NULL,

@@ -153,6 +153,12 @@ class AccountAdministration:
         try:
             self._db.execute("UPDATE instance SET ib_enabled=ib_enabled")
             result = self._apply(command)
+            # B12 credentials are revision-bound. A stale snapshot cannot
+            # resurrect a key, including after a later explicit reactivation.
+            if self._db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+                self._db.execute("""UPDATE b12_credentials SET revoked=1
+                    WHERE account_id=? AND (revision<>? OR ?=0)""",
+                    (result.account_id, result.revision, int(result.enabled)))
             self._db.execute("RELEASE b10_account")
             return result
         except BaseException as exc:

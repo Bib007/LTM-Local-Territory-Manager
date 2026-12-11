@@ -109,8 +109,12 @@ class Reply:
 class ContentTransport:
     def __init__(self, db, authority, *, origin, keys, routes=None,
                  verify_passkey=None, verify_recovery=None, challenge=None,
-                 clock=None, monotonic=None):
+                 clock=None, monotonic=None, auth_rate=None, auth_finalize=None,
+                 auth_revoke=None):
         p.require(type(keys) is ServerKeys)
+        self._auth_rate = auth_rate
+        self._auth_finalize = auth_finalize
+        self._auth_revoke = auth_revoke
         keys.public()
         self._active = keys
         self._retiring = {}
@@ -286,7 +290,12 @@ class ContentTransport:
             self._retiring.pop(kid,None)
 
     def revoke_account(self, account_id):
-        self._b11.revoke_account(account_id)
+        if self._auth_revoke is None:
+            self._b11.revoke_account(account_id)
+        else:
+            with self._b11._transaction(None, self._origin):
+                self._auth_revoke(account_id)
+                self._cleanup()
 
     def _select(self, kid):
         # Pure lookup: never mutate DB or RAM within a request transaction.
@@ -462,7 +471,14 @@ class ContentTransport:
     def exchange(self, origin, token, compact):
         """Only wire adapter entry. All untrusted failures are neutral; no logs."""
         verified = None
+        evidence = None
         try:
+            # Charge durable ingress budget in its own committed transaction;
+            # failed assertions and rolled-back domain operations cannot refund it.
+            if self._auth_rate is not None:
+                with self._b11._transaction(None, self._origin):
+                    allowed = self._auth_rate(token)
+                p.require(allowed is True)
             p.require(type(compact) is str and 0 < len(compact) <= p.LIMIT)
             self._maintain_keys()
             with self._b11._transaction("content", origin, token) as now:
@@ -506,6 +522,9 @@ class ContentTransport:
                 p.require(type(result) is dict and self._check_message_deadline(m) is keys)
                 response = self._response(m, keys, encryption, result, cookie)
                 self._cleanup()
+                if self._auth_finalize is not None and evidence is not None and m["operation"] in (
+                        "auth.options", "auth.complete", "auth.recover", "auth.invitation.verify"):
+                    self._auth_finalize(evidence)
                 p.require(self._check_message_deadline(m) is keys)
                 return response  # contextmanager commits BEFORE the caller receives it.
         except (p.Denied, AccessDenied, RateLimited):
