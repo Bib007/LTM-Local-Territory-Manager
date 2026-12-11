@@ -1,0 +1,308 @@
+"""B12 synthetic tests; the grant adapter is a fixture, not an OTP implementation."""
+import base64
+import concurrent.futures
+import json
+import os
+import sqlite3
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from portal import content_profile as p
+from portal.account_administration import AccountCommand
+from portal.passkey_auth import create_passkey_transport, CHALLENGE_TTL, TOKEN_LIMIT
+from portal.session_security import VerifiedBinding
+from test_portal_content_encryption import Client, Fixture
+
+ORIGIN = "https://localhost:8799"
+BUNDLE = os.environ.get("B62_BROWSER_BUNDLE")
+
+
+class PasskeyFixture(Fixture):
+    def __init__(self, origin=ORIGIN, *, live=False, grant=True):
+        self.grant_enabled = grant
+        super().__init__(origin, live=live)
+
+    def service(self):
+        self.db.execute("""CREATE TABLE IF NOT EXISTS test_b12_grants (
+            grant_id TEXT PRIMARY KEY, purpose TEXT NOT NULL, account_id TEXT NOT NULL,
+            publisher_id TEXT NOT NULL, installation_id TEXT NOT NULL, epoch_id TEXT NOT NULL,
+            revision INTEGER NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL
+        ) STRICT""")
+
+        def grant(ctx, evidence):
+            p.require(self.db.in_transaction and type(evidence.body) is bytes)
+            data = p.loads(evidence.body)
+            p.require(set(data)=={"grant_id"})
+            row=self.db.execute("SELECT * FROM test_b12_grants WHERE grant_id=?",
+                                (p.uuid(data["grant_id"]),)).fetchone()
+            p.require(row is not None and row[1]==evidence.operation
+                      and row[4:6]==(ctx.installation_id,ctx.epoch_id)
+                      and self.clock().timestamp()<row[7] and row[8]==0)
+            p.require(self.db.execute("UPDATE test_b12_grants SET used=1 WHERE grant_id=? AND used=0",
+                                     (row[0],)).rowcount==1)
+            return VerifiedBinding(row[2],row[3],row[4],row[5],row[6],None,
+                                   datetime.fromtimestamp(row[7],timezone.utc))
+
+        from urllib.parse import urlsplit
+        return create_passkey_transport(self.db,self.authority(),origin=self.origin,
+            rp_id=urlsplit(self.origin).hostname,keys=self.server,
+            verify_grant=grant if self.grant_enabled else None,clock=self.clock,monotonic=self.monotonic)
+
+    def grant(self,purpose="auth.invitation.verify",account=None,publisher=None,revision=1):
+        key=str(uuid4())
+        self.db.execute("INSERT INTO test_b12_grants VALUES(?,?,?,?,?,?,?,?,0)",
+            (key,purpose,account or self.a,publisher or self.pub,self.i,self.e,revision,
+             int((self.clock()+timedelta(minutes=5)).timestamp())))
+        return {"grant_id":key}
+
+    def second_account(self):
+        from portal.fixtures import fixture_id
+        a,pub=fixture_id("account",2),fixture_id("publisher",2)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.authority().apply(AccountCommand("create",a,pub,0,1))
+            self.authority().apply(AccountCommand("snapshot",a,pub,1,1,
+                role="publisher",group_id=self.g,enabled=True))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return a,pub
+
+
+def denied(result):
+    return result is None or result.get("status")=="rejected"
+
+
+class PasskeyPolicy(unittest.TestCase):
+    def setUp(self):
+        self.f=PasskeyFixture()
+        self.addCleanup(self.f.close)
+
+    def test_pre_auth_and_grant_scope(self):
+        f=self.f
+        c=Client(f);c.begin()
+        self.assertTrue(denied(c.send("auth.options",{"account_id":f.a})))
+        self.assertTrue(denied(c.send("auth.complete",{"credential":{}})))
+        grant=f.grant()
+        self.assertEqual(c.send("auth.invitation.verify",grant)["kind"],"recovery_only")
+        self.assertTrue(denied(c.send("me",{})))
+        self.assertTrue(denied(c.send("auth.options",{"account_id":str(uuid4())})))
+        self.assertEqual(c.send("auth.options",{"account_id":f.a})["kind"],"registration")
+        d=Client(f);d.begin()
+        self.assertTrue(denied(d.send("auth.invitation.verify",grant)))
+        self.assertEqual(f.count("b12_credentials"),0)
+
+    def test_no_grant_provider_or_wrong_purpose(self):
+        f=self.f
+        c=Client(f);c.begin()
+        grant=f.grant()
+        self.assertTrue(denied(c.send("auth.recover",grant)))
+        f.grant_enabled=False;f.restart()
+        c=Client(f);c.begin()
+        self.assertTrue(denied(c.send("auth.invitation.verify",grant)))
+        self.assertEqual(f.db.execute("SELECT used FROM test_b12_grants").fetchone()[0],0)
+
+    def test_durable_rate_budget_and_clock_regression(self):
+        f=self.f
+        token=p.b64(b"x"*32)
+        # Malformed compact requests still charge; denied transactions do not refund.
+        for _ in range(TOKEN_LIMIT):
+            self.assertEqual(f.transport.exchange(f.origin,token,"bad").status,400)
+        self.assertEqual(f.db.execute("SELECT attempts FROM b12_rate_tokens").fetchone()[0],TOKEN_LIMIT)
+        f.restart()
+        self.assertEqual(f.transport.exchange(f.origin,token,"bad").status,400)
+        self.assertEqual(f.db.execute("SELECT attempts FROM b12_rate_tokens").fetchone()[0],TOKEN_LIMIT)
+        self.assertEqual(f.db.execute("SELECT minute_count FROM b12_rate_state").fetchone()[0],TOKEN_LIMIT+1)
+        f.advance(61)
+        f.transport.exchange(f.origin,token,"bad")
+        self.assertEqual(f.db.execute("SELECT attempts FROM b12_rate_tokens").fetchone()[0],1)
+        f.restart();f.advance(-61)
+        self.assertEqual(f.transport.exchange(f.origin,token,"bad").status,400)
+        self.assertEqual(f.db.execute("SELECT attempts FROM b12_rate_tokens").fetchone()[0],1)
+
+    def test_options_expire_and_restart(self):
+        f=self.f
+        c=Client(f);c.begin()
+        c.send("auth.invitation.verify",f.grant())
+        opts=c.send("auth.options",{"account_id":f.a})
+        f.advance(CHALLENGE_TTL)
+        self.assertTrue(denied(c.send("auth.complete",{"credential":{}})))
+        # New options prune the expired challenge, not renew its old bytes.
+        newer=c.send("auth.options",{"account_id":f.a})
+        self.assertNotEqual(opts["publicKey"]["challenge"],newer["publicKey"]["challenge"])
+        f.restart()
+        self.assertEqual(f.count("temp.b12_challenges"),0)
+        self.assertTrue(denied(c.send("auth.options",{"account_id":f.a})))
+
+
+@unittest.skipUnless(BUNDLE,"B12 isolated workflow supplies B62 browser bundle")
+class PasskeyChromium(unittest.TestCase):
+    def setUp(self):
+        from playwright.sync_api import sync_playwright
+        self.pw=sync_playwright().start()
+        self.addCleanup(self.pw.stop)
+        self.browser=self.pw.chromium.launch()
+        self.addCleanup(self.browser.close)
+        self.context=self.browser.new_context()
+        self.page=self.context.new_page()
+        helper=(Path(__file__).resolve().parents[2]/"portal/frontend/passkey.mjs").read_text()
+        bundle=Path(BUNDLE).read_text()
+        self.f=PasskeyFixture()
+        self.addCleanup(self.f.close)
+        # Playwright's synthetic HTTPS origin. Real Chromium WebAuthn and Web
+        # Crypto, but no public network and no proxy/TLS claim for this fixture.
+        # B62's independent regression covers actual TLS-terminating proxy.
+        def route(r):
+            url=r.request.url
+            if url==ORIGIN+"/":
+                return r.fulfill(status=200,content_type="text/html",body="<html><title>Synthetic</title></html>")
+            if url==ORIGIN+"/passkey.mjs":
+                return r.fulfill(status=200,content_type="text/javascript",body=helper)
+            if url==ORIGIN+"/content.js":
+                return r.fulfill(status=200,content_type="text/javascript",body=bundle)
+            return r.abort()
+        self.page.route("**/*",route)
+        self.page.goto(ORIGIN)
+        self.page.evaluate("async()=>{window.pk=await import('/passkey.mjs')}")
+        self.cdp=self.context.new_cdp_session(self.page)
+        self.cdp.send("WebAuthn.enable")
+        self.authenticator=self.cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{
+            "protocol":"ctap2","transport":"internal","hasResidentKey":True,
+            "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True
+        }})["authenticatorId"]
+
+    def collect(self,options):
+        self.assertIn(options["kind"],("registration","authentication"))
+        return self.page.evaluate("async o=>pk.collectPasskey(o)",options)
+
+    def register(self,account=None,publisher=None,purpose="auth.invitation.verify"):
+        f=self.f;a=account or f.a
+        c=Client(f);c.begin()
+        self.assertEqual(c.send(purpose,f.grant(purpose,a,publisher))["kind"],"recovery_only")
+        opts=c.send("auth.options",{"account_id":a})
+        raw=self.collect(opts)
+        self.assertEqual(c.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+        return c,raw
+
+    def assertion(self,account=None):
+        c=Client(self.f);c.begin()
+        opts=c.send("auth.options",{"account_id":account or self.f.a})
+        return c,self.collect(opts)
+
+    def resign(self,raw,*,origin=None,challenge=None,rp=None,uv=True):
+        # Only the disposable virtual authenticator's key is available to this
+        # test. Re-sign negative fixtures to isolate each semantic check from
+        # an accidental bad-signature rejection.
+        from cryptography.hazmat.primitives import hashes,serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        import hashlib
+        entries=self.cdp.send("WebAuthn.getCredentials",{"authenticatorId":self.authenticator})["credentials"]
+        key=next(x for x in entries if base64.b64decode(x["credentialId"])==p.unb64(raw["rawId"]))
+        private=serialization.load_der_private_key(base64.b64decode(key["privateKey"]),password=None)
+        response=dict(raw["response"])
+        client=json.loads(p.unb64(response["clientDataJSON"]))
+        if origin is not None:client["origin"]=origin
+        if challenge is not None:client["challenge"]=challenge
+        data=json.dumps(client,separators=(",",":")).encode()
+        auth=bytearray(p.unb64(response["authenticatorData"]))
+        if rp is not None:auth[:32]=hashlib.sha256(rp.encode()).digest()
+        if not uv:auth[32]&=~4
+        signature=private.sign(bytes(auth)+hashlib.sha256(data).digest(),ec.ECDSA(hashes.SHA256()))
+        response.update(clientDataJSON=p.b64(data),authenticatorData=p.b64(auth),signature=p.b64(signature))
+        return dict(raw,response=response)
+
+    def test_registration_login_and_negative_proofs(self):
+        f=self.f
+        c,registered=self.register()
+        self.assertEqual(f.count("b12_credentials"),1)
+        self.assertEqual(c.send("session.logout",{}),{"closed":True})
+        # Fresh browser client keys and session must work with existing passkey.
+        good,raw=self.assertion()
+        self.assertEqual(good.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+        self.assertTrue(denied(good.send("auth.complete",{"credential":raw})))
+        # Each invalid proof has its own live challenge/session.
+        for label in ("origin","rp","challenge","signature","uv","userHandle","credential"):
+            with self.subTest(label=label):
+                c,raw=self.assertion()
+                if label=="origin":bad=self.resign(raw,origin="https://wrong.invalid")
+                elif label=="rp":bad=self.resign(raw,rp="wrong.invalid")
+                elif label=="challenge":bad=self.resign(raw,challenge=p.b64(b"z"*32))
+                elif label=="uv":bad=self.resign(raw,uv=False)
+                elif label=="signature":bad=dict(raw,response=dict(raw["response"],signature=p.b64(b"wrong")))
+                elif label=="userHandle":bad=dict(raw,response=dict(raw["response"],userHandle=p.b64(b"wrong")))
+                else:bad=dict(raw,id=p.b64(b"unknown"),rawId=p.b64(b"unknown"))
+                self.assertTrue(denied(c.send("auth.complete",{"credential":bad})))
+                self.assertEqual(c.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+        other,pub=f.second_account()
+        self.register(other,pub)
+        a,raw=self.assertion()
+        b=Client(f);b.begin();b.send("auth.options",{"account_id":other})
+        self.assertTrue(denied(b.send("auth.complete",{"credential":raw})))
+        # A challenge signed with a different confirmed B62 client/session
+        # must not be accepted, even when both target the same account.
+        b2=Client(f);b2.begin();b2.send("auth.options",{"account_id":f.a})
+        self.assertTrue(denied(b2.send("auth.complete",{"credential":raw})))
+        self.assertEqual(a.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+
+    def test_registration_negative_and_atomic_rollback(self):
+        from unittest.mock import patch
+        f=self.f;c=Client(f);c.begin()
+        c.send("auth.invitation.verify",f.grant())
+        raw=self.collect(c.send("auth.options",{"account_id":f.a}))
+        data=json.loads(p.unb64(raw["response"]["clientDataJSON"]))
+        data["origin"]="https://wrong.invalid"
+        bad=dict(raw,response=dict(raw["response"],clientDataJSON=p.b64(json.dumps(data).encode())))
+        self.assertTrue(denied(c.send("auth.complete",{"credential":bad})))
+        self.assertEqual(f.count("b12_credentials"),0)
+        with patch.object(f.transport,"_response",side_effect=RuntimeError("synthetic rollback")):
+            self.assertIsNone(c.send("auth.complete",{"credential":raw}))
+        self.assertEqual(f.count("b12_credentials"),0)
+        self.assertEqual(f.count("temp.b12_challenges"),1)
+        self.assertEqual(c.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+        self.assertEqual(f.count("b12_credentials"),1)
+
+    def test_expiry_concurrent_replay_revocation_restart(self):
+        from unittest.mock import patch
+        from portal import passkey_auth
+        f=self.f
+        self.register()
+        c,raw=self.assertion()
+        f.advance(CHALLENGE_TTL-2)
+        original=passkey_auth.verify_authentication_response
+        def late(**kw):
+            result=original(**kw)
+            f.advance(2)
+            return result
+        with patch.object(passkey_auth,"verify_authentication_response",side_effect=late):
+            self.assertTrue(denied(c.send("auth.complete",{"credential":raw})))
+        # Real assertion, one committed winner even with concurrent identical delivery.
+        c,raw=self.assertion()
+        m=c.prepare("auth.complete",{"credential":raw})
+        compact=c.seal(m)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            replies=list(pool.map(lambda _:c.wire(m,compact=compact),range(2)))
+        results=[c.open(r,m) for r in replies]
+        self.assertEqual(sum(r is not None and r.get("kind")=="authenticated" for r in results),1)
+        old,raw=self.assertion()
+        f.restart()
+        self.assertTrue(denied(old.send("auth.complete",{"credential":raw})))
+        fresh,raw=self.assertion()
+        self.assertEqual(fresh.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+        f.transport.revoke_account(f.a)
+        self.assertEqual(f.db.execute("SELECT revoked FROM b12_credentials").fetchone()[0],1)
+        self.assertTrue(denied(fresh.send("session.rotate",{})))
+        f.restart()
+        new=Client(f);new.begin()
+        self.assertTrue(denied(new.send("auth.options",{"account_id":f.a})))
+        recovered,_=self.register(purpose="auth.recover")
+        self.assertEqual(f.db.execute("SELECT count(*) FROM b12_credentials WHERE revoked=0").fetchone()[0],1)
+        f.change("disable",1,2)
+        self.assertEqual(f.db.execute("SELECT count(*) FROM b12_credentials WHERE revoked=0").fetchone()[0],0)
+        self.assertTrue(denied(recovered.send("session.rotate",{})))
+
+
+if __name__=="__main__":
+    unittest.main()
