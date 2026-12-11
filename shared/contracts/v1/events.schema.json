@@ -1,0 +1,1067 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://localterritorymanager.com/contracts/v1/events.schema.json",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.freeze"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "card_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "paper_removed": {
+              "const": true
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "card_revision",
+            "handover_id",
+            "paper_removed"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.grant"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "card_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "card_revision",
+            "handover_id"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.fence"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "handover_id"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.surrender"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "closing_watermark": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tombstone": {
+              "const": true
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "handover_id",
+            "closing_watermark",
+            "tombstone"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.release"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "closing_watermark": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "target": {
+              "const": "in_box"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "handover_id",
+            "closing_watermark",
+            "target"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.claim"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cycle_date": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "publisher_id",
+            "account_id",
+            "loan_revision",
+            "cycle_revision",
+            "cycle_date"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.retain"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expected_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "next_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "completion_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "completion_date": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "expected_loan_revision",
+            "expected_cycle_revision",
+            "next_cycle_revision",
+            "completion_id",
+            "completion_date"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.return"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expected_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "complete": {
+              "type": "boolean"
+            },
+            "completion_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "completion_date": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "expected_loan_revision",
+            "expected_cycle_revision",
+            "complete"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.revoke"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "reason": {
+              "enum": [
+                "admin",
+                "account_disabled",
+                "scope_changed",
+                "emergency"
+              ]
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "physical.retain.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor_account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expected_card_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "completion_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "card_id",
+            "loan_id",
+            "publisher_id",
+            "account_id",
+            "actor_account_id",
+            "expected_card_revision",
+            "expected_loan_revision",
+            "expected_cycle_revision",
+            "completion_date",
+            "auth_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "physical.retain.result"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "source_payload_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "status": {
+              "enum": [
+                "committed",
+                "rejected"
+              ]
+            },
+            "reason_code": {
+              "enum": [
+                "none",
+                "loan_closed",
+                "loan_changed",
+                "wrong_borrower",
+                "scope_revoked",
+                "stale_card",
+                "invalid_date",
+                "conflict"
+              ]
+            },
+            "committed_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "committed_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "completion_id": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "loan_id",
+            "status",
+            "reason_code"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "authorization.snapshot"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "group_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "role": {
+              "enum": [
+                "publisher",
+                "group_assistant",
+                "group_overseer",
+                "administrator"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "issued_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "auth_revision",
+            "account_id",
+            "publisher_id",
+            "group_id",
+            "role",
+            "enabled",
+            "issued_at",
+            "expires_at"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "authorization.revoke"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "reason": {
+              "enum": [
+                "disabled",
+                "group_changed",
+                "emergency",
+                "role_changed"
+              ]
+            }
+          },
+          "required": [
+            "auth_revision",
+            "account_id",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "account.invite"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "invitation_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "account_id",
+            "publisher_id",
+            "auth_revision",
+            "invitation_id",
+            "expires_at"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "account.disable"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "account_id",
+            "auth_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.address.report"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "address_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "address_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "ib_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "card_id",
+            "loan_id",
+            "address_id",
+            "address_revision",
+            "ib_id",
+            "ib_date",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.note.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "card_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "ib_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "card_id",
+            "loan_id",
+            "note",
+            "ib_date",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.delete.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expected_ib_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "ib_id",
+            "expected_ib_revision",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.date.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expected_ib_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "new_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "ib_id",
+            "expected_ib_revision",
+            "new_date",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.case.result"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "status": {
+              "enum": [
+                "pending_admin",
+                "approved",
+                "rejected",
+                "conflict",
+                "new_in_desktop"
+              ]
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "case_id",
+            "case_revision",
+            "status"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "group.proposal"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "group_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "actor_account_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "proposal_kind": {
+              "enum": [
+                "contact_correction",
+                "card_followup"
+              ]
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "group_id",
+            "actor_account_id",
+            "proposal_kind",
+            "description",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    }
+  ]
+}
