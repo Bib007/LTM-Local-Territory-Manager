@@ -1,0 +1,40 @@
+"""Explicit synthetic ASGI adapter; not installed on the normal portal app."""
+from starlette.requests import Request
+from starlette.responses import Response
+
+from .content_profile import LIMIT
+from .content_transport import ContentTransport, Reply
+from .session_security import COOKIE, SECURITY_HEADERS
+
+
+def install_content_route(app, transport):
+    if type(transport) is not ContentTransport:
+        raise TypeError("Trusted transport required")
+
+    def response(reply):
+        headers = dict(SECURITY_HEADERS)
+        if reply.cookie is not None:
+            headers["Set-Cookie"] = reply.cookie
+        return Response(reply.body, status_code=reply.status, headers=headers,
+                        media_type="application/jose" if reply.encrypted else "text/plain")
+
+    @app.post("/v1/content")
+    async def content(request: Request):
+        try:
+            if (request.url.query or request.headers.getlist("content-type") != ["application/jose"]
+                    or len(request.headers.getlist("origin")) != 1
+                    or len(request.headers.getlist("cookie")) > 1):
+                return response(Reply(400, "DENIED"))
+            tokens = [part.partition("=")[2].strip() for part in request.headers.get("cookie", "").split(";")
+                      if part.partition("=")[0].strip() == COOKIE]
+            if len(tokens) > 1:
+                return response(Reply(400, "DENIED"))
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > LIMIT:
+                    return response(Reply(400, "DENIED"))
+                raw.extend(chunk)
+            return response(transport.exchange(request.headers["origin"], tokens[0] if tokens else None,
+                                               raw.decode("ascii")))
+        except Exception:
+            return response(Reply(400, "DENIED"))

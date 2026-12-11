@@ -276,9 +276,13 @@ class SessionSecurity:
     def start(self, origin):
         """Anonymous assertion-only context, not a login or recovery grant."""
         with self._transaction("start", origin) as now:
-            i, e = self._instance()
-            return self._issue(Context(str(uuid4()), "pre_auth", i, e, None, None, None, None),
-                               now, now + PRE_AUTH)
+            return self._start_locked(now)
+
+    def _start_locked(self, now):
+        require(self._db.in_transaction)
+        i, e = self._instance()
+        return self._issue(Context(str(uuid4()), "pre_auth", i, e, None, None, None, None),
+                           now, now + PRE_AUTH)
 
     def _binding(self, result, old, kind):
         require(type(result) is VerifiedBinding
@@ -300,67 +304,79 @@ class SessionSecurity:
     def recover(self, request):
         require(type(request) is Request)
         with self._transaction("bootstrap", request.origin, request.token) as now:
-            digest, old, _ = self._load(request, now, ("pre_auth",))
-            require(callable(self._verify_recovery))
-            result = self._verify_recovery(old, request.evidence)
-            ctx = self._binding(result, old, "recovery_only")
-            # The incoming grant must still be live after its verifier returns.
-            _, _, (grant_cap,) = self._recheck(request, ("pre_auth",), old,
-                                               deadlines=(result.expires_at,))
-            _, _, fresh = self._policy(ctx)
-            checked, _, bounds = self._recheck(request, ("pre_auth",), old,
-                                               deadlines=(result.expires_at, fresh),
-                                               caps=(grant_cap, now + RECOVERY))
-            until = min(bounds)
-            # Verified recovery revokes all old account contexts in this TX.
-            # B12 owns durable credential/challenge revocation as well.
-            self._db.execute("DELETE FROM temp.b11_sessions WHERE account_id=?", (ctx.account_id,))
-            self._delete(digest)
-            return self._issue(ctx, checked, until)
+            return self._recover_locked(request, now)
+
+    def _recover_locked(self, request, now):
+        require(self._db.in_transaction)
+        digest, old, _ = self._load(request, now, ("pre_auth",))
+        require(callable(self._verify_recovery))
+        result = self._verify_recovery(old, request.evidence)
+        ctx = self._binding(result, old, "recovery_only")
+        # The incoming grant must still be live after its verifier returns.
+        _, _, (grant_cap,) = self._recheck(request, ("pre_auth",), old,
+                                           deadlines=(result.expires_at,))
+        _, _, fresh = self._policy(ctx)
+        checked, _, bounds = self._recheck(request, ("pre_auth",), old,
+                                           deadlines=(result.expires_at, fresh),
+                                           caps=(grant_cap, now + RECOVERY))
+        until = min(bounds)
+        # Verified recovery revokes all old account contexts in this TX.
+        # B12 owns durable credential/challenge revocation as well.
+        self._db.execute("DELETE FROM temp.b11_sessions WHERE account_id=?", (ctx.account_id,))
+        self._delete(digest)
+        return self._issue(ctx, checked, until)
 
     def options(self, request):
         require(type(request) is Request)
         with self._transaction("bootstrap", request.origin, request.token) as now:
-            kinds = ("pre_auth", "recovery_only")
-            digest, ctx, _ = self._load(request, now, kinds)
-            caps = ()
-            if ctx.kind == "recovery_only":
-                _, _, fresh = self._policy(ctx)
-                _, cap, _ = self._recheck(request, kinds, ctx, deadlines=(fresh,))
-                caps = (cap,)
-            require(callable(self._challenge))
-            # This adapter must return only B12 challenge options, never domain data.
-            result = self._challenge(ctx, request.evidence)
-            self._recheck(request, kinds, ctx, caps=caps)
-            if ctx.kind == "recovery_only":
-                _, _, fresh = self._policy(ctx)
-                _, until, _ = self._recheck(request, kinds, ctx, deadlines=(fresh,), caps=caps)
-                self._db.execute("""UPDATE temp.b11_sessions
-                    SET absolute_until=?,idle_until=min(idle_until,?)
-                    WHERE token_hash=?""", (until, until, digest))
-            return result
+            return self._options_locked(request, now)
+
+    def _options_locked(self, request, now):
+        require(self._db.in_transaction)
+        kinds = ("pre_auth", "recovery_only")
+        digest, ctx, _ = self._load(request, now, kinds)
+        caps = ()
+        if ctx.kind == "recovery_only":
+            _, _, fresh = self._policy(ctx)
+            _, cap, _ = self._recheck(request, kinds, ctx, deadlines=(fresh,))
+            caps = (cap,)
+        require(callable(self._challenge))
+        # This adapter must return only B12 challenge options, never domain data.
+        result = self._challenge(ctx, request.evidence)
+        self._recheck(request, kinds, ctx, caps=caps)
+        if ctx.kind == "recovery_only":
+            _, _, fresh = self._policy(ctx)
+            _, until, _ = self._recheck(request, kinds, ctx, deadlines=(fresh,), caps=caps)
+            self._db.execute("""UPDATE temp.b11_sessions
+                SET absolute_until=?,idle_until=min(idle_until,?)
+                WHERE token_hash=?""", (until, until, digest))
+        return result
 
     def complete(self, request):
         require(type(request) is Request)
         with self._transaction("bootstrap", request.origin, request.token) as now:
-            kinds = ("pre_auth", "recovery_only")
-            digest, old, _ = self._load(request, now, kinds)
-            caps = ()
-            if old.kind == "recovery_only":
-                _, _, fresh = self._policy(old)
-                _, cap, _ = self._recheck(request, kinds, old, deadlines=(fresh,))
-                caps = (cap,)
-            require(callable(self._verify_passkey) and callable(self._verify_client))
-            result = self._verify_passkey(old, request.evidence)
-            self._recheck(request, kinds, old, caps=caps)
-            ctx = self._binding(result, old, "authenticated")
-            _, _, fresh = self._policy(ctx)
-            checked, _, bounds = self._recheck(request, kinds, old, deadlines=(fresh,), caps=caps)
-            # A successful passkey creates a new context, not an extension of
-            # recovery/pre-auth. Anchor the new absolute cap to request start.
-            until = min(now + ABSOLUTE, bounds[0])
-            self._delete(digest)
-            return self._issue(ctx, checked, until)
+            return self._complete_locked(request, now)
+
+    def _complete_locked(self, request, now):
+        require(self._db.in_transaction)
+        kinds = ("pre_auth", "recovery_only")
+        digest, old, _ = self._load(request, now, kinds)
+        caps = ()
+        if old.kind == "recovery_only":
+            _, _, fresh = self._policy(old)
+            _, cap, _ = self._recheck(request, kinds, old, deadlines=(fresh,))
+            caps = (cap,)
+        require(callable(self._verify_passkey) and callable(self._verify_client))
+        result = self._verify_passkey(old, request.evidence)
+        self._recheck(request, kinds, old, caps=caps)
+        ctx = self._binding(result, old, "authenticated")
+        _, _, fresh = self._policy(ctx)
+        checked, _, bounds = self._recheck(request, kinds, old, deadlines=(fresh,), caps=caps)
+        # A successful passkey creates a new context, not an extension of
+        # recovery/pre-auth. Anchor the new absolute cap to request start.
+        until = min(now + ABSOLUTE, bounds[0])
+        self._delete(digest)
+        return self._issue(ctx, checked, until)
 
     def _authenticated(self, request, now, operation, body):
         digest, ctx, until = self._load(request, now, ("authenticated",))
@@ -386,31 +402,43 @@ class SessionSecurity:
         require(type(request) is Request and callable(handler)
                 and operation not in ("rotate", "logout"))
         with self._transaction("protected", request.origin, request.token) as now:
-            digest, _, until, policy, session, checked = self._authenticated(request, now, operation, body)
-            # Authorization linearizes at the final successful check under
-            # BEGIN IMMEDIATE, immediately before dispatch. The trusted
-            # handler's domain result is published only after COMMIT.
-            result = handler(policy, session, body)
-            self._db.execute("""UPDATE temp.b11_sessions SET absolute_until=?,idle_until=?
-                WHERE token_hash=?""", (until, min(checked + IDLE, until), digest))
-            return result
+            return self._protected_locked(request, now, operation, body, handler)
+
+    def _protected_locked(self, request, now, operation, body, handler):
+        require(self._db.in_transaction)
+        digest, _, until, policy, session, checked = self._authenticated(request, now, operation, body)
+        # Authorization linearizes at the final successful check under
+        # BEGIN IMMEDIATE, immediately before dispatch. The trusted
+        # handler's domain result is published only after COMMIT.
+        result = handler(policy, session, body)
+        self._db.execute("""UPDATE temp.b11_sessions SET absolute_until=?,idle_until=?
+            WHERE token_hash=?""", (until, min(checked + IDLE, until), digest))
+        return result
 
     def rotate(self, request):
         require(type(request) is Request)
         with self._transaction("protected", request.origin, request.token) as now:
-            digest, ctx, until, _, _, checked = self._authenticated(request, now, "rotate", b"")
-            self._delete(digest)
-            # New context ID, independent token/CSRF; same verified client key,
-            # no TTL reset. B62 must bind each proof to the NEW context ID.
-            return self._issue(replace(ctx, session_id=str(uuid4())), checked, until)
+            return self._rotate_locked(request, now)
+
+    def _rotate_locked(self, request, now):
+        require(self._db.in_transaction)
+        digest, ctx, until, _, _, checked = self._authenticated(request, now, "rotate", b"")
+        self._delete(digest)
+        # New context ID, independent token/CSRF; same verified client key,
+        # no TTL reset. B62 must bind each proof to the NEW context ID.
+        return self._issue(replace(ctx, session_id=str(uuid4())), checked, until)
 
     def logout(self, request):
         require(type(request) is Request)
         with self._transaction("protected", request.origin, request.token) as now:
-            digest, ctx, _ = self._load(request, now, ("pre_auth", "recovery_only", "authenticated"))
-            if ctx.kind == "authenticated":
-                self._authenticated(request, now, "logout", b"")
-            self._delete(digest)
+            return self._logout_locked(request, now)
+
+    def _logout_locked(self, request, now):
+        require(self._db.in_transaction)
+        digest, ctx, _ = self._load(request, now, ("pre_auth", "recovery_only", "authenticated"))
+        if ctx.kind == "authenticated":
+            self._authenticated(request, now, "logout", b"")
+        self._delete(digest)
         return clear_cookie_header()
 
     def revoke_account(self, account_id):

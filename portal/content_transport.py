@@ -1,0 +1,395 @@
+"""B62 synthetic content boundary. No default app routes or real B12 verifier.
+
+Only trusted server code constructs adapters. Owns one B11 service/connection;
+all bootstrap, client binding, replay metadata and domain dispatch share its
+BEGIN IMMEDIATE. No plaintext result escapes exchange().
+"""
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from . import content_profile as p
+from .access_policy import AccessDenied
+from .content_replay import ReplayJournal
+from .session_security import (SessionSecurity, Request, VerifiedBinding,
+                               RateLimited, cookie_header, clear_cookie_header)
+
+AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
+                  "auth.recover", "session.rotate", "session.logout"))
+DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "cards.s12",
+                    "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
+                    "requests.status", "groups.mine", "groups.proposals",
+                    "statistics.congregation", "ib.address.reports", "ib.note.requests",
+                    "ib.delete.requests", "ib.date.requests", "ib.cases"))
+MUTATIONS = frozenset(("cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
+                      "groups.proposals", "ib.address.reports", "ib.note.requests",
+                      "ib.delete.requests", "ib.date.requests"))
+
+
+@dataclass(frozen=True, repr=False)
+class ServerKeys:
+    signing: object
+    encryption: object
+
+    def public(self):
+        s, e = p.public_jwk(self.signing), p.public_jwk(self.encryption)
+        # Reject public-only, invalid or reused keys during trusted setup.
+        p.require("d" in self.signing.as_dict(private=True)
+                  and "d" in self.encryption.as_dict(private=True) and p.kid(s) != p.kid(e))
+        return s, e
+
+    @property
+    def encryption_kid(self):
+        return p.kid(self.public()[1])
+
+
+@dataclass(frozen=True, repr=False)
+class VerifiedEnvelope:
+    """Trusted B62 -> B12/B11 handoff. Exact immutable canonical body, no cookie/CSRF."""
+    operation: str
+    body: bytes
+    payload_sha256: str
+    request_id: str
+    operation_id: str
+    client_id: str
+    signing_kid: str
+    encryption_kid: str
+    installation_id: str
+    epoch_id: str
+    session_id: str
+    auth_revision: int | None
+    expires_at: int
+    request_hash: str
+
+
+@dataclass(frozen=True, repr=False)
+class Route:
+    """Trusted domain adapter, never selected/constructed by browser input.
+
+    validate(body)->True: exact operation schema.
+    handler(policy, session, evidence)->dict: authorize with B09, commit durable
+    domain outcome in this same transaction. retry(...) reads SAME journalled
+    outcome and reauthorizes current scope; never mutates or replays handler.
+    """
+    validate: object
+    handler: object
+    retry: object
+
+
+@dataclass(frozen=True, repr=False)
+class Binding:
+    session_id: str
+    client_id: str
+    signing: bytes
+    encryption: bytes
+    server_kid: str
+    challenge: str | None
+    confirmed: int
+
+    def keys(self):
+        return p.loads(self.signing), p.loads(self.encryption)
+
+
+@dataclass(frozen=True, repr=False)
+class Reply:
+    status: int
+    body: str
+    cookie: str | None = None
+    encrypted: bool = False
+
+
+class ContentTransport:
+    def __init__(self, db, authority, *, origin, keys, routes=None,
+                 verify_passkey=None, verify_recovery=None, challenge=None,
+                 clock=None, monotonic=None):
+        p.require(type(keys) is ServerKeys)
+        keys.public()
+        self._active = keys
+        self._retiring = {}
+        self._revoked = set()
+        self._origin = origin
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._db = db
+        self._routes = dict(routes or {})
+        p.require(set(self._routes) <= DOMAIN and all(
+            type(r) is Route and all(callable(f) for f in (r.validate, r.handler, r.retry))
+            for r in self._routes.values()))
+        self._journal = ReplayJournal(db)
+
+        def passkey(ctx, evidence):
+            p.require(callable(verify_passkey))
+            result = verify_passkey(ctx, evidence)
+            p.require(type(result) is VerifiedBinding and result.client_id == evidence.client_id)
+            return result
+
+        self._b11 = SessionSecurity(db, authority, origin=origin, clock=self._clock,
+            monotonic=monotonic, verify_passkey=passkey, verify_recovery=verify_recovery,
+            challenge=challenge, verify_client=self._verify_client)
+        db.execute("""CREATE TEMP TABLE b62_bindings (
+            session_id TEXT PRIMARY KEY NOT NULL, client_id TEXT UNIQUE NOT NULL,
+            signing BLOB NOT NULL, encryption BLOB NOT NULL, server_kid TEXT NOT NULL,
+            challenge TEXT, confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1))
+        ) STRICT""")
+
+    def _time(self):
+        value = self._clock()
+        p.require(isinstance(value, datetime) and value.tzinfo is timezone.utc)
+        return int(value.timestamp())
+
+    def _descriptor(self, keys, instance):
+        s, e = keys.public()
+        return p.validate_descriptor(dict(profile=p.PROFILE, contract_version=p.VERSION,
+            origin=self._origin, installation_id=instance[0], security_epoch_id=instance[1],
+            signing_jwk=s, encryption_jwk=e, signing_kid=p.kid(s), encryption_kid=p.kid(e)))
+
+    def descriptor(self):
+        """LOCAL trusted admin export only. Never serve as online trust root."""
+        with self._b11._transaction(None, self._origin):
+            p.require(self._active is not None)
+            return self._descriptor(self._active, self._b11._instance())
+
+    def rotate_keys(self, keys, *, overlap_seconds=0):
+        """Trusted synthetic operator only. Bounded overlap; no new bootstrap on old key."""
+        p.require(type(keys) is ServerKeys and type(overlap_seconds) is int
+                  and 0 <= overlap_seconds <= 300)
+        keys.public()
+        with self._b11._lock:
+            now = self._b11._now()
+            self._expire_keys(now)
+            new = keys.encryption_kid
+            p.require(new not in self._revoked and new not in self._retiring
+                      and (self._active is None or new != self._active.encryption_kid))
+            # Never reuse a signing or encryption key across generations or usages.
+            used = set(self._revoked)
+            for old in ([self._active] if self._active is not None else []) + [
+                    item[0] for item in self._retiring.values()]:
+                used.update(p.kid(k) for k in old.public())
+            p.require(not (used & {p.kid(k) for k in keys.public()}))
+            if self._active is not None:
+                old = self._active
+                if overlap_seconds:
+                    self._retiring[old.encryption_kid] = (old, now + overlap_seconds)
+                else:
+                    self._revoked.update(p.kid(k) for k in old.public())
+            self._active = keys
+
+    def _expire_keys(self, now):
+        for kid, (keys, until) in list(self._retiring.items()):
+            if now >= until:
+                self._revoked.update(p.kid(k) for k in keys.public())
+                del self._retiring[kid]
+
+    def revoke_key(self, kid):
+        """Trusted server-only key generation revocation, serialized with B11."""
+        p.unb64(kid, 32)
+        with self._b11._lock:
+            if self._active is not None and self._active.encryption_kid == kid:
+                self._revoked.update(p.kid(k) for k in self._active.public())
+                self._active = None
+            if kid in self._retiring:
+                keys, _ = self._retiring.pop(kid)
+                self._revoked.update(p.kid(k) for k in keys.public())
+            self._revoked.add(kid)
+
+    def revoke_account(self, account_id):
+        self._b11.revoke_account(account_id)
+
+    def _select(self, kid, now):
+        self._expire_keys(now)
+        p.require(kid not in self._revoked)
+        if self._active is not None and self._active.encryption_kid == kid:
+            return self._active
+        p.require(kid in self._retiring)
+        return self._retiring[kid][0]
+
+    def _cleanup(self):
+        self._db.execute("""DELETE FROM temp.b62_bindings
+            WHERE session_id NOT IN (SELECT session_id FROM temp.b11_sessions)""")
+
+    def _binding(self, sid):
+        row = self._db.execute("SELECT * FROM temp.b62_bindings WHERE session_id=?", (sid,)).fetchone()
+        p.require(row is not None)
+        return Binding(*row)
+
+    def _store(self, binding):
+        self._db.execute("INSERT INTO temp.b62_bindings VALUES (?,?,?,?,?,?,?)",
+                         (binding.session_id, binding.client_id, binding.signing,
+                          binding.encryption, binding.server_kid, binding.challenge, binding.confirmed))
+
+    def _match(self, message, descriptor, signing, encryption, ctx=None):
+        p.require(message["direction"] == p.B2P and
+            (message["origin"], message["installation_id"], message["security_epoch_id"],
+             message["server_signing_kid"], message["server_encryption_kid"],
+             message["client_signing_kid"], message["client_encryption_kid"]) ==
+            (self._origin, descriptor["installation_id"], descriptor["security_epoch_id"],
+             descriptor["signing_kid"], descriptor["encryption_kid"], p.kid(signing), p.kid(encryption)))
+        if ctx is not None:
+            p.require((message["session_id"], message["auth_revision"]) == (ctx.session_id, ctx.revision))
+            if ctx.kind == "authenticated":
+                p.require(ctx.client_id == message["client_id"])
+
+    def _verified(self, m):
+        return VerifiedEnvelope(m["operation"], p.canonical(m["payload"]), m["payload_sha256"],
+            m["request_id"], m["operation_id"], m["client_id"], m["client_signing_kid"],
+            m["client_encryption_kid"], m["installation_id"], m["security_epoch_id"],
+            m["session_id"], m["auth_revision"], m["expires_at"], p.digest(m))
+
+    def _verify_client(self, ctx, operation, body, evidence):
+        if type(evidence) is not VerifiedEnvelope:
+            return False
+        expected = {"rotate": "session.rotate", "logout": "session.logout"}.get(operation, operation)
+        actual = b"" if expected in ("session.rotate", "session.logout") and evidence.body == b"{}" else evidence.body
+        return ((ctx.session_id, ctx.client_id, ctx.installation_id, ctx.epoch_id, ctx.revision,
+                 expected, body) == (evidence.session_id, evidence.client_id, evidence.installation_id,
+                 evidence.epoch_id, evidence.auth_revision, evidence.operation, actual)
+                and self._time() < evidence.expires_at)
+
+    def _new_context(self, secret):
+        req = Request(self._origin, secret.token, secret.csrf)
+        _, ctx, _ = self._b11._load(req, self._b11._now(),
+                                   ("pre_auth", "recovery_only", "authenticated"))
+        return ctx
+
+    def _transition(self, old, binding, secret):
+        new = self._new_context(secret)
+        p.require(new.session_id != old.session_id)
+        if new.kind == "authenticated":
+            p.require(new.client_id == binding.client_id)
+        self._db.execute("DELETE FROM temp.b62_bindings WHERE session_id=?", (old.session_id,))
+        self._store(Binding(new.session_id, binding.client_id, binding.signing,
+                            binding.encryption, binding.server_kid, None, 1))
+        return dict(session_id=new.session_id, auth_revision=new.revision,
+                    kind=new.kind, csrf=secret.csrf), cookie_header(secret.token)
+
+    def _response(self, m, keys, recipient, result, cookie=None):
+        now = self._time()
+        out = dict(m, direction=p.P2B, sender_id=m["installation_id"], recipient_id=m["client_id"],
+            key_id=m["server_signing_kid"], reply_to=p.digest(m), csrf=None,
+            nonce_id=str(uuid4()), issued_at=now, expires_at=now+p.TTL,
+            payload=result, payload_sha256=p.digest(result))
+        return Reply(200, p.seal(out, keys.signing, recipient, now), cookie, True)
+
+    def _begin(self, m, keys, signing, encryption, now):
+        p.require(keys is self._active and m["auth_revision"] is None and m["session_id"] is None)
+        self._journal.reserve(m)
+        self._journal.bootstrap(m)
+        secret = self._b11._start_locked(now)
+        ctx = self._new_context(secret)
+        challenge = secrets.token_urlsafe(32)
+        self._store(Binding(ctx.session_id, m["client_id"], p.canonical(signing),
+                            p.canonical(encryption), keys.encryption_kid, challenge, 0))
+        result = dict(session_id=ctx.session_id, auth_revision=None, kind=ctx.kind,
+                      csrf=secret.csrf, client_challenge=m["payload"]["client_challenge"],
+                      server_challenge=challenge)
+        return result, cookie_header(secret.token)
+
+    def _dispatch(self, m, ctx, binding, request, evidence, now):
+        op, payload = m["operation"], m["payload"]
+        self._journal.reserve(m)
+        if op in AUTH:
+            self._journal.bootstrap(m)
+        if op == "bootstrap.confirm":
+            p.require(ctx.kind == "pre_auth" and not binding.confirmed
+                      and set(payload) == {"server_challenge"}
+                      and type(payload["server_challenge"]) is str
+                      and secrets.compare_digest(payload["server_challenge"], binding.challenge))
+            self._db.execute("UPDATE temp.b62_bindings SET challenge=NULL,confirmed=1 WHERE session_id=?",
+                             (ctx.session_id,))
+            return {"confirmed": True}, None
+        p.require(binding.confirmed == 1)
+        if op == "auth.options":
+            p.require(ctx.kind in ("pre_auth", "recovery_only"))
+            return self._b11._options_locked(request, now), None
+        if op == "auth.complete":
+            p.require(ctx.kind in ("pre_auth", "recovery_only"))
+            return self._transition(ctx, binding, self._b11._complete_locked(request, now))
+        if op == "auth.recover":
+            p.require(ctx.kind == "pre_auth")
+            return self._transition(ctx, binding, self._b11._recover_locked(request, now))
+        if op == "session.rotate":
+            p.require(payload == {} and ctx.kind == "authenticated")
+            return self._transition(ctx, binding, self._b11._rotate_locked(request, now))
+        if op == "session.logout":
+            p.require(payload == {})
+            self._b11._logout_locked(request, now)
+            self._cleanup()
+            return {"closed": True}, clear_cookie_header()
+        p.require(ctx.kind == "authenticated" and op in self._routes)
+        route = self._routes[op]
+        p.require(route.validate(evidence.body) is True)
+        idem = None
+        if op in MUTATIONS:
+            idem = p.uuid(payload.get("idempotency_key"), random=True)
+        def handler(policy, session, body):
+            # B11 has checked current B09/B10 authority, revision and expiry under
+            # the writer lock. Retry branch never calls the mutating handler.
+            p.require(body == evidence.body and self._time() < evidence.expires_at)
+            duplicate = self._journal.domain(ctx, m, idem)
+            fn = route.retry if duplicate else route.handler
+            result = fn(policy, session, evidence)
+            p.require(type(result) is dict)
+            return result
+        return self._b11._protected_locked(request, now, op, evidence.body, handler), None
+
+    def exchange(self, origin, token, compact):
+        """Only wire adapter entry. All untrusted failures are neutral; no logs."""
+        verified = None
+        try:
+            p.require(type(compact) is str and 0 < len(compact) <= p.LIMIT)
+            with self._b11._transaction("content", origin, token) as now:
+                self._cleanup()
+                keys = self._select(p.outer_header(compact)["kid"], now)
+                descriptor = self._descriptor(keys, self._b11._instance())
+                parsed = p.decrypt(compact, keys.encryption)
+                peek = p.validate_message(parsed.peek(), self._time())
+                p.require(peek["direction"] == p.B2P)
+                if peek["operation"] == "bootstrap.begin":
+                    self._b11._rate(now, "start")
+                    p.require(set(peek["payload"]) == {"signing_jwk", "encryption_jwk", "client_challenge"})
+                    signing = peek["payload"]["signing_jwk"]
+                    encryption = peek["payload"]["encryption_jwk"]
+                    p.unb64(peek["payload"]["client_challenge"], 32)
+                    m = parsed.verify(signing, self._time())
+                    self._match(m, descriptor, signing, encryption)
+                    result, cookie = self._begin(m, keys, signing, encryption, now)
+                else:
+                    # Untrusted decrypted data may select only a B11 lookup.
+                    # Nothing is dispatched until verified with the stored keys.
+                    req = Request(origin, token, peek["csrf"])
+                    _, ctx, _ = self._b11._load(req, now,
+                                               ("pre_auth", "recovery_only", "authenticated"))
+                    binding = self._binding(ctx.session_id)
+                    signing, encryption = binding.keys()
+                    m = parsed.verify(signing, self._time())
+                    self._match(m, descriptor, signing, encryption, ctx)
+                    p.require(m["client_id"] == binding.client_id
+                              and binding.server_kid == keys.encryption_kid)
+                    verified = (m, keys, encryption)
+                    self._b11._rate(now, "protected" if ctx.kind == "authenticated" else "bootstrap",
+                                    self._b11._digest(b"rate:", token))
+                    evidence = self._verified(m)
+                    req = Request(origin, token, m["csrf"], evidence)
+                    result, cookie = self._dispatch(m, ctx, binding, req, evidence, now)
+                # Recheck profile TTL after trusted callbacks; fail closed if
+                # encryption/validation cannot finish before request expiry.
+                p.require(self._time() < m["expires_at"] and type(result) is dict)
+                response = self._response(m, keys, encryption, result, cookie)
+                p.require(self._time() < m["expires_at"])
+                self._cleanup()
+                return response  # contextmanager commits BEFORE the caller receives it.
+        except (p.Denied, AccessDenied, RateLimited):
+            # No recipient available on unverified/malformed input. If the
+            # request was authenticated to a live B11 binding, encrypt even denial.
+            if verified is not None:
+                try:
+                    m, keys, encryption = verified
+                    return self._response(m, keys, encryption,
+                        {"status": "rejected", "error": {"code": "DENIED", "message": "Denied",
+                         "retryable": False, "correlation_id": m["request_id"]}})
+                except Exception:
+                    pass
+            return Reply(400, "DENIED")
+        except Exception:
+            # Unknown outcome/commit failure: no success, exception or plaintext details.
+            return Reply(503, "UNAVAILABLE")
