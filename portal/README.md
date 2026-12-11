@@ -45,8 +45,8 @@ is byte-for-byte unchanged. 002_portal_schema.sql adds minimal card metadata,
 accounts (disabled by default), assignments (stable loan ID, account/publisher
 binding, digital generation vs physical scope, one active loan per card) and
 event metadata (stable event ID, epoch/stream/sequence uniqueness and hash).
-No raw event payloads, IB event types, credentials, sync, grants, authorization
-or state-machine operations are implemented. The storage schema is not the
+The B08 schema provides no raw event payloads, IB event types, credentials,
+sync or grants; B10 adds account authorization state separately below. The storage schema is not the
 A05 wire schema; later tasks must implement canonical UUID/date/payload/hash,
 authority, monotonic revisions, tombstones, complete event bodies and durable
 inbox/outbox validation before use.
@@ -172,7 +172,7 @@ snapshot; a prior disable is not weakened by revoke. Group membership, role,
 effective enable and auth_revision change together. Local deny is separate,
 sticky and dominates even a newer Desktop reactivation. B10 has no local-deny
 clear operation; a later independently authorized local recovery procedure
-must establish safe session invalidation and genverification before clearing it.
+must establish safe session invalidation and re-verification before clearing it.
 
 The verifier must authenticate the exact immutable internal command in the
 current installation and epoch. Separate local and Desktop verifiers default to

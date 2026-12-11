@@ -142,10 +142,10 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(state.group_id, self.h)
         self.assertEqual(self.db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
                                         (self.p,)).fetchone()[0], self.h)
-        self.actor(1, allowed=False)
         self.db.execute("BEGIN IMMEDIATE")
         self.assertIsNone(self.admin.authorization(self.a))  # old proof not fresh for new revision
         self.db.execute("ROLLBACK")
+        self.actor(1, allowed=False)
         self.assertEqual(self.actor(2).role, "group_assistant")
         self.apply(self.command("revoke", 2, 3, reason="group_changed"))
         self.actor(2, allowed=False)
@@ -153,6 +153,38 @@ class AccountTest(unittest.TestCase):
         self.denied(self.snapshot(3, 3))
         self.apply(self.snapshot(3, 4, group=self.g))
         self.actor(4)
+
+    def test_pending_revoke_blocks_same_revision_snapshot(self):
+        self.apply(self.command("create", 0, 1))
+        self.apply(self.command("revoke", 1, 2, reason="role_changed"))
+        self.denied(self.snapshot(2, 2))
+        self.apply(self.snapshot(2, 3))
+        self.actor(3)
+
+    def test_b09_rejects_cached_authorization_even_with_old_freshness(self):
+        self.create()
+        old = self.actor(1)
+
+        class Cached:
+            def authorization(self, account_id):
+                return old
+
+        self.apply(self.snapshot(1, 2, group=self.h))
+        self.db.execute("BEGIN IMMEDIATE")
+        policy = AccessPolicy(self.db, Cached(), clock=lambda: NOW)
+        for revision in (1, 2):
+            session = Session(self.a, self.p, self.install, self.epoch, revision, "authenticated")
+            with self.assertRaises(AccessDenied):
+                policy._actor(session)
+        self.db.execute("ROLLBACK")
+        fresh = self.actor(2)
+        old = fresh
+        self.apply(self.command("local_deny", 2, 2))
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.assertRaises(AccessDenied):
+            AccessPolicy(self.db, Cached(), clock=lambda: NOW)._actor(
+                Session(self.a, self.p, self.install, self.epoch, 2, "authenticated"))
+        self.db.execute("ROLLBACK")
 
     def test_concurrent_writers_and_rollback(self):
         self.create()

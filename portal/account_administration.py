@@ -175,7 +175,7 @@ class AccountAdministration:
             state = "disabled"
         elif c.action == "revoke":
             # Never weaken a previous disable or turn a pending account active.
-            if state == "active":
+            if state in ("active", "pending"):
                 state = "revoked"
         elif c.action == "snapshot":
             # A newer ordinary enabled snapshot cannot undo a disable.
