@@ -6,7 +6,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from portal.access_policy import (
-    AccessDenied, AccessPolicy, Authorization, DIGITAL, PHYSICAL, Freshness, Projection, Session,
+    AccessDenied, AccessPolicy, Authorization, DESKTOP_CALENDAR_RULE, DIGITAL, PHYSICAL,
+    DigitalLoanStatus, Freshness, OverdueDeadline, Projection, Session,
 )
 from portal.fixtures import fixture_id, generate
 from portal.storage import initialize_fresh
@@ -23,6 +24,7 @@ class Evidence:
         self.groups = {}
         self.stats = None
         self.deadlines = {}
+        self.digital_status = {}
         self.approve_statistics = False
 
     def authorization(self, account_id):
@@ -34,8 +36,12 @@ class Evidence:
     def group(self, group_id):
         return self.groups.get(group_id)
 
-    def overdue_deadline(self, group_id, card_id, group_revision, as_of, cycle_start):
-        return self.deadlines.get((group_id, card_id, group_revision, as_of, cycle_start))
+    def overdue_deadline(self, group_id, group_revision, publisher_id, card_id,
+                         loan_type, issued_date, as_of, cycle_start):
+        return self.deadlines.get(card_id)
+
+    def digital_loan_status(self, loan_id):
+        return self.digital_status.get(loan_id)
 
     def statistics(self):
         return self.stats
@@ -90,8 +96,15 @@ class AccessPolicyTest(unittest.TestCase):
         paper = next(m for m in self.evidence.groups[self.g1].payload["members"] if m["publisher_id"] == self.paper)
         paper["physical_loans"].append({"card_id": self.c4, "card_number": "TEST-004",
             "issued_date": "2026-07-01", "loan_type": "physical", "address": "TEST-PRIVATE"})
-        self.evidence.deadlines[(self.g1, self.c4, 1, "2026-12-11", None)] = "2026-11-01"
-        self.evidence.deadlines[(self.g1, self.c1, 1, "2026-12-11", "2026-11-01")] = "2027-03-01"
+        self.evidence.deadlines[self.c4] = OverdueDeadline(
+            self.g1, 1, self.paper, self.c4, "physical", "2026-07-01", "2026-07-01",
+            "2026-12-11", "2026-11-01", DESKTOP_CALENDAR_RULE, 1, 1, self.fresh)
+        self.evidence.deadlines[self.c1] = OverdueDeadline(
+            self.g1, 1, self.p1, self.c1, "digital", "2026-07-01", "2026-11-01",
+            "2026-12-11", "2027-03-01", DESKTOP_CALENDAR_RULE, 1, 1, self.fresh)
+        self.evidence.digital_status[self.l1] = DigitalLoanStatus(
+            self.l1, self.c1, self.p1, self.a1, 1, 1, 1, 1, "2026-07-01", "2026-11-01",
+            1, 1, fixture_id("handover", 1), True, False, self.fresh)
 
     def card(self, cid, scope):
         return {"projection_version": "1.0.0", "card_id": cid, "projection_revision": 1, "card_revision": 1,
@@ -244,6 +257,66 @@ class AccessPolicyTest(unittest.TestCase):
         self.evidence.deadlines.clear()
         self.denied(self.policy.group_status, self.s1, self.g1)
 
+    def test_deadline_binding_calendar_and_dates(self):
+        self.role("group_assistant")
+        original = self.evidence.deadlines[self.c4]
+        for patch in (
+            {"group_id": self.g2}, {"group_revision": 2}, {"publisher_id": self.p2},
+            {"card_id": self.c2}, {"loan_type": "digital"}, {"issued_date": "2026-07-02"},
+            {"as_of": "2026-12-12"}, {"rule": "120-days"}, {"config_revision": 2},
+            {"current_config_revision": 0}, {"cycle_start": "2026-06-30"},
+            {"cycle_start": "2026-12-12"}, {"cycle_start": "2026-02-30"},
+            {"deadline": "2026-10-29"}, {"deadline": "2026-06-01"}, {"deadline": "bad"},
+            {"freshness": replace(self.fresh, expires_at=NOW)},
+        ):
+            with self.subTest(patch=patch):
+                self.evidence.deadlines[self.c4] = replace(original, **patch)
+                self.denied(self.policy.group_status, self.s1, self.g1)
+        self.evidence.deadlines[self.c4] = original
+        digital = self.evidence.deadlines[self.c1]
+        self.evidence.deadlines[self.c1] = replace(digital, cycle_start="2026-10-01",
+                                                   deadline="2027-02-01")
+        self.denied(self.policy.group_status, self.s1, self.g1)
+        self.evidence.deadlines[self.c1] = digital
+        # Month-end clamping: Jul 31 + 4 months = Nov 30, not a fixed 120 days.
+        group = self.evidence.groups[self.g1]
+        paper = next(m for m in group.payload["members"] if m["publisher_id"] == self.paper)
+        paper["physical_loans"][0]["issued_date"] = "2026-07-31"
+        for as_of, overdue in (("2026-11-30", False), ("2026-12-01", True)):
+            group.payload["as_of"] = as_of
+            self.evidence.deadlines[self.c1] = replace(digital, as_of=as_of)
+            self.evidence.deadlines[self.c4] = replace(original, issued_date="2026-07-31",
+                cycle_start="2026-07-31", deadline="2026-11-30", as_of=as_of)
+            result = self.policy.group_status(self.s1, self.g1)
+            row = next(m for m in result if m["publisher_id"] == self.paper)
+            self.assertIs(row["loans"][0]["overdue_boolean"], overdue)
+
+    def test_digital_group_requires_current_grant_and_loan_status(self):
+        self.role("group_overseer")
+        original = self.evidence.cards[self.c1]
+        for projection in (None, replace(original, active=False), replace(original, grant=None),
+                           replace(original, current_revision=2),
+                           replace(original, freshness=replace(self.fresh, expires_at=NOW)),
+                           replace(original, grant=original.grant | {"generation": 2})):
+            self.evidence.cards[self.c1] = projection
+            self.denied(self.policy.group_status, self.s1, self.g1)
+        self.evidence.cards[self.c1] = original
+        current = self.evidence.digital_status[self.l1]
+        self.evidence.digital_status.clear()
+        self.denied(self.policy.group_status, self.s1, self.g1)
+        for patch in ({"active": False}, {"fenced": True}, {"fenced": None},
+                      {"loan_id": self.l2}, {"card_id": self.c2}, {"publisher_id": self.p2},
+                      {"account_id": self.a2}, {"loan_revision": 2}, {"cycle_revision": 2},
+                      {"auth_revision": 2}, {"card_revision": 2}, {"generation": 2},
+                      {"projection_revision": 2}, {"handover_id": self.g2},
+                      {"issued_date": "2026-07-02"}, {"cycle_start": "2026-10-01"},
+                      {"freshness": replace(self.fresh, expires_at=NOW)}):
+            with self.subTest(patch=patch):
+                self.evidence.digital_status[self.l1] = replace(current, **patch)
+                self.denied(self.policy.group_status, self.s1, self.g1)
+        self.evidence.digital_status[self.l1] = current
+        self.policy.group_status(self.s1, self.g1)
+
     def test_statistics_deny_by_default_and_no_differencing_filters(self):
         counts = dict.fromkeys(("completions","territories","completed_territories","missing",
                                 "assigned","home","missing_assigned","missing_home"), 1)
@@ -265,6 +338,35 @@ class AccessPolicyTest(unittest.TestCase):
         first = self.policy.congregation_statistics(self.s1)
         self.assertEqual(first, self.policy.congregation_statistics(self.s2))
         self.assertNotIn("ib_", str(first))
+        # The adapter gets no writable reference, including nested periods.
+        def inject_top(view):
+            view["ib_totals"] = {"ib_total": 99}
+            return True
+
+        def inject_nested(view):
+            view["periods"]["calendar"]["publisher_id"] = self.p2
+            return True
+
+        def alter_count(view):
+            view["territory_totals"]["visit_points"] = 999
+            return True
+
+        original_guard = self.evidence.disclosure_safe
+        for guard in (inject_top, inject_nested, alter_count):
+            self.evidence.disclosure_safe = guard
+            self.denied(self.policy.congregation_statistics, self.s1)
+        retained = []
+        def retain_view(view):
+            retained.append(view)
+            return True
+        self.evidence.disclosure_safe = retain_view
+        result = self.policy.congregation_statistics(self.s1)
+        with self.assertRaises(TypeError):
+            retained[0]["periods"]["calendar"]["completions"] = 99
+        self.assertEqual(result, first)
+        result["periods"]["calendar"]["completions"] = 50
+        self.assertEqual(retained[0]["periods"]["calendar"]["completions"], 1)
+        self.evidence.disclosure_safe = original_guard
         self.evidence.approve_statistics = False
         self.evidence.stats = replace(self.evidence.stats, current_revision=2,
                                       payload=data | {"statistics_revision":2})

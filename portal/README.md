@@ -116,17 +116,37 @@ these yet; no production provider or session is installed. Mutating operations
 must also implement their domain CAS, idempotency, journal and transaction.
 The policy does not create sessions, issue grants or mutate data.
 
-Group status uses the D group snapshot plus P active digital loan status.
-Desktop uses a strict calendar deadline from cycle_start (not issued_date);
-A05 group physical rows omit cycle_start and only carry overdue_days. Until
-B69/D provides an authoritative per-card deadline bound to current group
-revision/date, group status is denied, never guessed using a fixed day count.
-The disclosure service must certify the exact fixed congregation projection
-against small cells, complementary and historical differencing and all scoped
-information visible to recipients. No filter is accepted; no disclosure service
-is provided by B08/B09, so statistics remain denied absent that evidence.
-This deliberately does not claim that a synthetic positive guard or minimum
-group size proves privacy. No wire schema or migration changes.
+Group status uses the D group snapshot plus authoritative P active digital
+loan status. An assignment and matching card revision alone are insufficient:
+current projection/grant, generation, handover, live unfenced loan, matching
+account/publisher and loan/cycle/auth revisions, dates and freshness evidence
+are required. The provider must validate current fencing/tombstone state under
+the transaction lock; it must not derive proof from B08 assignments alone.
+
+Desktop's overdue-loans.js uses fourMonths(cycle_start) < state.today.
+app.js fourMonths adds four calendar months, clamps to the last day of the
+target month, and does not mark the deadline day itself overdue. A05
+group.status.project carries overdue_days but lacks versioned calendar/config
+semantics and physical cycle_start (including paper-only members). A versioned
+contract revision must be approved before D21/E69/F71 implement this flow.
+It must convey current configuration/rule, the physical cycle or equivalent
+authoritative evidence, and revision/date/binding semantics. No wire schema
+change is made here. The internal OverdueDeadline seam requires authenticated
+fresh proof bound to group/revision/as_of, publisher/card/loan type, issue and
+cycle dates, and the current configuration revision. The policy checks the
+known Desktop calendar rule against the supplied deadline; it never invents
+a deadline from issued_date or overdue_days and never uses a fixed 120-day
+fallback. Missing, invalid or inconsistent evidence denies the group result.
+
+E69 owns the actual statistical disclosure algorithm, including small cells,
+complement attacks, historical differencing and all scoped information visible
+to recipients. F71 must integrate the approved projections and enforce these
+guards at the actual browser boundary. The disclosure adapter must certify the
+exact fixed minimized projection and receives a detached recursively read-only
+mapping; attempted mutation cannot affect the response. No filter is accepted;
+no disclosure service is provided by B08/B09, so statistics remain denied
+absent that evidence. A synthetic positive guard or minimum group size does
+not prove privacy. No wire schema or migration changes.
 S-12 and free-text content must be sanitized by the authoritative adapter;
 a field allowlist alone cannot identify sensitive text hidden in an allowed
 field. Actual PDF validation, authenticated provider, clock/restore guard,

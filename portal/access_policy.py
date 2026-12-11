@@ -5,9 +5,12 @@ browser request. Construct per operation in the SAME transaction as its read
 or mutation; adapters must read the latest committed state under that lock.
 Missing evidence is a denial, not an invitation to manufacture test credentials.
 """
+from calendar import monthrange
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from math import isfinite
+from types import MappingProxyType
 from typing import Protocol
 from uuid import UUID
 
@@ -15,6 +18,8 @@ ROLES = frozenset(("publisher", "group_assistant", "group_overseer", "administra
 GROUP_ROLES = frozenset(("group_assistant", "group_overseer"))
 DIGITAL = "digital_reservation"
 PHYSICAL = "own_physical_loan"
+# Internal proof discriminator, NOT a new A05 wire version or a default threshold.
+DESKTOP_CALENDAR_RULE = "desktop_four_calendar_months_v1"
 
 
 class AccessDenied(PermissionError):
@@ -130,6 +135,70 @@ class Projection:
     front_verified: bool = False
 
 
+@dataclass(frozen=True)
+class OverdueDeadline:
+    """Internal server proof; D21/E69/F71 require an approved wire revision.
+
+    The provider authenticates the current D configuration and physical cycle,
+    ties them to this group snapshot, and reads current_config_revision under
+    the same lock. No proof can be derived solely from A05 overdue_days.
+    """
+    group_id: str
+    group_revision: int
+    publisher_id: str
+    card_id: str
+    loan_type: str
+    issued_date: str
+    cycle_start: str
+    as_of: str
+    deadline: str
+    rule: str
+    config_revision: int
+    current_config_revision: int
+    freshness: Freshness
+
+
+@dataclass(frozen=True)
+class DigitalLoanStatus:
+    """Current authoritative P loan/fencing evidence, independent of B08 row.
+
+    The adapter verifies the live grant, loan state and fencing/high-water
+    journal; it must not synthesize this proof from assignments alone.
+    """
+    loan_id: str
+    card_id: str
+    publisher_id: str
+    account_id: str
+    card_revision: int
+    loan_revision: int
+    cycle_revision: int
+    auth_revision: int
+    issued_date: str
+    cycle_start: str
+    generation: int
+    projection_revision: int
+    handover_id: str
+    active: bool
+    fenced: bool
+    freshness: Freshness
+
+
+def _desktop_deadline(cycle):
+    """Validate the known Desktop calendar rule, never infer a days threshold."""
+    year, month = divmod(cycle.year * 12 + cycle.month - 1 + 4, 12)
+    try:
+        return date(year, month + 1, min(cycle.day, monthrange(year, month + 1)[1]))
+    except (ValueError, OverflowError):
+        raise AccessDenied() from None
+
+
+def _readonly(value):
+    # All minimized statistics leaves are immutable strings or integers.
+    if type(value) is dict:
+        return MappingProxyType({key: _readonly(item) for key, item in value.items()})
+    return value
+
+
 class Authority(Protocol):
     """Trusted, transaction-bound provider; deliberately no production provider.
 
@@ -140,10 +209,12 @@ class Authority(Protocol):
     def authorization(self, account_id: str) -> Authorization | None: ...
     def card(self, card_id: str) -> Projection | None: ...
     def group(self, group_id: str) -> Projection | None: ...
-    def overdue_deadline(self, group_id: str, card_id: str, group_revision: int,
-                         as_of: str, cycle_start: str | None) -> str | None: ...
+    def overdue_deadline(self, group_id: str, group_revision: int, publisher_id: str,
+                         card_id: str, loan_type: str, issued_date: str, as_of: str,
+                         cycle_start: str | None) -> OverdueDeadline | None: ...
+    def digital_loan_status(self, loan_id: str) -> DigitalLoanStatus | None: ...
     def statistics(self) -> Projection | None: ...
-    def disclosure_safe(self, projection: dict) -> bool: ...
+    def disclosure_safe(self, projection: Mapping) -> bool: ...
 
 
 def _utc(value):
@@ -332,28 +403,68 @@ class AccessPolicy:
         require(data.get("group_id") == auth.group_id)
         day(data.get("as_of"))
         positive(data.get("overdue_days"))
-        return auth, data
+        return auth, instance, data
+
+    def _group_digital(self, loan, instance):
+        # The group role is authorized to see status, not the borrower's card
+        # details. Validate the same current grant/projection without exposing it.
+        proof, data = self._card(loan["card_id"], instance)
+        self._grant(proof, data)
+        require(positive(loan["generation"]) == data["generation"]
+                and positive(loan["card_revision"]) == data["card_revision"])
+        getter = getattr(self._authority, "digital_loan_status", None)
+        current = getter(loan["loan_id"]) if callable(getter) else None
+        require(type(current) is DigitalLoanStatus and current.active is True
+                and current.fenced is False)
+        self._fresh(current.freshness, instance)
+        for key in ("loan_id", "card_id", "publisher_id", "account_id"):
+            require(uuid(getattr(current, key)) == loan[key])
+        for key in ("card_revision", "loan_revision", "cycle_revision", "auth_revision", "generation"):
+            require(positive(getattr(current, key)) == loan[key])
+        require(current.issued_date == loan["issued_date"] and current.cycle_start == loan["cycle_start"]
+                and positive(current.projection_revision) == data["projection_revision"]
+                and uuid(current.handover_id) == data["handover_id"])
+
+    def _overdue(self, group, instance, publisher_id, card_id, loan_type, issued_date, cycle_start):
+        getter = getattr(self._authority, "overdue_deadline", None)
+        require(callable(getter))
+        evidence = getter(group["group_id"], group["group_revision"], publisher_id,
+                          card_id, loan_type, issued_date, group["as_of"], cycle_start)
+        require(type(evidence) is OverdueDeadline)
+        self._fresh(evidence.freshness, instance)
+        require(evidence.group_id == group["group_id"]
+                and positive(evidence.group_revision) == group["group_revision"]
+                and evidence.publisher_id == publisher_id and evidence.card_id == card_id
+                and evidence.loan_type == loan_type and evidence.issued_date == issued_date
+                and evidence.as_of == group["as_of"]
+                and evidence.rule == DESKTOP_CALENDAR_RULE
+                and positive(evidence.config_revision) == positive(evidence.current_config_revision))
+        issued, cycle, as_of = day(issued_date), day(evidence.cycle_start), day(evidence.as_of)
+        require(issued <= cycle <= as_of)
+        require(cycle_start is None or cycle == day(cycle_start))
+        deadline = day(evidence.deadline)
+        require(deadline == _desktop_deadline(cycle))
+        # Strict Desktop predicate: the deadline day itself is not overdue.
+        return as_of > deadline
 
     def group_status(self, session, group_id):
-        auth, data = self._group(session, group_id)
+        auth, instance, data = self._group(session, group_id)
         as_of = day(data["as_of"])
         members = self._rows("SELECT publisher_id FROM publishers WHERE group_id=?", (auth.group_id,))
         expected = {r["publisher_id"] for r in members}
         result, seen, cards = [], set(), set()
 
-        def status(card_id, card_number, issued_date, loan_type, cycle_start=None):
+        def status(publisher_id, card_id, card_number, issued_date, loan_type, cycle_start=None):
             uuid(card_id)
             require(card_id not in cards)
             cards.add(card_id)
             age = (as_of - day(issued_date)).days
             require(age >= 0)
-            # Desktop uses cycle start and calendar months, not a hardcoded day count.
-            deadline = self._authority.overdue_deadline(auth.group_id, card_id,
-                data["group_revision"], data["as_of"], cycle_start)
-            require(deadline is not None)
+            overdue = self._overdue(data, instance, publisher_id, card_id, loan_type,
+                                    issued_date, cycle_start)
             return {"card_id": card_id, "card_number": string(card_number, 40),
                     "issued_date": issued_date, "loan_type": loan_type, "age_days": age,
-                    "overdue_boolean": as_of > day(deadline)}
+                    "overdue_boolean": overdue}
 
         for member in sequence(data.get("members"), 1000):
             pid, name, physical = fields(member, ("publisher_id", "display_name", "physical_loans"))
@@ -366,21 +477,23 @@ class AccessPolicy:
                 uuid(cid)
                 card = self._one("SELECT number,card_revision FROM cards WHERE card_id=?", (cid,))
                 require(card["number"] == num)
-                active = self._rows("""SELECT publisher_id,scope,card_revision,issued_date
+                active = self._rows("""SELECT publisher_id,scope,card_revision,issued_date,cycle_start
                     FROM assignments WHERE card_id=? AND closed_at IS NULL""", (cid,))
                 # Paper-only members need no account. If an active B08 assignment
                 # exists, however, the authoritative group row must agree with it.
                 require(not active or (len(active) == 1 and active[0]["publisher_id"] == pid
                     and active[0]["scope"] == PHYSICAL and active[0]["card_revision"] == card["card_revision"]
                     and active[0]["issued_date"] == issued))
-                loans.append(status(cid, num, issued, kind))
-            digital = self._rows("""SELECT a.card_id,c.number,a.issued_date,a.cycle_start,
-                a.card_revision,c.card_revision AS current_card_revision FROM assignments a
+                cycle = active[0]["cycle_start"] if active else None
+                if active:
+                    day(cycle)
+                loans.append(status(pid, cid, num, issued, kind, cycle))
+            digital = self._rows("""SELECT a.*,c.number FROM assignments a
                 JOIN cards c ON c.card_id=a.card_id WHERE a.publisher_id=? AND a.scope=?
                 AND a.closed_at IS NULL""", (pid, DIGITAL))
             for loan in digital:
-                require(loan["card_revision"] == loan["current_card_revision"])
-                loans.append(status(loan["card_id"], loan["number"], loan["issued_date"],
+                self._group_digital(loan, instance)
+                loans.append(status(pid, loan["card_id"], loan["number"], loan["issued_date"],
                                     "digital", loan["cycle_start"]))
             result.append({"publisher_id": pid, "display_name": string(name, 200),
                            "group_id": auth.group_id, "loans": loans})
@@ -388,7 +501,7 @@ class AccessPolicy:
         return result
 
     def group_proposal(self, session, group_id, request):
-        auth, _ = self._group(session, group_id)
+        auth, _, _ = self._group(session, group_id)
         require(type(request) is dict and set(request) == {"proposal_kind", "description"})
         kind, description = fields(request, ("proposal_kind", "description"))
         require(type(kind) is str and kind in ("contact_correction", "card_followup"))
@@ -417,5 +530,12 @@ class AccessPolicy:
         # this exact minimized output against small cells, complements, all prior
         # releases and the own-group/own-loan information visible to any recipient.
         guard = getattr(self._authority, "disclosure_safe", None)
-        require(callable(guard) and guard(output) is True)
+        require(callable(guard))
+        # E69 gets a detached, recursively read-only snapshot. It cannot append
+        # forbidden fields, alter counts, or keep a reference to the response.
+        try:
+            approved = guard(_readonly(output))
+        except (TypeError, AttributeError):
+            raise AccessDenied() from None
+        require(approved is True)
         return output
