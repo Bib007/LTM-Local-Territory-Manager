@@ -76,7 +76,9 @@ export async function createContentClient(descriptor, trustedFingerprint) {
   const serverEnc = await jose.importJWK(d.encryption_jwk,'ECDH-ES');
   let signing = await jose.generateKeyPair('ES256'), encryption = await jose.generateKeyPair('ECDH-ES');
   require(signing.privateKey.extractable === false && encryption.privateKey.extractable === false);
-  const signingJwk=await jose.exportJWK(signing.publicKey), encryptionJwk=await jose.exportJWK(encryption.publicKey);
+  const publicOnly=({kty,crv,x,y})=>({kty,crv,x,y});
+  const signingJwk=publicOnly(await jose.exportJWK(signing.publicKey)),
+    encryptionJwk=publicOnly(await jose.exportJWK(encryption.publicKey));
   const signingKid=await kid(signingJwk), encryptionKid=await kid(encryptionJwk);
   require(new Set([signingKid,encryptionKid,d.signing_kid,d.encryption_kid]).size===4);
   const clientId=crypto.randomUUID(), seen=new Set();
@@ -96,6 +98,9 @@ export async function createContentClient(descriptor, trustedFingerprint) {
     require(uuid4RE.test(ids.request_id) && uuid4RE.test(ids.operation_id));
     require(payload!==null && typeof payload==='object' && !Array.isArray(payload)
       && encoder.encode(canonical(payload)).length<=32768);
+    // Capture once before asynchronous hashing/signing; caller mutations cannot
+    // change the bytes or logical IDs after this snapshot.
+    const snapshot=JSON.parse(canonical(payload));
     const issued=now(), m={profile:PROFILE,contract_version:VERSION,origin:d.origin,
       installation_id:d.installation_id,security_epoch_id:d.security_epoch_id,
       direction:B2P,client_id:clientId,client_signing_kid:signingKid,client_encryption_kid:encryptionKid,
@@ -104,7 +109,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
       session_id:context?.session_id??null,auth_revision:context?.auth_revision??null,
       endpoint:ENDPOINT,operation,operation_id:ids.operation_id,request_id:ids.request_id,
       nonce_id:crypto.randomUUID(),reply_to:null,issued_at:issued,expires_at:issued+TTL,
-      csrf:context?.csrf??null,payload_sha256:await digest(payload),payload:JSON.parse(canonical(payload))};
+      csrf:context?.csrf??null,payload_sha256:await digest(snapshot),payload:snapshot};
     const signed=await new jose.CompactSign(encoder.encode(canonical(m)))
       .setProtectedHeader({alg:'ES256',kid:signingKid}).sign(signing.privateKey);
     const compact=await new jose.CompactEncrypt(encoder.encode(signed))
@@ -167,15 +172,15 @@ export async function createContentClient(descriptor, trustedFingerprint) {
       require(operation==='session.logout'
         || (kind==='authenticated' && (domain.has(operation)||operation==='session.rotate'))
         || (kind!=='authenticated' && (operation==='auth.options'||operation==='auth.complete'))
-        || (kind==='pre_auth' && operation==='auth.recover'));
+        || (kind==='pre_auth' && ['auth.recover','auth.invitation.verify'].includes(operation)));
       busy=true;
-      const transition=['auth.complete','auth.recover','session.rotate','session.logout'].includes(operation);
+      const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout'].includes(operation);
       try {
         const out=await exchange(operation,payload,ids);
         if(out.status==='rejected')return out;
         if(operation==='auth.complete'||operation==='session.rotate') {
           exact(out,['session_id','auth_revision','kind','csrf']);applyContext(out,'authenticated');
-        } else if(operation==='auth.recover') {
+        } else if(operation==='auth.recover'||operation==='auth.invitation.verify') {
           exact(out,['session_id','auth_revision','kind','csrf']);applyContext(out,'recovery_only');
         } else if(operation==='session.logout') {
           exact(out,['closed']);require(out.closed===true);clear();

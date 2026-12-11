@@ -14,10 +14,11 @@ from . import content_profile as p
 from .access_policy import AccessDenied
 from .content_replay import ReplayJournal
 from .session_security import (SessionSecurity, Request, VerifiedBinding,
-                               RateLimited, cookie_header, clear_cookie_header)
+                               RateLimited, cookie_header, clear_cookie_header, _origin)
+from .storage import APPLICATION_ID, SCHEMA_VERSION
 
 AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
-                  "auth.recover", "session.rotate", "session.logout"))
+                  "auth.recover", "auth.invitation.verify", "session.rotate", "session.logout"))
 DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "cards.s12",
                     "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                     "requests.status", "groups.mine", "groups.proposals",
@@ -60,6 +61,11 @@ class VerifiedEnvelope:
     epoch_id: str
     session_id: str
     auth_revision: int | None
+    origin: str
+    server_signing_kid: str
+    server_encryption_kid: str
+    nonce_id: str
+    issued_at: int
     expires_at: int
     request_hash: str
 
@@ -109,13 +115,12 @@ class ContentTransport:
         self._active = keys
         self._retiring = {}
         self._revoked = set()
-        self._origin = origin
+        self._origin = _origin(origin)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._clock_lock = threading.Lock()
         self._last_utc = -1
         self._clock_failed = False
         self._db = db
-        self._provision_keys(keys)
         self._routes = dict(routes or {})
         p.require(set(self._routes) <= DOMAIN and all(
             type(r) is Route and all(callable(f) for f in (r.validate, r.handler, r.retry))
@@ -136,6 +141,9 @@ class ContentTransport:
             signing BLOB NOT NULL, encryption BLOB NOT NULL, server_kid TEXT NOT NULL,
             challenge TEXT, confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1))
         ) STRICT""")
+        # Validate trusted configuration and obtain the B11-owned connection
+        # before committing the public key provision record.
+        self._provision_keys(keys)
 
     def _provision_keys(self, keys):
         # Main-DB public generation metadata survives restart. Live private
@@ -144,7 +152,9 @@ class ContentTransport:
         p.require(not db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
                   and db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
                   and db.execute("PRAGMA synchronous").fetchone()[0] >= 2
-                  and bool(db.execute("PRAGMA database_list").fetchone()[2]))
+                  and bool(db.execute("PRAGMA database_list").fetchone()[2])
+                  and db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
+                  and db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION)
         db.execute("BEGIN IMMEDIATE")
         try:
             instance = db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
@@ -299,7 +309,8 @@ class ContentTransport:
         return VerifiedEnvelope(m["operation"], p.canonical(m["payload"]), m["payload_sha256"],
             m["request_id"], m["operation_id"], m["client_id"], m["client_signing_kid"],
             m["client_encryption_kid"], m["installation_id"], m["security_epoch_id"],
-            m["session_id"], m["auth_revision"], m["expires_at"], p.digest(m))
+            m["session_id"], m["auth_revision"], m["origin"], m["server_signing_kid"],
+            m["server_encryption_kid"], m["nonce_id"], m["issued_at"], m["expires_at"], p.digest(m))
 
     def _verify_client(self, ctx, operation, body, evidence):
         if type(evidence) is not VerifiedEnvelope:
@@ -370,7 +381,8 @@ class ContentTransport:
         if op == "auth.complete":
             p.require(ctx.kind in ("pre_auth", "recovery_only"))
             return self._transition(ctx, binding, self._b11._complete_locked(request, now))
-        if op == "auth.recover":
+        if op in ("auth.recover", "auth.invitation.verify"):
+            # B12 must distinguish purpose and verified one-use grant by operation.
             p.require(ctx.kind == "pre_auth")
             return self._transition(ctx, binding, self._b11._recover_locked(request, now))
         if op == "session.rotate":

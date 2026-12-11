@@ -83,14 +83,16 @@ class Fixture:
         def proof(ctx,evidence):
             # Synthetic B12 stand-in only; no actual credential verifier.
             p.require(self.db.in_transaction and evidence.session_id==ctx.session_id
-                      and evidence.operation=="auth.complete"
+                      and evidence.operation=="auth.complete" and evidence.origin==self.origin
+                      and evidence.server_signing_kid==p.kid(self.server.public()[0])
+                      and evidence.server_encryption_kid==p.kid(self.server.public()[1])
                       and evidence.body==p.canonical({"assertion":"SYNTHETIC_ASSERTION_CANARY"}))
             self.db.execute("INSERT INTO test_proofs VALUES (?)",(ctx.session_id,))
             return VerifiedBinding(self.a,self.pub,self.i,self.e,1,evidence.client_id)
 
         def recovery(ctx,evidence):
-            p.require(self.db.in_transaction and evidence.operation=="auth.recover"
-                      and evidence.session_id==ctx.session_id
+            p.require(self.db.in_transaction and evidence.operation in ("auth.recover","auth.invitation.verify")
+                      and evidence.origin==self.origin and evidence.session_id==ctx.session_id
                       and evidence.body==p.canonical({"otp":"SYNTHETIC_OTP_CANARY"}))
             self.db.execute("INSERT INTO test_proofs VALUES (?)",(ctx.session_id,))
             return VerifiedBinding(self.a,self.pub,self.i,self.e,1,None,self.clock()+timedelta(minutes=5))
@@ -320,6 +322,21 @@ class ContentTests(unittest.TestCase):
         self.f.change("disable",1,2)
         denied=new_client.prepare("cards.claim",payload())
         self.rejected(new_client,denied,new_client.wire(denied))
+
+    def test_invitation_and_live_epoch_change(self):
+        c=Client(self.f);c.begin()
+        self.assertEqual(c.send("auth.invitation.verify",{"otp":"SYNTHETIC_OTP_CANARY"})["kind"],"recovery_only")
+        self.assertEqual(c.send("auth.complete",{"assertion":"SYNTHETIC_ASSERTION_CANARY"})["kind"],"authenticated")
+        old=c.prepare("cards.claim",payload());compact=c.seal(old)
+        new_epoch=str(uuid4())
+        self.f.db.execute("UPDATE instance SET epoch_id=?",(new_epoch,))
+        self.rejected(c,old,c.wire(old,compact=compact))
+        with self.assertRaises(p.Denied):
+            self.f.transport.descriptor()
+        new=keys()
+        self.f.transport.rotate_keys(new)
+        self.assertEqual(self.f.transport.descriptor()["security_epoch_id"],new_epoch)
+        self.assertEqual(self.f.count("test_receipts"),0)
 
     def test_missing_b12_denies(self):
         f=Fixture(b12=False);self.addCleanup(f.close)

@@ -40,7 +40,7 @@ overrides for data paths or service options.
 
 ## Schema and migrations
 
-Schema version 3, same LTMP application_id as A06. The original 001_initial.sql
+Schema version 4 (B62), same LTMP application_id as A06. The original 001_initial.sql
 is byte-for-byte unchanged. 002_portal_schema.sql adds minimal card metadata,
 accounts (disabled by default), assignments (stable loan ID, account/publisher
 binding, digital generation vs physical scope, one active loan per card) and

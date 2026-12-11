@@ -46,6 +46,7 @@ class BrowserInterop(unittest.TestCase):
             origin_cert,origin_key=cert(directory,"origin")
             edge_cert,edge_key=cert(directory,"edge")
             seen=[]
+            tamper=[False]
             listener=socket.socket()
             listener.bind(("127.0.0.1",0))
             listener.listen(128)
@@ -63,6 +64,11 @@ class BrowserInterop(unittest.TestCase):
                     try:
                         conn.request(self.command,self.path,body=raw,headers=headers)
                         res=conn.getresponse();out=res.read()
+                        if tamper[0] and self.command=="POST" and res.status==200:
+                            tamper[0]=False
+                            parts=out.split(b".")
+                            parts[4]=(b"A" if parts[4][:1]!=b"A" else b"B")+parts[4][1:]
+                            out=b".".join(parts)
                         seen.append((self.command,self.path,dict(self.headers),raw,res.status,dict(res.headers),out))
                         self.send_response(res.status)
                         for k,v in res.getheaders():
@@ -114,10 +120,18 @@ class BrowserInterop(unittest.TestCase):
                         self.assertEqual(page.evaluate("()=>client.send('auth.recover',{otp:'SYNTHETIC_OTP_CANARY'})")["kind"],"recovery_only")
                         self.assertEqual(page.evaluate("()=>client.send('auth.options',{account:'SYNTHETIC_AUTH_CANARY'})")["challenge"],"SYNTHETIC_OPTIONS_CANARY")
                         self.assertEqual(page.evaluate("()=>client.send('auth.complete',{assertion:'SYNTHETIC_ASSERTION_CANARY'})")["kind"],"authenticated")
-                        result=page.evaluate("""async()=>{
+                        page.evaluate("""()=>{
                             window.ids=mod.newIds();window.data={idempotency_key:crypto.randomUUID(),value:'SYNTHETIC_REQUEST_CANARY'};
-                            return client.send('cards.claim',data,ids);
                         }""")
+                        # Commit occurs at origin but edge corrupts the authentication tag.
+                        # Browser must reject without rendering; exact logical retry uses a
+                        # fresh nonce and returns the original durable receipt.
+                        tamper[0]=True
+                        with self.assertRaises(Error):
+                            page.evaluate("()=>client.send('cards.claim',data,ids)")
+                        self.assertFalse(tamper[0])
+                        self.assertEqual(f.count("test_receipts"),1)
+                        result=page.evaluate("()=>client.send('cards.claim',data,ids)")
                         self.assertEqual(result["result"]["card"],"SYNTHETIC_CARD_CANARY")
                         self.assertEqual(result["result"]["ib"],"SYNTHETIC_IB_CANARY")
                         self.assertEqual(result["result"]["error"],"SYNTHETIC_ERROR_CANARY")
@@ -128,7 +142,17 @@ class BrowserInterop(unittest.TestCase):
                         self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
                     finally:
                         browser.close()
-                exchanges=[entry for entry in seen if entry[0]=="POST"]
+                # Plaintext and query-param attempts never become an API fallback.
+                conn=http.client.HTTPSConnection("localhost",proxy.server_port,
+                    context=ssl.create_default_context(cafile=str(edge_cert)),timeout=10)
+                try:
+                    conn.request("POST","/v1/content",body=b"plaintext",headers={"Origin":origin,"Content-Type":"application/json"})
+                    r=conn.getresponse();self.assertEqual((r.status,r.read()),(400,b"DENIED"))
+                    conn.request("POST","/v1/content?operation=cards.claim",body=b"plaintext",headers={"Origin":origin,"Content-Type":"application/jose"})
+                    r=conn.getresponse();self.assertEqual((r.status,r.read()),(400,b"DENIED"))
+                finally:
+                    conn.close()
+                exchanges=[entry for entry in seen if entry[0]=="POST" and entry[4]==200]
                 self.assertGreaterEqual(len(exchanges),10)
                 for method,path,headers,raw,status,response_headers,out in exchanges:
                     self.assertEqual(path,"/v1/content")
