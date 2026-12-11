@@ -1,66 +1,287 @@
-"""Fresh private SQLite per lifespan. No path/import/restore API in A06."""
+"""B08 synthetic SQLite storage. No arbitrary path, import, restore or Desktop access."""
 import hashlib
 import os
 import sqlite3
+import stat
 import tempfile
-from contextlib import contextmanager
+import time
+from contextlib import closing, contextmanager
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from .config import validate_slot
 from .fixtures import generate
 
-APPLICATION_ID = 0x4C544D50  # LTMP, not a Desktop schema identifier
+APPLICATION_ID = 0x4C544D50
 MIGRATION = Path(__file__).resolve().parent / "migrations" / "001_initial.sql"
+MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"))
+SCHEMA_VERSION = len(MIGRATIONS)
+DB_NAME = "portal.sqlite3"
+LOCK_NAME = ".service.lock"
 
 
-def initialize_fresh(connection, data):
-    """Versioned initialization of an empty DB only; never migrate unknown data."""
-    raw = MIGRATION.read_bytes()
+def _scripts():
+    return tuple(path.read_bytes() for path in MIGRATIONS)
+
+
+def _journal(scripts, version):
+    return [(i, hashlib.sha256(raw).hexdigest())
+            for i, raw in enumerate(scripts[:version], 1)]
+
+
+def _execute_script(connection, raw):
+    # Trusted numbered DDL, individually executed inside our transaction.
+    # executescript would implicitly commit; transaction control/ATTACH is forbidden.
+    statement = ""
+    for line in raw.decode("utf-8").splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            if not statement.lstrip().upper().startswith(
+                    ("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX ", "ALTER TABLE ")):
+                raise ValueError("Unsupported migration statement")
+            connection.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("Incomplete trusted migration")
+
+
+def _schema(connection):
+    return connection.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
+    ).fetchall()
+
+
+def _validate(connection, scripts, version, *, full=False):
+    if (version not in range(1, SCHEMA_VERSION + 1)
+            or connection.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
+            or connection.execute("PRAGMA user_version").fetchone()[0] != version):
+        raise ValueError("Unsupported portal database identity or version")
+    with closing(sqlite3.connect(":memory:")) as expected:
+        for raw in scripts[:version]:
+            _execute_script(expected, raw)
+        if _schema(connection) != _schema(expected):
+            raise ValueError("Unknown portal schema")
+    if connection.execute("SELECT version,checksum FROM schema_migrations ORDER BY version").fetchall() != _journal(scripts, version):
+        raise ValueError("Portal migration checksum or journal mismatch")
+    rows = connection.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
+    if len(rows) != 1 or rows[0][2] != 0:
+        raise ValueError("Invalid synthetic portal identity")
+    for value in rows[0][:2]:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError("Invalid portal identity")
+    if full:
+        if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("Portal database integrity check failed")
+        if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise ValueError("Portal foreign key check failed")
+        # A06/B07 fixtures are explicitly synthetic. Do not adopt non-fixture labels.
+        for table in ("groups", "publishers", "cards"):
+            if connection.execute(
+                    f"SELECT 1 FROM {table} WHERE label NOT GLOB 'TEST-*' LIMIT 1").fetchone():
+                raise ValueError("Only synthetic portal fixtures are accepted")
+
+
+def _seed(connection, data):
+    connection.execute("INSERT INTO instance VALUES (?,?,0)", (str(uuid4()), str(uuid4())))
+    connection.executemany("INSERT INTO groups VALUES (?,?)",
+                           [(r["group_id"], r["label"]) for r in data["groups"]])
+    connection.executemany("INSERT INTO publishers VALUES (?,?,?)",
+                           [(r["publisher_id"], r["group_id"], r["label"]) for r in data["publishers"]])
+    connection.executemany("INSERT INTO cards(card_id,number,label,card_revision) VALUES (?,?,?,?)",
+                           [(r["card_id"], r["number"], r["label"], r["card_revision"]) for r in data["cards"]])
+
+
+def _migrate(connection, *, fresh, data=None, target=SCHEMA_VERSION):
+    scripts = _scripts()
+    if target not in range(1, SCHEMA_VERSION + 1):
+        raise ValueError("Unsupported migration target")
     connection.execute("PRAGMA foreign_keys=ON")
-    connection.execute("PRAGMA journal_mode=DELETE")
-    connection.execute("PRAGMA synchronous=FULL")
     connection.execute("PRAGMA busy_timeout=5000")
+    # Do not change the journal format of an unrecognized existing database.
+    mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+    if mode != "delete" and not (fresh and mode == "memory"):
+        raise ValueError("Portal requires DELETE journal mode")
+    connection.execute("PRAGMA synchronous=FULL")
     connection.execute("BEGIN IMMEDIATE")
     try:
-        if (connection.execute("PRAGMA application_id").fetchone()[0] != 0
-                or connection.execute("PRAGMA user_version").fetchone()[0] != 0
-                or connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()):
-            raise ValueError("A06 accepts only a newly created empty database")
-        statement = ""
-        for line in raw.decode("utf-8").splitlines(keepends=True):
-            statement += line
-            if sqlite3.complete_statement(statement):
-                connection.execute(statement)
-                statement = ""
-        if statement.strip():
-            raise ValueError("Incomplete trusted schema migration")
-        connection.execute("INSERT INTO schema_migrations VALUES (1,?)", (hashlib.sha256(raw).hexdigest(),))
-        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
-        connection.execute("PRAGMA user_version=1")
-        connection.execute("INSERT INTO instance VALUES (?,?,0)", (str(uuid4()), str(uuid4())))
-        connection.executemany("INSERT INTO groups VALUES (?,?)", [(r['group_id'], r['label']) for r in data['groups']])
-        connection.executemany("INSERT INTO publishers VALUES (?,?,?)", [(r['publisher_id'], r['group_id'], r['label']) for r in data['publishers']])
-        connection.executemany("INSERT INTO cards VALUES (?,?,?,?)", [(r['card_id'], r['number'], r['label'], r['card_revision']) for r in data['cards']])
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if fresh:
+            if (version != 0 or connection.execute("PRAGMA application_id").fetchone()[0] != 0
+                    or _schema(connection)):
+                raise ValueError("Fresh initialization requires an empty database")
+        else:
+            _validate(connection, scripts, version, full=True)
+        if version > target:
+            raise ValueError("Portal downgrade forbidden")
+        for i in range(version + 1, target + 1):
+            _execute_script(connection, scripts[i - 1])
+            connection.execute("INSERT INTO schema_migrations VALUES (?,?)", _journal(scripts, i)[-1])
+            if i == 1:
+                connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+                _seed(connection, data)
+            connection.execute(f"PRAGMA user_version={i}")
+        _validate(connection, scripts, target, full=True)
         connection.execute("COMMIT")
     except BaseException:
-        connection.execute("ROLLBACK")
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
         raise
+
+
+def initialize_fresh(connection, data, *, target=SCHEMA_VERSION):
+    """Fresh owned file (or in-memory synthetic test); target=1 builds an upgrade fixture."""
+    _migrate(connection, fresh=True, data=data, target=target)
+
+
+def _private(path, *, directory=False):
+    """Reject symlinks, special files, foreign owners, shared permissions and hardlinks."""
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected(info.st_mode):
+        raise ValueError("Unsafe portal path")
+    if os.name == "posix":
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("Portal path must be private and user-owned")
+    if not directory and info.st_nlink != 1:
+        raise ValueError("Portal hardlinks are forbidden")
+
+
+def _safe_ancestors(path):
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("Invalid portal directory")
+    for parent in reversed((path, *path.parents)):
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Portal directory ancestors must not be symlinks")
+        if os.name == "posix" and (info.st_mode & 0o022):
+            # /tmp may be shared only when protected by the sticky bit.
+            if not (info.st_mode & stat.S_ISVTX and info.st_uid == 0):
+                raise ValueError("Unsafe writable portal ancestor")
+
+
+def _private_directory(path):
+    _safe_ancestors(path.parent)
+    path.mkdir(mode=0o700, exist_ok=True)
+    _private(path, directory=True)
+
+
+def _persistent_root():
+    if os.name != "posix":
+        raise ValueError("Persistent synthetic storage currently requires POSIX")
+    import pwd
+    # Do not trust HOME, TMPDIR or Desktop variables.
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    _safe_ancestors(home)
+    if home.lstat().st_uid != os.getuid():
+        raise ValueError("Portal home must be user-owned")
+    return home / ".ltm-portal-synthetic"
+
+
+def _check_files(path, *, startup=False):
+    _safe_ancestors(path.parent)
+    _private(path.parent, directory=True)
+    _private(path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + suffix)
+        if os.path.lexists(sidecar):
+            _private(sidecar)
+            if startup or suffix != "-journal":
+                raise ValueError("Unexpected portal database sidecar; manual review required")
+
+
+def _create_file(path):
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+
+
+def _existing_header(path):
+    # Inspect only the fixed portal-owned candidate, before allowing SQLite to open it.
+    with path.open("rb") as file:
+        header = file.read(100)
+    if (len(header) != 100 or header[:16] != b"SQLite format 3\x00"
+            or int.from_bytes(header[68:72], "big") != APPLICATION_ID
+            or int.from_bytes(header[60:64], "big") not in range(1, SCHEMA_VERSION + 1)):
+        raise ValueError("Unrecognized portal database header")
+
+
+@contextmanager
+def _slot_lock(folder):
+    import fcntl
+    lock = folder / LOCK_NAME
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        _private(lock)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077
+                or (info.st_dev, info.st_ino) != (lock.lstat().st_dev, lock.lstat().st_ino)):
+            raise ValueError("Unsafe portal lock")
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError("Synthetic portal slot already in use") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def persistent_store(profile, slot):
+    """Fixed private namespace; hold the exclusive slot lock for the entire lifespan."""
+    validate_slot(slot)
+    if slot is None or os.name != "posix":
+        raise ValueError("Explicit POSIX synthetic slot required")
+    root = _persistent_root()
+    _private_directory(root)
+    folder = root / slot
+    _private_directory(folder)
+    with _slot_lock(folder):
+        if set(p.name for p in folder.iterdir()) - {DB_NAME, LOCK_NAME}:
+            raise ValueError("Unexpected files in portal slot; manual review required")
+        path = folder / DB_NAME
+        fresh = not os.path.lexists(path)
+        if fresh:
+            _create_file(path)
+        _check_files(path, startup=True)
+        if not fresh:
+            _existing_header(path)
+        # mode=rw is deliberate: never recreate an absent existing database.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None)) as connection:
+            if fresh:
+                initialize_fresh(connection, generate(profile))
+            else:
+                _migrate(connection, fresh=False)
+        yield path
 
 
 @contextmanager
 def development_store(profile):
-    data = generate(profile)
-    # On POSIX avoid user-provided TMPDIR pointing at a Desktop data folder.
-    # Windows is not a verified target; tempfile still creates a fresh directory.
-    temp_root = "/tmp" if os.name == "posix" else None
-    with tempfile.TemporaryDirectory(prefix="ltm-portal-a06-", dir=temp_root) as folder:
-        path = Path(folder) / "portal.sqlite3"
-        # Never connect to a caller-supplied path or an existing file.
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        os.close(fd)
-        connection = sqlite3.connect(path, isolation_level=None)
-        try:
-            initialize_fresh(connection, data)
-        finally:
-            connection.close()
+    """Safe default: new synthetic DB, latest schema, removed on normal exit."""
+    temp_root = str(Path("/tmp").resolve()) if os.name == "posix" else None
+    with tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir=temp_root) as folder:
+        path = Path(folder) / DB_NAME
+        _create_file(path)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None)) as connection:
+            initialize_fresh(connection, generate(profile))
         yield path
+
+
+def database_ready(path):
+    if path is None:
+        return False
+    try:
+        _check_files(path)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                     timeout=0.25, isolation_level=None)) as connection:
+            connection.execute("BEGIN")
+            if connection.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+                return False
+            _validate(connection, _scripts(), SCHEMA_VERSION)
+            return True
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return False

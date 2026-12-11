@@ -1,4 +1,4 @@
-# B07 - synthetic portal service
+# B08 – synthetic portal storage
 
 Python 3.13, from the repository root in an isolated virtual environment:
 
@@ -9,58 +9,86 @@ python -m pip install -r portal/requirements-test.txt
 python -m portal --mode development --fixture small
 ```
 
-Open http://127.0.0.1:8790/ . `--fixture load` selects 126 invented publishers,
-6 groups and 180 cards (small: 6/2/8). UUID5 fixture IDs and labels are deterministic;
-installation and epoch UUID4 IDs are new per lifespan. No contacts or addresses.
-IB is off. No login, allocation, sync, crypto, mail or tunnel routes/clients.
+Open http://127.0.0.1:8790/ . The safe default is an isolated temporary database,
+deleted on normal exit. `--fixture load` selects 126 invented publishers, 6 groups
+and 180 cards (small: 6/2/8). UUID5 fixture IDs/labels are deterministic. New
+installation and epoch UUID4 IDs are generated once per database. No contacts or
+addresses, IB disabled; no login, roles, sync, domain mutations, mail or tunnel.
 
-Each lifespan creates a fresh private temporary directory and exclusively creates
-portal.sqlite3 in it. No arbitrary data directory, database URI, restore, config
-file, Desktop environment variables or session/cookie reuse. On POSIX use /tmp,
-not TMPDIR. No persistence across restarts in B07; normal exit deletes only the
-owned directory. An interrupted process can leave synthetic temporary files.
-Only the explicit launcher is supported: loopback, distinct port, no proxy headers,
-one worker; do not expose via reverse proxy or generic uvicorn CLI. Host filtering
-and isolation of code paths are not an OS sandbox against a compromised process.
-No production deployment, storage security, recovery or runtime security approval.
-Configuration is centralized in the immutable `PortalConfig` and validated
-before app creation/launch. The CLI requires `--mode development|test`; fixture
-is `small|load`, port defaults to 8790 and must be 1024–65535 excluding Desktop
-ports 8787/8788. Host is fixed to 127.0.0.1, worker count to one, and reload,
-proxy headers, access logs, WebSockets and server header are disabled.
-No environment-based overrides, config-file loader or IB opt-in are supported.
-The app factory retains `create_app(mode="test", profile="small")` for A06 tests;
-the launcher passes a validated configuration object. Generic uvicorn CLI is
-not an approved service entry point.
+## Persistent synthetic opt-in (POSIX only)
 
-`GET /health` returns HTTP 200 with
-`{"status":"ok","synthetic_only":true,"ib_enabled":false}` only during a successful
-lifespan with a readable, matching temporary schema and IB disabled. It returns
-HTTP 503 with the same keys and status `unavailable` otherwise. A startup failure
-aborts the lifespan (no ready listener); there is no fallback to another DB.
-The read-only probe has a bounded SQLite lock wait and never creates a file.
-The response contains no IDs, paths, exception text or secrets. This is local
-service readiness, not a production security, full integrity, sync or backup check.
-B08 owns persistent storage and upgrade migrations; re-evaluate the readiness
-probe against the versioned schema there.
+```sh
+python -m portal --mode development --fixture small --persistent-slot demo
+```
 
-The initial numbered SQL migration and checksum journal use stdlib sqlite3 in
-one transaction with fixture insertion. No migration of an existing DB; unknown
-nonempty schemas are rejected. The smoke tests exercise rollback of initialization.
+The only persistent location is the OS account's home directory (from the POSIX
+account database, not HOME), under `.ltm-portal-synthetic/demo/portal.sqlite3`.
+Slot names are 1–48 lowercase ASCII letters/digits/hyphens, starting with a
+letter/digit; never a path. No custom data directory, URI, import or restore.
+Private directories (0700), regular single-link user-owned files (0600), no
+symlink ancestors, no shared writable ancestors except root-owned sticky
+directories. Foreign/extra files, WAL/SHM and leftover journal files are rejected.
+A per-slot OS lock serializes initialization and excludes a second active
+service using the same slot (bounded 5-second acquisition). Use a new slot for
+another independent fixture profile. Existing slots are **not reseeded**: the
+profile selects fixtures only at first creation. Do not copy real data into
+these directories. These checks are not a sandbox against malicious code running
+as the same OS user, nor proof that a copied database is authentic. POSIX local
+filesystem required; no network-share or Windows persistence support. On POSIX
+temporary storage ignores TMPDIR and uses the system /tmp. No environment
+overrides for data paths or service options.
 
-Tests (from repo root):
+## Schema and migrations
+
+Schema version 2, same LTMP application_id as A06. The original 001_initial.sql
+is byte-for-byte unchanged. 002_portal_schema.sql adds minimal card metadata,
+accounts (disabled by default), assignments (stable loan ID, account/publisher
+binding, digital generation vs physical scope, one active loan per card) and
+event metadata (stable event ID, epoch/stream/sequence uniqueness and hash).
+No raw event payloads, IB event types, credentials, sync, grants, authorization
+or state-machine operations are implemented. The storage schema is not the
+A05 wire schema; later tasks must implement canonical UUID/date/payload/hash,
+authority, monotonic revisions, tombstones, complete event bodies and durable
+inbox/outbox validation before use.
+
+A06/B07 synthetic schema-1 files are supported only in the dedicated private
+slot namespace, with matching identity, exact schema, checksum journal and
+synthetic fixture labels. An empty pre-existing file is not a new database.
+Fresh creation uses O_EXCL; initialize and upgrade use one BEGIN IMMEDIATE
+transaction, numbered individual SQL statements (never executescript), checksum
+journal, user_version, foreign keys, DELETE journal and synchronous FULL. Existing
+versions are compared against trusted migration-created schemas including indexes
+and constraints, journal and identity before upgrading; integrity and FK checks
+run before/after migrations. No downgrade, destructive recovery, auto-restore
+or regeneration. A failed initialization may leave a file; unknown/failed slots
+are left for manual review. A leftover crash journal is not automatically opened.
+A05's independent recovery/restore guard and filesystem crash evidence remain
+separate future work.
+
+## Service
+
+`PortalConfig` validates mode (development/test), fixture (small/load), port
+(1024–65535 excluding 8787/8788, default 8790) and optional slot before launch.
+Only the explicit launcher is supported: loopback, one worker, no reload,
+proxy headers, access logs, server header or WebSockets. Host filtering, no-store
+and security headers retained. Do not expose via generic uvicorn CLI/reverse proxy.
+No production deployment or security approval.
+
+`GET /health`: HTTP 200 with status ok only after successful migration and a
+readable current schema/identity/checksum journal with IB disabled; HTTP 503
+with status unavailable before/after lifespan or on failed probe. Startup
+failure aborts lifespan. Read-only bounded probe, no creation, secrets, IDs,
+paths or exception text in response. Not a complete integrity/recovery check.
+
+## Tests
 
 ```sh
 python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
 python shared/contracts/v1/validate.py
+python -m unittest discover -s tests/integration -p test_package_isolation.py -v
 ```
 
-Existing release builders allowlist distrikt/app, templates, translations and
-selected root/docs files; native packages use app/templates; the existing HAOS
-Dockerfile copies app/templates/run.sh from its own context. A06 lives outside
-those paths. The future ltm_portal directory is deliberately not installable.
-The isolated smoke workflow runs on the feature push and relevant integration
-push/PR, with no release job. It checks actual package entry lists and existing
-Desktop Python regressions; no changes to existing release/build files. A61
-must verify dependency wheels, mobile/browser/tunnel/crypto, HAOS sandbox and
-restore guard; all external gates remain open. No generic mutation endpoint.
+Existing release builders allowlist Desktop paths; portal/shared contracts remain
+outside them. The portal-smoke PR workflow checks Python 3.13, A05 regression,
+Desktop tests and actual package manifests. No release or HAOS package changes.
+A61 physical/mobile/tunnel/crypto/restore gates remain open.

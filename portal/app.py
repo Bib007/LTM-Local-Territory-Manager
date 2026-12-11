@@ -1,35 +1,15 @@
 """Synthetic service only: no production endpoints, sessions or Desktop imports."""
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from pathlib import Path
-import sqlite3
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import ALLOWED_HOSTS, PortalConfig
-from .storage import APPLICATION_ID, development_store
+from .storage import database_ready, development_store, persistent_store
 
 FRONTEND = Path(__file__).resolve().parent / "frontend"
-
-
-def _database_ready(path):
-    """Bounded, read-only probe of the owned temporary store; never creates a DB."""
-    if path is None:
-        return False
-    try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
-                                     timeout=0.25)) as connection:
-            return (
-                connection.execute("PRAGMA application_id").fetchone() == (APPLICATION_ID,)
-                and connection.execute("PRAGMA user_version").fetchone() == (1,)
-                and connection.execute("SELECT version FROM schema_migrations LIMIT 2").fetchall() == [(1,)]
-                and connection.execute("SELECT ib_enabled FROM instance LIMIT 2").fetchall() == [(0,)]
-                and all(connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() == (1,)
-                        for table in ("groups", "publishers", "cards"))
-            )
-    except (sqlite3.Error, OSError, ValueError):
-        return False
 
 
 def create_app(*, mode=None, profile="small", config=None):
@@ -43,8 +23,10 @@ def create_app(*, mode=None, profile="small", config=None):
     async def lifespan(app):
         app.state.ready = False
         app.state.database_path = None
-        with development_store(config.profile) as path:
-            if not _database_ready(path):
+        store = (development_store(config.profile) if config.persistent_slot is None
+                 else persistent_store(config.profile, config.persistent_slot))
+        with store as path:
+            if not database_ready(path):
                 raise RuntimeError("Synthetic portal database initialization failed")
             app.state.database_path = path
             app.state.ready = True
@@ -72,7 +54,7 @@ def create_app(*, mode=None, profile="small", config=None):
 
     @app.get("/health")
     def health():
-        ready = (app.state.ready and _database_ready(app.state.database_path)
+        ready = (app.state.ready and database_ready(app.state.database_path)
                  and app.state.ready)
         return JSONResponse(
             status_code=200 if ready else 503,

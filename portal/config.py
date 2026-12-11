@@ -1,5 +1,7 @@
 """Validated synthetic-only service configuration. No environment or file loader."""
 from dataclasses import dataclass
+import os
+import re
 
 from .fixtures import SIZES
 
@@ -7,6 +9,14 @@ DEFAULT_PORT = 8790
 DESKTOP_PORTS = frozenset({8787, 8788})
 LOOPBACK = "127.0.0.1"
 ALLOWED_HOSTS = (LOOPBACK, "localhost")
+
+
+def validate_slot(slot):
+    if slot is not None and (type(slot) is not str
+                             or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", slot) is None):
+        raise ValueError("Use a synthetic slot name, not a path")
+    if slot is not None and os.name != "posix":
+        raise ValueError("Persistent synthetic storage currently requires POSIX")
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,8 +30,10 @@ class PortalConfig:
     proxy_headers: bool = False
     synthetic_only: bool = True
     ib_enabled: bool = False
+    persistent_slot: str | None = None
 
     def __post_init__(self):
+        validate_slot(self.persistent_slot)
         # Strict types: bool is a subclass of int; coercion is not validation.
         if type(self.mode) is not str or self.mode not in ("development", "test"):
             raise ValueError("Explicit synthetic development/test mode required")

@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from portal.app import create_app
 from portal.fixtures import generate, SIZES
-from portal.storage import APPLICATION_ID, MIGRATION, development_store, initialize_fresh
+from portal.storage import APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION, development_store, initialize_fresh
 
 ROOT = Path(__file__).resolve().parents[2]
 OPENER = build_opener(ProxyHandler({}))
@@ -60,8 +60,9 @@ class Fixtures(unittest.TestCase):
                     for path, profile in ((a, 'small'), (b, 'load')):
                         with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)) as conn:
                             self.assertEqual(conn.execute('PRAGMA application_id').fetchone()[0], APPLICATION_ID)
-                            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 1)
-                            self.assertEqual(conn.execute('SELECT * FROM schema_migrations').fetchone(), (1, hashlib.sha256(MIGRATION.read_bytes()).hexdigest()))
+                            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+                            self.assertEqual(conn.execute('SELECT * FROM schema_migrations ORDER BY version').fetchall(),
+                                             [(i, hashlib.sha256(p.read_bytes()).hexdigest()) for i, p in enumerate(MIGRATIONS, 1)])
                             self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
                             self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])
                             row = conn.execute('SELECT * FROM instance').fetchone()
