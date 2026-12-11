@@ -1,0 +1,412 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://localterritorymanager.com/contracts/v1/messages.schema.json",
+  "$defs": {
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "installation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "peer_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "security_epoch_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "event_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stream_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stream_sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "event_type": {
+          "enum": [
+            "reservation.freeze",
+            "reservation.grant",
+            "reservation.fence",
+            "reservation.surrender",
+            "reservation.release",
+            "digital.claim",
+            "digital.retain",
+            "digital.return",
+            "digital.revoke",
+            "physical.retain.request",
+            "physical.retain.result",
+            "authorization.snapshot",
+            "authorization.revoke",
+            "account.invite",
+            "account.disable",
+            "ib.address.report",
+            "ib.note.request",
+            "ib.delete.request",
+            "ib.date.request",
+            "ib.case.result",
+            "group.proposal"
+          ]
+        },
+        "payload_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "card_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "loan_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cycle_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "auth_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "contract_version",
+        "installation_id",
+        "peer_id",
+        "security_epoch_id",
+        "operation_id",
+        "request_id",
+        "occurred_at",
+        "event_id",
+        "stream_id",
+        "stream_sequence",
+        "event_type",
+        "payload_sha256",
+        "payload"
+      ]
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "installation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "peer_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "security_epoch_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endpoint": {
+          "type": "string",
+          "pattern": "^/v1/"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "payload_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "body": {
+          "type": "object"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "contract_version",
+        "installation_id",
+        "peer_id",
+        "security_epoch_id",
+        "operation_id",
+        "request_id",
+        "occurred_at",
+        "endpoint",
+        "idempotency_key",
+        "payload_sha256",
+        "body"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "INVALID_SCHEMA",
+            "UNSUPPORTED_VERSION",
+            "AUTH_REQUIRED",
+            "FORBIDDEN",
+            "STALE_AUTH",
+            "IB_DISABLED",
+            "STALE_REVISION",
+            "GENERATION_FENCED",
+            "NOT_OWNER",
+            "PHYSICAL_RETURN_FORBIDDEN",
+            "CONFLICT",
+            "IDEMPOTENCY_CONFLICT",
+            "SEQUENCE_GAP",
+            "REPLAY",
+            "EXPIRED",
+            "QUARANTINED",
+            "PENDING",
+            "RATE_LIMITED",
+            "UNAVAILABLE"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "correlation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "actual_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "correlation_id"
+      ]
+    },
+    "ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stream_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "security_epoch_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "contiguous_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "committed_watermark": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "commit_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "stream_id",
+        "security_epoch_id",
+        "contiguous_sequence",
+        "committed_watermark",
+        "commit_id"
+      ]
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "pending",
+            "rejected"
+          ]
+        },
+        "committed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "result": {
+          "type": "object"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "required": [
+        "contract_version",
+        "request_id",
+        "operation_id",
+        "status"
+      ]
+    },
+    "syncBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "installation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "peer_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "security_epoch_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stream_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "from_sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        },
+        "ack": {
+          "$ref": "#/$defs/ack"
+        }
+      },
+      "required": [
+        "contract_version",
+        "installation_id",
+        "peer_id",
+        "security_epoch_id",
+        "stream_id",
+        "from_sequence",
+        "to_sequence",
+        "events"
+      ]
+    },
+    "joseEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "const": "jose-poc-v1"
+        },
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "protected_jwe": {
+          "type": "string",
+          "minLength": 20
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "profile",
+        "contract_version",
+        "protected_jwe",
+        "key_id",
+        "request_id"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/event"
+    },
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    },
+    {
+      "$ref": "#/$defs/syncBatch"
+    },
+    {
+      "$ref": "#/$defs/joseEnvelope"
+    }
+  ]
+}
