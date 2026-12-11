@@ -158,8 +158,10 @@ session lifecycle and transport remain dependent on later tasks.
 003 adds durable role, group binding, state and sticky local deny in a separate
 table; 001 and 002 remain unchanged. The B08 accounts revision is the Desktop
 high-water mark, and its enabled bit is the effective status (including local
-deny). Schema-2 account rows have no verified B10 authorization state and cannot
-be adopted or enabled by the B10 provider. Existing assignments are preserved.
+deny). Migration 003 explicitly sets all pre-existing enabled account bits to
+zero in the migration transaction; it preserves bindings, revisions and
+assignments and creates no authorization metadata for legacy rows. Schema-2
+accounts cannot be adopted or enabled by the B10 provider.
 
 AccountAdministration is a transaction-bound internal service. Creation requires
 a verified Desktop admin decision and a unique stable account/publisher pair;
@@ -173,6 +175,16 @@ effective enable and auth_revision change together. Local deny is separate,
 sticky and dominates even a newer Desktop reactivation. B10 has no local-deny
 clear operation; a later independently authorized local recovery procedure
 must establish safe session invalidation and re-verification before clearing it.
+
+Verified local deny, explicit Desktop disable and disabled/emergency revoke
+use a separate deny-only path under the same writer lock and stable binding/
+revision CAS. Inconsistent group or effective status must not prevent
+emergency restriction. This path does not repair group or role and never
+enables access. Ordinary authorization, snapshots and explicit reactivation
+still require consistent persisted scope and effective state. A legacy account
+may receive an unmanaged deny marker through this path; it cannot be activated,
+adopted or re-created through any B10 command. The returned disabled state
+is a mutation receipt, not authorization evidence.
 
 The verifier must authenticate the exact immutable internal command in the
 current installation and epoch. Separate local and Desktop verifiers default to

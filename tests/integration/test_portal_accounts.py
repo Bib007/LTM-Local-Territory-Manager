@@ -5,11 +5,12 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.fixtures import fixture_id, generate
-from portal.storage import initialize_fresh, _migrate
+from portal.storage import initialize_fresh, _migrate, MIGRATIONS
 
 NOW = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
 
@@ -217,6 +218,88 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(self.admin.state(self.a).revision, 2)
         self.db.execute("COMMIT")
 
+    def inconsistent_access_denied(self, revision):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            with self.assertRaises(AccessDenied):
+                self.admin.authorization(self.a)
+            with self.assertRaises(AccessDenied):
+                AccessPolicy(self.db, self.admin, clock=lambda: NOW)._actor(
+                    Session(self.a, self.p, self.install, self.epoch, revision, "authenticated"))
+        finally:
+            self.db.execute("ROLLBACK")
+
+    def test_group_mismatch_allows_only_verified_restriction(self):
+        self.create()
+        self.actor(1)
+        self.db.execute("UPDATE publishers SET group_id=? WHERE publisher_id=?", (self.h, self.p))
+        self.inconsistent_access_denied(1)
+        self.denied(self.snapshot(1, 2, group=self.h))
+        self.denied(self.snapshot(1, 2, group=self.h, action="reactivate"))
+        deny = self.command("local_deny", 1, 1)
+        self.denied(deny, approved=False)
+        self.denied(replace(deny, publisher_id=self.q))
+        self.denied(replace(deny, expected_revision=0))
+        state = self.apply(deny)
+        self.assertTrue(state.local_deny)
+        self.assertFalse(state.enabled)
+        self.assertEqual(state.revision, 1)
+        self.assertEqual(state.group_id, self.g)
+        self.assertEqual(self.db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                        (self.p,)).fetchone()[0], self.h)
+        self.inconsistent_access_denied(1)
+        # Close and reopen the connection, retaining the group mismatch.
+        self.db.close()
+        self.db = self.connect()
+        self.admin = self.service(self.db)
+        self.assertEqual(self.db.execute("SELECT local_deny FROM account_authorization WHERE account_id=?",
+                                        (self.a,)).fetchone(), (1,))
+        self.inconsistent_access_denied(1)
+        # An authorized newer disable works without repairing the group.
+        self.apply(self.command("disable", 1, 2))
+        self.inconsistent_access_denied(2)
+        self.db.execute("UPDATE publishers SET group_id=? WHERE publisher_id=?", (self.g, self.p))
+        self.denied(self.snapshot(2, 3))
+        self.assertFalse(self.apply(self.snapshot(2, 3, action="reactivate")).enabled)
+        self.actor(3, allowed=False)
+
+    def test_effective_status_mismatch_emergency_disable_and_rollback(self):
+        self.create()
+        self.actor(1)
+        # Active account with incorrectly disabled effective status.
+        self.db.execute("UPDATE accounts SET enabled=0 WHERE account_id=?", (self.a,))
+        self.inconsistent_access_denied(1)
+        self.denied(self.snapshot(1, 2))
+        emergency = self.command("revoke", 1, 2, reason="emergency")
+        self.denied(emergency, approved=False)
+        self.denied(replace(emergency, publisher_id=self.q))
+        self.denied(replace(emergency, revision=1))
+        self.approved.add((emergency, self.install, self.epoch))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.assertEqual(self.admin.apply(emergency).state, "disabled")
+        self.db.execute("ROLLBACK")
+        self.assertEqual(self.db.execute("SELECT auth_revision,enabled FROM accounts WHERE account_id=?",
+                                        (self.a,)).fetchone(), (1, 0))
+        self.assertEqual(self.db.execute("SELECT state FROM account_authorization WHERE account_id=?",
+                                        (self.a,)).fetchone(), ("active",))
+        self.inconsistent_access_denied(1)
+        self.apply(emergency)
+        # Inverse mismatch: disabled state with incorrectly enabled bit.
+        self.db.execute("UPDATE accounts SET enabled=1 WHERE account_id=?", (self.a,))
+        self.inconsistent_access_denied(2)
+        self.denied(self.snapshot(2, 3, action="reactivate"))
+        deny = self.command("local_deny", 2, 2)
+        self.local.add((deny, self.install, self.epoch))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.assertTrue(self.admin.apply(deny).local_deny)
+        self.db.execute("ROLLBACK")
+        self.assertEqual(self.db.execute("SELECT enabled FROM accounts WHERE account_id=?",
+                                        (self.a,)).fetchone(), (1,))
+        self.assertEqual(self.db.execute("SELECT local_deny FROM account_authorization WHERE account_id=?",
+                                        (self.a,)).fetchone(), (0,))
+        self.apply(deny)
+        self.actor(2, allowed=False)
+
     def test_missing_verifier_no_transaction_and_legacy_upgrade(self):
         self.create()
         with self.assertRaises(AccessDenied):
@@ -230,18 +313,51 @@ class AccountTest(unittest.TestCase):
         legacy = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(legacy.close)
         initialize_fresh(legacy, generate("small"), target=2)
-        legacy.execute("INSERT INTO accounts VALUES (?,?,1,1)", (self.a, self.p))
+        legacy.execute("INSERT INTO accounts VALUES (?,?,7,1)", (self.a, self.p))
+        legacy.execute("INSERT INTO accounts VALUES (?,?,4,0)", (self.b, self.q))
+        legacy.execute("""INSERT INTO assignments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                       (fixture_id("loan", 1), fixture_id("card", 1), self.p, self.a,
+                        "own_physical_loan", None, 1, 1, 1, 7, "2026-07-01", "2026-07-01"))
+        loans = legacy.execute("SELECT * FROM assignments").fetchall()
         # _migrate intentionally accepts only DELETE journal for an existing DB;
         # use a separate actual file for the version-2 upgrade.
         legacy_path = Path(self.temp.name) / "legacy.sqlite3"
         disk = sqlite3.connect(legacy_path, isolation_level=None)
         self.addCleanup(disk.close)
         legacy.backup(disk)
+        # Simulate failure after DDL and quarantine UPDATE in the same migration.
+        bad = Path(self.temp.name) / "bad003.sql"
+        bad.write_bytes(MIGRATIONS[2].read_bytes() + b"CREATE TABLE accounts (id INTEGER);\n")
+        with patch("portal.storage.MIGRATIONS", (*MIGRATIONS[:2], bad)):
+            with self.assertRaises(sqlite3.Error):
+                _migrate(disk, fresh=False)
+        self.assertEqual(disk.execute("PRAGMA user_version").fetchone(), (2,))
+        self.assertEqual(disk.execute("SELECT auth_revision,enabled FROM accounts WHERE account_id=?",
+                                      (self.a,)).fetchone(), (7, 1))
+        self.assertIsNone(disk.execute("SELECT name FROM sqlite_schema WHERE name='account_authorization'").fetchone())
         _migrate(disk, fresh=False)
         disk.execute("BEGIN IMMEDIATE")
         self.assertIsNone(AccountAdministration(disk).authorization(self.a))
-        self.assertEqual(disk.execute("SELECT publisher_id FROM accounts").fetchone()[0], self.p)
-        disk.execute("ROLLBACK")
+        self.assertEqual(disk.execute("SELECT publisher_id,auth_revision,enabled FROM accounts WHERE account_id=?",
+                                      (self.a,)).fetchone(), (self.p, 7, 0))
+        self.assertEqual(disk.execute("SELECT publisher_id,auth_revision,enabled FROM accounts WHERE account_id=?",
+                                      (self.b,)).fetchone(), (self.q, 4, 0))
+        self.assertEqual(disk.execute("SELECT * FROM assignments").fetchall(), loans)
+        self.assertEqual(disk.execute("SELECT count(*) FROM account_authorization").fetchone(), (0,))
+        # Even authorized emergency operations never adopt an unmanaged binding.
+        admin = AccountAdministration(disk, verify_desktop=lambda c,i,e: True,
+                                      verify_local=lambda c,i,e: True)
+        admin.apply(self.command("local_deny", 7, 7))
+        admin.apply(self.command("disable", 7, 8))
+        self.assertIsNone(admin.state(self.a))
+        self.assertEqual(disk.execute("SELECT state,local_deny FROM account_authorization WHERE account_id=?",
+                                      (self.a,)).fetchone(), ("unmanaged", 1))
+        for command in (self.snapshot(8, 9), self.snapshot(8, 9, action="reactivate"),
+                        self.command("create", 0, 9)):
+            with self.assertRaises(AccessDenied):
+                admin.apply(command)
+        self.assertEqual(disk.execute("SELECT * FROM assignments").fetchall(), loans)
+        disk.execute("COMMIT")
 
 
 if __name__ == "__main__":

@@ -31,14 +31,16 @@ def _journal(scripts, version):
 
 
 def _execute_script(connection, raw):
-    # Trusted numbered DDL, individually executed inside our transaction.
+    # Trusted numbered DDL and the exact B10 legacy quarantine statement,
+    # individually executed inside our transaction.
     # executescript would implicitly commit; transaction control/ATTACH is forbidden.
     statement = ""
     for line in raw.decode("utf-8").splitlines(keepends=True):
         statement += line
         if sqlite3.complete_statement(statement):
-            if not statement.lstrip().upper().startswith(
-                    ("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX ", "ALTER TABLE ")):
+            if (not statement.lstrip().upper().startswith(
+                    ("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX ", "ALTER TABLE "))
+                    and statement.strip() != "UPDATE accounts SET enabled=0 WHERE enabled<>0;"):
                 raise ValueError("Unsupported migration statement")
             connection.execute(statement)
             statement = ""

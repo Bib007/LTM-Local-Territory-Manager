@@ -66,21 +66,62 @@ class AccountAdministration:
         require(len(rows) == 1 and rows[0][2] == 0)
         return uuid(rows[0][0]), uuid(rows[0][1])
 
-    def state(self, account_id):
-        """Current persisted state, not permission to authenticate."""
+    def _binding(self, account_id):
+        """Read stable identity/revision without relying on mutable scope."""
         self._instance()
         uuid(account_id)
         row = self._db.execute("""SELECT a.account_id,a.publisher_id,a.auth_revision,a.enabled,
             m.role,m.group_id,m.state,m.local_deny,p.group_id
-            FROM accounts a JOIN account_authorization m ON m.account_id=a.account_id
+            FROM accounts a LEFT JOIN account_authorization m ON m.account_id=a.account_id
             JOIN publishers p ON p.publisher_id=a.publisher_id
             WHERE a.account_id=?""", (account_id,)).fetchone()
-        if row is None:
+        if row is not None:
+            require(row[0] == account_id and uuid(row[1]) == row[1])
+            require(positive(row[2]) <= MAX_REVISION)
+        return row
+
+    @staticmethod
+    def _state(row):
+        return AccountState(*row[:3], bool(row[3]), *row[4:7], bool(row[7]))
+
+    def state(self, account_id):
+        """Strict current persisted state, not permission to authenticate."""
+        row = self._binding(account_id)
+        if row is None or row[6] in (None, "unmanaged"):
             return None
         # A separate group projection must never silently change account scope.
         require(row[5] is None or row[5] == row[8])
         require(bool(row[3]) == (row[6] == "active" and not row[7]))
-        return AccountState(*row[:3], bool(row[3]), *row[4:7], bool(row[7]))
+        return self._state(row)
+
+    def _restrict(self, c):
+        """Deny-only path: verified binding/CAS, even with inconsistent scope.
+
+        Never repair group or role here. An unmanaged legacy account can only
+        acquire an unmanaged deny marker, never a managed authorization state.
+        The returned disabled state is a mutation receipt, not access evidence.
+        """
+        row = self._binding(c.account_id)
+        require(row is not None and row[1] == c.publisher_id
+                and row[2] == c.expected_revision)
+        local = c.action == "local_deny"
+        require(c.revision == row[2] if local else c.revision > row[2])
+        if row[6] is None:
+            self._db.execute("""INSERT INTO account_authorization(account_id,state)
+                VALUES (?,'unmanaged')""", (c.account_id,))
+        if local:
+            self._db.execute("UPDATE account_authorization SET local_deny=1 WHERE account_id=?",
+                             (c.account_id,))
+        else:
+            self._db.execute("""UPDATE account_authorization SET state='disabled'
+                WHERE account_id=? AND state <> 'unmanaged'""", (c.account_id,))
+        changed = self._db.execute("""UPDATE accounts SET auth_revision=?,enabled=0
+            WHERE account_id=? AND publisher_id=? AND auth_revision=?""",
+            (c.revision, c.account_id, c.publisher_id, c.expected_revision)).rowcount
+        require(changed == 1)
+        result = self._binding(c.account_id)
+        require(result is not None and result[3] == 0)
+        return self._state(result)
 
     def authorization(self, account_id):
         """B09 Authorization provider. No cached evidence or fabricated freshness."""
@@ -144,6 +185,10 @@ class AccountAdministration:
             else:
                 require(c.reason is None)
 
+        if c.action in ("local_deny", "disable") or (
+                c.action == "revoke" and c.reason in ("disabled", "emergency")):
+            return self._restrict(c)
+
         current = self.state(c.account_id)
         if c.action == "create":
             require(current is None and c.expected_revision == 0)
@@ -157,23 +202,13 @@ class AccountAdministration:
 
         require(current is not None and current.publisher_id == c.publisher_id
                 and current.revision == c.expected_revision)
-        if c.action == "local_deny":
-            require(c.revision == current.revision)
-            # Local deny is monotonic in B10. Desktop can never clear it.
-            self._db.execute("UPDATE account_authorization SET local_deny=1 WHERE account_id=?",
-                             (c.account_id,))
-            self._db.execute("UPDATE accounts SET enabled=0 WHERE account_id=?", (c.account_id,))
-            return self.state(c.account_id)
-
         # A05 invite and initial snapshot can describe the same account version.
         # The sole same-revision exception is a never-activated pending account.
         first_snapshot = (c.action == "snapshot" and current.state == "pending"
                           and current.role is None and c.revision == current.revision)
         require(c.revision > current.revision or first_snapshot)
         role, group, state = current.role, current.group_id, current.state
-        if c.action == "disable" or (c.action == "revoke" and c.reason in ("disabled", "emergency")):
-            state = "disabled"
-        elif c.action == "revoke":
+        if c.action == "revoke":
             # Never weaken a previous disable or turn a pending account active.
             if state in ("active", "pending"):
                 state = "revoked"
