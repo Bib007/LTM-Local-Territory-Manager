@@ -1,4 +1,4 @@
-# A06 - synthetic development only
+# B07 - synthetic portal service
 
 Python 3.13, from the repository root in an isolated virtual environment:
 
@@ -17,12 +17,33 @@ IB is off. No login, allocation, sync, crypto, mail or tunnel routes/clients.
 Each lifespan creates a fresh private temporary directory and exclusively creates
 portal.sqlite3 in it. No arbitrary data directory, database URI, restore, config
 file, Desktop environment variables or session/cookie reuse. On POSIX use /tmp,
-not TMPDIR. No persistence across restarts in A06; normal exit deletes only the
+not TMPDIR. No persistence across restarts in B07; normal exit deletes only the
 owned directory. An interrupted process can leave synthetic temporary files.
 Only the explicit launcher is supported: loopback, distinct port, no proxy headers,
 one worker; do not expose via reverse proxy or generic uvicorn CLI. Host filtering
 and isolation of code paths are not an OS sandbox against a compromised process.
 No production deployment, storage security, recovery or runtime security approval.
+Configuration is centralized in the immutable `PortalConfig` and validated
+before app creation/launch. The CLI requires `--mode development|test`; fixture
+is `small|load`, port defaults to 8790 and must be 1024–65535 excluding Desktop
+ports 8787/8788. Host is fixed to 127.0.0.1, worker count to one, and reload,
+proxy headers, access logs, WebSockets and server header are disabled.
+No environment-based overrides, config-file loader or IB opt-in are supported.
+The app factory retains `create_app(mode="test", profile="small")` for A06 tests;
+the launcher passes a validated configuration object. Generic uvicorn CLI is
+not an approved service entry point.
+
+`GET /health` returns HTTP 200 with
+`{"status":"ok","synthetic_only":true,"ib_enabled":false}` only during a successful
+lifespan with a readable, matching temporary schema and IB disabled. It returns
+HTTP 503 with the same keys and status `unavailable` otherwise. A startup failure
+aborts the lifespan (no ready listener); there is no fallback to another DB.
+The read-only probe has a bounded SQLite lock wait and never creates a file.
+The response contains no IDs, paths, exception text or secrets. This is local
+service readiness, not a production security, full integrity, sync or backup check.
+B08 owns persistent storage and upgrade migrations; re-evaluate the readiness
+probe against the versioned schema there.
+
 The initial numbered SQL migration and checksum journal use stdlib sqlite3 in
 one transaction with fixture insertion. No migration of an existing DB; unknown
 nonempty schemas are rejected. The smoke tests exercise rollback of initialization.
