@@ -8,6 +8,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import ALLOWED_HOSTS, PortalConfig
 from .storage import database_ready, development_store, persistent_store
+from .session_security import SECURITY_HEADERS
 
 FRONTEND = Path(__file__).resolve().parent / "frontend"
 
@@ -46,10 +47,8 @@ def create_app(*, mode=None, profile="small", config=None):
     @app.middleware("http")
     async def headers(request: Request, call_next):
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
         return response
 
     @app.get("/health")

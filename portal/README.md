@@ -210,3 +210,61 @@ verify source/epoch/sequence, dedup and freshness, map authenticated admin
 decisions with an approved versioned contract, and commit its inbox/outbox
 with this mutation. Freshness/restore proof and local-deny recovery are
 independent gates; old database restores are not safe rollback.
+
+
+## B11 – internal session and request security
+
+SessionSecurity is a synthetic internal boundary, not installed on HTTP
+routes. An owned connection uses SQLite TEMP tables with temp_store=MEMORY
+and BEGIN IMMEDIATE for every operation; all same-DB writers serialize with
+B10. Only HMAC-SHA256 digests of independent 256-bit CSPRNG token/CSRF secrets
+are stored, using a process-only key. No main-DB migration or backup content.
+A restart/new connection loses every session and limiter bucket; no old token
+can be restored. Full host/process-memory snapshots, swap and crash dumps
+must be excluded or protected by later deployment/backup work. Restore must
+stop the old process and require independent guard, fencing and a new epoch
+per A04/A05; this service does not implement that guard. A live epoch mismatch
+denies access.
+
+Anonymous pre-auth is assertion-only (5 min synthetic). Recovery-only requires
+a verified B12 one-use grant, capped at 10 min, and current B10/B09 account
+authorization; it cannot reach protected handlers. Only B12 context-bound
+passkey verification may create authenticated sessions. The default has no
+verifier and denies. Authenticated requests additionally require B62 client
+proof over exact operation/body and context; no cookie-only bypass. Adapter
+callbacks must be trusted, bound to the exact context and verify/consume proofs
+in the same transaction, not accept a browser boolean. No real WebAuthn,
+bootstrap or browser-crypto code is implemented. B12 owns credential and
+challenge lifecycle, including durable revocation and one-use proof storage;
+B62 owns replay journal, request authentication and client binding.
+
+Idle 30 min, absolute 12 h, capped by current verified D freshness. Rotation
+changes both transport and CSRF secrets without extending the original absolute
+deadline; logout/purge removes the server record. B10 revision, disable, local
+deny and epoch are checked under the writer lock on every protected use,
+including rotate; a B10 commit logically invalidates old sessions immediately,
+even when the old TEMP record still exists. Account recovery removes old account
+contexts in the same transaction. The supplied B09 policy MUST enforce the
+specific object/field/operation inside each trusted handler, and never escape
+the transaction. No arbitrary handler is exposed to the browser. Physical
+cleanup of invalid records is bounded by expiry; no later reactivation at a
+new revision can revive an old token. Explicit logout of an already invalid
+session can be denied; the HTTP adapter must still clear its cookie.
+
+Cookie helper uses __Host- prefix, Secure, HttpOnly, SameSite=Strict, Path=/,
+no Domain; transport cookie is not a standalone authenticator. CSRF is
+independent per context and exact configured HTTPS Origin is required for all
+internal requests. Future routes must reject duplicate headers/cookies, enforce
+body limits before parsing, supply trusted origin (including safe handling of
+GET without Origin, no permissive fallback), map errors generically and never
+log secrets. Existing synthetic routes still issue no cookies. Security headers
+are centralized and include no-store, CSP, frame denial, nosniff, no-referrer,
+and disabled camera/mic/geolocation. Actual TLS/HSTS, proxy and browser policy
+remain deployment gates.
+
+Rate limits are bounded, process-local fixed-minute buckets, global per
+operation category plus per opaque token digest; failed checks count even
+on rollback. Synthetic limits only; restart resets counters, and B12/edge
+must add durable per-account/invitation attempt and abuse controls before
+production. No raw tokens, IPs, passwords or credentials in logs or backups.
+No session schema change, real data, release or production access.
