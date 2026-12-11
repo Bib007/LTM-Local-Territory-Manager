@@ -1,5 +1,11 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.1 · 2026-12-11
+
+- **Daily use:** Find a publisher with autocomplete. Review their assigned cards by name and street, or open the map filtered to the publisher.
+- **Since your last login:** Reset the recap per user, including administrators. It now includes new tasks, pending DNC and address follow-ups, and newly overdue assignments.
+- **Users and roles:** Search grouped permissions and control task assignment, phone access, imports, DNC, printing, and areas separately.
+
 ## 1.15.3-beta.2 · 2026-12-05
 
 - **Since your last login:** Separate count tiles and a card for each event.

@@ -1,6 +1,6 @@
 # Brugere, rettigheder og gendannelse
 
-Vejledning til brugerprofiler i beta.77. Profiler er endnu ikke med i den stabile udgave.
+Vejledning til individuelle brugerprofiler, roller og kontogendannelse i LTM.
 
 ## Aktivér individuelle konti
 
@@ -20,9 +20,15 @@ Læsning og redigering er adskilt. At administrere brugere giver ikke automatisk
 
 **Se påmindelse om databackup** styrer, om rollen får påmindelsen på forsiden. Den giver ingen adgang til at hente eller gendanne data. En modtager uden backupadgang ser en besked om at få en administrator til at tage kopien. Eksisterende fulde administratorroller beholder påmindelsen ved opdatering; et senere fravalg huskes også efter genstart.
 
-Datafordeler og Google Drive er samlet under **Indstillinger → Forbindelser**. Fanen vises kun med **Administrere forbindelser**. **Deling og QR** indeholder de digitale kort. Brugere uden brugeradministration ser ikke kataloget over roller og rettigheder. Serveren kontrollerer både forbindelses- og delingsadgang.
+Datafordeler og Google Drive er samlet under **Indstillinger → Forbindelser**. Fanen vises kun med **Administrere forbindelser**. **Deling og QR** indeholder de digitale kort. Brugere med brugeradministration eller rolleredigering kan åbne rollekataloget. Serveren kontrollerer både forbindelses- og delingsadgang.
 
 Under **Indstillinger → Brugere og roller** kan du særskilt give adgang til at flytte kort mellem mappe og kasse, udlevere kort, aflevere kort, redigere forsidens vejlinjer, godkende print, slette forkyndere og rydde gammel historik. En bruger kan have ret til at aflevere uden også at kunne registrere gennemgang eller skrive noter. Eksisterende roller får de tilsvarende rettigheder én gang. Dine efterfølgende valg bevares, når LTM genstarter.
+
+Søg i rettighederne i rolleeditoren. **Redigere roller** kan gives uden adgang til brugerkonti. En delegeret rolleeditor kan kun ændre almindelige roller, hvis deres nuværende og foreslåede rettigheder ligger inden for editorens egen adgang. Brugeradministratorer uden rolleredigering kan kun redigere konti og tildele roller inden for deres egne rettigheder. Begge rettigheder kræves til kontobackup og ændring af en vagtrolles adgangsbegrænsning.
+
+Kortimport, masseændringer og nummerering, påmindelser og sletning af udleveringer, forkynderimport samt læsning og ændring af telefonnumre, opgavetildeling, opgaveafslutning, sletning af opgaver og svar, IB-import, samlet IB-godkendelse og sletning samt udvalgte historikhandlinger kan vælges hver for sig. Områder, printindstillinger og gemte visninger kan styres særskilt fra de almindelige indstillinger.
+
+**Se Sket siden sidst** giver adgang til antallet af ud- og indleveringer siden forrige login. Kortdetaljer, forkyndernavne og registrerende bruger følger de respektive læserettigheder. Hvis en anden dialog er åben, venter oversigten. Hvis du forlader appen før du lukker oversigten, vises den igen ved næste login. Oversigten tæller også nye synlige opgaver, afventende IB- og adresseopfølgninger samt aktive udlån, der er blevet for gamle i perioden. Administratorer med både bruger- og rolleadministration har adgang til oversigten. Under **Brugere og roller** kan en administrator vælge en bruger og trykke **Nulstil Sket siden sidst**. Det genåbner den gemte periode. Uden en gemt periode viser nulstillingen den seneste uge.
 
 ## Samtidig arbejde og gennemgang
 
@@ -30,7 +36,7 @@ Uafhængige rettelser kan gemmes samtidig. Ved forskellige rettelser til samme o
 
 Valget bruger den normale validering og gemmes sammen med kvitteringen. Hvis samme oplysning er ændret igen, skal gennemgangen åbnes på ny; ingen nyere rettelse overskrives lydløst. Beregnede felter og særlige handlinger ændres fortsat i deres almindelige formular. Udgangspunktet og begge rettelser bevares efter gennemgang.
 
-Konflikter om kontoadgang vises kun til brugeradministratorer. Ved uens rettelser af rettigheder eller adgangskode bliver den gældende adgang stående, indtil administratoren har gennemgået og valgt en rettelse. Adgangskoder og hashes vises ikke i gennemgangen. Valg af adgangskode/deaktivering afslutter den berørte kontos sessioner. Den sidste administrator beskyttes også ved et konfliktvalg.
+Kontokonflikter vises til brugeradministratorer, og rollekonflikter vises til rolleeditorer inden for deres adgang. Ved uens rettelser af rettigheder eller adgangskode bliver den gældende adgang stående, indtil administratoren har gennemgået og valgt en rettelse. Adgangskoder og hashes vises ikke i gennemgangen. Valg af adgangskode/deaktivering afslutter den berørte kontos sessioner. Den sidste administrator beskyttes også ved et konfliktvalg.
 
 **Nyligt aktive (90 sek.)** viser, hvilke konti der for nylig har brugt appen. Det er ikke sikker viden om, hvem der er til stede lige nu.
 

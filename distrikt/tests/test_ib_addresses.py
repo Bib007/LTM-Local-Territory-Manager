@@ -281,10 +281,10 @@ class IBGlobalSuggestionsTests(unittest.TestCase):
         fresh=self.plan()
         self.assertEqual(fresh['matches'],2)
 
-    def test_global_action_requires_ib_edit_permission(self):
+    def test_global_action_requires_ib_bulk_permission(self):
         from profile_policy import mutation
         reader={'permissions':{'cards.view','ib.view'},'desk_only':False}
-        writer={'permissions':{'cards.view','ib.view','ib.edit'},'desk_only':False}
+        writer={'permissions':{'cards.view','ib.view','ib.bulk'},'desk_only':False}
         for action in ('ib.global.preview','ib.global.apply'):
             with self.assertRaises(PermissionError):
                 mutation(reader,action,{},self.store)

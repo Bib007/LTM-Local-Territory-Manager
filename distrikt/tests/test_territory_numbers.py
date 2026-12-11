@@ -231,10 +231,10 @@ class TerritoryNumberTests(unittest.TestCase):
             Publications(self.store).qr(ident, require_current=True)
         self.assertTrue(s13_pdf(after, year).startswith(b"%PDF"))
 
-    def test_roles_require_edit_rights_and_area_policy(self):
-        self.assertIn("cards.edit", ACTIONS["card.numbering.apply"])
-        self.assertIn("cards.edit", ACTIONS["card.numbering.undo"])
-        self.assertIn("settings.manage", ACTIONS["area.numbering.save"])
+    def test_roles_require_numbering_or_area_permissions(self):
+        self.assertIn("cards.numbering", ACTIONS["card.numbering.apply"])
+        self.assertIn("cards.numbering", ACTIONS["card.numbering.undo"])
+        self.assertIn("areas.manage", ACTIONS["area.numbering.save"])
 
 
 if __name__ == "__main__":

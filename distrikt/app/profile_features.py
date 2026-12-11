@@ -136,6 +136,7 @@ class GuideAccounts:
             if kind not in ('intro','news'):raise ValueError('Vælg en gyldig guide.')
             old=self.data['users'].get(ident)
             if not old:raise ValueError('Account not found')
+            self.require_user_edit(token,old,old['roles'])
             current=old.get('intro',{}).get('assigned')
             if expected!=(current or {}).get('id',''):raise ValueError('Guideplanen er ændret. Åbn brugeren igen.')
             data=self._copy();intro=data['users'][ident].setdefault('intro',{'schema':1})

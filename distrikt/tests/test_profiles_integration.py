@@ -124,7 +124,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.assertEqual(preview.call_count, 2)
 
     def test_login_summary_uses_profile_window_and_existing_permissions(self):
-        reader,_,_=self.reader(['cards.view','loans.view'])
+        reader,_,_=self.reader(['cards.view','loans.view','activity.recap'])
         self.assertEqual(self.value('/api/profiles/since-login',session=reader)['events'],[])
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv person'})['id']
         day=self.state(self.admin)['today']
@@ -145,7 +145,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
     def test_private_task_access_checks_creator_and_assignee_even_for_admin(self):
         import base64
         from test_task_images import test_png
-        reader,_,assignee=self.reader(['notes.view','notes.edit'])
+        reader,_,assignee=self.reader(['notes.view','notes.edit','notes.complete'])
         admin_role=self.value('/api/profiles/admin',session=self.admin)['roles'][0]['id']
         self.value('/api/profiles/users/save',{'name':'Fiktiv anden admin',
                    'password':'Fiktiv-password-789','roles':[admin_role]},self.admin)
@@ -174,6 +174,108 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(denied.exception.code,403)
         self.change(reader,self.state(reader),'note.resolve',{'id':ident,'resolved':True})
         self.assertTrue(self.store.require('notes',ident)['resolved'])
+
+    def test_recap_counts_only_survive_later_login_until_acknowledged(self):
+        reader,_,_=self.reader(['activity.recap'])
+        self.assertEqual(self.value('/api/profiles/since-login',session=reader)['issued'],0)
+        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
+        self.store.mutate('loan.issue',{'card_id':self.card,'publisher_id':publisher,
+                          'date':self.state(self.admin)['today'],'initial':True})
+        first=self.login('Fiktiv bruger','Fiktiv-password-456')
+        recap=self.value('/api/profiles/since-login',session=first)
+        self.assertEqual((recap['issued'],recap['returned'],recap['events']),(1,0,[]))
+        later=self.login('Fiktiv bruger','Fiktiv-password-456')
+        current=self.value('/api/profiles/since-login',session=later)
+        self.value('/api/profiles/since-login/ack',{'login_at':recap['login_at']},first)
+        self.assertEqual(self.value('/api/profiles/since-login',session=later)['issued'],1)
+        self.value('/api/profiles/since-login/ack',{'login_at':current['login_at']},later)
+        self.assertEqual(self.value('/api/profiles/since-login',session=later)['issued'],0)
+
+    def test_task_assignment_and_completion_do_not_grant_account_admin_or_deletion(self):
+        editor,_,owner=self.reader(['notes.view','notes.edit','notes.assign','notes.complete'])
+        self.change(editor,self.state(editor),'note.save',{'id':self.note,'text':'Fiktiv opgave','assignee_id':owner,'assignee_before':None})
+        self.change(editor,self.state(editor),'note.resolve',{'id':self.note,'resolved':True})
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.value('/api/profiles/admin',session=editor)
+        self.assertEqual(denied.exception.code,403)
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(editor,self.state(editor),'delete',{'module':'notes','id':self.note})
+        self.assertEqual(denied.exception.code,403)
+
+    def test_delegated_role_admin_cannot_grant_privileges_or_edit_accounts(self):
+        editor,_,_=self.reader(['roles.manage','notes.view'])
+        overview=self.value('/api/profiles/admin',session=editor)
+        self.assertEqual(overview['users'],[])
+        self.value('/api/profiles/roles/save',{'name':'Fiktiv læser','permissions':['notes.view']},editor)
+        for path,data in (
+            ('/api/profiles/roles/save',{'name':'Fiktiv ulovlig rolle','permissions':['users.manage']}),
+            ('/api/profiles/users/save',{'name':'Fiktiv ulovlig bruger','roles':[]}),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                self.value(path,data,editor)
+            self.assertEqual(denied.exception.code,403)
+
+    def test_delegated_account_admin_cannot_assign_roles_outside_authority(self):
+        manager,role,_=self.reader(['users.manage','notes.view'])
+        overview=self.value('/api/profiles/admin',session=manager)
+        self.assertNotIn('Fiktiv admin',[user['name'] for user in overview['users']])
+        admin_role=next(item['id'] for item in overview['roles'] if 'roles.manage' in item['permissions'])
+        for path,data in (
+            ('/api/profiles/users/save',{'name':'Fiktiv konto','roles':[admin_role],'password':'Fiktiv-password-789'}),
+            ('/api/profiles/backup/preview',{}),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                self.value(path,data,manager)
+            self.assertEqual(denied.exception.code,403)
+        self.value('/api/profiles/users/save',{'name':'Fiktiv konto','roles':[role],'password':'Fiktiv-password-789'},manager)
+
+    def test_reset_replays_acknowledged_recap_for_admin_and_respects_visibility(self):
+        admin=self.state(self.admin)['profile']['user']['id']
+        role=self.value('/api/profiles/admin',session=self.admin)['roles'][0]
+        self.value('/api/profiles/roles/save',{'id':role['id'],'name':role['name'],
+                   'permissions':[right for right in role['permissions'] if right!='activity.recap']},self.admin)
+        outsider,_,other=self.reader(['activity.recap','notes.view'])
+        self.change(self.admin,self.state(self.admin),'note.save',{'text':'Fiktiv opgave til oversigt'})
+        self.change(self.admin,self.state(self.admin),'note.save',{'text':'Fiktiv privat opgave',
+                    'private_task':True,'assignee_id':other,'assignee_before':None})
+        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
+        day=self.state(self.admin)['today']
+        loan=self.store.mutate('loan.issue',{'card_id':self.card,'publisher_id':publisher,
+                               'date':day,'initial':True})['id']
+        self.store.mutate('loan.finish',{'id':loan,'date':day,'revise_ib':True})
+        admin_session=self.login('Fiktiv admin','Fiktiv-password-123')
+        first=self.value('/api/profiles/since-login',session=admin_session)
+        self.assertEqual(first['extra'],{'tasks':2,'followups':1,'overdue':0})
+        self.value('/api/profiles/since-login/ack',{'login_at':first['login_at']},admin_session)
+        self.assertFalse(self.value('/api/profiles/since-login',session=admin_session)['extra'])
+        self.value('/api/profiles/since-login/reset',{'user_id':admin},admin_session)
+        replay=self.value('/api/profiles/since-login',session=admin_session)
+        self.assertTrue(replay['forced'])
+        self.assertEqual(replay['extra'],first['extra'])
+        self.value('/api/profiles/since-login/ack',{'login_at':first['login_at']},admin_session)
+        self.assertTrue(self.value('/api/profiles/since-login',session=admin_session)['forced'])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.value('/api/profiles/since-login/reset',{'user_id':admin},outsider)
+        self.assertEqual(denied.exception.code,403)
+
+    def test_recap_overdue_threshold_matches_calendar_months(self):
+        from datetime import date, datetime
+        from profile_recap import overdue_on, recap
+        self.assertEqual(overdue_on('2026-10-31'),date(2027,3,1))
+        self.assertEqual(overdue_on('2026-01-31'),date(2026,6,1))
+        self.assertIsNone(overdue_on(None))
+        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
+        with self.store.transaction():
+            self.store.put('loans',{'id':'fictional-overdue','card_id':self.card,'publisher_id':publisher,
+                                    'assigned':'2026-01-31','cycle_start':'2026-01-31','returned':None})
+        with self.server.accounts.authorized_session(self.admin['token']) as admin:
+            may=date(2026,5,31)
+            june=date(2026,6,1)
+            lower=datetime.combine(may,datetime.min.time()).astimezone().isoformat()
+            upper=datetime.combine(june,datetime.min.time()).astimezone().isoformat()
+            self.assertEqual(recap(self.server.profiles,admin,lower,upper,False)['extra']['overdue'],1)
+            restricted={**admin,'permissions':{'activity.recap','loans.view'}}
+            self.assertNotIn('overdue',recap(self.server.profiles,restricted,lower,upper,False)['extra'])
 
     def test_return_only_role_cannot_issue_move_or_record_completion(self):
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv person'})['id']
@@ -330,7 +432,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def test_ib_review_is_not_a_note_and_note_editor_cannot_close_it_over_http(self):
         review_id=self.create_fictional_ib_review()
-        editor,_,_=self.reader(['cards.view','notes.view','notes.edit'])
+        editor,_,_=self.reader(['cards.view','notes.view','notes.edit','notes.complete'])
         projection=self.state(editor)  # GET /api/state includes the server's beta metadata
         self.assertEqual([n['id'] for n in projection['notes']],[self.note])
         self.assertEqual(projection['ib_reviews'],[])
@@ -615,7 +717,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         person=self.store.require('publishers',ident)
         self.assertEqual(person['name'],'Fiktiv nyt navn');self.assertEqual(person['group'],'G01');self.assertTrue(person['pioneer'])
         self.assertEqual(self.value('/api/profiles/conflicts',session=self.admin),[])
-        reader,role,user=self.reader(['publishers.view','publishers.manage'])
+        reader,role,user=self.reader(['publishers.view','publishers.manage','publishers.import'])
         state=self.state(reader);self.assertEqual(state['publishers'][0]['group_role'],'assistant')
         with self.request('/api/setup/publisher-template.xlsx',session=reader) as response:self.assertTrue(response.read().startswith(b'PK'))
         plan=self.change(reader,state,'setup.publisher-import.preview',{'name':'fiktiv.csv','content':'navn;tjenestegruppe\nFiktiv B;G02'})['result']
@@ -1016,7 +1118,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         second=self.login('Fiktiv admin','Fiktiv-password-123')
         a=self.value('/api/profiles/admin',session=self.admin);b=self.value('/api/profiles/admin',session=second)
         role=a['roles'][0]['id']
-        for session,base,rights in [(self.admin,a,['users.manage','cards.view']),(second,b,['cards.view'])]:
+        for session,base,rights in [(self.admin,a,['users.manage','roles.manage','cards.view']),(second,b,['roles.manage','cards.view'])]:
             self.value('/api/profiles/roles/save',{'id':role,'name':'Administrator','permissions':rights,'edit_snapshot':base['edit_snapshot']},session)
         row=self.value('/api/profiles/conflicts',session=self.admin)[0]
         before=self.server.accounts.path.read_bytes()
@@ -1063,7 +1165,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         """Real HTTP with fictional users; never expose colleagues' task counts."""
         from datetime import date, timedelta
         from profile_features import personal_open_task_count
-        viewer, role, owner = self.reader(['notes.view', 'notes.edit'])
+        viewer, role, owner = self.reader(['notes.view', 'notes.edit', 'notes.complete'])
         admin_id = self.state(self.admin)['profile']['user']['id']
         self.assertEqual(self.value('/api/profiles/heartbeat', {}, viewer)['my_open_tasks'], 0)
         self.assign_task(owner)
@@ -1161,7 +1263,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertFalse(note['assigned']);self.assertIsNone(note['assignee_id'])
 
     def test_task_ownership_followup_is_unique_and_completion_keeps_assignment(self):
-        session,role,user=self.reader(['cards.view','notes.view','notes.edit'])
+        session,role,user=self.reader(['cards.view','notes.view','notes.edit','notes.complete'])
         key=json.dumps(['checks',self.card,'area'])
         self.assign_task(user,followup_key=key,recurrence={'frequency':'weekly','weekday':__import__('datetime').date.today().weekday()})
         before=len(self.store.state()['notes'])
@@ -1179,7 +1281,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertNotIn(user,json.dumps(base))
 
     def test_task_reply_uses_authenticated_users_and_requires_task_edit_to_delete(self):
-        editor,role,user=self.reader(['cards.view','notes.view','notes.edit'])
+        editor,role,user=self.reader(['cards.view','notes.view','notes.complete','notes.reply_delete'])
         self.assign_task(user)
         def task(session):
             return next(n for n in self.state(session)['notes'] if n['id']==self.note)
@@ -1209,7 +1311,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertNotIn('reply',task(self.admin)['task_history'][0])
 
     def test_task_reply_unread_notification_can_only_be_read_by_recipient(self):
-        editor,role,user=self.reader(['notes.view','notes.edit'])
+        editor,role,user=self.reader(['notes.view','notes.complete'])
         self.assign_task(user)
         def task(session):
             return next(n for n in self.state(session)['notes'] if n['id']==self.note)
