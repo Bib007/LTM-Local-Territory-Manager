@@ -89,7 +89,7 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   assert.equal(await returnMode.getAttribute('aria-pressed'),'false');
   const checkModeLayout=async()=>{
    const layout=await modes.evaluate(n=>{
-    const container=n.getBoundingClientRect(),buttons=[...n.querySelectorAll('button')];
+    const container=n.closest('.deskActions').getBoundingClientRect(),buttons=[...n.querySelectorAll('button')];
     let surface=n;while(surface&&getComputedStyle(surface).backgroundColor==='rgba(0, 0, 0, 0)')surface=surface.parentElement;
     const bg=getComputedStyle(surface||document.body).backgroundColor;
     return {left:container.left,right:container.right,viewport:innerWidth,bg,buttons:buttons.map(b=>{const r=b.getBoundingClientRect(),s=getComputedStyle(b);return {left:r.left,right:r.right,top:r.top,height:r.height,border:s.borderTopColor,style:s.borderTopStyle,width:parseFloat(s.borderTopWidth),background:s.backgroundColor,active:b.classList.contains('active')};})};

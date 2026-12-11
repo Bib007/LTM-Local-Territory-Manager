@@ -1,5 +1,9 @@
 # Ændringslog
 
+## 1.16.0-beta.2 · 2026-12-11
+
+- **Daglig brug:** Knappen Se forkynderens kort er flyttet hen ved siden af Udlever og Aflever og matcher deres design. Hvert kort vises i sin egen boks med udleveringsdato og tid siden udlevering.
+
 ## 1.16.0-beta.1 · 2026-12-11
 
 - **Daglig brug:** Find en forkynder med autofuldførelse. Se udleverede kort med navn og vejnavne, eller vis dem på vejkortet med forkynderfilteret slået til.

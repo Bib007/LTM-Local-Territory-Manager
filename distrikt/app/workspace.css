@@ -339,10 +339,10 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
 @media(prefers-reduced-motion:reduce){.dialogSaveProgress::before{animation:none}}
 
 .tabs.deskTabs{display:flex;justify-content:flex-start;flex-wrap:wrap;gap:8px;border-bottom:0}
-.tabs.deskTabs>button{min-height:48px;min-width:0;padding:10px 16px;font-weight:700;border:1px solid var(--muted);border-radius:6px}
+.tabs.deskTabs>button,.deskLookupButton{min-height:48px;min-width:0;padding:10px 16px;font-weight:700;border:1px solid var(--muted);border-radius:6px}
 .tabs.deskTabs>button.active{border-color:var(--link);border-radius:6px}
-.tabs.deskTabs>button:focus-visible{outline:2px solid var(--link);outline-offset:2px}
-.deskTabs button span{font-size:1.2em}
+.tabs.deskTabs>button:focus-visible,.deskLookupButton:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.deskTabs button span,.deskLookupButton span{font-size:1.2em}
 .deskReturnOrder{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .deskReturnOrder button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
 #app [id^="settings-"]>label:not(.check){margin-top:14px}
@@ -542,3 +542,17 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .recapEventMeta strong{color:var(--text)}
 .recapEventMeta time{margin-inline-start:auto}
 .recapStatus{font-size:.78rem;color:var(--recap-color);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+
+.deskActions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.deskActions .deskTabs{margin:0}
+.deskLookupButton{display:inline-flex;align-items:center;gap:7px;max-width:100%;background:transparent;color:var(--muted)}
+.deskLookupButton:hover{background:var(--surface);border-color:var(--link);color:var(--link)}
+.deskLookupButton span{line-height:1}
+.publisherLookupHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 12px}
+.publisherLookupHeader h3,.publisherLookupCard h4{margin:0;overflow-wrap:anywhere}
+.publisherLookupCards{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.publisherLookupCard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));align-items:start;gap:12px;padding:14px;border:1px solid var(--line);border-radius:8px}
+.publisherLookupCard h4{margin-bottom:4px;color:var(--link)}
+.publisherLookupLoan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr));gap:10px;margin:0;background:var(--bg);border-radius:6px;padding:10px 12px}
+.publisherLookupLoan dt{font-size:.85em;color:var(--muted)}
+.publisherLookupLoan dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere}
