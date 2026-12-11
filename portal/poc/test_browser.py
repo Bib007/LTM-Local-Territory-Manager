@@ -7,7 +7,8 @@ import secrets
 import unittest
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, Error as BrowserError
+from webauthn.helpers.exceptions import InvalidAuthenticationResponse
 from webauthn import verify_registration_response, verify_authentication_response
 from webauthn.helpers import parse_registration_credential_json, parse_authentication_credential_json
 from profile import key, public, context, message, seal, Receiver, ECKey
@@ -25,7 +26,6 @@ class BrowserTests(unittest.TestCase):
     def test_passkey_and_browser_jose(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
-            self.addCleanup(browser.close)
             ctx = browser.new_context()
             page = ctx.new_page()
             def route(r):
@@ -44,9 +44,9 @@ class BrowserTests(unittest.TestCase):
             page.goto(ORIGIN)
             cdp=ctx.new_cdp_session(page)
             cdp.send("WebAuthn.enable")
-            cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{
+            authenticator=cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{
                 "protocol":"ctap2","transport":"internal","hasResidentKey":True,
-                "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})
+                "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})["authenticatorId"]
             # Browser keys remain in browser. Test harness independently pins portal public keys.
             browser_keys=page.evaluate("""async () => {
                 const j=await import('/jose/index.js'); window.j=j;
@@ -54,6 +54,7 @@ class BrowserTests(unittest.TestCase):
                 window.be=await j.generateKeyPair('ECDH-ES');
                 return [await j.exportJWK(bs.publicKey),await j.exportJWK(be.publicKey)];
             }""")
+            self.assertTrue(page.evaluate('!bs.privateKey.extractable && !be.privateKey.extractable'))
             ps,pe=key(),key()
             # Server-side challenge record binds the exact pending public keys and account.
             reg_challenge=secrets.token_bytes(32)
@@ -73,13 +74,30 @@ class BrowserTests(unittest.TestCase):
                 expected_origin=ORIGIN,require_user_verification=True)
             challenge=secrets.token_bytes(32)
             pending={challenge:(ACCOUNT,browser_keys)}
-            assertion=page.evaluate("""async ([c,id]) => {
+            bsign,benc=map(ECKey.import_key,browser_keys)
+            # Sign and encrypt the challenge to the specific pending browser keys.
+            # Portal trust is injected by the independent test harness, not fetched from origin.
+            bootstrap=message(context("portal_to_browser",session=b64(challenge)),
+                              payload={"challenge":b64(challenge),"browser_keys":browser_keys})
+            bootstrap_token=seal(bootstrap,ps,benc)
+            open_in_browser="""async ([token,pub])=>{
+                const j=window.j;
+                const d=await j.compactDecrypt(token,be.privateKey,{keyManagementAlgorithms:['ECDH-ES'],contentEncryptionAlgorithms:['A256GCM']});
+                const v=await j.compactVerify(d.plaintext,await j.importJWK(pub,'ES256'),{algorithms:['ES256']});
+                return JSON.parse(new TextDecoder().decode(v.payload));
+            }"""
+            with self.assertRaises(BrowserError):
+                page.evaluate(open_in_browser,[bootstrap_token,key().as_dict(private=False)])
+            checked=page.evaluate(open_in_browser,[bootstrap_token,ps.as_dict(private=False)])
+            self.assertEqual(checked,bootstrap)
+            assertion_js="""async ([c,id,uv]) => {
                 const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),x=>x.charCodeAt(0));
                 const cred=await navigator.credentials.get({publicKey:{
                     challenge:dec(c),rpId:'localhost',allowCredentials:[{type:'public-key',id:dec(id)}],
-                    userVerification:'required',timeout:10000}});
+                    userVerification:uv,timeout:10000}});
                 return cred.toJSON();
-            }""",[b64(challenge),reg["rawId"]])
+            }"""
+            assertion=page.evaluate(assertion_js,[checked["payload"]["challenge"],reg["rawId"],"required"])
             def verify(raw, expected=challenge, origin=ORIGIN, rp="localhost", account=ACCOUNT):
                 if expected not in pending or pending[expected][0]!=account:
                     raise ValueError("challenge/account")
@@ -91,13 +109,25 @@ class BrowserTests(unittest.TestCase):
                     credential_public_key=registration.credential_public_key,
                     credential_current_sign_count=registration.sign_count,require_user_verification=True)
                 return result,pending.pop(expected)[1]
+            wrong_challenge=secrets.token_bytes(32)
+            pending[wrong_challenge]=(ACCOUNT,browser_keys)
             for kwargs in ({"origin":"https://wrong.invalid"},{"rp":"wrong.invalid"},
-                           {"expected":secrets.token_bytes(32)},{"account":b"wrong"}):
-                with self.assertRaises(Exception):
+                           {"expected":wrong_challenge}):
+                with self.assertRaises(InvalidAuthenticationResponse):
                     verify(assertion,**kwargs)
+            with self.assertRaises(ValueError):
+                verify(assertion,account=b"wrong")
             invalid=dict(assertion,response=dict(assertion["response"],signature=b64(b"wrong")))
-            with self.assertRaises(Exception):
+            with self.assertRaises(InvalidAuthenticationResponse):
                 verify(invalid)
+            # Generate a genuinely signed assertion with UV unset; do not merely corrupt the signature.
+            cdp.send("WebAuthn.setUserVerified",{"authenticatorId":authenticator,"isUserVerified":False})
+            unverified=page.evaluate(assertion_js,[b64(wrong_challenge),reg["rawId"],"preferred"])
+            data=base64.urlsafe_b64decode(unverified["response"]["authenticatorData"]+"===")
+            self.assertFalse(data[32]&4)
+            with self.assertRaises(InvalidAuthenticationResponse):
+                verify(unverified,expected=wrong_challenge)
+            cdp.send("WebAuthn.setUserVerified",{"authenticatorId":authenticator,"isUserVerified":True})
             verified,bound_keys=verify(assertion)
             self.assertEqual(verified.credential_id,registration.credential_id)
             with self.assertRaises(ValueError):
@@ -117,12 +147,7 @@ class BrowserTests(unittest.TestCase):
             }""",[obj,pe.as_dict(private=False)])
             self.assertEqual(receiver.open(token),obj)
             reply=message(pctx)
-            result=page.evaluate("""async ([token,pub])=>{
-                const j=window.j;
-                const d=await j.compactDecrypt(token,be.privateKey,{keyManagementAlgorithms:['ECDH-ES'],contentEncryptionAlgorithms:['A256GCM']});
-                const v=await j.compactVerify(d.plaintext,await j.importJWK(pub,'ES256'),{algorithms:['ES256']});
-                return JSON.parse(new TextDecoder().decode(v.payload));
-            }""",[seal(reply,ps,benc),ps.as_dict(private=False)])
+            result=page.evaluate(open_in_browser,[seal(reply,ps,benc),ps.as_dict(private=False)])
             self.assertEqual(result,reply)
             browser.close()
 

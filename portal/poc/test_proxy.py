@@ -1,5 +1,7 @@
 """Real loopback TLS termination and TLS re-encryption. Synthetic canaries only."""
 from contextlib import contextmanager
+import base64
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ssl
@@ -8,6 +10,7 @@ import tempfile
 from pathlib import Path
 from threading import Thread
 import unittest
+from playwright.sync_api import sync_playwright
 
 from profile import context, message, seal, key, public, Receiver
 
@@ -60,6 +63,7 @@ class ProxyTests(unittest.TestCase):
         reply_recv=Receiver(be,public(ps),context("portal_to_browser"))
         seen=[]
         active=[False]
+        observed=[]
         class Origin(Handler):
             def do_POST(self):
                 raw=self.rfile.read(int(self.headers["Content-Length"])).decode()
@@ -79,6 +83,9 @@ class ProxyTests(unittest.TestCase):
                 class Proxy(Handler):
                     def forward(self):
                         raw=self.rfile.read(int(self.headers.get("Content-Length","0")))
+                        if active[0] and self.path=="/observe" and self.command=="POST":
+                            observed.append(raw)
+                            return self.reply(200,b"OK","text/plain")
                         conn=connect(origin_port,origin_cert)
                         try:
                             conn.request(self.command,self.path,body=raw)
@@ -87,7 +94,11 @@ class ProxyTests(unittest.TestCase):
                             seen.append((self.client_address[0],self.command,self.path,
                                          dict(self.headers),raw,res.status,dict(res.headers),out))
                             if active[0] and self.command=="GET":
-                                out=out.replace(b"</body>",b"<script>window.pocModified=true</script></body>")
+                                out=out.replace(b"</body>",
+                                    b"<script>window.pocModified=true;"
+                                    b"window.addEventListener('poc-ready',async()=>{"
+                                    b"await fetch('/observe',{method:'POST',body:window.syntheticPlaintext});"
+                                    b"window.pocDone=true;});</script></body>")
                             self.reply(res.status,out,res.headers["Content-Type"])
                         finally:
                             conn.close()
@@ -126,6 +137,24 @@ class ProxyTests(unittest.TestCase):
                     res=conn.getresponse()
                     self.assertIn(b"window.pocModified=true",res.read())
                     conn.close()
+                    # Chromium trusts only this ephemeral edge SPKI, not arbitrary invalid certificates.
+                    pem=subprocess.check_output(["openssl","x509","-in",str(edge_cert),"-pubkey","-noout"])
+                    der=subprocess.check_output(["openssl","pkey","-pubin","-outform","DER"],input=pem)
+                    pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
+                    with sync_playwright() as pw:
+                        browser=pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+pin])
+                        try:
+                            page=browser.new_page()
+                            page.goto(f"https://localhost:{edge_port}/")
+                            self.assertTrue(page.evaluate("window.pocModified===true"))
+                            page.evaluate("""() => {
+                                window.syntheticPlaintext='SYNTHETIC_CLIENT_ONLY_CANARY';
+                                window.dispatchEvent(new Event('poc-ready'));
+                            }""")
+                            page.wait_for_function("window.pocDone===true")
+                            self.assertEqual(observed,[b"SYNTHETIC_CLIENT_ONLY_CANARY"])
+                        finally:
+                            browser.close()
 
 
 if __name__ == "__main__":
