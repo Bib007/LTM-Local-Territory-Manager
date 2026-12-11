@@ -14,7 +14,8 @@ from .fixtures import generate
 
 APPLICATION_ID = 0x4C544D50
 MIGRATION = Path(__file__).resolve().parent / "migrations" / "001_initial.sql"
-MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"))
+MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"),
+              MIGRATION.with_name("003_account_authorization.sql"))
 SCHEMA_VERSION = len(MIGRATIONS)
 DB_NAME = "portal.sqlite3"
 LOCK_NAME = ".service.lock"

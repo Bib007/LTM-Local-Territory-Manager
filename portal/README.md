@@ -40,7 +40,7 @@ overrides for data paths or service options.
 
 ## Schema and migrations
 
-Schema version 2, same LTMP application_id as A06. The original 001_initial.sql
+Schema version 3, same LTMP application_id as A06. The original 001_initial.sql
 is byte-for-byte unchanged. 002_portal_schema.sql adds minimal card metadata,
 accounts (disabled by default), assignments (stable loan ID, account/publisher
 binding, digital generation vs physical scope, one active loan per card) and
@@ -151,3 +151,50 @@ S-12 and free-text content must be sanitized by the authoritative adapter;
 a field allowlist alone cannot identify sensitive text hidden in an allowed
 field. Actual PDF validation, authenticated provider, clock/restore guard,
 session lifecycle and transport remain dependent on later tasks.
+
+
+## B10 – internal account administration
+
+003 adds durable role, group binding, state and sticky local deny in a separate
+table; 001 and 002 remain unchanged. The B08 accounts revision is the Desktop
+high-water mark, and its enabled bit is the effective status (including local
+deny). Schema-2 account rows have no verified B10 authorization state and cannot
+be adopted or enabled by the B10 provider. Existing assignments are preserved.
+
+AccountAdministration is a transaction-bound internal service. Creation requires
+a verified Desktop admin decision and a unique stable account/publisher pair;
+an invite binds a disabled pending account, not a login. The first snapshot may
+share the invite revision; subsequent mutations require strictly newer revisions
+and a matching expected current revision. A stale snapshot never changes scope.
+A disabled account requires an explicit newer Desktop reactivation, not merely
+an enabled snapshot. A role/group revocation blocks access until a newer valid
+snapshot; a prior disable is not weakened by revoke. Group membership, role,
+effective enable and auth_revision change together. Local deny is separate,
+sticky and dominates even a newer Desktop reactivation. B10 has no local-deny
+clear operation; a later independently authorized local recovery procedure
+must establish safe session invalidation and genverification before clearing it.
+
+The verifier must authenticate the exact immutable internal command in the
+current installation and epoch. Separate local and Desktop verifiers default to
+deny; no browser role, session or untrusted payload grants admin authority.
+The service acquires the SQLite writer lock and uses a savepoint inside the
+caller's transaction; the caller owns the final durable commit, event journal
+and ACK. No HTTP routes or credentials are provided. The authorization method
+is the B09-compatible account portion of an Authority adapter and requires
+external trusted freshness bound to the exact current state. It cannot create
+that evidence; absent proof denies. B09 rejects old session/assignment
+auth_revision, and local deny immediately sets the effective enabled bit false.
+B11 must validate current revision/effective enable on every session use and
+implement actual session storage/revocation; B12 owns passkey/bootstrap and B62
+owns its separate security/transport work. No sync, session, credential, mail,
+restore or production transport is implemented here.
+
+A05 v1 authorization.snapshot has no explicit reactivation discriminator,
+and revoke/replacement revision ordering and same-revision freshness refresh
+need coordinated wire semantics before sync integration. Do not treat an
+enabled snapshot as explicit reactivation or lower the high-water mark.
+The internal command is not a new wire schema. The later sync adapter must
+verify source/epoch/sequence, dedup and freshness, map authenticated admin
+decisions with an approved versioned contract, and commit its inbox/outbox
+with this mutation. Freshness/restore proof and local-deny recovery are
+independent gates; old database restores are not safe rollback.

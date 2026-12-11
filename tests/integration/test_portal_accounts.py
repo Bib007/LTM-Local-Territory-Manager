@@ -1,0 +1,216 @@
+"""B10 synthetic account state, B09 and transaction regressions."""
+import sqlite3
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
+from portal.account_administration import AccountAdministration, AccountCommand
+from portal.fixtures import fixture_id, generate
+from portal.storage import initialize_fresh, _migrate
+
+NOW = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+
+
+class AccountTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "synthetic.sqlite3"
+        self.db = self.connect()
+        initialize_fresh(self.db, generate("small"))
+        self.install, self.epoch, _ = self.db.execute("SELECT * FROM instance").fetchone()
+        self.a, self.b = (fixture_id("account", i) for i in (1, 2))
+        self.p, self.q = (fixture_id("publisher", i) for i in (1, 2))
+        self.g, self.h = (fixture_id("group", i) for i in (1, 2))
+        self.approved = set()
+        self.local = set()
+        self.fresh = set()
+        self.admin = self.service(self.db)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, isolation_level=None, timeout=0.1)
+        db.execute("PRAGMA foreign_keys=ON")
+        self.addCleanup(db.close)
+        return db
+
+    def service(self, db):
+        return AccountAdministration(db,
+            verify_desktop=lambda c, i, e: (c, i, e) in self.approved,
+            verify_local=lambda c, i, e: (c, i, e) in self.local,
+            freshness_for=lambda state, i, e: Freshness(i, e, NOW - timedelta(minutes=1),
+                NOW + timedelta(minutes=1), True) if (state, i, e) in self.fresh else None)
+
+    def command(self, action, previous, revision, **kwargs):
+        return AccountCommand(action, self.a, self.p, previous, revision, **kwargs)
+
+    def apply(self, c, *, approved=True):
+        if approved:
+            (self.local if c.action == "local_deny" else self.approved).add((c, self.install, self.epoch))
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            result = self.admin.apply(c)
+            self.db.execute("COMMIT")
+            return result
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def snapshot(self, previous, revision, *, role="publisher", group=None, enabled=True, action="snapshot"):
+        return self.command(action, previous, revision, role=role, group_id=group or self.g, enabled=enabled)
+
+    def create(self):
+        self.apply(self.command("create", 0, 1))
+        return self.apply(self.snapshot(1, 1))
+
+    def actor(self, revision, *, allowed=True):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            state = self.admin.state(self.a)
+            self.fresh.add((state, self.install, self.epoch))
+            session = Session(self.a, self.p, self.install, self.epoch, revision, "authenticated")
+            policy = AccessPolicy(self.db, self.admin, clock=lambda: NOW)
+            if allowed:
+                auth, _ = policy._actor(session)
+                self.assertEqual(auth.revision, revision)
+                return auth
+            with self.assertRaises(AccessDenied):
+                policy._actor(session)
+        finally:
+            self.db.execute("ROLLBACK")
+
+    def denied(self, command, **kwargs):
+        with self.assertRaises(AccessDenied):
+            self.apply(command, **kwargs)
+
+    def test_create_duplicates_binding_and_unauthorized(self):
+        create = self.command("create", 0, 1)
+        self.denied(create, approved=False)
+        pending = self.apply(create)
+        self.assertFalse(pending.enabled)
+        self.actor(1, allowed=False)
+        self.denied(create)
+        self.denied(replace(create, account_id=self.b))
+        self.denied(replace(create, publisher_id=self.q))
+        self.denied(replace(self.snapshot(1, 1), publisher_id=self.q))
+        self.denied(self.snapshot(1, 1), approved=False)
+        self.apply(self.snapshot(1, 1))
+        self.actor(1)
+        self.denied(self.snapshot(1, 2, role="administrator"), approved=False)
+        self.denied(self.command("disable", 1, 2), approved=False)
+
+    def test_disable_stale_snapshot_and_explicit_reactivation(self):
+        self.create()
+        self.apply(self.command("disable", 1, 2))
+        self.actor(1, allowed=False)
+        self.actor(2, allowed=False)
+        self.denied(self.snapshot(2, 1))
+        self.denied(self.snapshot(2, 2))
+        self.denied(self.snapshot(2, 3))
+        self.denied(self.snapshot(2, 3, action="reactivate"), approved=False)
+        self.apply(self.snapshot(2, 3, action="reactivate"))
+        self.actor(1, allowed=False)
+        self.actor(2, allowed=False)
+        self.actor(3)
+        self.denied(self.command("disable", 1, 2))
+
+    def test_local_deny_precedence_and_independent_authority(self):
+        self.create()
+        deny = self.command("local_deny", 1, 1)
+        self.approved.add((deny, self.install, self.epoch))
+        self.denied(deny, approved=False)
+        self.apply(deny)
+        self.actor(1, allowed=False)
+        self.apply(self.snapshot(1, 2, role="administrator"))
+        self.apply(self.command("disable", 2, 3))
+        state = self.apply(self.snapshot(3, 4, action="reactivate"))
+        self.assertTrue(state.local_deny)
+        self.assertFalse(state.enabled)
+        self.actor(4, allowed=False)
+        # Reopen the file; local deny is durable, not an in-memory flag.
+        other = self.connect()
+        other.execute("BEGIN IMMEDIATE")
+        self.assertTrue(self.service(other).state(self.a).local_deny)
+        other.execute("ROLLBACK")
+
+    def test_group_change_revocation_and_freshness(self):
+        self.create()
+        self.actor(1)
+        state = self.apply(self.snapshot(1, 2, role="group_assistant", group=self.h))
+        self.assertEqual(state.group_id, self.h)
+        self.assertEqual(self.db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                        (self.p,)).fetchone()[0], self.h)
+        self.actor(1, allowed=False)
+        self.db.execute("BEGIN IMMEDIATE")
+        self.assertIsNone(self.admin.authorization(self.a))  # old proof not fresh for new revision
+        self.db.execute("ROLLBACK")
+        self.assertEqual(self.actor(2).role, "group_assistant")
+        self.apply(self.command("revoke", 2, 3, reason="group_changed"))
+        self.actor(2, allowed=False)
+        self.actor(3, allowed=False)
+        self.denied(self.snapshot(3, 3))
+        self.apply(self.snapshot(3, 4, group=self.g))
+        self.actor(4)
+
+    def test_concurrent_writers_and_rollback(self):
+        self.create()
+        change = self.snapshot(1, 2, role="group_overseer", group=self.h)
+        race = self.command("disable", 1, 2)
+        self.approved.update((c, self.install, self.epoch) for c in (change, race))
+        other = self.connect()
+        self.db.execute("BEGIN IMMEDIATE")
+        self.admin.apply(change)
+        other.execute("BEGIN")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.service(other).apply(race)
+        other.execute("ROLLBACK")
+        self.db.execute("COMMIT")
+        self.denied(race)
+        self.actor(2)
+        # Outer rollback restores account, group, and revision together.
+        undo = self.snapshot(2, 3, group=self.g)
+        self.approved.add((undo, self.install, self.epoch))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.admin.apply(undo)
+        self.db.execute("ROLLBACK")
+        self.assertEqual(self.actor(2).group_id, self.h)
+        # Failed command leaves caller transaction usable, with no partial state.
+        invalid = self.snapshot(2, 3, group=fixture_id("group", 99))
+        self.approved.add((invalid, self.install, self.epoch))
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.assertRaises(AccessDenied):
+            self.admin.apply(invalid)
+        self.assertEqual(self.admin.state(self.a).revision, 2)
+        self.db.execute("COMMIT")
+
+    def test_missing_verifier_no_transaction_and_legacy_upgrade(self):
+        self.create()
+        with self.assertRaises(AccessDenied):
+            self.admin.state(self.a)
+        self.db.execute("BEGIN IMMEDIATE")
+        default = AccountAdministration(self.db)
+        self.assertIsNone(default.authorization(self.a))
+        with self.assertRaises(AccessDenied):
+            default.apply(self.command("disable", 1, 2))
+        self.db.execute("ROLLBACK")
+        legacy = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(legacy.close)
+        initialize_fresh(legacy, generate("small"), target=2)
+        legacy.execute("INSERT INTO accounts VALUES (?,?,1,1)", (self.a, self.p))
+        # _migrate intentionally accepts only DELETE journal for an existing DB;
+        # use a separate actual file for the version-2 upgrade.
+        legacy_path = Path(self.temp.name) / "legacy.sqlite3"
+        disk = sqlite3.connect(legacy_path, isolation_level=None)
+        self.addCleanup(disk.close)
+        legacy.backup(disk)
+        _migrate(disk, fresh=False)
+        disk.execute("BEGIN IMMEDIATE")
+        self.assertIsNone(AccountAdministration(disk).authorization(self.a))
+        self.assertEqual(disk.execute("SELECT publisher_id FROM accounts").fetchone()[0], self.p)
+        disk.execute("ROLLBACK")
+
+
+if __name__ == "__main__":
+    unittest.main()
