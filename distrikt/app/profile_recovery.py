@@ -34,8 +34,8 @@ def validated(data):
     names=set();admin=False
     for ident,user in data['users'].items():
         if not isinstance(ident,str) or not re.fullmatch(r'user-[a-f0-9]{32}',ident):raise ValueError('Ugyldig bruger.')
-        if set(user)-{'onboarded','intro','last_login','recap_since'}!={'id','name','roles','disabled','salt','hash','iterations'} or user['id']!=ident or _name(user['name'])!=user['name']:raise ValueError('Ugyldig bruger.')
-        for cursor in ('last_login','recap_since'):
+        if set(user)-{'onboarded','intro','last_login','recap_since','recap_last_since','recap_reset_at'}!={'id','name','roles','disabled','salt','hash','iterations'} or user['id']!=ident or _name(user['name'])!=user['name']:raise ValueError('Ugyldig bruger.')
+        for cursor in ('last_login','recap_since','recap_last_since','recap_reset_at'):
             if user.get(cursor) is None:continue
             try:valid_login=datetime.fromisoformat(user[cursor]).utcoffset() is not None
             except (TypeError,ValueError):valid_login=False
@@ -59,6 +59,8 @@ def backup_value(accounts):
         for user in data['users'].values():
             user.pop('last_login',None)
             user.pop('recap_since',None)
+            user.pop('recap_last_since',None)
+            user.pop('recap_reset_at',None)
         value={'format':'ltm-account-backup','schema':1,'accounts':validated(data)}
         if len(json.dumps(value).encode())>MAX_ACCOUNT_BACKUP:raise ValueError('Kontobackup er for stor.')
         return value

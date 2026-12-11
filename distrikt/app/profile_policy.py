@@ -45,7 +45,7 @@ GET={
 POST={
  '/api/desk-schedule':(),
  '/api/logout':(), '/api/profiles/heartbeat':(),
- '/api/profiles/since-login/ack':('activity.recap',),
+ '/api/profiles/since-login/ack':(), '/api/profiles/since-login/reset':('users.manage',),
  '/api/profiles/edit-base':(), '/api/profiles/edit-base/release':(),
  '/api/runtime/test':('settings.manage',),
  '/api/profiles/intro/complete':(), '/api/profiles/guide/progress':(), '/api/profiles/guide/replay':(),

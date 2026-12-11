@@ -1152,21 +1152,26 @@ el('dialog').addEventListener('cancel',e=>{e.preventDefault();closeRequested();}
 window.addEventListener('beforeunload',e=>{if(dialogDirty||PendingSaves.count||PendingSaves.protectedDraft()||WriteGuard.uncertain||WriteGuard.needsReview){e.preventDefault();e.returnValue='';}});
 async function showSinceLogin(){
  const dialog=el('dialog');
- if(!state.profile||dialog.open||showSinceLogin.loading||showSinceLogin.shown)return;
- if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('activity.recap'))return;
+ if(!state.profile||dialog.open||showSinceLogin.loading||showSinceLogin.checked)return;
+ if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('activity.recap')&&!ProfilesUI.has('users.manage','roles.manage'))return;
  showSinceLogin.loading=true;
  try{
- const {events,login_at,issued,returned}=await(await api('/api/profiles/since-login')).json();
- if(!login_at||dialog.open||!state.profile)return;
- if(!issued&&!returned)return;
- showSinceLogin.shown=true;
- const details=events.map(event=>{
-  const outgoing=event.action==='loan.issue';
-  const date=new Date(event.at);
-  return `<li class="recapEvent" data-direction="${outgoing?'out':'in'}"><div class="recapEventTop"><strong>${ui('Kort')} ${esc(event.card)}</strong><span class="recapStatus">${ui(outgoing?'Udleveret':'Indleveret')}</span></div><div class="recapEventMeta">${event.publisher?`<strong>${esc(event.publisher)}</strong>`:''}${event.actor?`<span>${ui('Registreret af {name}',{name:event.actor})}</span>`:''}<time datetime="${esc(event.at)}">${esc(date.toLocaleString(I18n.language(),{dateStyle:'medium',timeStyle:'short'}))}</time></div></li>`;
- }).join('');
- dialog.addEventListener('close',()=>api('/api/profiles/since-login/ack',{login_at}).catch(()=>{}),{once:true});
- openDialog(`<section class="recap"><h2>${ui('Sket siden sidst')}</h2><div class="recapCounts"><div data-direction="out"><strong>${issued}</strong><span>${ui('Kort udleveret')}</span></div><div data-direction="in"><strong>${returned}</strong><span>${ui('Kort indleveret')}</span></div></div>${details?`<details class="recapDetails"><summary>${ui('Se mere')}</summary><ul>${details}</ul></details>`:''}<div class="actions"><button type="button" data-action="close">${ui('Skjul')}</button></div></section>`,I18n.language());
+  const {events,login_at,issued,returned,extra={},forced}=await(await api('/api/profiles/since-login')).json();
+  if(!login_at||dialog.open||!state.profile)return;
+  showSinceLogin.checked=true;
+  if(showSinceLogin.shown===login_at||(!forced&&!issued&&!returned&&!Object.values(extra).some(Boolean)))return;
+  showSinceLogin.shown=login_at;
+  const counts=[['Kort udleveret',issued,'out'],['Kort indleveret',returned,'in']];
+  for(const [key,label] of [['tasks','Nye opgaver'],['followups','Nye opfølgninger'],['overdue','Kort blevet for gamle']]){
+   if(Object.hasOwn(extra,key))counts.push([label,extra[key],'out']);
+  }
+  const details=events.map(event=>{
+   const outgoing=event.action==='loan.issue';
+   const date=new Date(event.at);
+   return `<li class="recapEvent" data-direction="${outgoing?'out':'in'}"><div class="recapEventTop"><strong>${ui('Kort')} ${esc(event.card)}</strong><span class="recapStatus">${ui(outgoing?'Udleveret':'Indleveret')}</span></div><div class="recapEventMeta">${event.publisher?`<strong>${esc(event.publisher)}</strong>`:''}${event.actor?`<span>${ui('Registreret af {name}',{name:event.actor})}</span>`:''}<time datetime="${esc(event.at)}">${esc(date.toLocaleString(I18n.language(),{dateStyle:'medium',timeStyle:'short'}))}</time></div></li>`;
+  }).join('');
+  dialog.addEventListener('close',()=>api('/api/profiles/since-login/ack',{login_at}).catch(()=>{}),{once:true});
+  openDialog(`<section class="recap"><h2>${ui('Sket siden sidst')}</h2><div class="recapCounts">${counts.map(([label,count,direction])=>`<div data-direction="${direction}"><strong>${count}</strong><span>${ui(label)}</span></div>`).join('')}</div>${details?`<details class="recapDetails"><summary>${ui('Se mere')}</summary><ul>${details}</ul></details>`:''}<div class="actions"><button type="button" data-action="close">${ui('Skjul')}</button></div></section>`,I18n.language());
  }finally{showSinceLogin.loading=false;}
 }
 (async()=>{try{await refresh();year=serviceYear(state.today);if(typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view'))await GeoUI.resumeJob();render();saved();Workspace.boot();if(typeof ProfilesUI!=='undefined')ProfilesUI.boot();if(state.profile){const recap=()=>showSinceLogin().catch(()=>{});el('dialog').addEventListener('close',recap);recap();}if(typeof Welcome!=='undefined'&&!state.profile)Welcome.auto();}catch(e){SaveStatus.set('error','Den lokale app kunne ikke åbnes',e.message);el('app').innerHTML=`<section class="panel startupError"><span class="eyebrow">LTM</span><h1>${ui('Den lokale app kunne ikke åbnes')}</h1><p lang="da">${esc(e.message)}</p><p class="hint">${ui('Kontrollér, at appen er startet på computeren eller i Home Assistant. Kontrollér også Wi-Fi eller VPN.')}</p><button class="primary" data-work="reload-app">${ui('Prøv at åbne igen')}</button></section>`;}})();

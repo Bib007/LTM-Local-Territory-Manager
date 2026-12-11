@@ -28,7 +28,7 @@ Søg i rettighederne i rolleeditoren. **Redigere roller** kan gives uden adgang 
 
 Kortimport, masseændringer og nummerering, påmindelser og sletning af udleveringer, forkynderimport samt læsning og ændring af telefonnumre, opgavetildeling, opgaveafslutning, sletning af opgaver og svar, IB-import, samlet IB-godkendelse og sletning samt udvalgte historikhandlinger kan vælges hver for sig. Områder, printindstillinger og gemte visninger kan styres særskilt fra de almindelige indstillinger.
 
-**Se Sket siden sidst** giver adgang til antallet af ud- og indleveringer siden forrige login. Kortdetaljer, forkyndernavne og registrerende bruger følger de respektive læserettigheder. Hvis en anden dialog er åben, venter oversigten. Hvis du forlader appen før du lukker oversigten, vises den igen ved næste login.
+**Se Sket siden sidst** giver adgang til antallet af ud- og indleveringer siden forrige login. Kortdetaljer, forkyndernavne og registrerende bruger følger de respektive læserettigheder. Hvis en anden dialog er åben, venter oversigten. Hvis du forlader appen før du lukker oversigten, vises den igen ved næste login. Oversigten tæller også nye synlige opgaver, afventende IB- og adresseopfølgninger samt aktive udlån, der er blevet for gamle i perioden. Administratorer med både bruger- og rolleadministration har adgang til oversigten. Under **Brugere og roller** kan en administrator vælge en bruger og trykke **Nulstil Sket siden sidst**. Det genåbner den gemte periode. Uden en gemt periode viser nulstillingen den seneste uge.
 
 ## Samtidig arbejde og gennemgang
 

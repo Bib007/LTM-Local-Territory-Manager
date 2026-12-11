@@ -9,7 +9,7 @@ import time
 import unicodedata
 import uuid
 from copy import deepcopy
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 from concurrent_edits import reconcile
 from pathlib import Path
 from contextlib import contextmanager
@@ -44,6 +44,10 @@ DESK_SCHEDULE_EDIT='desk_schedule.edit'
 PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),*GRANULAR_PERMISSIONS.values(),{DESK_SCHEDULE_EDIT})
 PERMISSION_SCHEMA=5
 DESK_PERMISSIONS=frozenset(('cards.view','loans.view','loans.manage','loans.issue','loans.return','publishers.view','dashboard.view'))
+
+def can_see_recap(rights):
+    return 'activity.recap' in rights or {'users.manage','roles.manage'}<=rights
+
 SESSION_LIFETIME=12*60*60
 ONLINE_WINDOW=90
 KDF_ITERATIONS=600000
@@ -243,7 +247,7 @@ class ProfileAccounts(GuideAccounts):
             if not user or user.get('disabled') or not valid:raise PermissionError('Incorrect login')
             self.attempts.pop(client,None);self.account_attempts.pop(account,None)
             if _verify_only:return user['id']
-            previous_login=(user.get('recap_since') or user.get('last_login')) if 'activity.recap' in self._permissions(self.data,user) else None
+            previous_login=(user.get('recap_since') or user.get('last_login')) if can_see_recap(self._permissions(self.data,user)) else None
             login_at=datetime.fromtimestamp(self.wall_clock(),timezone.utc).isoformat(timespec='microseconds')
             data=self._copy()
             account=data['users'][user['id']]
@@ -262,15 +266,37 @@ class ProfileAccounts(GuideAccounts):
     def login_window(self,token):
         with self.lock:
             _,user=self._session(token)
-            return user.get('recap_since'),user.get('last_login')
+            upper=max(filter(None,(user.get('last_login'),user.get('recap_reset_at'))),default=None)
+            return user.get('recap_since'),upper,bool(user.get('recap_reset_at'))
+
+    def reset_recap(self,token,ident):
+        with self.lock:
+            self.authorize(token,'users.manage')
+            user=self.data['users'].get(ident) if isinstance(ident,str) else None
+            if not user:raise ValueError('Account not found')
+            self.require_user_edit(token,user,user['roles'])
+            if not can_see_recap(self._permissions(self.data,user)):
+                raise ValueError('Brugeren skal have adgang til Sket siden sidst.')
+            current=datetime.fromtimestamp(self.wall_clock(),timezone.utc)
+            data=self._copy()
+            account=data['users'][ident]
+            account['recap_since']=(user.get('recap_since') or user.get('recap_last_since')
+                                    or (current-timedelta(days=7)).isoformat(timespec='microseconds'))
+            account['recap_reset_at']=current.isoformat(timespec='microseconds')
+            write_private(self.path,data)
+            self.data=data
 
     def acknowledge_recap(self,token,login_at):
         with self.lock:
             _,user=self._session(token)
-            if not isinstance(login_at,str) or login_at!=user.get('last_login') or not user.get('recap_since'):
+            since,upper,_=self.login_window(token)
+            if not can_see_recap(self._permissions(self.data,user)) or not isinstance(login_at,str) or login_at!=upper or not since:
                 return
             data=self._copy()
-            data['users'][user['id']]['recap_since']=None
+            account=data['users'][user['id']]
+            account['recap_last_since']=since
+            account['recap_since']=None
+            account.pop('recap_reset_at',None)
             write_private(self.path,data)
             self.data=data
 
@@ -366,7 +392,7 @@ class ProfileAccounts(GuideAccounts):
             actor=self.require_user_edit(token,old,roles)
             credential=_credential(password) if password is not None else {k:old[k] for k in ('salt','hash','iterations')}
             proposed={'id':ident,'name':name,'roles':roles,'disabled':disabled,**credential,
-                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','recap_since') if k in old} if old else {})}
+                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','recap_since','recap_last_since','recap_reset_at') if k in old} if old else {})}
             if old and base is not None and password is None:
                 # No password field in the form means the editor did not change
                 # the observed credential, even if another admin just reset it.

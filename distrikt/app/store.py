@@ -27,8 +27,8 @@ MAX_HISTORY_YEARS = 100
 # Values are UI labels, never stored placement/loan state identifiers.
 LOCATION_LABEL_KEYS = frozenset(('home', 'folder', 'issued'))
 
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+def now(precision='seconds'):
+    return datetime.now(timezone.utc).isoformat(timespec=precision)
 
 def today():
     return date.today().isoformat()
@@ -720,7 +720,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             return {'id': item['id']}
         if action == 'note.save':
             c=self.require('cards',data['card_id']) if data.get('card_id') else None
-            item=dict(self.require('notes',data['id']) if data.get('id') else {'id':new_id(),'date':today(),'created':now(),'resolved':False})
+            item=dict(self.require('notes',data['id']) if data.get('id') else {'id':new_id(),'date':today(),'created':now('microseconds'),'resolved':False})
             if item.get('entity')=='activity':raise ValueError('Vælg en opgave.')
             if 'assignee_id' in data:
                 owner=data['assignee_id']
@@ -832,12 +832,12 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 c['in_folder'] = False
                 self.put('cards', c)
             self.put('loans', loan)
-            if note:self.put('notes',{'id':new_id(),'card_id':c['id'],'loan_id':loan['id'],'date':day,'text':note,'created':now(),'resolved':False})
+            if note:self.put('notes',{'id':new_id(),'card_id':c['id'],'loan_id':loan['id'],'date':day,'text':note,'created':now('microseconds'),'resolved':False})
             if revise_ib:
                 # Written atomically with the return; the loan ID is the deduplication key.
                 self.put('notes',{'id':'ib-review:'+loan['id'],'card_id':c['id'],
                     'loan_id':loan['id'],'followup_key':json.dumps(['ib-review',loan['id']],ensure_ascii=False,separators=(',',':')),
-                    'date':day,'created':now(),'text':'Revidér IB på det fysiske distriktskort.',
+                    'date':day,'created':now('microseconds'),'text':'Revidér IB på det fysiske distriktskort.',
                     'resolved':False})
             return {'id': loan['id']}
         if action == 'folder.set_many':
@@ -1047,7 +1047,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 raise ValueError('Gennemgangen er allerede registreret på denne dato.')
             note=clean_text(data.get('note'),1000)
             item = self.create_completion(card, day)
-            if note:self.put('notes',{'id':new_id(),'card_id':card['id'],'completion_id':item['id'],'date':day,'text':note,'created':now(),'resolved':False})
+            if note:self.put('notes',{'id':new_id(),'card_id':card['id'],'completion_id':item['id'],'date':day,'text':note,'created':now('microseconds'),'resolved':False})
             return {'id': item['id']}
         if action == 'print.profile.save':
             import math

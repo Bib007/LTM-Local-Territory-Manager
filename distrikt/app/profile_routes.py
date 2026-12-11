@@ -228,27 +228,9 @@ class ProfileRoutes:
         if not self.server.profiles.enabled:return False
         runtime=self.server.profiles;token=self.profile_token()
         if path=='/api/profiles/since-login':
-            permissions=self.profile_user['permissions']
-            previous,current=runtime.accounts.login_window(token)
-            events=[];issued=returned=0
-            can_read={'cards.view','loans.view'}<=permissions
-            if previous and 'activity.recap' in permissions:
-                for item in runtime.authors(self.server.store.activity(limit=None)):
-                    if not previous < item['at'] <= current or item['action'] not in ('loan.issue','loan.finish'):
-                        continue
-                    for entry in item.get('assignments',[]):
-                        if item['action']=='loan.finish' and entry.get('position')!='Kort i kassen':
-                            continue
-                        if item['action']=='loan.issue':issued+=1
-                        else:returned+=1
-                        if not can_read:continue
-                        event={'card':entry['card'],'at':item['at'],'action':item['action']}
-                        if 'publishers.view' in permissions:
-                            event['publisher']=entry.get('publisher','')
-                        if 'activity.view' in permissions:
-                            event['actor']=item.get('actor_name','')
-                        events.append(event)
-            self.send({'events':events,'login_at':current,'issued':issued,'returned':returned});return True
+            from profile_recap import recap
+            previous,current,forced=runtime.accounts.login_window(token)
+            self.send(recap(runtime,self.profile_user,previous,current,forced));return True
         if path=='/api/profiles/guide':
             self.send(self.server.accounts.guide_current(token));return True
         if path=='/api/profiles/backup':
@@ -275,6 +257,9 @@ class ProfileRoutes:
             self.server.accounts.bootstrap(data.get('name'),data.get('password'))
             self.send({'ok':True,'login_required':True});return True
         if not runtime.enabled:return False
+        if path=='/api/profiles/since-login/reset':
+            runtime.accounts.reset_recap(token,data.get('user_id'))
+            self.send({'ok':True});return True
         if path=='/api/profiles/since-login/ack':
             runtime.accounts.acknowledge_recap(token,data.get('login_at'))
             self.send({'ok':True});return True
