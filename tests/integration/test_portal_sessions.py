@@ -118,8 +118,13 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(self.read(valid),1)
         with self.assertRaises(AccessDenied):
             self.read(valid)  # consumed client proof
+        old_id = self.context_id(auth)
+        old_proof = self.client_request(auth)
         rotated = self.service.rotate(self.client_request(auth,"rotate"))
         self.assertNotEqual(auth.token,rotated.token)
+        self.assertNotEqual(old_id,self.context_id(rotated))
+        with self.assertRaises(AccessDenied):
+            self.read(replace(old_proof,token=rotated.token,csrf=rotated.csrf))
         with self.assertRaises(AccessDenied):
             self.read(self.request(auth))
         self.assertEqual(self.read(self.client_request(rotated)),1)
@@ -257,7 +262,11 @@ class SessionsTest(unittest.TestCase):
 
     def test_server_purge_and_stale_authority(self):
         _, auth = self.login()
+        # Administrative purge is independent of browser rate saturation.
+        self.service._window = int(self.now // 60)
+        self.service._counts[("protected",None)] = 1200
         self.service.revoke_account(self.a)
+        self.advance(60)
         with self.assertRaises(AccessDenied):
             self.read(self.request(auth))
         _, auth = self.login()

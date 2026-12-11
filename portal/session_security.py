@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from math import isfinite
 from urllib.parse import urlsplit
@@ -190,7 +190,8 @@ class SessionSecurity:
             now = self._now()
             # Charge malformed origin/token too, with no raw credentials in keys.
             key = self._digest(b"rate:", token) if type(token) is str and TOKEN.fullmatch(token) else None
-            self._rate(now, category, key)
+            if category is not None:
+                self._rate(now, category, key)
             require(type(origin) is str and origin == self._origin)
             require(not self._db.in_transaction)
             self._db.execute("BEGIN IMMEDIATE")
@@ -352,8 +353,9 @@ class SessionSecurity:
         with self._transaction("protected", request.origin, request.token) as now:
             digest, ctx, until, _, _ = self._authenticated(request, now, "rotate", b"")
             self._delete(digest)
-            # New independent token and CSRF; stable client binding; no TTL reset.
-            return self._issue(ctx, now, until)
+            # New context ID, independent token/CSRF; same verified client key,
+            # no TTL reset. B62 must bind each proof to the NEW context ID.
+            return self._issue(replace(ctx, session_id=str(uuid4())), now, until)
 
     def logout(self, request):
         require(type(request) is Request)
@@ -372,5 +374,6 @@ class SessionSecurity:
         lifecycle callers; they must never expose it to browser dispatch.
         """
         uuid(account_id)
-        with self._transaction("protected", self._origin):
+        # Server revocation must not be throttled by browser abuse.
+        with self._transaction(None, self._origin):
             self._db.execute("DELETE FROM temp.b11_sessions WHERE account_id=?", (account_id,))

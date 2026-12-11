@@ -239,7 +239,7 @@ challenge lifecycle, including durable revocation and one-use proof storage;
 B62 owns replay journal, request authentication and client binding.
 
 Idle 30 min, absolute 12 h, capped by current verified D freshness. Rotation
-changes both transport and CSRF secrets without extending the original absolute
+changes the internal session ID and both transport and CSRF secrets without extending the original absolute
 deadline; logout/purge removes the server record. B10 revision, disable, local
 deny and epoch are checked under the writer lock on every protected use,
 including rotate; a B10 commit logically invalidates old sessions immediately,
@@ -264,7 +264,8 @@ remain deployment gates.
 
 Rate limits are bounded, process-local fixed-minute buckets, global per
 operation category plus per opaque token digest; failed checks count even
-on rollback. Synthetic limits only; restart resets counters, and B12/edge
+on rollback. Trusted server purge is independent of browser rate limits.
+Synthetic limits only; restart resets counters, and B12/edge
 must add durable per-account/invitation attempt and abuse controls before
 production. No raw tokens, IPs, passwords or credentials in logs or backups.
 No session schema change, real data, release or production access.
