@@ -1,0 +1,6 @@
+# Isolated test-only direct dependencies. CI records resolved transitive versions.
+joserfc==1.8.0
+rfc8785==0.1.4
+webauthn==2.8.0
+playwright==1.65.3
+cryptography==51.0.1

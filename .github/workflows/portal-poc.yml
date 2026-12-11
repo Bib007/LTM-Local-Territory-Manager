@@ -1,0 +1,32 @@
+name: LTM A61 synthetic POC
+on:
+  push:
+    branches: [feature/ltm2-a61-poc]
+    paths: ['portal/poc/**', 'docs/ltm2/A61-poc.md', '.github/workflows/portal-poc.yml']
+permissions:
+  contents: read
+jobs:
+  poc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: POC-only wheels and browser library
+        run: |
+          python -m pip install --only-binary=:all: -r portal/poc/requirements.txt
+          python -m pip check
+          python -m pip freeze
+          npm --prefix portal/poc install --ignore-scripts --no-audit --no-fund
+          npm --prefix portal/poc ls --all
+          python -m playwright install --with-deps chromium
+      - name: Synthetic experiments
+        working-directory: portal/poc
+        run: python -m unittest discover -p 'test_*.py' -v
