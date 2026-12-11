@@ -246,7 +246,21 @@ including rotate; a B10 commit logically invalidates old sessions immediately,
 even when the old TEMP record still exists. Account recovery removes old account
 contexts in the same transaction. The supplied B09 policy MUST enforce the
 specific object/field/operation inside each trusted handler, and never escape
-the transaction. No arbitrary handler is exposed to the browser. Physical
+the transaction. After each verification/challenge/authority callback, monotonic
+time is resampled and the original idle/absolute deadline is checked again.
+Recovery checks the grant deadline; bound contexts recheck current B09/B10
+freshness. Earlier observed freshness caps cannot be extended during that
+operation, even if a newer proof arrives. Expiry during verification rolls
+back callback work and prevents challenge return, issuance, rotation or
+handler dispatch. Absolute issuance caps are anchored to request start;
+idle refresh on authenticated success is anchored to the final validation,
+not handler completion. The session-authorization linearization point is
+the final successful deadline/binding/freshness check immediately before
+dispatch under BEGIN IMMEDIATE. B09 object/field/operation checks and domain
+mutation must then run in that same transaction; result publication is only
+after commit. An operation admitted before expiry may finish under that
+writer lock; later operations must revalidate. No arbitrary handler is
+exposed to the browser. Physical
 cleanup of invalid records is bounded by expiry; no later reactivation at a
 new revision can revive an old token. Explicit logout of an already invalid
 session can be denied; the HTTP adapter must still clear its cookie.

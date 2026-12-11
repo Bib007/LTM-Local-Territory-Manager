@@ -260,6 +260,119 @@ class SessionsTest(unittest.TestCase):
             self.service.protected(self.client_request(auth,"mutate"),"mutate",b"",
                                    lambda *a: self.fail("revoked mutation"))
 
+    def delayed(self, callback, seconds, *, change=None):
+        def slow(*args):
+            result = callback(*args)
+            # A transactional marker proves verifier work rolls back on expiry.
+            self.db.execute("UPDATE cards SET card_revision=2")
+            self.advance(seconds)
+            if change is not None:
+                change()
+            return result
+        return slow
+
+    def assert_callback_rollback(self, action):
+        before = self.db.execute("SELECT * FROM temp.b11_sessions ORDER BY session_id").fetchall()
+        with self.assertRaises(AccessDenied):
+            action()
+        self.assertEqual(self.db.execute("SELECT DISTINCT card_revision FROM cards").fetchall(), [(1,)])
+        self.assertEqual(self.db.execute("SELECT * FROM temp.b11_sessions ORDER BY session_id").fetchall(), before)
+        self.assertFalse(self.db.in_transaction)
+
+    def test_pre_auth_expiry_during_verifiers(self):
+        for method, callback in (("complete", "_verify_passkey"), ("recover", "_verify_recovery"),
+                                 ("options", "_challenge")):
+            with self.subTest(method=method):
+                pre = self.service.start(ORIGIN)
+                self.advance(299)
+                req = (self.request(pre) if method == "options" else
+                       self.bind(pre, recovery=method == "recover"))
+                original = getattr(self.service, callback)
+                setattr(self.service, callback, self.delayed(original, 1))
+                try:
+                    self.assert_callback_rollback(lambda: getattr(self.service, method)(req))
+                finally:
+                    setattr(self.service, callback, original)
+
+    def test_recovery_grant_expiry_during_verifiers(self):
+        # Grant expires before the still-live pre-auth context.
+        pre = self.service.start(ORIGIN)
+        req = self.bind(pre, recovery=True)
+        key = (self.context_id(pre), req.evidence)
+        self.proofs[key] = replace(self.proofs[key], expires_at=self.utc + timedelta(seconds=1))
+        original = self.service._verify_recovery
+        self.service._verify_recovery = self.delayed(original, 1)
+        self.assert_callback_rollback(lambda: self.service.recover(req))
+        self.service._verify_recovery = original
+        for method, callback in (("complete", "_verify_passkey"), ("options", "_challenge")):
+            with self.subTest(method=method):
+                pre = self.service.start(ORIGIN)
+                recovery = self.service.recover(self.bind(pre, recovery=True))
+                self.advance(599)
+                req = self.bind(recovery) if method == "complete" else self.request(recovery)
+                original = getattr(self.service, callback)
+                setattr(self.service, callback, self.delayed(original, 1))
+                try:
+                    self.assert_callback_rollback(lambda: getattr(self.service, method)(req))
+                finally:
+                    setattr(self.service, callback, original)
+
+    def test_authenticated_idle_and_absolute_expiry_during_verification(self):
+        for operation, column in (("read", "idle_until"), ("rotate", "absolute_until")):
+            with self.subTest(operation=operation):
+                _, auth = self.login()
+                digest = self.service._digest(b"session:", auth.token)
+                self.db.execute(f"UPDATE temp.b11_sessions SET {column}=? WHERE token_hash=?",
+                                (self.now + 1, digest))
+                req = self.client_request(auth, operation)
+                original = self.service._verify_client
+                self.service._verify_client = self.delayed(original, 1)
+                try:
+                    action = (lambda: self.service.protected(req, "read", b"",
+                               lambda *a: self.fail("expired handler"))) if operation == "read" else (
+                               lambda: self.service.rotate(req))
+                    self.assert_callback_rollback(action)
+                finally:
+                    self.service._verify_client = original
+
+    def test_freshness_expiry_during_verification(self):
+        _, auth = self.login()
+        self.fresh_until = self.utc + timedelta(seconds=1)
+        req = self.client_request(auth)
+        original = self.service._verify_client
+        # A newer proof after callback must not conceal the earlier expiry.
+        self.service._verify_client = self.delayed(original, 1,
+            change=lambda: setattr(self, "fresh_until", self.utc + timedelta(days=1)))
+        self.assert_callback_rollback(lambda: self.service.protected(req, "read", b"",
+                                      lambda *a: self.fail("expired freshness handler")))
+        self.service._verify_client = original
+        pre = self.service.start(ORIGIN)
+        recovery = self.service.recover(self.bind(pre, recovery=True))
+        self.fresh_until = self.utc + timedelta(seconds=1)
+        original = self.service._challenge
+        self.service._challenge = self.delayed(original, 1)
+        self.assert_callback_rollback(lambda: self.service.options(self.request(recovery)))
+        self.service._challenge = original
+
+    def test_authority_callback_deadline_and_successful_rotation_cap(self):
+        pre = self.service.start(ORIGIN)
+        self.advance(299)
+        original = self.service._authority._freshness_for
+        self.service._authority._freshness_for = self.delayed(original, 1)
+        self.assert_callback_rollback(lambda: self.service.complete(self.bind(pre)))
+        self.service._authority._freshness_for = original
+        _, auth = self.login()
+        digest = self.service._digest(b"session:", auth.token)
+        absolute = self.db.execute("SELECT absolute_until FROM temp.b11_sessions WHERE token_hash=?",
+                                   (digest,)).fetchone()[0]
+        original = self.service._verify_client
+        self.service._verify_client = self.delayed(original, 5)
+        rotated = self.service.rotate(self.client_request(auth, "rotate"))
+        digest = self.service._digest(b"session:", rotated.token)
+        self.assertEqual(self.db.execute("SELECT absolute_until,idle_until FROM temp.b11_sessions WHERE token_hash=?",
+                                        (digest,)).fetchone(), (absolute, self.now + 1800))
+        self.service._verify_client = original
+
     def test_server_purge_and_stale_authority(self):
         _, auth = self.login()
         # Administrative purge is independent of browser rate saturation.
