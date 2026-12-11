@@ -6,6 +6,8 @@ revocation and ingress budgets persist in the B08 database. The grant verifier
 is trusted server code (future B13/B14), never a client boolean or grant ID.
 """
 import hashlib
+import ipaddress
+import re
 import secrets
 import sqlite3
 import time
@@ -17,7 +19,7 @@ from uuid import UUID
 from webauthn import verify_authentication_response, verify_registration_response
 from webauthn.helpers import parse_authentication_credential_json, parse_registration_credential_json
 from webauthn.helpers.exceptions import WebAuthnException
-from webauthn.helpers.structs import COSEAlgorithmIdentifier
+from webauthn.helpers.cose import COSEAlgorithmIdentifier
 
 from . import content_profile as p
 from .account_administration import AccountAdministration
@@ -42,6 +44,15 @@ class PasskeyAuth:
         # not a parent-domain RP, arbitrary Host header or supplied browser RP.
         p.require(type(rp_id) is str and rp_id == urlsplit(self.origin).hostname
                   and len(rp_id) <= 253 and not rp_id.endswith("."))
+        p.require(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",label)
+                      for label in rp_id.split(".")))
+        try:
+            ipaddress.ip_address(rp_id)
+        except ValueError:
+            pass
+        else:
+            raise p.Denied()
+        p.require(rp_id=="localhost" or "." in rp_id)
         self.rp_id = rp_id
         self.verify_grant = verify_grant
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -227,7 +238,7 @@ class PasskeyAuth:
             (SELECT session_id FROM temp.b11_sessions)""", (mono, utc))
         self.db.execute("DELETE FROM temp.b12_challenges WHERE session_id=?", (ctx.session_id,))
         if purpose == "registration":
-            ids = self.db.execute("""SELECT credential_id FROM b12_credentials
+            ids = self.db.execute("""SELECT credential_id,revoked FROM b12_credentials
                 WHERE account_id=? LIMIT ?""", (state.account_id, MAX_CREDENTIALS)).fetchall()
             p.require(len(ids)<MAX_CREDENTIALS and self.db.execute(
                 "SELECT count(*) FROM b12_credentials").fetchone()[0]<MAX_TOTAL)
@@ -237,7 +248,10 @@ class PasskeyAuth:
                 pubKeyCredParams=[dict(type="public-key", alg=-7)],
                 authenticatorSelection=dict(residentKey="required", userVerification="required"),
                 attestation="none", timeout=CHALLENGE_TTL*1000,
-                excludeCredentials=[dict(type="public-key", id=p.b64(r[0])) for r in ids])
+                # Exclude only live credentials. A revoked credential on the
+                # same authenticator must not block enrollment of a fresh ID.
+                # All historical IDs remain unique tombstones in SQLite.
+                excludeCredentials=[dict(type="public-key", id=p.b64(r[0])) for r in ids if not r[1]])
         else:
             ids = self._credentials(ctx, state)
             p.require(0<len(ids)<=MAX_CREDENTIALS)

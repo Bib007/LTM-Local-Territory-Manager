@@ -264,6 +264,23 @@ class PasskeyChromium(unittest.TestCase):
         self.assertEqual(c.send("auth.complete",{"credential":raw})["kind"],"authenticated")
         self.assertEqual(f.count("b12_credentials"),1)
 
+    def test_final_response_deadline_rolls_back_registration(self):
+        from unittest.mock import patch
+        f=self.f;c=Client(f);c.begin()
+        c.send("auth.invitation.verify",f.grant())
+        raw=self.collect(c.send("auth.options",{"account_id":f.a}))
+        f.advance(CHALLENGE_TTL-2)
+        original=f.transport._response
+        def late(*args,**kwargs):
+            result=original(*args,**kwargs)
+            if args[3].get("kind")=="authenticated":
+                f.advance(2)
+            return result
+        with patch.object(f.transport,"_response",side_effect=late):
+            self.assertTrue(denied(c.send("auth.complete",{"credential":raw})))
+        self.assertEqual(f.count("b12_credentials"),0)
+        self.assertEqual(f.count("temp.b12_challenges"),1)
+
     def test_expiry_concurrent_replay_revocation_restart(self):
         from unittest.mock import patch
         from portal import passkey_auth
@@ -297,11 +314,93 @@ class PasskeyChromium(unittest.TestCase):
         f.restart()
         new=Client(f);new.begin()
         self.assertTrue(denied(new.send("auth.options",{"account_id":f.a})))
-        recovered,_=self.register(purpose="auth.recover")
-        self.assertEqual(f.db.execute("SELECT count(*) FROM b12_credentials WHERE revoked=0").fetchone()[0],1)
+        recovered,new_raw=self.register(purpose="auth.recover")
+        rows=f.db.execute("SELECT credential_id,revoked FROM b12_credentials").fetchall()
+        self.assertEqual(len(rows),2)
+        self.assertIn((p.unb64(new_raw["rawId"]),0),rows)
+        self.assertEqual(sum(row[1] for row in rows),1)
         f.change("disable",1,2)
         self.assertEqual(f.db.execute("SELECT count(*) FROM b12_credentials WHERE revoked=0").fetchone()[0],0)
         self.assertTrue(denied(recovered.send("session.rotate",{})))
+
+
+@unittest.skipUnless(BUNDLE,"B12 isolated workflow supplies B62 browser bundle")
+class PasskeyWireBrowser(unittest.TestCase):
+    def test_chromium_webauthn_inside_real_b62_https(self):
+        import hashlib
+        import socket
+        import subprocess
+        import tempfile
+        import time
+        from threading import Thread
+        from fastapi import FastAPI
+        from fastapi.responses import FileResponse, HTMLResponse
+        from playwright.sync_api import sync_playwright
+        import uvicorn
+        from portal.content_http import install_content_route
+        from test_portal_content_browser import cert
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            certfile,keyfile=cert(directory,"passkeys")
+            listener=socket.socket()
+            listener.bind(("127.0.0.1",0));listener.listen(128)
+            origin=f"https://localhost:{listener.getsockname()[1]}"
+            f=PasskeyFixture(origin,live=True)
+            app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None,debug=False)
+            install_content_route(app,f.transport)
+            helper=Path(__file__).resolve().parents[2]/"portal/frontend/passkey.mjs"
+
+            @app.get("/")
+            def index():
+                return HTMLResponse("<html><title>Synthetic</title></html>",headers={"Cache-Control":"no-store"})
+
+            @app.get("/content.js")
+            def bundle():
+                return FileResponse(BUNDLE,media_type="text/javascript",headers={"Cache-Control":"no-store"})
+
+            @app.get("/passkey.mjs")
+            def passkeys():
+                return FileResponse(helper,media_type="text/javascript",headers={"Cache-Control":"no-store"})
+
+            server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=listener.getsockname()[1],
+                ssl_certfile=str(certfile),ssl_keyfile=str(keyfile),access_log=False,
+                log_level="critical",proxy_headers=False,server_header=False,ws="none"))
+            thread=Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
+            thread.start()
+            try:
+                deadline=time.monotonic()+10
+                while not server.started and time.monotonic()<deadline: time.sleep(.02)
+                self.assertTrue(server.started)
+                descriptor=f.transport.descriptor()
+                pem=subprocess.check_output(["openssl","x509","-in",str(certfile),"-pubkey","-noout"])
+                der=subprocess.check_output(["openssl","pkey","-pubin","-outform","DER"],input=pem)
+                pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
+                with sync_playwright() as pw:
+                    browser=pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+pin])
+                    try:
+                        context=browser.new_context()
+                        page=context.new_page();page.goto(origin)
+                        page.evaluate("async()=>{window.mod=await import('/content.js');window.pk=await import('/passkey.mjs')}")
+                        cdp=context.new_cdp_session(page)
+                        cdp.send("WebAuthn.enable")
+                        cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{
+                            "protocol":"ctap2","transport":"internal","hasResidentKey":True,
+                            "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})
+                        init="async ([d,p])=>{window.client=await mod.createContentClient(d,p);await client.bootstrap()}"
+                        args=[descriptor,p.digest(descriptor)]
+                        page.evaluate(init,args)
+                        self.assertEqual(page.evaluate("g=>client.send('auth.invitation.verify',g)",f.grant())["kind"],"recovery_only")
+                        self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                        page.evaluate(init,args)
+                        self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
+                        self.assertEqual(f.count("b12_credentials"),1)
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                    finally:
+                        browser.close()
+            finally:
+                server.should_exit=True;thread.join(timeout=10)
+                listener.close();f.close()
 
 
 if __name__=="__main__":
