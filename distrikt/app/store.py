@@ -1358,6 +1358,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     c = self.require('cards', item['card_id'])
                     if c.get('archived'):
                         raise ValueError('Kortet er arkiveret efter sammenlægning.')
+                    if c.get('planned'):
+                        raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
                     if self.active_loan(c['id']):
                         raise ValueError('Kortet har allerede et nyt aktivt udlån.')
                     if c.get('in_folder'):
