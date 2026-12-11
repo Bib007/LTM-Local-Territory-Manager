@@ -31,7 +31,7 @@ import base64
 
 HERE = Path(__file__).resolve().parent
 JOSE = HERE.parent / "node_modules" / "jose" / "dist" / "webapi"
-CANARY = "LTM_A61_SYNTHETIC_MESSAGE_42"
+CANARY_PATTERN = re.compile(r"LTM_A61_SYNTHETIC_[0-9a-f]{32}")
 LIMIT = 65536
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 POSTS = {"/keys", "/register/options", "/register/complete", "/login/options",
@@ -151,10 +151,11 @@ class State:
             raise ValueError()
         obj = session["receiver"].open(raw.decode("ascii"), now=now())
         session["exchanges"] += 1
-        if obj["payload"] != {"message": CANARY}:
+        payload = obj["payload"]
+        if not isinstance(payload, dict) or set(payload) != {"message"} or not isinstance(payload["message"], str) or not CANARY_PATTERN.fullmatch(payload["message"]):
             raise ValueError()
         reply = message(context("portal_to_browser", session=handle), now=now(),
-                        payload={"echo": CANARY, "request_id": obj["request_id"]})
+                        payload={"echo": payload["message"], "request_id": obj["request_id"]})
         return seal(reply, self.sign, session["enc"]).encode("ascii")
 
 

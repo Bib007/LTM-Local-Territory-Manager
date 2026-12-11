@@ -2,7 +2,7 @@ import * as jose from "/jose/index.js";
 const $ = id => document.getElementById(id);
 const show = (id, value) => { $(id).textContent = value; };
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-const CANARY = "LTM_A61_SYNTHETIC_MESSAGE_42";
+let CANARY;
 let gate = "", trusted = null, session = "", bs, be, last, busy = false;
 let responseSeen = new Set();
 const secure = location.protocol === "https:" && window.isSecureContext;
@@ -12,6 +12,8 @@ show("webauthn", wa ? "API tilgængelig" : "Ikke tilgængelig");
 
 const hex = data => Array.from(new Uint8Array(data), b => b.toString(16).padStart(2, "0")).join("");
 const rand = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+function newCanary() { CANARY = "LTM_A61_SYNTHETIC_"+rand(); show("sample",CANARY); }
+newCanary();
 const b64 = a => btoa(String.fromCharCode(...new Uint8Array(a))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
 const dec = s => Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/").padEnd(Math.ceil(s.length/4)*4,"=")), x=>x.charCodeAt(0));
 // Canonical encoding for this closed synthetic fixture: ASCII field names, strings,
@@ -174,6 +176,6 @@ click("reset",async()=>{
   if ($("confirm").value!=="RESET SYNTHETIC") throw Error("Skriv bekræftelsesteksten");
   await json("/reset",{confirm:"RESET SYNTHETIC"});clearSession();$("confirm").value="";
   show("identity","Testdata nulstillet");show("result","Ingen test udført");show("capture","Ingen observation endnu");
-  show("visibility","");show("notice","Testdata nulstillet. Slet også test-passkeys manuelt på enhederne.");
+  show("visibility","");newCanary();show("notice","Testdata nulstillet. Slet også test-passkeys manuelt på enhederne.");
 });
 controls();

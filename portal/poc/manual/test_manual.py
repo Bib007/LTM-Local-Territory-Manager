@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from playwright.sync_api import sync_playwright, expect
-from manual.server import CANARY, validate_bind
+from manual.server import validate_bind
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,6 +82,10 @@ class ManualTests(unittest.TestCase):
                     page.goto(url)
                     expect(page.locator("#https")).to_have_text("Sikker kontekst")
                     expect(page.locator("#webauthn")).to_have_text("API tilgængelig")
+                    canary = page.locator("#sample").inner_text()
+                    self.assertRegex(canary, r"^LTM_A61_SYNTHETIC_[0-9a-f]{32}$")
+                    self.assertNotIn(canary.encode(), request("/")[1])
+                    self.assertNotIn(canary.encode(), request("/app.js")[1])
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
                     cdp = ctx.new_cdp_session(page)
                     cdp.send("WebAuthn.enable")
@@ -102,7 +106,7 @@ class ManualTests(unittest.TestCase):
                     page.locator("#login").click()
                     expect(page.locator("#auth")).to_have_text("Passkey verificeret", timeout=15000)
                     page.locator("#send").click()
-                    expect(page.locator("#result")).to_have_text("Verificeret krypteret svar: "+CANARY)
+                    expect(page.locator("#result")).to_have_text("Verificeret krypteret svar: "+canary)
                     expect(page.locator("#crypto")).to_have_text("JWS + JWE verificeret begge retninger")
                     for button, label in (("tamper","Manipulation"),("wrong","Forkert nøgle"),("replay","Replay")):
                         page.locator("#"+button).click()
@@ -112,8 +116,19 @@ class ManualTests(unittest.TestCase):
                     captures = json.loads(page.locator("#capture").inner_text())
                     self.assertEqual([x["status"] for x in captures[-4:]], [200,400,400,400])
                     self.assertEqual(captures[-4]["request"], captures[-1]["request"])
-                    self.assertNotIn(CANARY, json.dumps(captures))
+                    self.assertNotIn(canary, json.dumps(captures))
                     self.assertEqual(len(captures[-4]["response"].split(".")), 5)
+                    # Capture an unused valid request and abort before it reaches the proxy.
+                    # Its later rejection cannot be explained by replay of an already seen token.
+                    unused = []
+                    def abort_exchange(route):
+                        unused.append(route.request.post_data)
+                        route.abort()
+                    page.route("**/exchange", abort_exchange)
+                    page.locator("#send").click()
+                    expect(page.locator("#notice")).to_contain_text("Test ikke gennemført")
+                    page.unroute("**/exchange", abort_exchange)
+                    self.assertEqual(len(unused), 1)
                     # Verify server-side logout, not merely a disabled UI.
                     with page.expect_request(lambda req: req.url == url+"/logout") as logout:
                         page.locator("#logout").click()
@@ -121,7 +136,7 @@ class ManualTests(unittest.TestCase):
                     self.assertTrue(session)
                     expect(page.locator("#auth")).to_have_text("Logget ud")
                     expect(page.locator("#send")).to_be_disabled()
-                    self.assertEqual(request("/exchange", dict(headers, **{"Content-Type":"application/jose", "X-A61-Session":session}), captures[-4]["request"])[:2], (400,b"DENIED"))
+                    self.assertEqual(request("/exchange", dict(headers, **{"Content-Type":"application/jose", "X-A61-Session":session}), unused[0])[:2], (400,b"DENIED"))
                     page.locator("#login").click()
                     expect(page.locator("#auth")).to_have_text("Passkey verificeret", timeout=15000)
                     page.locator("#confirm").fill("RESET SYNTHETIC")
