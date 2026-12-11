@@ -54,7 +54,7 @@
         "card_id": "00000000-0000-4000-8000-000000000101",
         "generation": 1,
         "loan_id": "00000000-0000-4000-8000-000000000103",
-        "publisher_id": "00000000-0000-4000-8000-000000000104",
+        "publisher_id": "f17e0000-0000-4000-8000-000000000104",
         "account_id": "00000000-0000-4000-8000-000000000105",
         "loan_revision": 1,
         "cycle_revision": 1,
@@ -69,7 +69,7 @@
         "loan_id": "00000000-0000-4000-8000-000000000103",
         "expected_loan_revision": 1,
         "expected_cycle_revision": 1,
-        "next_cycle_revision": 1,
+        "next_cycle_revision": 2,
         "completion_id": "00000000-0000-4000-8000-000000000107",
         "completion_date": "2026-12-11"
       }
@@ -99,9 +99,9 @@
       "payload": {
         "card_id": "00000000-0000-4000-8000-000000000101",
         "loan_id": "00000000-0000-4000-8000-000000000102",
-        "publisher_id": "00000000-0000-4000-8000-000000000103",
+        "publisher_id": "f17e0000-0000-4000-8000-000000000103",
         "account_id": "00000000-0000-4000-8000-000000000104",
-        "actor_account_id": "00000000-0000-4000-8000-000000000105",
+        "actor_account_id": "00000000-0000-4000-8000-000000000104",
         "expected_card_revision": 1,
         "expected_loan_revision": 1,
         "expected_cycle_revision": 1,
@@ -125,12 +125,12 @@
       "payload": {
         "auth_revision": 1,
         "account_id": "00000000-0000-4000-8000-000000000102",
-        "publisher_id": "00000000-0000-4000-8000-000000000103",
+        "publisher_id": "f17e0000-0000-4000-8000-000000000103",
         "group_id": "00000000-0000-4000-8000-000000000104",
         "role": "publisher",
         "enabled": true,
         "issued_at": "2026-12-11T12:00:00Z",
-        "expires_at": "2026-12-11T12:00:00Z"
+        "expires_at": "2026-12-11T12:05:00Z"
       }
     },
     {
@@ -145,10 +145,10 @@
       "event_type": "account.invite",
       "payload": {
         "account_id": "00000000-0000-4000-8000-000000000101",
-        "publisher_id": "00000000-0000-4000-8000-000000000102",
+        "publisher_id": "f17e0000-0000-4000-8000-000000000102",
         "auth_revision": 1,
         "invitation_id": "00000000-0000-4000-8000-000000000104",
-        "expires_at": "2026-12-11T12:00:00Z"
+        "expires_at": "2026-12-11T12:05:00Z"
       }
     },
     {
@@ -343,7 +343,7 @@
     "stream_id": "00000000-0000-4000-8000-000000000009",
     "stream_sequence": 1,
     "event_type": "reservation.grant",
-    "payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "payload_sha256": "6895d3c908e86a64b58bd04d4bfe0e5cb3f153558788d988ca5481fe6d4cda38",
     "payload": {
       "card_id": "00000000-0000-4000-8000-000000000101",
       "generation": 1,
