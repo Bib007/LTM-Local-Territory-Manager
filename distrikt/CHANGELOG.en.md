@@ -1,5 +1,9 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.2 · 2026-12-11
+
+- **Daily use:** The publisher card lookup now sits alongside Issue and Return and matches their styling. Each card has its own panel showing the issue date and time since issue.
+
 ## 1.16.0-beta.1 · 2026-12-11
 
 - **Daily use:** Find a publisher with autocomplete. Review their assigned cards by name and street, or open the map filtered to the publisher.
