@@ -386,6 +386,42 @@
             "expected_loan_revision",
             "expected_cycle_revision",
             "complete"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "complete": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "complete"
+                ]
+              },
+              "then": {
+                "required": [
+                  "completion_id",
+                  "completion_date"
+                ]
+              },
+              "else": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "completion_id"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "completion_date"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
           ]
         }
       },
@@ -575,6 +611,66 @@
             "loan_id",
             "status",
             "reason_code"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "committed"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason_code": {
+                    "const": "none"
+                  }
+                },
+                "required": [
+                  "committed_loan_revision",
+                  "committed_cycle_revision",
+                  "completion_id"
+                ]
+              },
+              "else": {
+                "properties": {
+                  "reason_code": {
+                    "enum": [
+                      "loan_closed",
+                      "loan_changed",
+                      "wrong_borrower",
+                      "scope_revoked",
+                      "stale_card",
+                      "invalid_date",
+                      "conflict"
+                    ]
+                  }
+                },
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "committed_loan_revision"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "committed_cycle_revision"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "completion_id"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
           ]
         }
       },
@@ -1001,6 +1097,25 @@
             "case_id",
             "case_revision",
             "status"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "new_in_desktop"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "required": [
+                  "ib_id"
+                ]
+              }
+            }
           ]
         }
       },
