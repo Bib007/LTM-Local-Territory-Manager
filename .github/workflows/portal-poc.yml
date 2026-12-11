@@ -1,7 +1,7 @@
 name: LTM A61 synthetic POC
 on:
   push:
-    branches: [feature/ltm2-a61-poc]
+    branches: [feature/ltm2-a61-poc, feature/ltm2-a61-manual-poc]
     paths: ['portal/poc/**', 'docs/ltm2/A61-poc.md', '.github/workflows/portal-poc.yml']
 permissions:
   contents: read
@@ -30,3 +30,7 @@ jobs:
       - name: Synthetic experiments
         working-directory: portal/poc
         run: python -m unittest discover -p 'test_*.py' -v
+      - name: Manual portal startup and browser acceptance
+        if: github.ref_name == 'feature/ltm2-a61-manual-poc'
+        working-directory: portal/poc
+        run: python -m unittest manual.test_manual -v

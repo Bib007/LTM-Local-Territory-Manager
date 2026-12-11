@@ -62,6 +62,7 @@ def import_public(obj):
 class State:
     def __init__(self):
         self.lock = RLock()
+        self.proxy_lock = RLock()
         self.gate = secrets.token_urlsafe(24)
         self.sign, self.enc = key(), key()
         self.keys = {"sig": jwk(self.sign), "enc": jwk(self.enc)}
@@ -324,10 +325,10 @@ def handlers(state, host, address, upstream=None, ca=None):
                 self.check(post)
                 raw = self.body() if post else None
                 if self.path == "/inspect" and post:
-                    with state.lock:
+                    with state.proxy_lock, state.lock:
                         return self.json_reply({"captures": state.captures[-8:]})
                 # Serialize reset and exchange observations so reset cannot race an old capture.
-                with state.lock if self.path == "/inspect" else _no_lock():
+                with state.proxy_lock if post else _no_lock():
                     conn = http.client.HTTPSConnection("localhost", upstream,
                         context=ssl.create_default_context(cafile=str(ca)), timeout=8)
                     try:
