@@ -1,5 +1,11 @@
 # Ændringslog
 
+## 1.16.0-beta.1 · 2026-12-11
+
+- **Daglig brug:** Find en forkynder med autofuldførelse. Se udleverede kort med navn og vejnavne, eller vis dem på vejkortet med forkynderfilteret slået til.
+- **Sket siden sidst:** Oversigten kan nulstilles pr. bruger og virker også for administratorer. Den viser nye opgaver, afventende IB- og adresseopfølgninger og udlån, der er blevet for gamle.
+- **Brugere og roller:** Find rettigheder med søgning og undergrupper. Styr blandt andet opgavetildeling, telefonnumre, import, IB, print og områder hver for sig.
+
 ## 1.15.3-beta.2 · 2026-12-05
 
 - **Sket siden sidst:** Separate tællebokse og et kort for hver hændelse.
