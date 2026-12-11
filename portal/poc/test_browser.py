@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright, Error as BrowserError
-from webauthn.helpers.exceptions import InvalidAuthenticationResponse
+from webauthn.helpers.exceptions import InvalidAuthenticationResponse, InvalidRegistrationResponse
 from webauthn import verify_registration_response, verify_authentication_response
 from webauthn.helpers import parse_registration_credential_json, parse_authentication_credential_json
 from profile import key, public, context, message, seal, Receiver, ECKey
@@ -120,14 +120,6 @@ class BrowserTests(unittest.TestCase):
             invalid=dict(assertion,response=dict(assertion["response"],signature=b64(b"wrong")))
             with self.assertRaises(InvalidAuthenticationResponse):
                 verify(invalid)
-            # Generate a genuinely signed assertion with UV unset; do not merely corrupt the signature.
-            cdp.send("WebAuthn.setUserVerified",{"authenticatorId":authenticator,"isUserVerified":False})
-            unverified=page.evaluate(assertion_js,[b64(wrong_challenge),reg["rawId"],"preferred"])
-            data=base64.urlsafe_b64decode(unverified["response"]["authenticatorData"]+"===")
-            self.assertFalse(data[32]&4)
-            with self.assertRaises(InvalidAuthenticationResponse):
-                verify(unverified,expected=wrong_challenge)
-            cdp.send("WebAuthn.setUserVerified",{"authenticatorId":authenticator,"isUserVerified":True})
             verified,bound_keys=verify(assertion)
             self.assertEqual(verified.credential_id,registration.credential_id)
             with self.assertRaises(ValueError):
@@ -149,6 +141,44 @@ class BrowserTests(unittest.TestCase):
             reply=message(pctx)
             result=page.evaluate(open_in_browser,[seal(reply,ps,benc),ps.as_dict(private=False)])
             self.assertEqual(result,reply)
+            # Separate non-UV authenticator and credential used solely as a negative fixture.
+            # The discoverable passkey above can require UV at credential level.
+            cdp.send("WebAuthn.removeVirtualAuthenticator",{"authenticatorId":authenticator})
+            cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{
+                "protocol":"ctap2","transport":"usb","hasResidentKey":False,
+                "hasUserVerification":False,"isUserVerified":False,"automaticPresenceSimulation":True}})
+            reg2_challenge=secrets.token_bytes(32)
+            reg2=page.evaluate("""async ([c,u]) => {
+                const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),x=>x.charCodeAt(0));
+                const cred=await navigator.credentials.create({publicKey:{
+                    challenge:dec(c),rp:{name:'Synthetic LTM',id:'localhost'},
+                    user:{id:dec(u),name:'synthetic-negative',displayName:'Synthetic negative'},
+                    pubKeyCredParams:[{type:'public-key',alg:-7}],
+                    authenticatorSelection:{authenticatorAttachment:'cross-platform',residentKey:'discouraged',userVerification:'discouraged'},
+                    attestation:'none',timeout:10000}});
+                return cred.toJSON();
+            }""",[b64(reg2_challenge),b64(b"synthetic-negative")])
+            # This relaxed verification is only for generating a known valid negative fixture.
+            reg2_verified=verify_registration_response(
+                credential=parse_registration_credential_json(json.dumps(reg2)),
+                expected_challenge=reg2_challenge,expected_rp_id="localhost",
+                expected_origin=ORIGIN,require_user_verification=False)
+            with self.assertRaises(InvalidRegistrationResponse):
+                verify_registration_response(
+                    credential=parse_registration_credential_json(json.dumps(reg2)),
+                    expected_challenge=reg2_challenge,expected_rp_id="localhost",
+                    expected_origin=ORIGIN,require_user_verification=True)
+            challenge2=secrets.token_bytes(32)
+            unverified=page.evaluate(assertion_js,[b64(challenge2),reg2["rawId"],"discouraged"])
+            data=base64.urlsafe_b64decode(unverified["response"]["authenticatorData"]+"===")
+            self.assertFalse(data[32]&4)
+            kwargs=dict(credential=parse_authentication_credential_json(json.dumps(unverified)),
+                        expected_challenge=challenge2,expected_rp_id="localhost",expected_origin=ORIGIN,
+                        credential_public_key=reg2_verified.credential_public_key,
+                        credential_current_sign_count=reg2_verified.sign_count)
+            verify_authentication_response(**kwargs,require_user_verification=False)
+            with self.assertRaises(InvalidAuthenticationResponse):
+                verify_authentication_response(**kwargs,require_user_verification=True)
             browser.close()
 
 
