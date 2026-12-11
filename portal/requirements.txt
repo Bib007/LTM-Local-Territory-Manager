@@ -12,3 +12,10 @@ starlette==0.50.0
 typing-extensions==4.16.0
 typing-inspection==0.4.4
 uvicorn==0.48.0
+
+# B62 JOSE and JCS (A61 tested versions; separate from Desktop).
+cffi==2.1.1
+cryptography==51.0.1
+joserfc==1.8.0
+pycparser==3.12
+rfc8785==0.1.4
