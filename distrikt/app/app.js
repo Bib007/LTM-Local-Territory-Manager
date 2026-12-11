@@ -231,9 +231,9 @@ const FormDrafts={forms:new WeakMap(),
  capture(root=el('dialog')){
   EditorBases.retireDetached();
   for(const form of root.querySelectorAll?.('form')||[]){
-   const recordsAction=['issueForm','finishForm','completionForm'].includes(form.id);
-   if(this.forms.has(form)||!(recordsAction||['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm','ibMatchSettings','overdueTemplatesForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
-   this.forms.set(form,{confirmed:this.signature(form),pending:null,submitUnchanged:recordsAction||(!form.dataset.id&&!['settingsForm','ibMatchSettings'].includes(form.id))});
+   const submitUnchanged=['issueForm','finishForm','completionForm','frontLabelsForm'].includes(form.id)||form.dataset.workForm==='complete-task';
+   if(this.forms.has(form)||!(submitUnchanged||['cardForm','publisherForm','noteForm','areaForm','visitForm','ibForm','settingsForm','ibMatchSettings','overdueTemplatesForm'].includes(form.id)||form.dataset.workForm==='note'))continue;
+   this.forms.set(form,{confirmed:this.signature(form),pending:null,submitUnchanged:submitUnchanged||(!form.dataset.id&&!['settingsForm','ibMatchSettings'].includes(form.id))});
    if(['settingsForm','ibMatchSettings'].includes(form.id)&&!form.closest?.('#dialog'))EditorBases.attach(form);
   }
  },
