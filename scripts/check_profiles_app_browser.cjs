@@ -398,7 +398,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await accountForm.locator('[name="name"]').fill('Fiktiv udlevering');
   await accountForm.locator('[name="password"]').fill('Fiktiv-desk-456');
   await accountForm.locator(`#profileRoles input[value="${deskRoleId}"]`).check();
-  await accountForm.locator('button').click();
+  await accountForm.locator('button[type=submit]').click();
   await accountForm.locator('[name="entityId"] option').filter({hasText:'Fiktiv udlevering'}).waitFor({state:'attached'});
   const desk=await newPage(1100);
   await login(desk,'Fiktiv udlevering','Fiktiv-desk-456');
