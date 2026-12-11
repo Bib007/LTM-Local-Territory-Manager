@@ -1,0 +1,300 @@
+{
+  "synthetic_only": true,
+  "positive_event_payloads": [
+    {
+      "event_type": "reservation.freeze",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "card_revision": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000104",
+        "paper_removed": true
+      }
+    },
+    {
+      "event_type": "reservation.grant",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "card_revision": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000104"
+      }
+    },
+    {
+      "event_type": "reservation.fence",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000103"
+      }
+    },
+    {
+      "event_type": "reservation.surrender",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000103",
+        "closing_watermark": 1,
+        "tombstone": true
+      }
+    },
+    {
+      "event_type": "reservation.release",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "handover_id": "00000000-0000-4000-8000-000000000103",
+        "closing_watermark": 1,
+        "target": "in_box"
+      }
+    },
+    {
+      "event_type": "digital.claim",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "publisher_id": "00000000-0000-4000-8000-000000000104",
+        "account_id": "00000000-0000-4000-8000-000000000105",
+        "loan_revision": 1,
+        "cycle_revision": 1,
+        "cycle_date": "2026-12-11"
+      }
+    },
+    {
+      "event_type": "digital.retain",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "expected_loan_revision": 1,
+        "expected_cycle_revision": 1,
+        "next_cycle_revision": 1,
+        "completion_id": "00000000-0000-4000-8000-000000000107",
+        "completion_date": "2026-12-11"
+      }
+    },
+    {
+      "event_type": "digital.return",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "expected_loan_revision": 1,
+        "expected_cycle_revision": 1,
+        "complete": false
+      }
+    },
+    {
+      "event_type": "digital.revoke",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "generation": 1,
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "reason": "admin"
+      }
+    },
+    {
+      "event_type": "physical.retain.request",
+      "payload": {
+        "card_id": "00000000-0000-4000-8000-000000000101",
+        "loan_id": "00000000-0000-4000-8000-000000000102",
+        "publisher_id": "00000000-0000-4000-8000-000000000103",
+        "account_id": "00000000-0000-4000-8000-000000000104",
+        "actor_account_id": "00000000-0000-4000-8000-000000000105",
+        "expected_card_revision": 1,
+        "expected_loan_revision": 1,
+        "expected_cycle_revision": 1,
+        "completion_date": "2026-12-11",
+        "auth_revision": 1
+      }
+    },
+    {
+      "event_type": "physical.retain.result",
+      "payload": {
+        "source_request_id": "00000000-0000-4000-8000-000000000101",
+        "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "card_id": "00000000-0000-4000-8000-000000000103",
+        "loan_id": "00000000-0000-4000-8000-000000000104",
+        "status": "rejected",
+        "reason_code": "loan_closed"
+      }
+    },
+    {
+      "event_type": "authorization.snapshot",
+      "payload": {
+        "auth_revision": 1,
+        "account_id": "00000000-0000-4000-8000-000000000102",
+        "publisher_id": "00000000-0000-4000-8000-000000000103",
+        "group_id": "00000000-0000-4000-8000-000000000104",
+        "role": "publisher",
+        "enabled": true,
+        "issued_at": "2026-12-11T12:00:00Z",
+        "expires_at": "2026-12-11T12:00:00Z"
+      }
+    },
+    {
+      "event_type": "authorization.revoke",
+      "payload": {
+        "auth_revision": 1,
+        "account_id": "00000000-0000-4000-8000-000000000102",
+        "reason": "disabled"
+      }
+    },
+    {
+      "event_type": "account.invite",
+      "payload": {
+        "account_id": "00000000-0000-4000-8000-000000000101",
+        "publisher_id": "00000000-0000-4000-8000-000000000102",
+        "auth_revision": 1,
+        "invitation_id": "00000000-0000-4000-8000-000000000104",
+        "expires_at": "2026-12-11T12:00:00Z"
+      }
+    },
+    {
+      "event_type": "account.disable",
+      "payload": {
+        "account_id": "00000000-0000-4000-8000-000000000101",
+        "auth_revision": 1
+      }
+    },
+    {
+      "event_type": "ib.address.report",
+      "payload": {
+        "case_id": "00000000-0000-4000-8000-000000000101",
+        "card_id": "00000000-0000-4000-8000-000000000102",
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "address_id": "00000000-0000-4000-8000-000000000104",
+        "address_revision": 1,
+        "ib_id": "00000000-0000-4000-8000-000000000106",
+        "ib_date": "2026-12-11",
+        "case_revision": 1
+      }
+    },
+    {
+      "event_type": "ib.note.request",
+      "payload": {
+        "case_id": "00000000-0000-4000-8000-000000000101",
+        "card_id": "00000000-0000-4000-8000-000000000102",
+        "loan_id": "00000000-0000-4000-8000-000000000103",
+        "note": "Synthetic",
+        "ib_date": "2026-12-11",
+        "case_revision": 1
+      }
+    },
+    {
+      "event_type": "ib.delete.request",
+      "payload": {
+        "case_id": "00000000-0000-4000-8000-000000000101",
+        "ib_id": "00000000-0000-4000-8000-000000000102",
+        "expected_ib_revision": 1,
+        "case_revision": 1
+      }
+    },
+    {
+      "event_type": "ib.date.request",
+      "payload": {
+        "case_id": "00000000-0000-4000-8000-000000000101",
+        "ib_id": "00000000-0000-4000-8000-000000000102",
+        "expected_ib_revision": 1,
+        "new_date": "2026-12-11",
+        "case_revision": 1
+      }
+    },
+    {
+      "event_type": "ib.case.result",
+      "payload": {
+        "case_id": "00000000-0000-4000-8000-000000000101",
+        "case_revision": 1,
+        "status": "pending_admin",
+        "ib_id": "00000000-0000-4000-8000-000000000104"
+      }
+    },
+    {
+      "event_type": "group.proposal",
+      "payload": {
+        "case_id": "00000000-0000-4000-8000-000000000101",
+        "group_id": "00000000-0000-4000-8000-000000000102",
+        "actor_account_id": "00000000-0000-4000-8000-000000000103",
+        "proposal_kind": "contact_correction",
+        "description": "Synthetic",
+        "case_revision": 1
+      }
+    }
+  ],
+  "negative_event_payloads": [
+    {
+      "name": "unknown event",
+      "data": {
+        "event_type": "unknown",
+        "payload": {}
+      }
+    },
+    {
+      "name": "physical missing revision",
+      "data": {
+        "event_type": "physical.retain.request",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000009"
+        }
+      }
+    },
+    {
+      "name": "extra secret",
+      "data": {
+        "event_type": "account.disable",
+        "payload": {
+          "account_id": "00000000-0000-4000-8000-000000000009",
+          "auth_revision": 1,
+          "secret": "not allowed"
+        }
+      }
+    },
+    {
+      "name": "negative generation",
+      "data": {
+        "event_type": "reservation.grant",
+        "payload": {
+          "card_id": "00000000-0000-4000-8000-000000000101",
+          "generation": -1,
+          "card_revision": 1,
+          "handover_id": "00000000-0000-4000-8000-000000000104"
+        }
+      }
+    },
+    {
+      "name": "invalid status",
+      "data": {
+        "event_type": "physical.retain.result",
+        "payload": {
+          "source_request_id": "00000000-0000-4000-8000-000000000101",
+          "source_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id": "00000000-0000-4000-8000-000000000103",
+          "loan_id": "00000000-0000-4000-8000-000000000104",
+          "status": "success",
+          "reason_code": "loan_closed"
+        }
+      }
+    }
+  ],
+  "positive_transport": {
+    "contract_version": "1.0.0",
+    "installation_id": "00000000-0000-4000-8000-000000000002",
+    "peer_id": "00000000-0000-4000-8000-000000000003",
+    "security_epoch_id": "00000000-0000-4000-8000-000000000004",
+    "operation_id": "00000000-0000-4000-8000-000000000005",
+    "request_id": "00000000-0000-4000-8000-000000000006",
+    "occurred_at": "2026-12-11T12:00:00Z",
+    "event_id": "00000000-0000-4000-8000-000000000008",
+    "stream_id": "00000000-0000-4000-8000-000000000009",
+    "stream_sequence": 1,
+    "event_type": "reservation.grant",
+    "payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "payload": {
+      "card_id": "00000000-0000-4000-8000-000000000101",
+      "generation": 1,
+      "card_revision": 1,
+      "handover_id": "00000000-0000-4000-8000-000000000104"
+    }
+  }
+}
