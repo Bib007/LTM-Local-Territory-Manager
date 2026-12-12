@@ -6,6 +6,7 @@ BEGIN IMMEDIATE. No plaintext result escapes exchange().
 """
 import secrets
 import threading
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -15,6 +16,7 @@ from .access_policy import AccessDenied
 from .content_replay import ReplayJournal
 from .session_security import (SessionSecurity, Request, VerifiedBinding,
                                RateLimited, cookie_header, clear_cookie_header, _origin)
+from .invitations import PURPOSE as INVITATION, charge_invitation
 from .storage import APPLICATION_ID, SCHEMA_VERSION
 
 AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
@@ -481,7 +483,8 @@ class ContentTransport:
                 p.require(allowed is True)
             p.require(type(compact) is str and 0 < len(compact) <= p.LIMIT)
             self._maintain_keys()
-            with self._b11._transaction("content", origin, token) as now:
+            with ExitStack() as transactions:
+                now = transactions.enter_context(self._b11._transaction("content", origin, token))
                 self._cleanup()
                 keys = self._select(p.outer_header(compact)["kid"])
                 descriptor = self._descriptor(keys, self._b11._instance())
@@ -516,6 +519,19 @@ class ContentTransport:
                                     self._b11._digest(b"rate:", token))
                     evidence = self._verified(m)
                     req = Request(origin, token, m["csrf"], evidence)
+                    if m["operation"] == INVITATION and "invitation_token" in m["payload"]:
+                        p.require(ctx.kind == "pre_auth" and binding.confirmed == 1)
+                        self._b11._recheck(req, ("pre_auth",), ctx)
+                        charge_invitation(self._db, m["payload"], evidence.request_hash, self._time())
+                        # Only ingress accounting and stale TEMP cleanup so far.
+                        # Commit before nonce reservation, verifier or grant changes.
+                        transactions.close()
+                        transactions.enter_context(self._b11._transaction(None, origin, token))
+                        # The writer lock was released. Revalidate the exact verified
+                        # session and keys, retaining the original start/deadline caps.
+                        self._b11._recheck(req, ("pre_auth",), ctx)
+                        p.require(self._binding(ctx.session_id) == binding
+                                  and self._check_message_deadline(m) is keys)
                     result, cookie = self._dispatch(m, ctx, binding, req, evidence, now)
                 # Recheck profile TTL after trusted callbacks; fail closed if
                 # encryption/validation cannot finish before request expiry.

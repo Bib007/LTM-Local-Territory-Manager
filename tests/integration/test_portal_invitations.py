@@ -10,7 +10,8 @@ from uuid import uuid4
 from portal.access_policy import AccessDenied, Freshness
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.fixtures import fixture_id, generate
-from portal.invitations import Decision, Invitations, PURPOSE, TTL
+from portal.invitations import (ATTEMPT_LIMIT, ATTEMPT_WINDOW, Decision, Invitations,
+                                PURPOSE, TTL, charge_invitation)
 from portal.storage import initialize_fresh
 
 
@@ -57,6 +58,30 @@ class Issuance(unittest.TestCase):
         tombstone(self)
         with self.assertRaises(AccessDenied):
             self.inv.issue(self.d)
+
+    def test_durable_sliding_window(self):
+        token = self.inv.issue(self.d)
+        body = {"invitation_token": token}
+        def charge(number, now):
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                charge_invitation(self.db, body, format(number, "064x"), now)
+
+        start = self.d.issued
+        charge(0, start)
+        with self.assertRaises(AccessDenied):
+            charge(0, start)
+        for n in range(1, ATTEMPT_LIMIT):
+            charge(n, start+1)
+        with self.assertRaises(AccessDenied):
+            charge(99, start+ATTEMPT_WINDOW-1)
+        # One slot reopens, not an entire fixed-window bucket.
+        body["invitation_token"] = self.inv.issue(replace(self.d,sequence=2))
+        charge(99, start+ATTEMPT_WINDOW)
+        with self.assertRaises(AccessDenied):
+            charge(100, start+ATTEMPT_WINDOW)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM c13_attempts").fetchone(),
+                         (ATTEMPT_LIMIT,))
 
     def test_rotation_and_decision_replay(self):
         first = self.inv.issue(self.d)
@@ -137,7 +162,53 @@ class Redemption(unittest.TestCase):
         c = self.begin()
         with patch.object(self.f.transport,"_response",side_effect=RuntimeError("test")):
             self.assertIsNone(c.send(PURPOSE,self.body))
+        self.assertEqual(self.f.count("c13_attempts"),1)
         self.assertEqual(c.send(PURPOSE,self.body)["kind"],"recovery_only")
+
+    def test_slow_verifier_crosses_expiry(self):
+        f = self.f
+        f.advance(TTL-1)
+        c = self.begin()
+        def slow(d):
+            f.advance(2)
+            return True
+        with patch.object(f.inv, "verify_admin", side_effect=slow) as verify:
+            self.reject(c)
+            verify.assert_called_once()
+        self.assertEqual(f.count("c13_attempts"),1)
+        self.assertEqual(f.db.execute("SELECT redemption_hash IS NULL FROM c13_invitations").fetchone(),(1,))
+
+    def test_account_budget_survives_clients_restart_rotation_and_rollback(self):
+        f = self.f
+        f.allowed = False
+        for _ in range(ATTEMPT_LIMIT-1):
+            self.reject(self.begin())
+        f.allowed = True
+        c = self.begin()
+        with patch.object(f.transport,"_response",side_effect=RuntimeError("test")):
+            self.assertIsNone(c.send(PURPOSE,self.body))
+        self.assertEqual(f.count("c13_attempts"),ATTEMPT_LIMIT)
+        f.restart()
+        self.reject(self.begin())
+        f.approved = replace(f.approved,sequence=2)
+        self.body = {"invitation_token": f.inv.issue(f.approved)}
+        with patch.object(f.inv,"verify_admin",return_value=True) as verify:
+            self.reject(self.begin())
+            verify.assert_not_called()
+        self.assertEqual(f.count("c13_attempts"),ATTEMPT_LIMIT)
+        f.advance(ATTEMPT_WINDOW+1)
+        f.approved = replace(decision(f),sequence=3)
+        self.body = {"invitation_token": f.inv.issue(f.approved)}
+        self.assertEqual(self.begin().send(PURPOSE,self.body)["kind"],"recovery_only")
+
+    def test_unknown_tokens_are_neutral_and_allocate_nothing(self):
+        f = self.f
+        for n in range(6):
+            result = self.begin().send(PURPOSE,{"invitation_token":format(n,"064x")})
+            self.assertEqual((result["status"],result["error"]["code"]),("rejected","DENIED"))
+        self.assertEqual(f.count("c13_attempts"),0)
+        self.assertEqual(f.count("c13_invitations"),1)
+        self.assertEqual(self.begin().send(PURPOSE,self.body)["kind"],"recovery_only")
 
     def test_guess_budget(self):
         from portal.passkey_auth import TOKEN_LIMIT

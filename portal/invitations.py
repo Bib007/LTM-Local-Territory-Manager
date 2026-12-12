@@ -10,6 +10,8 @@ from .session_security import VerifiedBinding
 
 PURPOSE = "auth.invitation.verify"
 TTL = 600
+ATTEMPT_LIMIT = 5
+ATTEMPT_WINDOW = 600
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,32 @@ class Decision:
 
 def _digest(token):
     return hashlib.sha256(b"ltm2/c13/v1\0" + token.encode("ascii")).digest()
+
+
+def _token_digest(body):
+    require(type(body) is dict and set(body) == {"invitation_token"})
+    token = body["invitation_token"]
+    require(type(token) is str and re.fullmatch("[0-9a-f]{64}", token))
+    return _digest(token)
+
+
+def charge_invitation(db, payload, request_hash, now):
+    """B62 only, after signature and key confirmation, before replay/domain TX."""
+    require(db.in_transaction)
+    digest = _token_digest(payload)
+    row = db.execute("SELECT account_id FROM c13_invitations WHERE token_hash=?",
+                     (digest,)).fetchone()
+    require(row is not None)
+    account = row[0]
+    db.execute("DELETE FROM c13_attempts WHERE account_id=? AND attempted_at<=?",
+               (account, now - ATTEMPT_WINDOW))
+    count, latest = db.execute("""SELECT count(*),max(attempted_at) FROM c13_attempts
+        WHERE account_id=?""", (account,)).fetchone()
+    require(count < ATTEMPT_LIMIT and (latest is None or latest <= now))
+    # A replay of the exact signed envelope cannot spend a second slot.
+    require(db.execute("""INSERT INTO c13_attempts VALUES(?,?,?)
+        ON CONFLICT(account_id,request_hash) DO NOTHING""",
+        (account, now, request_hash)).rowcount == 1)
 
 
 class Invitations:
@@ -101,15 +129,15 @@ class Invitations:
                 (evidence.session_id, evidence.installation_id, evidence.epoch_id,
                  evidence.auth_revision))
         body = p.loads(evidence.body)
-        require(type(body) is dict and set(body) == {"invitation_token"})
-        token = body["invitation_token"]
-        require(type(token) is str and re.fullmatch("[0-9a-f]{64}", token))
-        digest = _digest(token)
+        digest = _token_digest(body)
         row = self.db.execute("""SELECT account_id,publisher_id,installation_id,epoch_id,
             revision,purpose,sequence,issued,expires FROM c13_invitations
             WHERE token_hash=? AND redemption_hash IS NULL""", (digest,)).fetchone()
         require(row is not None)
         d = Decision(*row)
+        require(self.db.execute("""SELECT 1 FROM c13_attempts
+            WHERE account_id=? AND request_hash=?""",
+            (d.account_id, evidence.request_hash)).fetchone() is not None)
         deadline = self._authorize(d)
         require((d.installation_id, d.epoch_id) == (ctx.installation_id, ctx.epoch_id))
         # Bind at first use. B62 rotates the session and carries both confirmed

@@ -214,6 +214,41 @@ class PasskeyChromium(unittest.TestCase):
         response.update(clientDataJSON=p.b64(data),authenticatorData=p.b64(auth),signature=p.b64(signature))
         return dict(raw,response=response)
 
+    def test_c13_invitation_uv_registration_and_fresh_login(self):
+        from dataclasses import replace
+        from portal.access_policy import AccessDenied
+        from portal.invitations import Invitations, PURPOSE
+        from test_portal_invitations import decision
+
+        f = self.f
+        f.db.close()
+        f.db = f.connect()
+        authority = f.authority()
+        approved = decision(f)
+        invitations = Invitations(f.db, authority, verify_admin=lambda d: d == approved,
+                                  clock=f.clock)
+        f.transport = create_passkey_transport(f.db, authority, origin=f.origin,
+            rp_id="localhost", keys=f.server, verify_grant=invitations.verify_grant,
+            clock=f.clock, monotonic=f.monotonic)
+        body = {"invitation_token": invitations.issue(approved)}
+        c = Client(f)
+        c.begin()
+        self.assertEqual(c.send(PURPOSE,body)["kind"],"recovery_only")
+        self.assertTrue(denied(c.send("me",{})))
+        options = c.send("auth.options",{"account_id":f.a})
+        self.assertEqual(options["kind"],"registration")
+        credential = self.collect(options)
+        self.assertEqual(c.send("auth.complete",{"credential":credential})["kind"],"authenticated")
+        self.assertEqual(c.send("session.logout",{}),{"closed":True})
+        f.advance(601)
+        fresh, assertion = self.assertion()
+        self.assertTrue(denied(fresh.send("auth.complete",{"credential":self.resign(assertion,uv=False)})))
+        self.assertEqual(fresh.send("auth.complete",{"credential":assertion})["kind"],"authenticated")
+        # Previous grant is expired. Only the credential should prevent reissue.
+        approved = replace(decision(f),sequence=2)
+        with self.assertRaises(AccessDenied):
+            invitations.issue(approved)
+
     def test_registration_login_and_negative_proofs(self):
         f=self.f
         c,registered=self.register()
