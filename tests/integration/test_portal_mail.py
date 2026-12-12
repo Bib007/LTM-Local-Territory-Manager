@@ -153,6 +153,23 @@ class Isolated(unittest.TestCase):
         self.f.db.execute("DROP TRIGGER fail_mail")
         self.assertEqual(self.send(),"accepted")
 
+    def test_commit_failure_remains_reserved(self):
+        inject_commit_failure(self.f.db)
+        self.assertEqual(self.send(),"uncertain")
+        self.assertEqual(len(self.handles),1)
+        self.assertEqual(self.f.db.execute("SELECT status FROM c63_delivery").fetchone(),("reserved",))
+        self.assertEqual(self.send(),"duplicate")
+        self.assertEqual(len(self.inbox),1)
+
+    def test_deadline_crossed_during_ack(self):
+        def late(d,r,h):
+            self.f.advance(TTL)
+            return True
+        self.mail.handoff = late
+        self.assertEqual(self.send(),"expired")
+        self.assertEqual(self.f.db.execute("SELECT status FROM c63_delivery").fetchone(),("expired",))
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
+
     def test_handoff_failure_invalidates(self):
         self.mail.handoff = lambda *args:False
         self.assertEqual(self.send(),"uncertain")
@@ -220,3 +237,142 @@ class Encrypted(unittest.TestCase):
             outcomes = list(pool.map(lambda _:self.send(),range(2)))
         self.assertCountEqual(outcomes,["accepted","duplicate"])
         self.assertEqual(len(self.inbox),1)
+
+    def restart(self):
+        self.f.restart()
+        self.mail.transport = self.f.transport
+
+    def state(self):
+        return self.f.db.execute("SELECT status FROM c63_delivery ORDER BY created").fetchall()
+
+    def test_pending_during_handoff_then_accepted(self):
+        from threading import Event
+        entered, release = Event(), Event()
+        f = self.f
+        def wait_for_ack(d,r,h):
+            self.handles.append(h)
+            entered.set()
+            return release.wait(10)
+        self.mail.handoff = wait_for_ack
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.send)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertFalse(f.db.in_transaction)
+                self.assertEqual(self.state(),[("reserved",)])
+                pair = self.pair()
+                self.assertEqual(client(f).send(PURPOSE,pair)["status"],"rejected")
+                self.assertEqual(f.count("c15_attempts"),1)
+                self.assertEqual(self.send(),"duplicate")
+            finally:
+                release.set()
+            self.assertEqual(result.result(),"accepted")
+        self.restart()
+        self.assertEqual(self.state(),[("accepted",)])
+        self.assertEqual(client(f).send(PURPOSE,pair)["kind"],"recovery_only")
+        self.assertEqual(len(self.inbox),1)
+
+    def test_crash_after_post_before_provider_reply(self):
+        class Crash(BaseException):
+            pass
+        captured = []
+        issue = self.f.otp._issue_locked
+        def capture(*args,**kwargs):
+            pair = issue(*args,**kwargs)
+            captured.append(pair)
+            return pair
+        self.conn.getresponse.side_effect = Crash()
+        with patch.object(self.f.otp,"_issue_locked",side_effect=capture):
+            with self.assertRaises(Crash):
+                self.send()
+        self.restart()
+        self.assertEqual(self.state(),[("reserved",)])
+        self.assertFalse(self.handles)
+        self.assertEqual(self.send(),"duplicate")
+        self.assertEqual(client(self.f).send(PURPOSE,captured[0])["status"],"rejected")
+        self.assertEqual(len(self.inbox),1)
+
+    def test_crash_with_handle_in_client(self):
+        class Crash(BaseException):
+            pass
+        def interrupted(d,r,h):
+            self.handles.append(h)
+            raise Crash()
+        self.mail.handoff = interrupted
+        with self.assertRaises(Crash):
+            self.send()
+        self.restart()
+        self.assertEqual(self.state(),[("reserved",)])
+        self.assertEqual(client(self.f).send(PURPOSE,self.pair())["status"],"rejected")
+        self.assertEqual(self.send(),"duplicate")
+
+    def test_failed_final_commit_after_ack(self):
+        f = self.f
+        self.decision = f.approved = reset(f)
+        f.reset.authorize(f.transport,f.approved)
+        def ack(d,r,h):
+            self.handles.append(h)
+            inject_commit_failure(f.db)
+            return True
+        self.mail.handoff = ack
+        self.assertEqual(self.send(),"uncertain")
+        self.assertFalse(f.db.in_transaction)
+        self.restart()
+        self.assertEqual(self.state(),[("reserved",)])
+        self.assertEqual(self.send(),"duplicate")
+        self.assertEqual(client(f).send(RECOVER,self.pair())["status"],"rejected")
+        self.mail.handoff = lambda d,r,h:self.handles.append(h) is None
+        self.assertEqual(self.resend(),"accepted")
+        self.assertEqual(client(f).send(RECOVER,self.pair())["kind"],"recovery_only")
+
+    def test_revocation_during_handoff(self):
+        def revoke(d,r,h):
+            self.handles.append(h)
+            self.f.change("disable",1,2)
+            return True
+        self.mail.handoff = revoke
+        self.assertEqual(self.send(),"expired")
+        self.assertEqual(self.state(),[("expired",)])
+        self.assertEqual(client(self.f).send(PURPOSE,self.pair())["status"],"rejected")
+
+    def test_resend_overtakes_old_ack(self):
+        from threading import Event
+        entered, release = Event(), Event()
+        first = self.request
+        self.mail.authorize = lambda d,r,*args:r in (first,self.request) and d==self.decision
+        def handoff(d,r,h):
+            self.handles.append(h)
+            if r == first:
+                entered.set()
+                return release.wait(10)
+            return True
+        self.mail.handoff = handoff
+        with ThreadPoolExecutor(1) as pool:
+            old = pool.submit(self.send)
+            try:
+                self.assertTrue(entered.wait(5))
+                stale = self.pair()
+                self.assertEqual(self.resend(),"accepted")
+            finally:
+                release.set()
+            self.assertEqual(old.result(),"expired")
+        self.assertEqual(self.state(),[("expired",),("accepted",)])
+        self.assertEqual(client(self.f).send(PURPOSE,stale)["status"],"rejected")
+        self.assertEqual(client(self.f).send(PURPOSE,self.pair())["kind"],"recovery_only")
+
+    def test_mismatched_receipt_and_downgrade(self):
+        self.assertEqual(self.send(),"accepted")
+        f = self.f
+        f.db.execute("UPDATE c63_delivery SET handle_hash=zeroblob(32)")
+        self.assertEqual(client(f).send(PURPOSE,self.pair())["status"],"rejected")
+        f.db.execute("UPDATE c15_codes SET delivery_hash=x''")
+        self.assertEqual(client(f).send(PURPOSE,self.pair())["status"],"rejected")
+
+
+def inject_commit_failure(db):
+    # A deferred constraint fails at COMMIT, after the accepted UPDATE succeeds.
+    db.execute("CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY)")
+    db.execute("""CREATE TEMP TABLE child(id INTEGER REFERENCES parent(id)
+        DEFERRABLE INITIALLY DEFERRED)""")
+    db.execute("""CREATE TEMP TRIGGER fail_commit AFTER UPDATE ON main.c63_delivery
+        WHEN NEW.status='accepted' BEGIN INSERT INTO child VALUES(1); END""")

@@ -118,3 +118,33 @@ men den kan ikke alene indløses. Ingen garanti om præcis én ekstern levering.
 5. Stop ved fejl eller usikkerhed. Tilbagekald testtoken og fjern fixtures,
    testmails og klienttilstand. Registrér kun build, udfald og DNS-pass/fail.
    Fysisk mobilprøve håndteres separat i I52.
+
+## C63-R1 · Bekræftelse før indløsning
+
+Migration 011 knytter reservationens request-hash til C15-kodens HMAC og
+gemmer handle-hash på kvitteringen. Begge er envejsværdier. Ingen kode
+eller råt handle gemmes. NULL fra før migration 011 giver altid afvisning.
+Genudsted ældre koder. Historiske statusser uden handle-hash er ikke
+leveringsbevis. En tom, HMAC-bundet værdi er kun til separat C15-udstedelse.
+
+1. Reservér og rotér koden atomisk. Efter commit er status reserved.
+2. Udfør POST og dernæst beskyttet handoff uden writer lock. Handoff
+   kvitterer for sikker modtagelse af handle, aldrig for indløsning. Klienten
+   skal vente på afsluttende succes før første forsøg. Tidlige forsøg tæller.
+3. Efter positiv kvittering kontrolleres adminbeslutning, afsender,
+   modtager, autorisationsrevision, aktivt grant, reservation, handle og
+   tidsfrister igen under writer lock. Kun den samme reserved-række kan
+   overgå til accepted. Funktionen returnerer først succes efter commit.
+4. Ved både forsøgsregistrering og indløsning kræver en mailkode en
+   committed accepted-kvittering for samme request-hash, konto og handle.
+   Selve indløsningen genkontrollerer desuden HMAC og det aktuelle grant.
+   Manglende kvittering afviser også efter oprydning eller genstart.
+
+En klient kan have begge værdier før et nedbrud. Reserved giver stadig ingen
+adgang. Ved manglende eller negativ handoff-kvittering fjernes kun koden for
+den pågældende reservation. En forsinket kvittering kan ikke godkende eller
+slette en nyere kode. Ved commit-fejl returneres uncertain uden ny POST.
+Ved ukendt udfald er den holdbare database afgørende. En faktisk gennemført
+commit efter bekræftet handoff er gyldig, selv hvis svaret til kaldet gik
+tabt. Ved rollback forbliver koden spærret. Brug kun ny godkendt udstedelse
+med nyt UUID inden for de eksisterende grænser.

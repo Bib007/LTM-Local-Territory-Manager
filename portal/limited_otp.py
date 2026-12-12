@@ -79,8 +79,8 @@ class LimitedOTP:
         require(row is not None)
         return RecoveryDecision(*row[:-1]), row[-1]
 
-    def _verifier(self, d, operation, handle, issued, expires, code):
-        return self._mac("code", vars(d), operation, handle.hex(), issued, expires, code)
+    def _verifier(self, d, operation, handle, issued, expires, code, delivery):
+        return self._mac("code", vars(d), operation, handle.hex(), issued, expires, code, delivery.hex())
 
     def issue(self, transport, decision):
         """Trusted Desktop adapter only. Requires an existing unconsumed grant."""
@@ -88,10 +88,11 @@ class LimitedOTP:
         with transport._b11._transaction(None,transport._origin):
             return self._issue_locked(transport,decision)
 
-    def _issue_locked(self, transport, decision):
+    def _issue_locked(self, transport, decision, *, delivery=b""):
         """Caller commits before exposing either value or performing I/O."""
         require(self.db.in_transaction and transport._otp is self
                 and type(decision) in (Decision,RecoveryDecision))
+        require(type(delivery) is bytes and len(delivery) in (0,32))
         op = PURPOSE if type(decision) is Decision else RECOVER
         d, previous = self._parent(op,decision.account_id)
         require(d == decision)
@@ -103,27 +104,37 @@ class LimitedOTP:
         now = transport._time()
         expires = min(now+TTL, int(deadline.timestamp()))
         require(now < expires)
-        old = self.db.execute("""SELECT handle_hash,issued,expires,verifier FROM c15_codes
+        old = self.db.execute("""SELECT handle_hash,issued,expires,verifier,delivery_hash FROM c15_codes
             WHERE account_id=?""",(d.account_id,)).fetchone()
         # Rotate both factors. Exclude an accidental repeat on resend.
         code = f"{secrets.randbelow(10**8):08d}"
-        while old and hmac.compare_digest(old[3],self._verifier(d,op,*old[:3],code)):
+        while old and old[4] is not None and hmac.compare_digest(
+                old[3],self._verifier(d,op,*old[:3],code,old[4])):
             code = f"{secrets.randbelow(10**8):08d}"
         handle_id = secrets.token_hex(32)
         handle = _handle({"otp_id":handle_id})
-        tag = self._verifier(d,op,handle,now,expires,code)
+        tag = self._verifier(d,op,handle,now,expires,code,delivery)
         # Replace the bearer digest so even a legacy adapter cannot redeem it.
         sql = ("UPDATE c13_invitations SET token_hash=? WHERE account_id=? AND token_hash=?"
                if op == PURPOSE else
                "UPDATE c14_grants SET token_hash=? WHERE account_id=? AND token_hash=?")
         require(self.db.execute(sql,(self._mac("parent",handle.hex()),d.account_id,previous)).rowcount == 1)
-        self.db.execute("""INSERT INTO c15_codes VALUES(?,?,?,?,?,?)
+        self.db.execute("""INSERT INTO c15_codes VALUES(?,?,?,?,?,?,?)
             ON CONFLICT(account_id) DO UPDATE SET operation=excluded.operation,
             handle_hash=excluded.handle_hash,verifier=excluded.verifier,
-            issued=excluded.issued,expires=excluded.expires""",
-            (d.account_id,op,handle,tag,now,expires))
+            issued=excluded.issued,expires=excluded.expires,delivery_hash=excluded.delivery_hash""",
+            (d.account_id,op,handle,tag,now,expires,delivery))
         require(transport._time() < expires)
         return {"otp_id":handle_id, "otp":code}
+
+    def _confirmed(self, account, handle, delivery):
+        # NULL is a pre-011 code of unknown provenance. Only an explicit,
+        # MAC-bound empty value identifies standalone C15 issuance.
+        if delivery == b"":
+            return True
+        return delivery is not None and self.db.execute("""SELECT 1 FROM c63_delivery
+            WHERE request_hash=? AND account_id=? AND handle_hash=? AND status='accepted'""",
+            (delivery,account,handle)).fetchone() is not None
 
     def charge(self, peer, evidence, body, now):
         """Called only after B62 confirmation. False still commits ingress work."""
@@ -135,7 +146,7 @@ class LimitedOTP:
             (WHERE source_mac=?),max(attempted) FROM c15_attempts""",(source,)).fetchone()
         if total >= GLOBAL_LIMIT or local >= SOURCE_LIMIT or (last and now < last):
             return False
-        row = self.db.execute("""SELECT account_id FROM c15_codes
+        row = self.db.execute("""SELECT account_id,handle_hash,delivery_hash FROM c15_codes
             WHERE handle_hash=? AND operation=?""",(_handle(body),evidence.operation)).fetchone()
         account = row[0] if row else None
         count = self.db.execute("SELECT count(*) FROM c15_attempts WHERE account_id=?",
@@ -151,7 +162,7 @@ class LimitedOTP:
             charge_account(self.db,account,key,now,recovery=evidence.operation == RECOVER)
         except AccessDenied:
             return False
-        return True
+        return self._confirmed(account,row[1],row[2])
 
     def verify_grant(self, ctx, evidence):
         from . import content_profile as p
@@ -163,14 +174,15 @@ class LimitedOTP:
         require(handle and set(body) == {"otp_id","otp"} and type(body["otp"]) is str
                 and re.fullmatch("[0-9]{8}",body["otp"]))
         key = self._mac("request",evidence.request_hash).hex()
-        row = self.db.execute("""SELECT account_id,issued,expires,verifier FROM c15_codes
+        row = self.db.execute("""SELECT account_id,issued,expires,verifier,delivery_hash FROM c15_codes
             JOIN c15_attempts USING(account_id) WHERE handle_hash=? AND operation=?
             AND request_mac=?""",(handle,evidence.operation,key)).fetchone()
         require(row is not None)
-        account,issued,expires,tag = row
+        account,issued,expires,tag,delivery = row
+        require(self._confirmed(account,handle,delivery))
         d, digest = self._parent(evidence.operation,account)
         require(hmac.compare_digest(digest,self._mac("parent",handle.hex())))
-        require(hmac.compare_digest(tag,self._verifier(d,evidence.operation,handle,issued,expires,body["otp"])))
+        require(hmac.compare_digest(tag,self._verifier(d,evidence.operation,handle,issued,expires,body["otp"],delivery)))
         service = self.invites if evidence.operation == PURPOSE else self.recovery
         require(issued <= service.clock().timestamp() < expires)
         binding = service._consume(ctx,replace(evidence,request_hash=key),digest)

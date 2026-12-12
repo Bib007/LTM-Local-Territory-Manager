@@ -128,9 +128,11 @@ class MailDelivery:
                     count(*) FILTER(WHERE account_id=?),max(created) FILTER(WHERE account_id=?)
                     FROM c63_delivery""",(d.account_id,d.account_id)).fetchone()
                 require(total < 30 and count < 3 and (last is None or now-last >= COOLDOWN))
-                db.execute("INSERT INTO c63_delivery VALUES(?,?,?,'reserved')",(rid,d.account_id,now))
-                pair = otp._issue_locked(t,d)
+                pair = otp._issue_locked(t,d,delivery=rid)
                 handle = _handle(pair)
+                db.execute("""INSERT INTO c63_delivery
+                    (request_hash,account_id,created,status,handle_hash)
+                    VALUES(?,?,?,'reserved',?)""",(rid,d.account_id,now,handle))
         except Exception:
             return "denied"
 
@@ -143,8 +145,11 @@ class MailDelivery:
                 otp.invites._authorize(d)
             else:
                 otp.recovery._check(d,issuing=False)
-            row = db.execute("""SELECT issued,expires FROM c15_codes WHERE account_id=?
-                AND operation=? AND handle_hash=?""",(d.account_id,operation,handle)).fetchone()
+            row = db.execute("""SELECT issued,expires FROM c15_codes c
+                JOIN c63_delivery m USING(account_id,handle_hash)
+                WHERE c.account_id=? AND c.operation=? AND c.handle_hash=?
+                AND c.delivery_hash=m.request_hash AND m.request_hash=? AND m.status='reserved'""",
+                (d.account_id,operation,handle,rid)).fetchone()
             require(row is not None and row[0] <= t._time() < row[1])
 
         def check():
@@ -153,35 +158,41 @@ class MailDelivery:
 
         # No network work in a writer transaction. The handle never reaches
         # the provider, even if delivery races a revocation or a newer code.
-        status = "uncertain"
         try:
             check()
             status = self.provider._submit(pair["otp"],check)
             if status == "accepted":
                 check()
+                # Neither external action holds the B11 writer lock. Until
+                # final COMMIT even a client with both factors is denied.
+                try:
+                    acknowledged = self.handoff(d,request_id,pair["otp_id"]) is True
+                except Exception:
+                    acknowledged = False
+                if not acknowledged:
+                    status = "uncertain"
         except PermissionError:
             status = "expired"
         except Exception:
             status = "uncertain"
+
         try:
             with t._b11._transaction(None,t._origin):
                 if status == "accepted":
-                    current()
-                else:
-                    db.execute("DELETE FROM c15_codes WHERE handle_hash=?",(handle,))
+                    # Authorization, parent, handle and deadlines may have
+                    # changed while the protected channel was in flight.
+                    try:
+                        current()
+                    except PermissionError:
+                        status = "expired"
+                if status != "accepted":
+                    db.execute("""DELETE FROM c15_codes WHERE account_id=?
+                        AND delivery_hash=? AND handle_hash=?""",(d.account_id,rid,handle))
                 require(db.execute("""UPDATE c63_delivery SET status=?
-                    WHERE request_hash=? AND status='reserved'""",(status,rid)).rowcount == 1)
-            if status == "accepted":
-                # Server-only protected bootstrap callback, never a status field.
-                try:
-                    delivered = self.handoff(d,request_id,pair["otp_id"]) is True
-                except Exception:
-                    delivered = False
-                if not delivered:
-                    with t._b11._transaction(None,t._origin):
-                        db.execute("DELETE FROM c15_codes WHERE handle_hash=?",(handle,))
-                        db.execute("UPDATE c63_delivery SET status='uncertain' WHERE request_hash=?",(rid,))
-                    return "uncertain"
+                    WHERE request_hash=? AND account_id=? AND handle_hash=? AND status='reserved'""",
+                    (status,rid,d.account_id,handle)).rowcount == 1)
             return status
         except Exception:
+            # Unknown commit outcome. Never retry a submission or report
+            # success. A rolled-back reservation remains non-redeemable.
             return "uncertain"
