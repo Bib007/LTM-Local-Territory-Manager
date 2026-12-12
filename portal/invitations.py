@@ -1,0 +1,125 @@
+"""C13 internal Desktop decision -> B12 verifier. No listener or mail sender."""
+import hashlib
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from .access_policy import require, uuid
+from .session_security import VerifiedBinding
+
+PURPOSE = "auth.invitation.verify"
+TTL = 600
+
+
+@dataclass(frozen=True)
+class Decision:
+    account_id: str
+    publisher_id: str
+    installation_id: str
+    epoch_id: str
+    revision: int
+    purpose: str
+    sequence: int
+    issued: int
+    expires: int
+
+
+def _digest(token):
+    return hashlib.sha256(b"ltm2/c13/v1\0" + token.encode("ascii")).digest()
+
+
+class Invitations:
+    """One owned connection, as in B11. Serialize issuance with service access.
+
+    verify_admin must authenticate the exact current Desktop decision, including
+    its monotone per-account sequence. Never accept a role or flag from B.
+    """
+
+    def __init__(self, db, authority, *, verify_admin=None, clock=None):
+        require(authority._db is db)
+        self.db = db
+        self.authority = authority
+        self.verify_admin = verify_admin
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _authorize(self, d):
+        require(self.db.in_transaction and type(d) is Decision and d.purpose == PURPOSE)
+        require(all(type(x) is int and 0 < x < 2**63 for x in
+                    (d.sequence, d.revision, d.issued, d.expires)))
+        require(d.issued < d.expires <= d.issued + TTL)
+        require(self.authority._instance() == (d.installation_id, d.epoch_id))
+        require(callable(self.verify_admin) and self.verify_admin(d) is True)
+        a = self.authority.authorization(uuid(d.account_id))
+        require(a is not None and (a.publisher_id, a.revision) == (uuid(d.publisher_id), d.revision))
+        require(self.db.execute("SELECT 1 FROM b12_credentials WHERE account_id=? LIMIT 1",
+                                (d.account_id,)).fetchone() is None)
+        now = self.clock()
+        require(now.tzinfo is timezone.utc and d.issued <= now.timestamp() < d.expires)
+        require(a.freshness.issued_at <= now < a.freshness.expires_at)
+        last = self.db.execute("SELECT last_utc_ms FROM b12_rate_state WHERE singleton=1").fetchone()
+        require(last is None or int(now.timestamp()*1000) >= last[0])
+        return min(datetime.fromtimestamp(d.expires, timezone.utc), a.freshness.expires_at)
+
+    def issue(self, decision):
+        """Desktop-only. Return the secret once, strictly after successful commit."""
+        db = self.db
+        require(not db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            self._authorize(decision)
+            token = secrets.token_hex(32)
+            # Supersede unused invitations. Never overlap a redeemed B11 grant.
+            changed = db.execute("""INSERT INTO c13_invitations VALUES
+                (:account_id,:publisher_id,:installation_id,:epoch_id,:revision,
+                 :purpose,:sequence,:issued,:expires,:digest,NULL)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    publisher_id=excluded.publisher_id, installation_id=excluded.installation_id,
+                    epoch_id=excluded.epoch_id, revision=excluded.revision,
+                    purpose=excluded.purpose, sequence=excluded.sequence, issued=excluded.issued,
+                    expires=excluded.expires, token_hash=excluded.token_hash, redemption_hash=NULL
+                WHERE excluded.sequence>sequence AND excluded.issued>=issued
+                  AND (redemption_hash IS NULL OR excluded.issued>=expires)""",
+                dict(vars(decision), digest=_digest(token))).rowcount
+            require(changed == 1)
+            db.execute("COMMIT")
+            return token
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+
+    def verify_grant(self, ctx, evidence):
+        """Only from PasskeyAuth.recover after _context and committed charge."""
+        from . import content_profile as p
+        from .content_transport import VerifiedEnvelope
+        from .session_security import Context
+
+        require(self.db.in_transaction and type(ctx) is Context and ctx.kind == "pre_auth")
+        require(type(evidence) is VerifiedEnvelope and evidence.operation == PURPOSE)
+        require((ctx.session_id, ctx.installation_id, ctx.epoch_id, ctx.revision) ==
+                (evidence.session_id, evidence.installation_id, evidence.epoch_id,
+                 evidence.auth_revision))
+        body = p.loads(evidence.body)
+        require(type(body) is dict and set(body) == {"invitation_token"})
+        token = body["invitation_token"]
+        require(type(token) is str and re.fullmatch("[0-9a-f]{64}", token))
+        digest = _digest(token)
+        row = self.db.execute("""SELECT account_id,publisher_id,installation_id,epoch_id,
+            revision,purpose,sequence,issued,expires FROM c13_invitations
+            WHERE token_hash=? AND redemption_hash IS NULL""", (digest,)).fetchone()
+        require(row is not None)
+        d = Decision(*row)
+        deadline = self._authorize(d)
+        require((d.installation_id, d.epoch_id) == (ctx.installation_id, ctx.epoch_id))
+        # Bind at first use. B62 rotates the session and carries both confirmed
+        # client keys forward in this transaction. Store no live client material.
+        binding = hashlib.sha256(p.canonical(dict(
+            decision={k: str(v) for k, v in vars(d).items()}, session=ctx.session_id, client=evidence.client_id,
+            signing=evidence.signing_kid, encryption=evidence.encryption_kid,
+            origin=evidence.origin, request=evidence.request_hash))).digest()
+        require(self.db.execute("""UPDATE c13_invitations SET token_hash=NULL,redemption_hash=?
+            WHERE account_id=? AND token_hash=? AND redemption_hash IS NULL""",
+            (binding, d.account_id, digest)).rowcount == 1)
+        return VerifiedBinding(d.account_id, d.publisher_id, d.installation_id,
+                               d.epoch_id, d.revision, expires_at=deadline)
