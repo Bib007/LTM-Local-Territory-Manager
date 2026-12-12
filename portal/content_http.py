@@ -7,7 +7,7 @@ from .content_transport import ContentTransport, Reply
 from .session_security import COOKIE, SECURITY_HEADERS
 
 
-def install_content_route(app, transport):
+def install_content_route(app, transport, *, direct_socket=False):
     if type(transport) is not ContentTransport:
         raise TypeError("Trusted transport required")
 
@@ -21,6 +21,12 @@ def install_content_route(app, transport):
     @app.post("/v1/content")
     async def content(request: Request):
         try:
+            peer = None
+            if transport._otp is not None:
+                from .limited_otp import direct_peer
+                if direct_socket is not True:
+                    return response(Reply(400, "DENIED"))
+                peer = direct_peer(request.scope["client"], request.scope["headers"])
             if (request.url.query or request.headers.getlist("content-type") != ["application/jose"]
                     or len(request.headers.getlist("origin")) != 1
                     or len(request.headers.getlist("cookie")) > 1):
@@ -35,6 +41,6 @@ def install_content_route(app, transport):
                     return response(Reply(400, "DENIED"))
                 raw.extend(chunk)
             return response(transport.exchange(request.headers["origin"], tokens[0] if tokens else None,
-                                               raw.decode("ascii")))
+                                               raw.decode("ascii"), peer=peer))
         except Exception:
             return response(Reply(400, "DENIED"))

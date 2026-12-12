@@ -124,6 +124,8 @@ class Invitations:
                   AND (redemption_hash IS NULL OR excluded.issued>=expires)""",
                 dict(vars(decision), digest=_digest(token))).rowcount
             require(changed == 1)
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
+                db.execute("DELETE FROM c15_codes WHERE account_id=?", (decision.account_id,))
             db.execute("COMMIT")
             return token
         except BaseException:
@@ -143,7 +145,10 @@ class Invitations:
                 (evidence.session_id, evidence.installation_id, evidence.epoch_id,
                  evidence.auth_revision))
         body = p.loads(evidence.body)
-        digest = _token_digest(body)
+        return self._consume(ctx, evidence, _token_digest(body))
+
+    def _consume(self, ctx, evidence, digest):
+        from . import content_profile as p
         row = self.db.execute("""SELECT account_id,publisher_id,installation_id,epoch_id,
             revision,purpose,sequence,issued,expires FROM c13_invitations
             WHERE token_hash=? AND redemption_hash IS NULL""", (digest,)).fetchone()

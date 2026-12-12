@@ -305,6 +305,35 @@ class PasskeyChromium(unittest.TestCase):
         self.assertEqual(f.db.execute("SELECT revision,revoked FROM b12_credentials ORDER BY revision")
                          .fetchall(),[(1,1),(2,0)])
 
+    def test_c15_mobile_viewports_otp_registration_and_new_login(self):
+        # Chromium viewport simulation only. No device, Safari or OS assurance.
+        import secrets
+        from test_portal_otp import client, invitation, recovery, service, PURPOSE, RECOVER
+        f = self.f
+        f.db.close()
+        f.db = f.connect()
+        f.key = secrets.token_bytes(32)
+        f.transport = service(f)
+        for width, height, op, issue in ((390,844,PURPOSE,invitation),(412,915,RECOVER,recovery)):
+            self.cdp.send("Emulation.setDeviceMetricsOverride",
+                          dict(width=width,height=height,mobile=True,deviceScaleFactor=2))
+            body = issue(f)
+            c = client(f)
+            self.assertEqual(c.send(op,body)["kind"],"recovery_only")
+            self.assertTrue(denied(c.send("me",{})))
+            opts = c.send("auth.options",{"account_id":f.a})
+            self.assertEqual(opts["kind"],"registration")
+            self.assertEqual(opts["publicKey"]["authenticatorSelection"]["userVerification"],"required")
+            raw = self.collect(opts)
+            self.assertEqual(c.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+            self.assertEqual(c.send("session.logout",{}),{"closed":True})
+            fresh = client(f)
+            assertion = self.collect(fresh.send("auth.options",{"account_id":f.a}))
+            self.assertEqual(assertion["id"],raw["id"])
+            self.assertTrue(denied(fresh.send("auth.complete",{"credential":self.resign(assertion,uv=False)})))
+            self.assertEqual(fresh.send("auth.complete",{"credential":assertion})["kind"],"authenticated")
+            self.assertTrue(denied(client(f).send(op,body)))
+
     def test_registration_login_and_negative_proofs(self):
         f=self.f
         c,registered=self.register()

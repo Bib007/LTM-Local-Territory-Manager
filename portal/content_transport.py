@@ -113,7 +113,8 @@ class ContentTransport:
     def __init__(self, db, authority, *, origin, keys, routes=None,
                  verify_passkey=None, verify_recovery=None, challenge=None,
                  clock=None, monotonic=None, auth_rate=None, auth_finalize=None,
-                 auth_revoke=None):
+                 auth_revoke=None, otp=None):
+        self._otp = otp
         p.require(type(keys) is ServerKeys)
         self._auth_rate = auth_rate
         self._auth_finalize = auth_finalize
@@ -471,7 +472,7 @@ class ContentTransport:
             return result
         return self._b11._protected_locked(request, now, op, evidence.body, handler), None
 
-    def exchange(self, origin, token, compact):
+    def exchange(self, origin, token, compact, *, peer=None):
         """Only wire adapter entry. All untrusted failures are neutral; no logs."""
         verified = None
         evidence = None
@@ -525,13 +526,19 @@ class ContentTransport:
                         charge = charge_invitation
                     elif m["operation"] == "auth.recover" and "recovery_token" in m["payload"]:
                         charge = charge_recovery
-                    if charge is not None:
+                    limited = self._otp is not None and m["operation"] in (INVITATION, "auth.recover")
+                    if limited or charge is not None:
                         p.require(ctx.kind == "pre_auth" and binding.confirmed == 1)
                         self._b11._recheck(req, ("pre_auth",), ctx)
-                        charge(self._db, m["payload"], evidence.request_hash, self._time())
+                        if limited:
+                            allowed = self._otp.charge(peer, evidence, m["payload"], self._time())
+                        else:
+                            charge(self._db, m["payload"], evidence.request_hash, self._time())
                         # Only ingress accounting and stale TEMP cleanup so far.
                         # Commit before nonce reservation, verifier or grant changes.
                         transactions.close()
+                        if limited:
+                            p.require(allowed is True)
                         transactions.enter_context(self._b11._transaction(None, origin, token))
                         # The writer lock was released. Revalidate the exact verified
                         # session and keys, retaining the original start/deadline caps.

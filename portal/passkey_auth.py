@@ -330,11 +330,16 @@ class PasskeyAuth:
 
 
 def create_passkey_transport(db, authority, *, origin, rp_id, keys, verify_grant=None,
-                             routes=None, clock=None, monotonic=None):
+                             routes=None, clock=None, monotonic=None, otp=None):
     """Explicit synthetic composition; no change to default app/listener."""
+    if otp is not None:
+        from .limited_otp import LimitedOTP
+        p.require(type(otp) is LimitedOTP and otp.db is db and otp.recovery.authority is authority
+                  and verify_grant is None)
+        verify_grant = otp.verify_grant
     auth = PasskeyAuth(db,origin=origin,rp_id=rp_id,verify_grant=verify_grant,
                        clock=clock,monotonic=monotonic)
     return ContentTransport(db,authority,origin=origin,keys=keys,routes=routes,
         verify_passkey=auth.complete,verify_recovery=auth.recover,challenge=auth.options,
         clock=clock,monotonic=monotonic,auth_rate=auth.charge,
-        auth_finalize=auth.finalize,auth_revoke=auth.revoke_locked)
+        auth_finalize=auth.finalize,auth_revoke=auth.revoke_locked,otp=otp)

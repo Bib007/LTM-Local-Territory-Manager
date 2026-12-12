@@ -122,6 +122,8 @@ class AccountRecovery:
             recovery_id=excluded.recovery_id,purpose=excluded.purpose,issued_at=excluded.issued_at,
             expires_at=excluded.expires_at,token_hash=excluded.token_hash,redemption_hash=NULL""",
             dict(vars(d), digest=_digest(token)))
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
+            db.execute("DELETE FROM c15_codes WHERE account_id=?", (d.account_id,))
         self._deadline(d, proof)
         return token
 
@@ -137,7 +139,9 @@ class AccountRecovery:
                 (ctx.session_id, ctx.installation_id, ctx.epoch_id, ctx.revision) ==
                 (evidence.session_id, evidence.installation_id, evidence.epoch_id,
                  evidence.auth_revision))
-        digest = _token_digest(p.loads(evidence.body))
+        return self._consume(ctx, evidence, _token_digest(p.loads(evidence.body)))
+
+    def _consume(self, ctx, evidence, digest):
         row = self.db.execute("""SELECT g.account_id,g.publisher_id,g.installation_id,
             g.epoch_id,g.expected_revision,g.auth_revision,g.recovery_id,d.admin_verification_id,
             g.purpose,g.issued_at,g.expires_at FROM c14_grants g
