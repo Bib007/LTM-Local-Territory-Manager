@@ -249,6 +249,62 @@ class PasskeyChromium(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             invitations.issue(approved)
 
+    def test_c14_commit_revocation_rollback_and_new_passkey(self):
+        from test_portal_recovery import decision, issue, service
+        from test_portal_invitations import decision as invite
+        from portal.invitations import PURPOSE
+
+        f = self.f
+        f.db.close()
+        f.db = f.connect()
+        f.allowed = True
+        f.transport = service(f)
+        f.invite = invite(f)
+        old = Client(f)
+        old.begin()
+        old.send(PURPOSE,{"invitation_token":f.inv.issue(f.invite)})
+        registered = self.collect(old.send("auth.options",{"account_id":f.a}))
+        self.assertEqual(old.send("auth.complete",{"credential":registered})["kind"],"authenticated")
+        pending, old_assertion = self.assertion()
+        f.approved = decision(f)
+        # Simulate storage failure after all durable and TEMP revocations.
+        f.db.execute("""CREATE TEMP TRIGGER fail_reset BEFORE INSERT ON c14_grants
+            BEGIN SELECT RAISE(ABORT,'test'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            issue(f)
+        f.db.execute("DROP TRIGGER fail_reset")
+        self.assertEqual(f.count("c14_decisions"),0)
+        self.assertEqual(f.db.execute("SELECT auth_revision FROM accounts WHERE account_id=?",
+                                      (f.a,)).fetchone(),(1,))
+        self.assertEqual(f.db.execute("SELECT revoked FROM b12_credentials").fetchone(),(0,))
+        self.assertEqual(f.count("temp.b11_sessions"),2)
+        self.assertEqual(f.count("temp.b62_bindings"),2)
+        self.assertEqual(f.count("temp.b12_challenges"),1)
+        body = issue(f)
+        # No recovery request yet. Old access must already be gone.
+        self.assertEqual(f.db.execute("SELECT revoked FROM b12_credentials").fetchone(),(1,))
+        for table in ("b11_sessions","b62_bindings","b12_challenges"):
+            self.assertEqual(f.count("temp."+table),0)
+        self.assertIsNone(old.send("session.rotate",{}))
+        self.assertIsNone(pending.send("auth.complete",{"credential":old_assertion}))
+        new = Client(f)
+        new.begin()
+        self.assertTrue(denied(new.send("auth.options",{"account_id":f.a})))
+        self.assertEqual(new.send("auth.recover",body)["kind"],"recovery_only")
+        self.assertTrue(denied(new.send("me",{})))
+        options = new.send("auth.options",{"account_id":f.a})
+        self.assertEqual(options["kind"],"registration")
+        credential = self.collect(options)
+        self.assertNotEqual(credential["id"],registered["id"])
+        self.assertEqual(new.send("auth.complete",{"credential":credential})["kind"],"authenticated")
+        self.assertEqual(new.send("session.logout",{}),{"closed":True})
+        fresh, raw = self.assertion()
+        self.assertEqual(raw["id"],credential["id"])
+        self.assertTrue(denied(fresh.send("auth.complete",{"credential":self.resign(raw,uv=False)})))
+        self.assertEqual(fresh.send("auth.complete",{"credential":raw})["kind"],"authenticated")
+        self.assertEqual(f.db.execute("SELECT revision,revoked FROM b12_credentials ORDER BY revision")
+                         .fetchall(),[(1,1),(2,0)])
+
     def test_registration_login_and_negative_proofs(self):
         f=self.f
         c,registered=self.register()

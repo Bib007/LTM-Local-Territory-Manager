@@ -45,16 +45,25 @@ def charge_invitation(db, payload, request_hash, now):
     row = db.execute("SELECT account_id FROM c13_invitations WHERE token_hash=?",
                      (digest,)).fetchone()
     require(row is not None)
-    account = row[0]
-    db.execute("DELETE FROM c13_attempts WHERE account_id=? AND attempted_at<=?",
-               (account, now - ATTEMPT_WINDOW))
-    count, latest = db.execute("""SELECT count(*),max(attempted_at) FROM c13_attempts
-        WHERE account_id=?""", (account,)).fetchone()
+    charge_account(db, row[0], request_hash, now, recovery=False)
+
+
+def charge_account(db, account, request_hash, now, *, recovery):
+    """One bounded sliding window per account and server-selected purpose."""
+    require(db.in_transaction)
+    if recovery:
+        purge = "DELETE FROM c14_attempts WHERE account_id=? AND attempted_at<=?"
+        stats = "SELECT count(*),max(attempted_at) FROM c14_attempts WHERE account_id=?"
+        insert = "INSERT INTO c14_attempts VALUES(?,?,?) ON CONFLICT(account_id,request_hash) DO NOTHING"
+    else:
+        purge = "DELETE FROM c13_attempts WHERE account_id=? AND attempted_at<=?"
+        stats = "SELECT count(*),max(attempted_at) FROM c13_attempts WHERE account_id=?"
+        insert = "INSERT INTO c13_attempts VALUES(?,?,?) ON CONFLICT(account_id,request_hash) DO NOTHING"
+    db.execute(purge, (account, now - ATTEMPT_WINDOW))
+    count, latest = db.execute(stats, (account,)).fetchone()
     require(count < ATTEMPT_LIMIT and (latest is None or latest <= now))
     # A replay of the exact signed envelope cannot spend a second slot.
-    require(db.execute("""INSERT INTO c13_attempts VALUES(?,?,?)
-        ON CONFLICT(account_id,request_hash) DO NOTHING""",
-        (account, now, request_hash)).rowcount == 1)
+    require(db.execute(insert, (account, now, request_hash)).rowcount == 1)
 
 
 class Invitations:
@@ -96,6 +105,11 @@ class Invitations:
         db.execute("BEGIN IMMEDIATE")
         try:
             self._authorize(decision)
+            # Do not overlap a live reset or its recovery_only session.
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
+                require(db.execute("""SELECT 1 FROM c14_grants
+                    WHERE account_id=? AND expires_at>?""",
+                    (decision.account_id, decision.issued)).fetchone() is None)
             token = secrets.token_hex(32)
             # Supersede unused invitations. Never overlap a redeemed B11 grant.
             changed = db.execute("""INSERT INTO c13_invitations VALUES

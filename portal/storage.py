@@ -19,7 +19,8 @@ MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"),
               MIGRATION.with_name("004_content_replay.sql"),
               MIGRATION.with_name("005_passkey_auth.sql"),
               MIGRATION.with_name("006_invitations.sql"),
-              MIGRATION.with_name("007_invitation_attempts.sql"))
+              MIGRATION.with_name("007_invitation_attempts.sql"),
+              MIGRATION.with_name("008_account_recovery.sql"))
 SCHEMA_VERSION = len(MIGRATIONS)
 DB_NAME = "portal.sqlite3"
 LOCK_NAME = ".service.lock"
