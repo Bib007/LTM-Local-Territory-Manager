@@ -85,38 +85,44 @@ class LimitedOTP:
     def issue(self, transport, decision):
         """Trusted Desktop adapter only. Requires an existing unconsumed grant."""
         require(transport._otp is self and type(decision) in (Decision,RecoveryDecision))
-        op = PURPOSE if type(decision) is Decision else RECOVER
         with transport._b11._transaction(None,transport._origin):
-            d, previous = self._parent(op,decision.account_id)
-            require(d == decision)
-            if op == PURPOSE:
-                deadline = self.invites._authorize(d)
-            else:
-                proof = self.recovery._check(d,issuing=False)
-                deadline = self.recovery._deadline(d,proof)
-            now = transport._time()
-            expires = min(now+TTL, int(deadline.timestamp()))
-            require(now < expires)
-            old = self.db.execute("""SELECT handle_hash,issued,expires,verifier FROM c15_codes
-                WHERE account_id=?""",(d.account_id,)).fetchone()
-            # Rotate both factors. Exclude an accidental repeat on resend.
+            return self._issue_locked(transport,decision)
+
+    def _issue_locked(self, transport, decision):
+        """Caller commits before exposing either value or performing I/O."""
+        require(self.db.in_transaction and transport._otp is self
+                and type(decision) in (Decision,RecoveryDecision))
+        op = PURPOSE if type(decision) is Decision else RECOVER
+        d, previous = self._parent(op,decision.account_id)
+        require(d == decision)
+        if op == PURPOSE:
+            deadline = self.invites._authorize(d)
+        else:
+            proof = self.recovery._check(d,issuing=False)
+            deadline = self.recovery._deadline(d,proof)
+        now = transport._time()
+        expires = min(now+TTL, int(deadline.timestamp()))
+        require(now < expires)
+        old = self.db.execute("""SELECT handle_hash,issued,expires,verifier FROM c15_codes
+            WHERE account_id=?""",(d.account_id,)).fetchone()
+        # Rotate both factors. Exclude an accidental repeat on resend.
+        code = f"{secrets.randbelow(10**8):08d}"
+        while old and hmac.compare_digest(old[3],self._verifier(d,op,*old[:3],code)):
             code = f"{secrets.randbelow(10**8):08d}"
-            while old and hmac.compare_digest(old[3],self._verifier(d,op,*old[:3],code)):
-                code = f"{secrets.randbelow(10**8):08d}"
-            handle_id = secrets.token_hex(32)
-            handle = _handle({"otp_id":handle_id})
-            tag = self._verifier(d,op,handle,now,expires,code)
-            # Replace the bearer digest so even a legacy adapter cannot redeem it.
-            sql = ("UPDATE c13_invitations SET token_hash=? WHERE account_id=? AND token_hash=?"
-                   if op == PURPOSE else
-                   "UPDATE c14_grants SET token_hash=? WHERE account_id=? AND token_hash=?")
-            require(self.db.execute(sql,(self._mac("parent",handle.hex()),d.account_id,previous)).rowcount == 1)
-            self.db.execute("""INSERT INTO c15_codes VALUES(?,?,?,?,?,?)
-                ON CONFLICT(account_id) DO UPDATE SET operation=excluded.operation,
-                handle_hash=excluded.handle_hash,verifier=excluded.verifier,
-                issued=excluded.issued,expires=excluded.expires""",
-                (d.account_id,op,handle,tag,now,expires))
-            require(transport._time() < expires)
+        handle_id = secrets.token_hex(32)
+        handle = _handle({"otp_id":handle_id})
+        tag = self._verifier(d,op,handle,now,expires,code)
+        # Replace the bearer digest so even a legacy adapter cannot redeem it.
+        sql = ("UPDATE c13_invitations SET token_hash=? WHERE account_id=? AND token_hash=?"
+               if op == PURPOSE else
+               "UPDATE c14_grants SET token_hash=? WHERE account_id=? AND token_hash=?")
+        require(self.db.execute(sql,(self._mac("parent",handle.hex()),d.account_id,previous)).rowcount == 1)
+        self.db.execute("""INSERT INTO c15_codes VALUES(?,?,?,?,?,?)
+            ON CONFLICT(account_id) DO UPDATE SET operation=excluded.operation,
+            handle_hash=excluded.handle_hash,verifier=excluded.verifier,
+            issued=excluded.issued,expires=excluded.expires""",
+            (d.account_id,op,handle,tag,now,expires))
+        require(transport._time() < expires)
         return {"otp_id":handle_id, "otp":code}
 
     def charge(self, peer, evidence, body, now):

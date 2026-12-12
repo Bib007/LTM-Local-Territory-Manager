@@ -1,0 +1,222 @@
+"""C63 isolated recipient. No real address, credentials, DNS or socket."""
+import json
+import os
+import re
+import secrets
+import ssl
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from portal.access_policy import AccessDenied
+from portal.account_recovery import AccountRecovery
+from portal.limited_otp import LimitedOTP, PURPOSE, RECOVER, TTL
+from portal.secure_mail import CloudflareMail, MailDelivery, local_token
+from test_portal_otp import client, invite, reset, service, wrong
+
+TO = "receiver@example.invalid"
+FROM = "noreply@example.invalid"
+ACCOUNT = "a"*32
+
+
+class Isolated(unittest.TestCase):
+    def fixture(self):
+        from test_portal_invitations import Issuance
+        f = Issuance()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.invite = f.d
+        self.now = f.clock()
+        f.clock = lambda:self.now
+        f.inv.clock = f.clock
+        resetter = AccountRecovery(f.db,f.auth,invitations=f.inv,clock=f.clock)
+        f.otp = LimitedOTP(resetter,secret=secrets.token_bytes(32))
+        @contextmanager
+        def tx(*args):
+            with f.db:
+                f.db.execute("BEGIN IMMEDIATE")
+                yield
+        f.transport = SimpleNamespace(_otp=f.otp,_b11=SimpleNamespace(_transaction=tx),
+            _origin=None,_time=lambda:int(f.clock().timestamp()))
+        f.advance = lambda sec:setattr(self,"now",self.now+timedelta(seconds=sec))
+        return f
+
+    def setUp(self):
+        self.f = f = self.fixture()
+        f.inv.issue(f.invite)
+        self.token = secrets.token_urlsafe(32)
+        self.request = str(uuid4())
+        self.inbox = []
+        self.handles = []
+        self.provider = CloudflareMail(account=ACCOUNT,sender=FROM,destination=TO,
+                                       approved=True,local_secret=lambda:self.token)
+        def approve(d,rid,account,sender,to):
+            return (d,rid,account,sender,to)==(self.decision,self.request,ACCOUNT,FROM,TO)
+        self.decision = f.invite
+        self.mail = MailDelivery(f.transport,provider=self.provider,authorize=approve,
+            handoff=lambda d,r,h:self.handles.append(h) is None)
+        self.http = self.enterContext(patch("portal.secure_mail.http.client.HTTPSConnection"))
+        self.conn = self.http.return_value
+        self.conn.request.side_effect = self.receive
+        self.response = self.conn.getresponse.return_value
+        self.response.status = 200
+        self.response.read.return_value = json.dumps({"success":True,"result":{
+            "delivered":[TO],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}).encode()
+
+    def receive(self, method, path, body, headers):
+        data = json.loads(body)
+        self.inbox.append((method,path,data,headers["Authorization"]=="Bearer "+self.token,
+                           self.f.db.in_transaction))
+
+    def send(self):
+        return self.mail.deliver(self.decision,self.request)
+
+    def resend(self):
+        self.f.advance(31)
+        self.request = str(uuid4())
+        return self.send()
+
+    def pair(self):
+        return {"otp_id":self.handles[-1],"otp":re.search("[0-9]{8}",self.inbox[-1][2]["text"])[0]}
+
+    def test_delivery_separation_dedup(self):
+        self.assertEqual(self.send(),"accepted")
+        self.assertEqual(self.send(),"duplicate")
+        self.assertEqual(len(self.inbox),1)
+        method,path,data,authenticated,in_tx = self.inbox[0]
+        self.assertTrue(authenticated and not in_tx)
+        self.assertEqual((method,path),("POST",f"/client/v4/accounts/{ACCOUNT}/email/sending/send"))
+        self.assertEqual(set(data),{"from","to","subject","text"})
+        self.assertEqual((data["from"],data["to"]),(FROM,TO))
+        pair = self.pair()
+        self.assertFalse(any(v in str(data) for v in
+                             (self.f.a,self.f.pub,self.token,pair["otp_id"],"http")))
+        self.assertFalse(any(v.encode() in self.f.db.serialize() for v in
+                             (self.token,TO,pair["otp_id"],pair["otp"])))
+        self.assertEqual(self.http.call_args.args,("api.cloudflare.com",))
+        ctx = self.http.call_args.kwargs["context"]
+        self.assertTrue(ctx.check_hostname and ctx.verify_mode==ssl.CERT_REQUIRED)
+        self.assertGreaterEqual(ctx.minimum_version,ssl.TLSVersion.TLSv1_2)
+
+    def test_missing_approval_and_injection(self):
+        self.assertEqual(MailDelivery(self.f.transport).deliver(self.decision,self.request),"denied")
+        self.assertEqual(self.mail.deliver(self.decision,str(uuid4())),"denied")
+        for field,value in (("_sender","admin@example.invalid"),("_approved",False),
+                            ("_destination",TO+"\r\nBcc: other@example.invalid"),
+                            ("_destination","other@example.invalid"),("_secret",None)):
+            with patch.object(self.provider,field,value):
+                self.assertEqual(self.send(),"denied")
+        self.http.assert_not_called()
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
+
+    def test_retry_before_submission_only(self):
+        self.conn.connect.side_effect = [ConnectionRefusedError(),None]
+        self.assertEqual(self.send(),"accepted")
+        self.assertEqual(self.conn.connect.call_count,2)
+        self.assertEqual(len(self.inbox),1)
+
+    def test_timeout_and_explicit_resend(self):
+        self.conn.getresponse.side_effect = TimeoutError("synthetic")
+        self.assertEqual(self.send(),"uncertain")
+        self.assertEqual(self.send(),"duplicate")
+        self.assertEqual(len(self.inbox),1)
+        self.assertFalse(self.handles)
+        self.conn.getresponse.side_effect = None
+        self.assertEqual(self.resend(),"accepted")
+        self.assertEqual(len(self.handles),1)
+
+    def test_rejection_queue_expiry_and_limit(self):
+        self.response.status = 403
+        self.assertEqual(self.send(),"failed")
+        self.response.status = 200
+        self.response.read.return_value = b'{"success":true,"result":{"queued":["test"],"delivered":[]}}'
+        self.assertEqual(self.resend(),"uncertain")
+        self.conn.getresponse.side_effect = lambda:(self.f.advance(TTL),self.response)[1]
+        self.response.read.return_value = json.dumps({"success":True,"result":{
+            "delivered":[TO],"queued":[],"permanent_bounces":[]}}).encode()
+        self.assertEqual(self.resend(),"expired")
+        self.assertEqual(self.resend(),"denied")
+        self.assertFalse(self.handles)
+
+    def test_rollback_before_send(self):
+        self.f.db.execute("""CREATE TEMP TRIGGER fail_mail BEFORE INSERT ON c15_codes
+            BEGIN SELECT RAISE(ABORT,'test'); END""")
+        self.assertEqual(self.send(),"denied")
+        self.http.assert_not_called()
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c63_delivery").fetchone(),(0,))
+        self.f.db.execute("DROP TRIGGER fail_mail")
+        self.assertEqual(self.send(),"accepted")
+
+    def test_handoff_failure_invalidates(self):
+        self.mail.handoff = lambda *args:False
+        self.assertEqual(self.send(),"uncertain")
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
+
+    @unittest.skipUnless(os.name=="posix","POSIX secret source")
+    def test_secret_permissions(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"synthetic"
+            path.write_text(self.token)
+            path.chmod(0o644)
+            with self.assertRaises(AccessDenied):
+                local_token(path)()
+            path.chmod(0o600)
+            self.assertTrue(local_token(path)()==self.token)
+
+
+class Encrypted(unittest.TestCase):
+    setUp = Isolated.setUp
+    send = Isolated.send
+    resend = Isolated.resend
+    receive = Isolated.receive
+    pair = Isolated.pair
+
+    def fixture(self):
+        from test_portal_passkeys import PasskeyFixture
+        class Fixture(PasskeyFixture):
+            key = secrets.token_bytes(32)
+            def service(self):
+                return service(self)
+        f = Fixture()
+        self.addCleanup(f.close)
+        f.invite = invite(f)
+        return f
+
+    def test_invite_resend_replay_and_budget(self):
+        f = self.f
+        self.assertEqual(self.send(),"accepted")
+        old = self.pair()
+        self.assertEqual(client(f).send(PURPOSE,wrong(old))["status"],"rejected")
+        self.assertEqual(self.resend(),"accepted")
+        self.assertEqual(f.count("c15_attempts"),1)
+        fresh = self.pair()
+        self.assertTrue(old["otp_id"] != fresh["otp_id"] and old["otp"] != fresh["otp"])
+        self.assertEqual(client(f).send(PURPOSE,old)["status"],"rejected")
+        self.assertEqual(client(f).send(PURPOSE,fresh)["kind"],"recovery_only")
+        self.assertEqual(client(f).send(PURPOSE,fresh)["status"],"rejected")
+
+    def test_recovery_expiry_and_restart(self):
+        f = self.f
+        self.decision = f.approved = reset(f)
+        f.reset.authorize(f.transport,f.approved)
+        self.assertEqual(self.send(),"accepted")
+        pair = self.pair()
+        f.restart()
+        self.mail.transport = f.transport
+        self.assertEqual(self.send(),"duplicate")
+        f.advance(TTL)
+        self.assertEqual(client(f).send(RECOVER,pair)["status"],"rejected")
+        self.assertEqual(self.resend(),"accepted")
+        self.assertEqual(client(f).send(RECOVER,self.pair())["kind"],"recovery_only")
+
+    def test_concurrent_dedup(self):
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(lambda _:self.send(),range(2)))
+        self.assertCountEqual(outcomes,["accepted","duplicate"])
+        self.assertEqual(len(self.inbox),1)
