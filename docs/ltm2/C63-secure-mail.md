@@ -1,70 +1,68 @@
 # C63 · Sikker mail til afgrænset, syntetisk prøve
 
-Status 12.12.2026 · Ingen leverandør er godkendt til drift. Ingen ekstern
-mail, kontoændring, DNS-ændring eller betaling er gennemført. B03/O07/G04
-tillader undersøgelse med 0 kr. ekstra løbende. C15 og B02 A gælder fortsat.
+Status 12.12.2026 · C63-R2. Brevo erstatter Cloudflare som eneste
+mailadapter. Ingen automatisk fallback, ingen offentlig webhook. Ejer har
+oplyst, at auth.localterritorymanager.com er autentificeret, at
+noreply@auth.localterritorymanager.com er oprettet, at forhåndsvisning er
+deaktiveret, at logretention er én måned og at en testnøgle findes lokalt.
+Disse indstillinger er ikke selvstændigt verificeret. Ingen ekstern
+afsendelse eller godkendelse til drift indgår i R2.
 
-## Leverandører
+## Leverandør og databeskyttelse
 
-- **Zoho Mail**. Offentlig DNS for localterritorymanager.com viser Cloudflare
-  NS, MX hos mx.zoho.eu, mx2.zoho.eu og mx3.zoho.eu samt én SPF med
-  `include:zohomail.eu ~all`. Der var intet DMARC-svar på _dmarc ved opslaget.
-  DKIM-selector er ikke verificeret. Zoho Admin viste login, så konkret
-  abonnement, region, alias og SMTP/API-rettigheder er ubekræftede.
-  [Gratisplanen](https://www.zoho.com/workplace/pricing.html) omfatter i udvalgte
-  regioner ét domæne, op til fem brugere og 5 GB pr. bruger.
-  [SMTP](https://www.zoho.com/mail/help/zoho-smtp.html) er beskrevet for
-  gratis organisationer med godkendt identitet. [Brugspolitikken](https://www.zoho.com/mail/help/usage-policy.html)
-  udelukker automatisk og transaktionel mail uanset SMTP/API. Behold MX.
-  [ZeptoMail](https://www.zoho.com/zeptomail/pricing.html) er kreditbaseret
-  uden dokumenteret varig gratis ramme. [Zoho GDPR](https://www.zoho.com/mail/gdpr.html).
-- **Cloudflare Email Sending** er valgt til adapteren, alene som prøve.
-  [Workers Free](https://developers.cloudflare.com/email-service/platform/pricing/)
-  kan sende gratis til destinationer verificeret i egen konto. Andre modtagere
-  kræver Workers Paid. Indgående Routing kan ikke erstatte Sending.
-  [REST](https://developers.cloudflare.com/email-service/api/send-emails/rest-api/)
-  kræver et kontoafgrænset token med senderettighed og godkendt domæne.
-  [SMTP](https://developers.cloudflare.com/email-service/api/send-emails/smtp/)
-  findes også med TLS på port 465. Ingen SMTP-fallback. Kontrollér aktuelle
-  [grænser](https://developers.cloudflare.com/email-service/platform/limits/)
-  og gratisstatus i kontoen før prøven. Intet automatisk abonnementsskift.
-- **Brevo Free** er reserve til vilkårlige modtagere. [300 pr. dag](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan)
-  deles med andet forbrug. Op til 1.000 beskeder kan havne i kø ved
-  overskridelse. Bekræft transaktionsaktivering, SMTP-nøgle eller
-  [API-nøgle](https://developers.brevo.com/docs/send-a-transactional-email),
-  [afsender og domæne](https://help.brevo.com/hc/en-us/articles/12163873383186-Authenticate-your-domain-with-Brevo-Brevo-code-DKIM-DMARC).
-  [Log og forhåndsvisning](https://help.brevo.com/hc/en-us/articles/4415743225746-Configure-a-custom-retention-period-for-your-transactional-logs-and-email-previews)
-  kan gemmes ubegrænset som standard. Kræv deaktiveret indholdsvisning,
-  dokumenteret sletning og købeskyttelse før brug. Ingen automatisk failover.
+- [Brevo Free](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan)
+  tillader 300 mails pr. dag på tværs af kontoen. Op til 1.000 ekstra
+  transaktionsmails kan havne i kø. En forsinket mail kan ankomme efter
+  udløb. Ingen køb, opgradering eller betalingsfunktion i adapteren.
+- [Zoho Mail](https://www.zoho.com/mail/help/usage-policy.html) udelukker
+  automatisk transaktionsmail. Bevar eksisterende Zoho MX og SPF.
+  [Cloudflare Free](https://developers.cloudflare.com/email-service/platform/pricing/)
+  begrænser afsendelse til verificerede destinationer. Cloudflare er DNS-vært.
+- Kontrollér [Brevo-domæne, DKIM og DMARC](https://help.brevo.com/hc/en-us/articles/12163873383186-Authenticate-your-domain-with-Brevo-Brevo-code-DKIM-DMARC)
+  og kontrollér SPF for den faktiske envelope sender. Undgå dobbelt SPF på
+  samme navn. Kontrollér DMARC-alignment via DKIM eller SPF. Ingen DNS-ændring.
+- Modtageradresse, engangskode og metadata er synlige for mailudbydere.
+  HTTPS dækker API-forbindelsen, ikke hele mailvejen. Domænet kan afsløre
+  religiøs tilknytning. Afklar dataansvar, hjemmel, eventuel artikel 9,
+  DPA, underbehandlere, sletning, backups og overførsler efter
+  [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj).
   [EU-datalagring](https://help.brevo.com/hc/en-us/articles/360001005510-Data-storage-location)
-  dokumenterer ikke alle underbehandleres adgang. [GDPR](https://help.brevo.com/hc/en-us/articles/360001258744-How-does-Brevo-comply-with-the-GDPR).
+  dokumenterer ikke alle adgangsforhold. Bekræft [logpolitik](https://help.brevo.com/hc/en-us/articles/4415743225746-Configure-a-custom-retention-period-for-your-transactional-logs-and-email-previews),
+  ingen sporing eller indholdslogning og beskyttelse af vedvarende køer.
+  G01/G03/G04, Desktop-binding og sikker overdragelse er fortsat driftskrav.
 
-## DNS og databehandling
+## C63-R2 · Leveringsbevis og loft
 
-Efter særskilt DNS-godkendelse kan et [separat afsendersubdomæne](https://developers.cloudflare.com/email-service/configuration/subdomains/)
-bruges, fx noreply@auth.localterritorymanager.com. Kontrollér de konkrete
-genererede bounce-MX/SPF og DKIM TXT-poster før accept. Undgå to SPF-poster
-på samme navn. Bevar Zoho MX, SPF og DKIM på hoveddomænet. Kontrollér DMARC
-på afsenderdomænet og arvet politik. Start evt. med p=none til overvågning,
-kontrollér alignment og godkend rapportmodtageren før skærpelse.
-Ingen ændring eller eksisterende afsendergodkendelse antages.
+[POST /v3/smtp/email](https://developers.brevo.com/reference/send-transac-email)
+bruger api-key i header og kun sender, én to-adresse, generisk subject og
+textContent. HTTP 201 med ét messageId starter kun kontrol. Ingen kode,
+adresse eller nøgle i URL. Brevos besked-id URL-kodes som filter i
+[GET /v3/smtp/statistics/events](https://developers.brevo.com/reference/get-email-event-report).
+Ingen vedvarende lagring af API-svar, eventdata eller besked-id.
 
-Mailudbyderen og modtagerens mailserver ser adresse, generisk emne, klar
-engangskode og metadata. HTTPS gælder første hop, ikke ende-til-ende.
-Domænet kan afsløre religiøs tilknytning. Afklar dataansvar, hjemmel,
-eventuel artikel 9, dataminimering, DPA, underbehandlere, slettefrister,
-brudshåndtering og overførselsgrundlag efter [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj).
-[Cloudflare DPA](https://www.cloudflare.com/cloudflare-customer-dpa/) åbner for
-behandling uden for EØS. Kontrollér faktisk aftaledækning, overførsler,
-[aktivitetslog](https://developers.cloudflare.com/email-service/observability/logs/),
-sporing, køer, backups og adgang. Kræv dokumenteret beskyttelse mod klartekst
-i persistente køer og mod koder i logs, også hos leverandøren. Dette er ikke
-verificeret. G01/G03/G04 og organisatorisk godkendelse består.
+Højst seks GET med ventetider 0, 1, 2, 4, 8, 12 sekunder. Stop før næste
+forsøg ved udløbet OTP eller 45 sekunders pollingbudget. Budgettet
+kontrolleres igen efter netværkskald. Socket-timeout er fire sekunder pr.
+operation. Kun delivered med eksakt messageId og email samt tidszoneangivet
+date mellem afsendelsessekund og aktuel tid inden udløb kan bruges. Hvis
+from findes, skal afsender også matche. Kræv synkroniseret ur. Et fyldt
+resultatvindue, tvetydighed, kø uden levering, fejl, 429 eller timeout
+giver ingen godkendelse. En bounce eller afvisning stopper forsøget.
+Levering til modtagerserver er ikke bevis for læsning eller indbakkeplacering.
+R1 kræver stadig særskilt positiv handoff og afsluttende commit.
+
+Migration 012 reserverer ét tidsstempel i samme transaktion som koden.
+Standardloftet er to forsøg i hele testdatabasens levetid, også efter fejl
+og genstart. Brug aldrig en ny database for at omgå loftet. En fremtidig
+konfiguration over to kræver særskilt godkendelse og bruger højst 300
+reservationer i rullende 24 timer. Grænsen er lokal, ikke en aflæsning af
+Brevos resterende kontokvote. Andre installationer, kampagner og allerede
+kølagte mails kan forbruge den samme kvote. Kontrollér ledig kapacitet før test.
 
 ## Serverkontrakt
 
-Ingen offentlig route eller aktivering som standard. Opret CloudflareMail
-kun med særskilt godkendt konto, fast noreply-afsender, én verificeret
+Ingen offentlig route eller aktivering som standard. Opret BrevoMail
+kun med særskilt godkendt lokalt kontonavn, fast noreply-afsender, én verificeret
 testdestination, approved=True og lokal nøglefunktion. Brug local_token
 med absolut sti i privat servicekatalog uden sync, backup eller repo.
 Kun regulær POSIX-fil ejet af tjenesten, ingen gruppe-/anden adgang,
@@ -96,28 +94,49 @@ og bevarer alle forsøgsgrænser. Ved udløb kræves ny beslutning.
 Ét ekstra forbindelsesforsøg før HTTP-data ved netværksfejl. Ingen retry
 på TLS-fejl, efter POST eller ved uklar accept. Fast HTTPS-vært, TLS 1.2+,
 certifikat- og værtskontrol, fire sekunders socket-timeout, ingen redirects.
-accepted kræver øjeblikkelig leverandørkvittering og vellykket handoff.
-Det beviser ikke indbakkelevering. failed, expired, denied og uncertain
-udleverer ingen hemmelighed. Kø eller ukendt resultat giver ingen ny
+accepted kræver verificeret leveringshændelse, vellykket handoff og commit.
+Statusværdierne failed, expired, denied og uncertain indeholder ingen hemmelighed. Kø eller ukendt resultat giver ingen ny
 automatisk afsendelse. En mail kan være afgået ved samtidig tilbagekaldelse,
 men den kan ikke alene indløses. Ingen garanti om præcis én ekstern levering.
 
 ## Afgrænset ekstern prøve efter særskilt tilladelse
 
-1. Ejer godkender leverandør, nulpris, dataforhold, afsender, én egen
-   verificeret testpostkasse og højst to syntetiske mails. Afvis køb.
-   Stop hvis DNS kræver ændring uden særskilt godkendelse.
-2. Verificér Sending-domæne, godkendt destination, rettigheder og logpolitik.
-   Installér kortlivet token lokalt. Ingen nøgler i chat eller terminalhistorik.
-3. Brug isoleret frisk testdatabase, en fiktiv konto og en separat beskyttet
-   testklient. Kald tjenesten med godkendt invitation. Kontrollér kvittering,
-   faktisk modtagelse, SPF/DKIM/DMARC og fravær af handle, links og persondata.
-4. Gentag samme UUID uden ny mail. Efter 30 sekunder send én godkendt
-   genudstedelse. Afvis gammel kode og handle. Indløs ny én gang til
-   recovery_only. Kontrollér replay-afvisning og krav om ny UV-passkey.
-5. Stop ved fejl eller usikkerhed. Tilbagekald testtoken og fjern fixtures,
-   testmails og klienttilstand. Registrér kun build, udfald og DNS-pass/fail.
-   Fysisk mobilprøve håndteres separat i I52.
+1. Kør først de syntetiske tests i isoleret Python 3.13 med portalens
+   testafhængigheder. Kommandoen bruger udelukkende mock-HTTPS.
+
+   `python -m unittest discover -s tests/integration -p test_portal_mail.py -v`
+
+2. Afvent udtrykkelig tilladelse til højst to mails til præcis én
+   ejerstyret testpostkasse. Bekræft Free, mindst to ledige mails, ingen
+   kø, deaktiveret preview, logretention og adgang til både send og events.
+   Stop hvis ændringer, betaling eller anden modtager er nødvendig.
+3. Brug én isoleret 012-testdatabase, udelukkende fiktive portaldata,
+   lokalt B62/C15-testmiljø, ingen offentlig lytter. Begræns udgående
+   mailtrafik til api.brevo.com:443. Slå tracing, skærmoptagelse og
+   HTTP-debug fra. Angiv kun den absolutte filsti til local_token lokalt.
+   Kopiér aldrig nøgle, mailindhold eller handle til konsol, chat eller repo.
+4. Efter godkendelse sammensættes tjenesten lokalt som nedenfor. Parametrene
+   er betroede lokale værdier og funktioner. Uden verificeret Desktop-
+   beslutning, modtagerkontrol og separat beskyttet testkanal skal prøven stoppe.
+
+   ```python
+   provider = BrevoMail(account="owner-test", sender=SENDER,
+                        destination=owner_test_mailbox, local_secret=local_token(private_path),
+                        approved=owner_approved, daily_limit=2)
+   delivery = MailDelivery(transport, provider=provider,
+                           authorize=verify_test_command, handoff=protected_test_handoff)
+   ```
+
+5. Opret én C13-testinvitation og kassér bearer-token. Brug et godkendt
+   UUID med delivery.deliver(decision, request_id). Kræv accepted, faktisk
+   modtagelse, korrekt DKIM/SPF/DMARC og fravær af links og handle. Samme
+   UUID skal give duplicate uden mail. Stop ved usikkert udfald.
+6. Efter mindst 31 sekunder og inden beslutningen udløber bruges kun ét
+   yderligere godkendt UUID. Kontrollér afvisning af første kodepar og
+   engangsbrug af det nye til recovery_only. Verificér replay-afvisning
+   og krav om UV-passkey. Ingen flere afsendelser. Fjern testdata og mails,
+   aftal tilbagekaldelse af testnøglen med ejer. Registrér kun build,
+   neutral status og pass/fail. Fysisk mobilprøve håndteres separat i I52.
 
 ## C63-R1 · Bekræftelse før indløsning
 

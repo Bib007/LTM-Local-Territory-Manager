@@ -11,18 +11,20 @@ from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from portal.access_policy import AccessDenied
 from portal.account_recovery import AccountRecovery
 from portal.limited_otp import LimitedOTP, PURPOSE, RECOVER, TTL
-from portal.secure_mail import CloudflareMail, MailDelivery, local_token
+from portal.secure_mail import BrevoMail, MailDelivery, local_token
 from test_portal_otp import client, invite, reset, service, wrong
 
 TO = "receiver@example.invalid"
 FROM = "noreply@example.invalid"
-ACCOUNT = "a"*32
+ACCOUNT = "synthetic"
+MID = "<synthetic.123@relay.example.invalid>"
 
 
 class Isolated(unittest.TestCase):
@@ -54,7 +56,10 @@ class Isolated(unittest.TestCase):
         self.request = str(uuid4())
         self.inbox = []
         self.handles = []
-        self.provider = CloudflareMail(account=ACCOUNT,sender=FROM,destination=TO,
+        self.enterContext(patch("portal.secure_mail.SENDER",FROM))
+        self.sleep = self.enterContext(patch("portal.secure_mail.time.sleep"))
+        self.polls = []
+        self.provider = BrevoMail(account=ACCOUNT,sender=FROM,destination=TO,
                                        approved=True,local_secret=lambda:self.token)
         def approve(d,rid,account,sender,to):
             return (d,rid,account,sender,to)==(self.decision,self.request,ACCOUNT,FROM,TO)
@@ -65,13 +70,23 @@ class Isolated(unittest.TestCase):
         self.conn = self.http.return_value
         self.conn.request.side_effect = self.receive
         self.response = self.conn.getresponse.return_value
-        self.response.status = 200
-        self.response.read.return_value = json.dumps({"success":True,"result":{
-            "delivered":[TO],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}).encode()
+        self.response.status = 201
+        self.response.read.return_value = json.dumps({"messageId":MID}).encode()
+        self.report = Mock(status=200)
+        self.report.read.side_effect = lambda _:self.events("delivered")
+
+    def events(self,*kinds,**changes):
+        rows = [dict({"messageId":MID,"email":TO,"from":FROM,"event":kind,
+                      "date":self.f.clock().isoformat()},**changes) for kind in kinds]
+        return json.dumps({"events":rows}).encode()
 
     def receive(self, method, path, body, headers):
-        data = json.loads(body)
-        self.inbox.append((method,path,data,headers["Authorization"]=="Bearer "+self.token,
+        if method == "GET":
+            self.polls.append((path,headers.get("api-key")==self.token,self.f.db.in_transaction))
+            self.conn.getresponse.return_value = self.report
+            return
+        self.conn.getresponse.return_value = self.response
+        self.inbox.append((method,path,json.loads(body),headers["api-key"]==self.token,
                            self.f.db.in_transaction))
 
     def send(self):
@@ -83,7 +98,7 @@ class Isolated(unittest.TestCase):
         return self.send()
 
     def pair(self):
-        return {"otp_id":self.handles[-1],"otp":re.search("[0-9]{8}",self.inbox[-1][2]["text"])[0]}
+        return {"otp_id":self.handles[-1],"otp":re.search("[0-9]{8}",self.inbox[-1][2]["textContent"])[0]}
 
     def test_delivery_separation_dedup(self):
         self.assertEqual(self.send(),"accepted")
@@ -91,15 +106,21 @@ class Isolated(unittest.TestCase):
         self.assertEqual(len(self.inbox),1)
         method,path,data,authenticated,in_tx = self.inbox[0]
         self.assertTrue(authenticated and not in_tx)
-        self.assertEqual((method,path),("POST",f"/client/v4/accounts/{ACCOUNT}/email/sending/send"))
-        self.assertEqual(set(data),{"from","to","subject","text"})
-        self.assertEqual((data["from"],data["to"]),(FROM,TO))
+        self.assertEqual((method,path),("POST","/v3/smtp/email"))
+        self.assertEqual(set(data),{"sender","to","subject","textContent"})
+        self.assertEqual((data["sender"]["email"],data["to"][0]["email"]),(FROM,TO))
         pair = self.pair()
         self.assertFalse(any(v in str(data) for v in
                              (self.f.a,self.f.pub,self.token,pair["otp_id"],"http")))
         self.assertFalse(any(v.encode() in self.f.db.serialize() for v in
                              (self.token,TO,pair["otp_id"],pair["otp"])))
-        self.assertEqual(self.http.call_args.args,("api.cloudflare.com",))
+        self.assertEqual(self.http.call_args.args,("api.brevo.com",))
+        self.assertEqual(len(self.polls),1)
+        path,authenticated,in_tx = self.polls[0]
+        self.assertTrue(authenticated and not in_tx)
+        self.assertEqual(urlsplit(path).path,"/v3/smtp/statistics/events")
+        self.assertEqual(parse_qs(urlsplit(path).query),{"messageId":[MID],"limit":["50"],
+                                                          "sort":["desc"],"days":["2"]})
         ctx = self.http.call_args.kwargs["context"]
         self.assertTrue(ctx.check_hostname and ctx.verify_mode==ssl.CERT_REQUIRED)
         self.assertGreaterEqual(ctx.minimum_version,ssl.TLSVersion.TLSv1_2)
@@ -116,9 +137,9 @@ class Isolated(unittest.TestCase):
         self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
 
     def test_retry_before_submission_only(self):
-        self.conn.connect.side_effect = [ConnectionRefusedError(),None]
+        self.conn.connect.side_effect = [ConnectionRefusedError(),None,None]
         self.assertEqual(self.send(),"accepted")
-        self.assertEqual(self.conn.connect.call_count,2)
+        self.assertEqual(self.conn.connect.call_count,3)
         self.assertEqual(len(self.inbox),1)
 
     def test_timeout_and_explicit_resend(self):
@@ -132,16 +153,72 @@ class Isolated(unittest.TestCase):
         self.assertEqual(len(self.handles),1)
 
     def test_rejection_queue_expiry_and_limit(self):
+        self.provider._limit = 300
         self.response.status = 403
         self.assertEqual(self.send(),"failed")
-        self.response.status = 200
-        self.response.read.return_value = b'{"success":true,"result":{"queued":["test"],"delivered":[]}}'
+        self.response.status = 201
+        self.report.read.side_effect = lambda _:self.events("deferred")
         self.assertEqual(self.resend(),"uncertain")
-        self.conn.getresponse.side_effect = lambda:(self.f.advance(TTL),self.response)[1]
-        self.response.read.return_value = json.dumps({"success":True,"result":{
-            "delivered":[TO],"queued":[],"permanent_bounces":[]}}).encode()
+        self.assertEqual(len(self.polls),6)
+        self.report.read.side_effect = lambda _:(self.f.advance(TTL),self.events("delivered"))[1]
         self.assertEqual(self.resend(),"expired")
         self.assertEqual(self.resend(),"denied")
+        self.assertFalse(self.handles)
+
+    def test_exact_delivery_after_delay(self):
+        self.report.read.side_effect = [self.events(),self.events("deferred"),
+            self.events("delivered",email="other@example.invalid"),
+            self.events("delivered",messageId="<other@relay.example.invalid>"),
+            self.events("delivered","deferred")]
+        self.assertEqual(self.send(),"accepted")
+        self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(1,5,1))
+        self.assertTrue(all(auth and not tx for _,auth,tx in self.polls))
+
+    def test_201_without_matching_event_never_unlocks(self):
+        self.report.read.side_effect = lambda _:self.events("delivered",email="other@example.invalid")
+        self.assertEqual(self.send(),"uncertain")
+        self.assertEqual((len(self.inbox),len(self.polls)),(1,6))
+        self.report.read.side_effect = lambda _:self.events("delivered",messageId="<other@relay.example.invalid>")
+        self.assertEqual(self.resend(),"uncertain")
+        self.assertFalse(self.handles)
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
+
+    def test_conflict_and_stale_delivery(self):
+        self.report.read.side_effect = lambda _:self.events("delivered","hardBounce")
+        self.assertEqual(self.send(),"failed")
+        self.report.read.side_effect = lambda _:self.events("delivered",date="2001-01-01T00:00:00Z")
+        self.assertEqual(self.resend(),"uncertain")
+        self.assertFalse(self.handles)
+
+    def test_quota_and_poll_timeout_no_repost(self):
+        self.response.status = 429
+        self.assertEqual(self.send(),"failed")
+        self.assertFalse(self.polls)
+        self.response.status = 201
+        self.report.read.side_effect = TimeoutError("synthetic")
+        self.assertEqual(self.resend(),"uncertain")
+        self.assertEqual(self.resend(),"denied")
+        self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(2,1,0))
+
+    def test_free_plan_rolling_cap(self):
+        self.provider._limit = 300
+        db = self.f.db
+        db.executemany("INSERT INTO c63_brevo_budget VALUES(?)",
+                       [(int(self.f.clock().timestamp()),)]*299)
+        self.assertEqual(self.send(),"accepted")
+        self.assertEqual(self.resend(),"denied")
+        self.assertEqual(len(self.inbox),1)
+        self.provider._limit = 301
+        with self.assertRaises(AccessDenied):
+            self.provider._key()
+
+    def test_malformed_submission_and_failed_poll(self):
+        self.response.read.return_value = b'{"messageId":"bad&email=other"}'
+        self.assertEqual(self.send(),"uncertain")
+        self.assertFalse(self.polls)
+        self.response.read.return_value = json.dumps({"messageId":MID}).encode()
+        self.report.status = 429
+        self.assertEqual(self.resend(),"uncertain")
         self.assertFalse(self.handles)
 
     def test_rollback_before_send(self):
@@ -192,6 +269,7 @@ class Encrypted(unittest.TestCase):
     send = Isolated.send
     resend = Isolated.resend
     receive = Isolated.receive
+    events = Isolated.events
     pair = Isolated.pair
 
     def fixture(self):
@@ -244,6 +322,42 @@ class Encrypted(unittest.TestCase):
 
     def state(self):
         return self.f.db.execute("SELECT status FROM c63_delivery ORDER BY created").fetchall()
+
+    def test_queued_factors_denied_and_restart_keeps_pilot_cap(self):
+        f = self.f
+        pairs = []
+        issue = f.otp._issue_locked
+        def capture(*args,**kw):
+            pairs.append(issue(*args,**kw))
+            return pairs[-1]
+        attempts = []
+        def delayed(_):
+            if not attempts:
+                attempts.append(client(f).send(PURPOSE,pairs[-1])["status"])
+            return self.events("deferred")
+        self.report.read.side_effect = delayed
+        with patch.object(f.otp,"_issue_locked",side_effect=capture):
+            self.assertEqual(self.send(),"uncertain")
+        self.assertEqual(attempts,["rejected"])
+        self.assertFalse(self.handles)
+        self.assertEqual(f.count("c15_attempts"),1)
+        self.restart()
+        self.assertEqual(client(f).send(PURPOSE,pairs[0])["status"],"rejected")
+        self.report.read.side_effect = lambda _:self.events("delivered")
+        self.assertEqual(self.resend(),"accepted")
+        self.restart()
+        self.assertEqual(self.resend(),"denied")
+        self.assertEqual(len(self.inbox),2)
+        self.assertEqual(f.count("c63_brevo_budget"),2)
+
+    def test_revocation_while_polling(self):
+        def revoked(_):
+            self.f.change("disable",1,2)
+            return self.events("delivered")
+        self.report.read.side_effect = revoked
+        self.assertEqual(self.send(),"expired")
+        self.assertFalse(self.handles)
+        self.assertEqual(self.state(),[("expired",)])
 
     def test_pending_during_handoff_then_accepted(self):
         from threading import Event

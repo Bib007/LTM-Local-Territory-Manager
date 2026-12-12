@@ -6,6 +6,9 @@ import os
 import stat
 import re
 import ssl
+import time
+from datetime import datetime
+from urllib.parse import urlencode
 from contextlib import closing
 
 from .access_policy import require, uuid
@@ -33,11 +36,24 @@ def local_token(path):
     return read
 
 
-class CloudflareMail:
+SENDER = "noreply@auth.localterritorymanager.com"
+POLL_DELAYS = (0, 1, 2, 4, 8, 12)
+MAX_RESPONSE = 65536
+
+
+def _json(response):
+    raw = response.read(MAX_RESPONSE+1)
+    if len(raw) > MAX_RESPONSE:
+        raise ValueError("Oversized response")
+    return json.loads(raw)
+
+
+class BrevoMail:
     """Fixed HTTPS destination. Only an explicitly approved pilot mailbox."""
 
     def __init__(self, *, account=None, sender=None, destination=None, local_secret=None,
-                 approved=False):
+                 approved=False, daily_limit=2):
+        self._limit = daily_limit
         self._account = account
         self._sender = sender
         self._destination = destination
@@ -46,22 +62,83 @@ class CloudflareMail:
 
     def _key(self):
         require(self._approved is True and callable(self._secret))
-        require(type(self._account) is str and re.fullmatch("[a-f0-9]{32}",self._account))
+        require(type(self._account) is str and re.fullmatch("[a-z0-9_-]{1,48}",self._account))
+        require(type(self._limit) is int and 1 <= self._limit <= 300)
         for address in (self._sender,self._destination):
             require(type(address) is str and len(address)<=254 and MAILBOX.fullmatch(address))
-        require(self._sender.startswith("noreply@"))
+        require(self._sender == SENDER)
         key = self._secret()
         require(type(key) is str and re.fullmatch("[A-Za-z0-9_.-]{20,512}",key))
         return key
 
+    def _reserve(self, db, now):
+        # Count even ambiguous submissions. The default two-message pilot
+        # never resets itself, including across restart or day boundaries.
+        if self._limit > 2:
+            db.execute("DELETE FROM c63_brevo_budget WHERE reserved_at<=?",(now-86400,))
+        count, last = db.execute("SELECT count(*),max(reserved_at) FROM c63_brevo_budget").fetchone()
+        require(count < self._limit and (last is None or now >= last))
+        db.execute("INSERT INTO c63_brevo_budget VALUES(?)",(now,))
+
+    @staticmethod
+    def _connection(ctx):
+        conn = http.client.HTTPSConnection("api.brevo.com",timeout=4,context=ctx)
+        conn.set_debuglevel(0)
+        return conn
+
+    def _events(self, ctx, key, mid, start, check):
+        # No recipient, API key, code or handle in the query.
+        path = "/v3/smtp/statistics/events?" + urlencode(
+            {"messageId":mid,"limit":50,"sort":"desc","days":2})
+        end = time.monotonic()+45
+        for delay in POLL_DELAYS:
+            now, expires = check()
+            if now+delay >= expires or time.monotonic()+delay >= end:
+                return "uncertain"
+            if delay:
+                time.sleep(delay)
+            check()
+            with closing(self._connection(ctx)) as conn:
+                conn.connect()
+                check()
+                if time.monotonic() >= end:
+                    return "uncertain"
+                conn.request("GET",path,None,{"api-key":key,"Accept":"application/json"})
+                response = conn.getresponse()
+                if response.status != 200:
+                    return "uncertain"
+                events = _json(response).get("events",[])
+            now, expires = check()
+            if type(events) is not list or len(events) >= 50 or time.monotonic() >= end:
+                return "uncertain"
+            delivered = False
+            for event in events:
+                if event.get("messageId") != mid or event.get("email") != self._destination:
+                    continue
+                if event.get("from",self._sender) != self._sender:
+                    return "uncertain"
+                kind = event.get("event")
+                if not isinstance(kind,str):
+                    return "uncertain"
+                if kind.lower().replace("_","") in (
+                        "hardbounce","softbounce","blocked","invalid","invalidemail","error",
+                        "spam","unsubscribed","bounces","hardbounces","softbounces","rejected"):
+                    return "failed"
+                if kind == "delivered":
+                    stamp = datetime.fromisoformat(event["date"])
+                    if stamp.tzinfo is None or not start <= stamp.timestamp() < min(now+1,expires):
+                        return "uncertain"
+                    delivered = True
+            if delivered:
+                return "accepted"
+        return "uncertain"
+
     def _submit(self, code, check):
-        # A retry is safe only when no HTTP request bytes have been submitted.
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.load_default_certs()
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         for attempt in range(2):
-            with closing(http.client.HTTPSConnection("api.cloudflare.com",timeout=4,context=ctx)) as conn:
-                conn.set_debuglevel(0)
+            with closing(self._connection(ctx)) as conn:
                 try:
                     conn.connect()
                 except ssl.SSLError:
@@ -71,25 +148,23 @@ class CloudflareMail:
                         continue
                     return "failed"
                 key = self._key()
-                check()
-                data = {
-                    "from":self._sender, "to":self._destination, "subject":"Engangskode",
-                    "text":f"Din engangskode er {code}. Del den ikke med andre. "
-                           "Ignorer denne mail, hvis du ikke har bedt om en kode."}
-                conn.request("POST",f"/client/v4/accounts/{self._account}/email/sending/send",
-                             json.dumps(data).encode("ascii"),
-                             {"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+                start, _ = check()
+                data = {"sender":{"email":self._sender},"to":[{"email":self._destination}],
+                        "subject":"Engangskode",
+                        "textContent":f"Din engangskode er {code}. Del den ikke med andre. "
+                                      "Ignorer denne mail, hvis du ikke har bedt om en kode."}
+                conn.request("POST","/v3/smtp/email",json.dumps(data).encode("ascii"),
+                             {"api-key":key,"Content-Type":"application/json","Accept":"application/json"})
                 response = conn.getresponse()
-                if response.status != 200:
+                if response.status != 201:
                     return "failed" if 400 <= response.status < 500 else "uncertain"
-                result = json.loads(response.read(16385))
-                status = result["result"]
-                if (result["success"] is True and not result.get("errors")
-                        and status["delivered"] == [self._destination]
-                        and status["queued"] == [] and status["permanent_bounces"] == []
-                        and status.get("suppressed_recipients",[]) == []):
-                    return "accepted"
-                return "uncertain"
+                result = _json(response)
+                mid = result.get("messageId")
+                if ("messageIds" in result or type(mid) is not str
+                        or not re.fullmatch(r"<[A-Za-z0-9._+-]{1,200}@[A-Za-z0-9.-]{1,253}>",mid)):
+                    return "uncertain"
+            # POST has completed. Only GET is allowed from this point.
+            return self._events(ctx,key,mid,start,check)
 
 
 class MailDelivery:
@@ -103,7 +178,7 @@ class MailDelivery:
 
     def _permission(self, d, request_id):
         p = self.provider
-        require(type(p) is CloudflareMail and callable(self.authorize) and callable(self.handoff))
+        require(type(p) is BrevoMail and callable(self.authorize) and callable(self.handoff))
         require(type(d) in (Decision,RecoveryDecision))
         require(self.authorize(d,request_id,p._account,p._sender,p._destination) is True)
 
@@ -114,7 +189,7 @@ class MailDelivery:
             otp = t._otp
             db = otp.db
             rid = hashlib.sha256(uuid(request_id).encode("ascii")).digest()
-            require(type(self.provider) is CloudflareMail)
+            require(type(self.provider) is BrevoMail)
             self.provider._key()
             with t._b11._transaction(None,t._origin):
                 self._permission(d,request_id)
@@ -128,6 +203,7 @@ class MailDelivery:
                     count(*) FILTER(WHERE account_id=?),max(created) FILTER(WHERE account_id=?)
                     FROM c63_delivery""",(d.account_id,d.account_id)).fetchone()
                 require(total < 30 and count < 3 and (last is None or now-last >= COOLDOWN))
+                self.provider._reserve(db,now)
                 pair = otp._issue_locked(t,d,delivery=rid)
                 handle = _handle(pair)
                 db.execute("""INSERT INTO c63_delivery
@@ -150,11 +226,13 @@ class MailDelivery:
                 WHERE c.account_id=? AND c.operation=? AND c.handle_hash=?
                 AND c.delivery_hash=m.request_hash AND m.request_hash=? AND m.status='reserved'""",
                 (d.account_id,operation,handle,rid)).fetchone()
-            require(row is not None and row[0] <= t._time() < row[1])
+            now = t._time()
+            require(row is not None and row[0] <= now < row[1])
+            return now, row[1]
 
         def check():
             with t._b11._transaction(None,t._origin):
-                current()
+                return current()
 
         # No network work in a writer transaction. The handle never reaches
         # the provider, even if delivery races a revocation or a newer code.
