@@ -17,6 +17,7 @@ from .content_replay import ReplayJournal
 from .session_security import (SessionSecurity, Request, VerifiedBinding,
                                RateLimited, cookie_header, clear_cookie_header, _origin)
 from .invitations import PURPOSE as INVITATION, charge_invitation
+from .account_recovery import charge_recovery
 from .storage import APPLICATION_ID, SCHEMA_VERSION
 
 AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
@@ -519,10 +520,15 @@ class ContentTransport:
                                     self._b11._digest(b"rate:", token))
                     evidence = self._verified(m)
                     req = Request(origin, token, m["csrf"], evidence)
+                    charge = None
                     if m["operation"] == INVITATION and "invitation_token" in m["payload"]:
+                        charge = charge_invitation
+                    elif m["operation"] == "auth.recover" and "recovery_token" in m["payload"]:
+                        charge = charge_recovery
+                    if charge is not None:
                         p.require(ctx.kind == "pre_auth" and binding.confirmed == 1)
                         self._b11._recheck(req, ("pre_auth",), ctx)
-                        charge_invitation(self._db, m["payload"], evidence.request_hash, self._time())
+                        charge(self._db, m["payload"], evidence.request_hash, self._time())
                         # Only ingress accounting and stale TEMP cleanup so far.
                         # Commit before nonce reservation, verifier or grant changes.
                         transactions.close()
