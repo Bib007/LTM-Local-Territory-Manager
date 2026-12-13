@@ -225,8 +225,10 @@ class CardAssignments:
     def ingest_desktop(self, raw, *, final_checks=None):
         """Apply one verified A05 D event. Caller owns durable commit and ACK.
 
-        A batching caller must collect final_checks and run them immediately
-        before its outer COMMIT, rolling back the whole transaction on failure.
+        A batching caller must collect final_checks, run them and compare
+        their minimum returned deadline with one final trusted UTC sample
+        immediately before its outer COMMIT. Roll back the whole transaction
+        on failure; no ACK may precede commit.
         No sync/ACK adapter is installed by this seam.
 
         Exact duplicates return False without restoring state or extending TTL.

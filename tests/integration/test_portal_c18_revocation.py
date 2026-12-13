@@ -14,6 +14,9 @@ import test_portal_card_delivery as c17
 from portal import content_profile as profile
 from portal.access_policy import AccessDenied, AccessPolicy, emergency_stopped
 from portal.account_administration import AccountCommand, EmergencyStopCommand
+from portal.card_assignments import _load
+from portal.content_transport import Route
+from portal.session_security import IDLE
 from portal.fixtures import fixture_id, generate
 from portal.storage import initialize_fresh, _migrate, _validate, _scripts, MIGRATIONS
 
@@ -359,6 +362,275 @@ class RevocationExpiryTests(unittest.TestCase):
         self.f.valid_freshness = True
         self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
         self.assertEqual(self.f.db.execute("SELECT state FROM c64_reservations").fetchall(),[("digital_issued",)])
+
+    def test_r1_original_idle_crossed_during_seal_rolls_back(self):
+        data = self.stage()
+        client = c16.Client(self.fixture).login()
+        db = self.f.db
+        before_idle, before_absolute = db.execute(
+            "SELECT idle_until,absolute_until FROM temp.b11_sessions WHERE session_id=?",
+            (client.session,)).fetchone()
+        self.fixture.advance(IDLE-1)
+        before = self.snapshot(journal=True)
+        sealed = []
+        response = self.fixture.transport._response
+        def slow(*args,**kw):
+            reply = response(*args,**kw)
+            if not sealed:
+                # The handler completed, including tentative mutation and
+                # session renewal, while the original idle cap was still live.
+                self.assertEqual(db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
+                tentative, absolute = db.execute(
+                    "SELECT idle_until,absolute_until FROM temp.b11_sessions WHERE session_id=?",
+                    (client.session,)).fetchone()
+                self.assertGreater(tentative,before_idle)
+                self.assertEqual(absolute,before_absolute)
+                self.assertLess(self.fixture.mono,before_idle)
+                sealed.append(True)
+                self.fixture.advance(1)
+            return reply
+        with patch.object(self.fixture.transport,"_response",side_effect=slow):
+            self.reject(client,"cards.claim",self.f.body(data))
+        self.assertEqual(sealed,[True])
+        self.assertEqual(self.fixture.mono,before_idle)
+        # Separate denial cleanup is allowed to prune an expired TEMP session;
+        # it must not retain the tentative new idle deadline.
+        row = db.execute("SELECT idle_until,absolute_until FROM temp.b11_sessions WHERE session_id=?",
+                         (client.session,)).fetchone()
+        self.assertIn(row,(None,(before_idle,before_absolute)))
+        self.assertEqual(self.snapshot(journal=True),before)
+        self.reject(client,"cards.claim",self.f.body(data))
+        fresh = c16.Client(self.fixture).login()
+        self.assertIn("loan_id",fresh.send("cards.claim",self.f.body(data)))
+
+    def test_r1_successful_seal_renews_idle_for_next_operation(self):
+        data = self.stage()
+        client = c16.Client(self.fixture).login()
+        before_idle, before_absolute = self.f.db.execute(
+            "SELECT idle_until,absolute_until FROM temp.b11_sessions WHERE session_id=?",
+            (client.session,)).fetchone()
+        self.fixture.advance(IDLE-2)
+        response = self.fixture.transport._response
+        def slow(*args,**kw):
+            reply = response(*args,**kw)
+            self.fixture.advance(1)
+            return reply
+        with patch.object(self.fixture.transport,"_response",side_effect=slow):
+            result = client.send("cards.claim",self.f.body(data))
+        self.assertIn("loan_id",result)
+        new_idle, absolute = self.f.db.execute(
+            "SELECT idle_until,absolute_until FROM temp.b11_sessions WHERE session_id=?",
+            (client.session,)).fetchone()
+        self.assertEqual(absolute,before_absolute)
+        self.assertGreater(new_idle,before_idle)
+        self.fixture.advance(2)
+        self.assertGreater(self.fixture.mono,before_idle)
+        self.assertEqual(client.send("cards.mine",{})["assignments"][0]["loan_id"],result["loan_id"])
+
+    def test_r1_ingest_original_proofs_survive_receipt_and_high_water(self):
+        # Keep the event proof long-lived. Expire exactly one independent
+        # original proof at the final SQL write, not during verification.
+        for index, short_kind in enumerate(("account","front","wire","grant_first","grant_second"),1):
+            with self.subTest(short_kind=short_kind):
+                expiry = self.fixture.clock()+timedelta(seconds=5)
+                original_auth = self.f.api._accounts.authorization
+                original_front = self.f.source.verify_front
+                original_projection = self.f.source.projection_freshness
+                auth_calls, projection_calls, writes = [], [], []
+                def auth(account):
+                    result = original_auth(account)
+                    auth_calls.append(account)
+                    if short_kind=="account" and len(auth_calls)==1:
+                        return replace(result,freshness=replace(result.freshness,expires_at=expiry))
+                    return result
+                def front(raw):
+                    result = original_front(raw)
+                    return replace(result,freshness=replace(result.freshness,expires_at=expiry)) if short_kind=="front" else result
+                def projection(raw):
+                    result = original_projection(raw)
+                    projection_calls.append(raw)
+                    short = (short_kind=="grant_first" and len(projection_calls)==1
+                             or short_kind=="grant_second" and len(projection_calls)==2)
+                    return replace(result,expires_at=expiry) if short else result
+                if short_kind.startswith("grant"):
+                    data = self.f.projection(index=index)
+                    self.f.ingest("card.projection.upsert",data)
+                    raw = self.f.event("reservation.grant",{k:data[k] for k in (
+                        "card_id","generation","handover_id","card_revision","projection_revision")})
+                else:
+                    data = self.f.projection(physical=True,index=index)
+                    if short_kind=="wire":
+                        data["expires_at"] = expiry.isoformat().replace("+00:00","Z")
+                    raw = self.f.event("physical.loan.project",data)
+                before = self.snapshot()
+                def trace(sql):
+                    if sql.lstrip().startswith("INSERT INTO c16_source") and not writes:
+                        writes.append(sql)
+                        self.fixture.advance(5)
+                with patch.object(self.f.api._accounts,"authorization",side_effect=auth), \
+                     patch.object(self.f.source,"verify_front",side_effect=front), \
+                     patch.object(self.f.source,"projection_freshness",side_effect=projection), self.f.tx():
+                    self.f.db.set_trace_callback(trace)
+                    try:
+                        with self.assertRaises(AccessDenied):
+                            self.f.api.ingest_desktop(raw)
+                    finally:
+                        self.f.db.set_trace_callback(None)
+                    self.assertEqual(len(writes),1)
+                    self.assertEqual(self.snapshot(),before)
+                self.assertEqual(self.snapshot(),before)
+
+    def test_r1_ingest_batch_guard_preserves_original_approval(self):
+        raw = self.f.event("card.projection.upsert",self.f.projection())
+        expiry = self.fixture.clock()+timedelta(seconds=5)
+        original = self.f.source.verify_front
+        def short(raw):
+            result = original(raw)
+            return replace(result,freshness=replace(result.freshness,expires_at=expiry))
+        before = self.snapshot()
+        checks = []
+        with patch.object(self.f.source,"verify_front",side_effect=short):
+            with self.assertRaises(AccessDenied), self.f.tx():
+                self.assertTrue(self.f.api.ingest_desktop(raw,final_checks=checks))
+                self.assertEqual(len(checks),1)
+                self.assertEqual(self.fixture.count("c17_material"),1)
+                self.fixture.advance(5)
+                checks[0]()
+        self.assertEqual(self.snapshot(),before)
+
+    def test_r1_available_earlier_card_expires_during_later_final_guard(self):
+        cards = sorted((self.stage()["card_id"],self.stage(2)["card_id"]))
+        client = c16.Client(self.fixture).login()
+        expiry = self.fixture.clock()+timedelta(seconds=5)
+        original = self.f.source.projection_freshness
+        readiness = self.f.api._claim_readiness
+        calls = {card:0 for card in cards}
+        def projection(raw):
+            proof = original(raw)
+            return replace(proof,expires_at=expiry) if _load(raw)["card_id"]==cards[0] else proof
+        def ready(policy,session,actor,proof,data,loan,date):
+            guard = readiness(policy,session,actor,proof,data,loan,date)
+            card = data["card_id"]
+            def later(claimed):
+                calls[card] += 1
+                # Selection, immediate final check, then post-seal check.
+                # The first card has already passed its post-seal guard.
+                if card==cards[1] and calls[card]==3:
+                    self.assertEqual(calls[cards[0]],3)
+                    self.fixture.advance(5)
+                return guard(claimed)
+            return later
+        before = self.snapshot(journal=True)
+        with patch.object(self.f.source,"projection_freshness",side_effect=projection), \
+             patch.object(self.f.api,"_claim_readiness",side_effect=ready):
+            self.reject(client,"cards.available",{})
+        self.assertEqual(calls,{card:3 for card in cards})
+        self.assertEqual(self.snapshot(journal=True),before)
+        self.assertEqual(len(client.send("cards.available",{})["cards"]),2)
+
+    def test_r1_claim_index_proof_expires_during_sealing(self):
+        data = self.stage()
+        client = c16.Client(self.fixture).login()
+        expiry = self.fixture.clock()+timedelta(seconds=5)
+        original = self.f.source.projection_freshness
+        response = self.fixture.transport._response
+        calls, sealed = [], []
+        def projection(raw):
+            calls.append(raw)
+            proof = original(raw)
+            # Original index proof, not the initial ready-candidate proof.
+            return replace(proof,expires_at=expiry) if len(calls)==2 else proof
+        def slow(*args,**kw):
+            reply = response(*args,**kw)
+            if not sealed:
+                self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
+                sealed.append(True)
+                self.fixture.advance(5)
+            return reply
+        before = self.snapshot(journal=True)
+        with patch.object(self.f.source,"projection_freshness",side_effect=projection), \
+             patch.object(self.fixture.transport,"_response",side_effect=slow):
+            self.reject(client,"cards.claim",self.f.body(data))
+        self.assertGreaterEqual(len(calls),3)
+        self.assertEqual(sealed,[True])
+        self.assertEqual(self.snapshot(journal=True),before)
+        self.assertIn("loan_id",client.send("cards.claim",self.f.body(data)))
+
+    def test_r1_combined_commit_gate_after_domain_guard(self):
+        # Exercise the last B62 clock sample even when the domain guard
+        # itself returned successfully and the B11 cap remains valid.
+        client, _, binding = self.digital()
+        original = self.f.source.projection_freshness
+        route = self.fixture.transport._routes["cards.detail"]
+        expiry = self.fixture.clock()+timedelta(seconds=5)
+        calls, passed = [], []
+        def projection(raw):
+            calls.append(raw)
+            proof = original(raw)
+            return replace(proof,expires_at=expiry) if len(calls)==1 else proof
+        def handler(*args):
+            result = route.handler(*args)
+            def final():
+                deadline = result.final_check()
+                self.assertEqual(deadline,expiry)
+                passed.append(True)
+                self.fixture.advance(5)
+                return deadline
+            return replace(result,final_check=final)
+        before = self.snapshot(journal=True)
+        with patch.object(self.f.source,"projection_freshness",side_effect=projection), \
+             patch.dict(self.fixture.transport._routes,{"cards.detail":Route(route.validate,handler,route.retry)}):
+            self.reject(client,"cards.detail",binding)
+        self.assertEqual(passed,[True])
+        self.assertEqual(self.snapshot(journal=True),before)
+        self.assertIn("addresses",client.send("cards.detail",binding))
+
+    def test_r1_return_retry_original_actor_proof_and_neutral_physical(self):
+        client, _, binding = self.digital()
+        physical = self.f.projection(physical=True,index=2)
+        self.f.ingest("physical.loan.project",physical)
+        physical_binding = self.f.request(physical,physical["loan_id"])
+        before = self.snapshot(journal=True)
+        errors = []
+        for candidate in (physical_binding,dict(physical_binding,card_id=str(uuid4()),loan_id=str(uuid4())),
+                          dict(physical_binding,generation=1)):
+            msg = client.prepare("loans.return",self.returning(candidate,complete=True))
+            reply = client.wire(msg)
+            self.assertTrue(reply.encrypted)
+            result = client.open(reply,msg)
+            self.assertEqual(result["status"],"rejected")
+            error = dict(result["error"])
+            self.assertEqual(error.pop("correlation_id"),msg["request_id"])
+            errors.append(error)
+        self.assertEqual(errors,[{"code":"DENIED","message":"Denied","retryable":False}]*3)
+        self.assertEqual(self.snapshot(journal=True),before)
+        body = self.returning(binding,complete=False)
+        msg = client.prepare("loans.return",body)
+        self.assertTrue(client.open(client.wire(msg),msg)["closed"])
+        original = self.f.api._accounts.authorization
+        response = self.fixture.transport._response
+        expiry = self.fixture.clock()+timedelta(seconds=5)
+        calls, sealed = [], []
+        def auth(account):
+            result = original(account)
+            calls.append(account)
+            # B11 checks twice; the return retry then obtains its own proof.
+            return replace(result,freshness=replace(result.freshness,expires_at=expiry)) if len(calls)==3 else result
+        def slow(*args,**kw):
+            reply = response(*args,**kw)
+            if not sealed:
+                sealed.append(True)
+                self.fixture.advance(5)
+            return reply
+        before = self.snapshot(journal=True)
+        with patch.object(self.f.api._accounts,"authorization",side_effect=auth), \
+             patch.object(self.fixture.transport,"_response",side_effect=slow):
+            self.reject(client,"loans.return",body,request_id=msg["request_id"],operation_id=msg["operation_id"])
+        self.assertGreaterEqual(len(calls),3)
+        self.assertEqual(sealed,[True])
+        self.assertEqual(self.snapshot(journal=True),before)
+        self.assertTrue(client.send("loans.return",body,request_id=msg["request_id"],
+                                    operation_id=msg["operation_id"])["closed"])
 
     def test_installation_emergency_stop_offline_and_durable(self):
         client, data, binding = self.digital()

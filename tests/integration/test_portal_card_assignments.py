@@ -569,8 +569,9 @@ class AssignmentTests(unittest.TestCase):
         raw = self.f.event("physical.loan.project",data)
         original = self.f.api._project
         def delayed(*args,**kw):
-            original(*args,**kw)
+            proofs = original(*args,**kw)
             self.f.now = self.f.until
+            return proofs
         with patch.object(self.f.api,"_project",side_effect=delayed), self.f.tx():
             self.denied(self.f.api.ingest_desktop,raw)
         self.assertEqual(self.db.execute("SELECT count(*) FROM assignments").fetchone()[0],0)
