@@ -644,7 +644,7 @@ class AssignmentTests(unittest.TestCase):
         self.addCleanup(db.close)
         initialize_fresh(db,generate("small"),target=12)
         before = db.execute("SELECT * FROM schema_migrations").fetchall()
-        _migrate(db,fresh=False)
+        _migrate(db,fresh=False,target=13)
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],13)
         self.assertEqual(db.execute("SELECT * FROM schema_migrations WHERE version<=12").fetchall(),before)
         _validate(db,_scripts(),13,full=True)
@@ -679,11 +679,11 @@ class AssignmentTests(unittest.TestCase):
         self.addCleanup(db.close)
         initialize_fresh(db,generate("small"),target=12)
         scripts=_scripts()
-        with patch("portal.storage._scripts",return_value=scripts[:-1]+(scripts[-1]+b"CREATE TABLE broken(;\n",)):
-            with self.assertRaises(sqlite3.OperationalError):_migrate(db,fresh=False)
+        with patch("portal.storage._scripts",return_value=scripts[:12]+(scripts[12]+b"CREATE TABLE broken(;\n",)+scripts[13:]):
+            with self.assertRaises(sqlite3.OperationalError):_migrate(db,fresh=False,target=13)
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],12)
         self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='c16_source'").fetchone())
-        _migrate(db,fresh=False)
+        _migrate(db,fresh=False,target=13)
         _validate(db,scripts,13,full=True)
 
     def test_fixture_projections_keep_a05_payload_schema(self):
