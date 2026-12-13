@@ -249,6 +249,11 @@ class Reservations(CardAssignments):
             return self._result(self._loan_row(loan))
 
     def _extra_event(self, event, evidence):
+        # C16 has already handled byte-exact event duplicates. A different
+        # event reusing a request or operation identity is a conflict, not a
+        # second command; the receipt shares the incoming event transaction.
+        self._db.execute("INSERT INTO c64_commands VALUES (?,?,?,?)",
+                         (event["request_id"],event["operation_id"],event["event_id"],event["payload_sha256"]))
         data = event["payload"]
         card, generation = uuid(data["card_id"]), _revision(data["generation"])
         latest = self._latest(card)
