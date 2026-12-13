@@ -160,11 +160,17 @@ class CardAssignments:
                                               _revision(revision), "authenticated"))
         return auth.freshness
 
+    # C64 extends verified intake, not the public/browser route surface.
+    _event_types = TYPES
+
+    def _extra_event(self, event, evidence):
+        raise AccessDenied()
+
     def _envelope(self, raw):
         event = _load(raw)
         require(type(event) is dict and ENVELOPE <= event.keys()
                 and event.keys() <= ENVELOPE | REVISIONS
-                and event["contract_version"] == "1.0.0" and event["event_type"] in TYPES)
+                and event["contract_version"] == "1.0.0" and event["event_type"] in self._event_types)
         for key in ("installation_id", "peer_id", "security_epoch_id", "event_id",
                     "operation_id", "request_id", "stream_id"):
             uuid(event[key])
@@ -208,8 +214,10 @@ class CardAssignments:
                 self._project(payload, old, digital=kind == "card.projection.upsert")
             elif kind == "reservation.grant":
                 self._grant(payload, old, evidence)
-            else:
+            elif kind == "projection.invalidate":
                 self._invalidate(payload, old)
+            else:
+                self._extra_event(event, evidence)
             # Detect expiry during callbacks/processing before publication.
             self._fresh(evidence.freshness)
             columns = tuple(k for k in ENVELOPE if k != "payload")
