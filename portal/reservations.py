@@ -56,7 +56,7 @@ class Reservations(CardAssignments):
         require(latest is not None or old is None or old[1] != DIGITAL)
         if digital and latest is not None:
             require(_revision(data["generation"]) > latest[0])
-        super()._project(data, old, digital=digital)
+        return super()._project(data, old, digital=digital)
 
     def _allow_physical_projection(self, old, data):
         if super()._allow_physical_projection(old,data):
@@ -75,11 +75,12 @@ class Reservations(CardAssignments):
         require(old is not None)
         original = self._source.projection_freshness(old[4])
         self._fresh(original)
-        super()._grant(data, old, evidence)
+        accepted = super()._grant(data, old, evidence)
         self._db.execute("INSERT INTO c64_reservations VALUES (?,?,?,?,?,?)",
                          (data["card_id"], data["generation"], data["handover_id"],
                           data["card_revision"], data["projection_revision"], "digital_ready"))
         self._fresh(original)
+        self._fresh(accepted)
         self._fresh(evidence.freshness)
 
     def card(self, card_id):
@@ -214,7 +215,7 @@ class Reservations(CardAssignments):
     def _result(row):
         return {k: row[k] for k in ("loan_id", "card_id", "generation", "loan_revision", "cycle_revision")}
 
-    def _retry_locked(self, policy, session, evidence, data, actor, loan):
+    def _retry_locked(self, policy, session, evidence, data, actor, loan, *, final_checks=None):
         status = self.digital_loan_status(loan)
         require(type(status) is DigitalLoanStatus
                 and (status.account_id,status.publisher_id,status.auth_revision) ==
@@ -223,19 +224,31 @@ class Reservations(CardAssignments):
                     tuple(data[k] for k in ("card_id","card_revision","projection_revision","generation"))
                 and (status.loan_revision,status.cycle_revision) == (1,1))
         final, _ = policy._actor(session)
-        for fresh in (actor.freshness,status.freshness,final.freshness):
-            self._fresh(fresh)
-        require(self._clock().timestamp() < evidence.expires_at)
-        return self._result(self._loan_row(loan))
+        snapshot = self._loan_row(loan)
+        account = self._accounts._binding(session.account_id)
+        record = self._record(status.card_id)
+        reservation = self._latest(status.card_id)
+        def check():
+            require(self._db.in_transaction and self._loan_row(loan) == snapshot
+                    and self._accounts._binding(session.account_id) == account
+                    and self._record(status.card_id) == record
+                    and self._latest(status.card_id) == reservation)
+            for fresh in (actor.freshness,status.freshness,final.freshness):
+                self._fresh(fresh)
+            require(self._clock().timestamp() < evidence.expires_at)
+        check()
+        if final_checks is not None:
+            final_checks.append(check)
+        return self._result(snapshot)
 
-    def retry(self, policy, session, evidence):
+    def retry(self, policy, session, evidence, *, final_checks=None):
         self._require_policy(policy)
         with self._atomic():
             data = self._request(session,evidence)
             actor, _ = policy._actor(session)
             loan = self._receipt(actor,evidence,data)
             require(loan is not None)
-            return self._retry_locked(policy,session,evidence,data,actor,loan)
+            return self._retry_locked(policy,session,evidence,data,actor,loan,final_checks=final_checks)
 
     def _claim_readiness(self, policy, session, actor, proof, data, loan, date):
         """Optional C17 readiness guard; C64 alone has no material authority."""
@@ -248,7 +261,7 @@ class Reservations(CardAssignments):
             actor, instance = policy._actor(session)
             existing = self._receipt(actor,evidence,request)
             if existing is not None:
-                return self._retry_locked(policy,session,evidence,request,actor,existing)
+                return self._retry_locked(policy,session,evidence,request,actor,existing,final_checks=final_checks)
             card = request["card_id"]
             proof, data = self._ready(policy,instance,card)
             require(all(request[k] == data[k] for k in
@@ -278,14 +291,18 @@ class Reservations(CardAssignments):
             final, _ = policy._actor(session)
             # C16 performs its own original status/projection/account deadline
             # rechecks after its last callback; do not call an adapter afterward.
-            self.index_digital_loan(loan)
-            for fresh in (actor.freshness,proof.freshness,final.freshness):
-                self._fresh(fresh)
-            require(self._clock().timestamp() < evidence.expires_at)
-            if readiness is not None:
-                readiness(True)
-                if final_checks is not None:
-                    final_checks.append(lambda: readiness(True))
+            indexed = self.index_digital_loan(loan)
+            require(type(indexed) is tuple)
+            proofs = (actor.freshness,proof.freshness,final.freshness,*indexed)
+            def check():
+                if readiness is not None:
+                    readiness(True)
+                for fresh in proofs:
+                    self._fresh(fresh)
+                require(self._clock().timestamp() < evidence.expires_at)
+            check()
+            if final_checks is not None:
+                final_checks.append(check)
             return self._result(self._loan_row(loan))
 
     def _extra_event(self, event, evidence):

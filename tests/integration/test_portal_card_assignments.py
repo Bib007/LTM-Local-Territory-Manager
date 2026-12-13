@@ -62,7 +62,8 @@ class Setup:
         self.db = db
         self.now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
         self.clock = clock or (lambda: self.now)
-        self.until = self.clock() + timedelta(hours=8)
+        self.issued = self.clock()
+        self.until = self.issued + timedelta(hours=8)
         self.valid_freshness = True
         self.i, self.e, _ = db.execute("SELECT * FROM instance").fetchone()
         self.peer, self.stream = str(uuid4()), str(uuid4())
@@ -85,7 +86,7 @@ class Setup:
                                                         role="publisher", group_id=group, enabled=True))
 
     def fresh(self):
-        return Freshness(self.i, self.e, self.clock()-timedelta(days=1), self.until,
+        return Freshness(self.i, self.e, self.issued, self.until,
                          self.valid_freshness)
 
     def accounts(self, db):

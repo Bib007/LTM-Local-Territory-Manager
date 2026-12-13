@@ -412,7 +412,7 @@ class SessionSecurity:
         with self._transaction("protected", request.origin, request.token) as now:
             return self._protected_locked(request, now, operation, body, handler)
 
-    def _protected_locked(self, request, now, operation, body, handler):
+    def _protected_locked(self, request, now, operation, body, handler, *, final_checks=None):
         require(self._db.in_transaction)
         digest, ctx, until, policy, session, checked = self._authenticated(request, now, operation, body)
         # Authorization linearizes at the final successful check under
@@ -423,6 +423,15 @@ class SessionSecurity:
         self._recheck(request, ("authenticated",), ctx, caps=(until,))
         self._db.execute("""UPDATE temp.b11_sessions SET absolute_until=?,idle_until=?
             WHERE token_hash=?""", (until, min(checked + IDLE, until), digest))
+        if final_checks is not None:
+            def check():
+                # B62 may spend time sealing the result. Preserve the original
+                # monotonic session cap, and read durable deny/revision again.
+                state = AccountAdministration(self._db).state(ctx.account_id)
+                require(state is not None and state.enabled and not state.local_deny
+                        and (state.publisher_id,state.revision) == (ctx.publisher_id,ctx.revision))
+                self._recheck(request, ("authenticated",), ctx, caps=(until,))
+            final_checks.append(check)
         return result
 
     def rotate(self, request):

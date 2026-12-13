@@ -8,8 +8,8 @@ import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 import rfc8785
@@ -21,6 +21,8 @@ from .access_policy import (
 from .account_administration import MAX_REVISION
 
 LIMIT = 8 * 1024 * 1024
+# O06 synthetic development maximum, not a production approval.
+MAX_OFFLINE_FRESHNESS = timedelta(hours=8)
 ENVELOPE = frozenset("""contract_version installation_id peer_id security_epoch_id
     operation_id request_id occurred_at event_id stream_id stream_sequence
     event_type payload_sha256 payload""".split())
@@ -124,12 +126,25 @@ class CardAssignments:
     def _instance(self):
         return self._accounts._instance()
 
+    @staticmethod
+    def _deadline(proof):
+        require(type(proof) is Freshness and isinstance(proof.issued_at, datetime)
+                and isinstance(proof.expires_at, datetime)
+                and proof.issued_at.tzinfo is timezone.utc and proof.expires_at.tzinfo is timezone.utc)
+        return min(proof.expires_at, proof.issued_at + MAX_OFFLINE_FRESHNESS)
+
     def _fresh(self, proof):
         i, e = self._instance()
-        self._policy()._fresh(proof, {"installation_id": i, "epoch_id": e})
+        # Never stretch a verified proof; B11 receives the same bounded deadline.
+        bounded = replace(proof, expires_at=self._deadline(proof))
+        self._policy()._fresh(bounded, {"installation_id": i, "epoch_id": e})
+        return bounded
 
     def authorization(self, account_id):
-        return self._accounts.authorization(account_id)
+        auth = self._accounts.authorization(account_id)
+        if auth is None:
+            return None
+        return replace(auth, freshness=self._fresh(auth.freshness))
 
     def _record(self, card_id):
         require(self._db.in_transaction)
@@ -142,8 +157,7 @@ class CardAssignments:
         require(row is not None and row[2] == 1 and self._source is not None)
         # Freshness is re-read from the exact current source binding; a stored
         # expiry or the presence of assignments alone is never evidence.
-        fresh = self._source.projection_freshness(row[4])
-        self._fresh(fresh)
+        fresh = self._fresh(self._source.projection_freshness(row[4]))
         data = _load(row[4])
         require(data["scope"] == row[1] and data["projection_revision"] == row[0])
         return Projection(data, row[0], fresh, True,
@@ -151,7 +165,11 @@ class CardAssignments:
 
     def digital_loan_status(self, loan_id):
         require(self._db.in_transaction and self._source is not None)
-        return self._source.digital_loan_status(uuid(loan_id))
+        status = self._source.digital_loan_status(uuid(loan_id))
+        if status is None:
+            return None
+        require(type(status) is DigitalLoanStatus)
+        return replace(status, freshness=self._fresh(status.freshness))
 
     def _account(self, account, publisher, revision):
         i, e = self._instance()
@@ -227,6 +245,7 @@ class CardAssignments:
             self._db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)
                 DO UPDATE SET last_sequence=excluded.last_sequence""",
                 (event["peer_id"], event["stream_id"], event["stream_sequence"]))
+            self._fresh(evidence.freshness)
             return True
 
     def _allow_physical_projection(self, old, data):
@@ -270,7 +289,7 @@ class CardAssignments:
             high = generation
         else:
             require(self._allow_physical_projection(old, data))
-            self._account(data["account_id"], data["publisher_id"], data["auth_revision"])
+            original_account = self._account(data["account_id"], data["publisher_id"], data["auth_revision"])
             _revision(data["loan_revision"])
             _revision(data["cycle_revision"])
             require(day(data["issued_date"]) <= day(data["cycle_start"]))
@@ -288,8 +307,12 @@ class CardAssignments:
             (data["card_id"], rev, data["scope"], high, _pack(minimal)))
         if not digital:
             # Account callback may have advanced the clock since initial validation.
-            self._account(data["account_id"], data["publisher_id"], data["auth_revision"])
+            final_account = self._account(data["account_id"], data["publisher_id"], data["auth_revision"])
+            self._fresh(original_account)
+            self._fresh(final_account)
             require(self._clock() < _time(data["expires_at"]))
+            return (original_account, final_account)
+        return ()
 
     def _grant(self, data, old, evidence):
         require(data.keys() == GRANT_KEYS and old is not None and old[2] == 1
@@ -297,10 +320,12 @@ class CardAssignments:
                 and evidence.handover_confirmed is True)
         projection = _load(old[4])
         require(all(data[k] == projection[k] for k in GRANT_KEYS))
-        self._fresh(self._source.projection_freshness(old[4]))
+        original = self._fresh(self._source.projection_freshness(old[4]))
         self._db.execute("UPDATE c16_projections SET grant_payload=? WHERE card_id=?",
                          (_pack(data), data["card_id"]))
+        self._fresh(original)
         # A grant creates NO assignment. Only authoritative P loan state can.
+        return original
 
     def _invalidate(self, data, old):
         require(old is not None and (old[2] == 1 or self._allow_inactive_invalidation(old, data)))
@@ -384,8 +409,10 @@ class CardAssignments:
             # Last potentially delaying authority callback has returned. Keep
             # every original proof: a refreshed account/projection cannot extend
             # the deadline that authorized this operation's tentative mutation.
-            for freshness in (status.freshness, proof.freshness, account_freshness, final_account):
+            proofs = (status.freshness, proof.freshness, account_freshness, final_account)
+            for freshness in proofs:
                 self._fresh(freshness)
+            return proofs
 
     def mine(self, policy, session, *, loan_id=None):
         """Minimal summaries. IDs are lookups; identity comes solely from B11.

@@ -93,15 +93,14 @@ class ProtectedCardDelivery(Reservations):
         require(type(approval) is FrontApproval and approval.front_only is True
                 and approval.projection_sha256 == _digest(raw)
                 and approval.asset_sha256 == asset["content_sha256"])
-        self._fresh(approval.freshness)
-        return approval.freshness
+        return self._fresh(approval.freshness)
 
     def _project(self, data, old, *, digital):
         _, _, _, asset = _details(data)
         raw = _pack(data)
         require(len(raw) <= MAX_SYNC)
         approval = self._approve(raw, asset)
-        super()._project(data, old, digital=digital)
+        proofs = super()._project(data, old, digital=digital)
         self._db.execute("""INSERT INTO c17_material
             (card_id,projection_revision,card_revision,payload_sha256,detail)
             VALUES (?,?,?,?,?) ON CONFLICT(card_id) DO UPDATE SET
@@ -109,7 +108,7 @@ class ProtectedCardDelivery(Reservations):
             payload_sha256=excluded.payload_sha256,detail=excluded.detail""",
             (data["card_id"], data["projection_revision"], data["card_revision"],
              _digest(raw), _pack(data["card"])))
-        self._fresh(approval)
+        self._fresh_all((approval, *proofs))
 
     def _invalidate(self, data, old):
         super()._invalidate(data, old)
@@ -228,7 +227,7 @@ class ProtectedCardDelivery(Reservations):
         for proof in proofs:
             self._fresh(proof)
         now = self._clock()
-        require(all(p.issued_at <= now < p.expires_at for p in proofs)
+        require(all(p.issued_at <= now < self._deadline(p) for p in proofs)
                 and (expiry is None or now < expiry))
 
     def _claim_readiness(self, policy, session, actor, proof, data, loan, date):
@@ -411,7 +410,7 @@ class ProtectedCardDelivery(Reservations):
                 for proof in fresh:
                     self._fresh(proof)
                 now = self._clock()
-                require(all(proof.issued_at <= now < proof.expires_at for proof in fresh)
+                require(all(proof.issued_at <= now < self._deadline(proof) for proof in fresh)
                         and (expiry is None or now < expiry)
                         and now.timestamp() < evidence.expires_at)
 
@@ -428,7 +427,7 @@ class ProtectedCardDelivery(Reservations):
         def guarded(method):
             def call(policy, session, evidence):
                 checks = []
-                if method == self.claim:
+                if method in (self.claim, self.retry):
                     result = method(policy, session, evidence, final_checks=checks)
                 else:
                     require(profile.loads(evidence.body) == {})
@@ -443,6 +442,6 @@ class ProtectedCardDelivery(Reservations):
         for op, method in (("cards.available", self.available), ("cards.mine", self.mine)):
             read = guarded(method)
             routes[op] = Route(routes[op].validate, read, read)
-        routes["cards.claim"] = Route(routes["cards.claim"].validate, guarded(self.claim), self.retry)
+        routes["cards.claim"] = Route(routes["cards.claim"].validate, guarded(self.claim), guarded(self.retry))
         return {**routes, "cards.detail": Route(validate, self.deliver, self.deliver),
                 "cards.s12": Route(validate, self.deliver, self.deliver)}

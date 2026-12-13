@@ -493,7 +493,8 @@ class ContentTransport:
                 result = result.result
             p.require(type(result) is dict)
             return result
-        return self._b11._protected_locked(request, now, op, evidence.body, handler), None
+        return self._b11._protected_locked(request, now, op, evidence.body, handler,
+                                           final_checks=final_checks), None
 
     def exchange(self, origin, token, compact, *, peer=None):
         """Only wire adapter entry. All untrusted failures are neutral; no logs."""
