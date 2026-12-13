@@ -159,7 +159,7 @@ class Isolated(unittest.TestCase):
         self.response.status = 201
         self.report.read.side_effect = lambda _:self.events("deferred")
         self.assertEqual(self.resend(),"uncertain")
-        self.assertEqual(len(self.polls),9)
+        self.assertEqual(len(self.polls),4)
         self.report.read.side_effect = lambda _:(self.f.advance(TTL),self.events("delivered"))[1]
         self.assertEqual(self.resend(),"expired")
         self.assertEqual(self.resend(),"denied")
@@ -171,7 +171,7 @@ class Isolated(unittest.TestCase):
         self.report.read.side_effect = lambda _: self.events("delivered") if ticks[-1]>=59 else self.events()
         with patch("portal.secure_mail.time.monotonic",side_effect=lambda:ticks[-1]):
             self.assertEqual(self.send(),"accepted")
-        self.assertEqual(ticks,[0,1,3,7,15,27,39,51,59])
+        self.assertEqual(ticks,[0,15,35,59])
         self.assertEqual((len(self.inbox),len(self.handles)),(1,1))
 
     def test_response_at_sixty_seconds_never_unlocks(self):
@@ -185,19 +185,40 @@ class Isolated(unittest.TestCase):
         self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(1,1,0))
         self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
 
+    def test_free_events_limit_includes_preflight(self):
+        reads = [0]  # Owner preflight on the same endpoint.
+        ticks = [0]
+        self.sleep.side_effect = lambda delay: ticks.append(ticks[-1]+delay)
+        def report(_):
+            reads.append(ticks[-1])
+            if len(reads)>5:
+                raise RuntimeError("event quota exceeded")
+            return self.events("delivered") if ticks[-1]>=40 else self.events()
+        self.report.read.side_effect = report
+        with patch("portal.secure_mail.time.monotonic",side_effect=lambda:ticks[-1]):
+            self.assertEqual(self.send(),"accepted")
+        self.assertEqual(reads,[0,0,15,35,59])
+        self.assertEqual(len(self.inbox),1)
+
+    def test_event_rate_limit_stops_without_retry(self):
+        self.report.status = 429
+        self.assertEqual(self.send(),"uncertain")
+        self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(1,1,0))
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
+
     def test_exact_delivery_after_delay(self):
-        self.report.read.side_effect = [self.events(),self.events("deferred"),
+        self.report.read.side_effect = [self.events("deferred"),
             self.events("delivered",email="other@example.invalid"),
             self.events("delivered",messageId="<other@relay.example.invalid>"),
             self.events("delivered","deferred")]
         self.assertEqual(self.send(),"accepted")
-        self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(1,5,1))
+        self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(1,4,1))
         self.assertTrue(all(auth and not tx for _,auth,tx in self.polls))
 
     def test_201_without_matching_event_never_unlocks(self):
         self.report.read.side_effect = lambda _:self.events("delivered",email="other@example.invalid")
         self.assertEqual(self.send(),"uncertain")
-        self.assertEqual((len(self.inbox),len(self.polls)),(1,9))
+        self.assertEqual((len(self.inbox),len(self.polls)),(1,4))
         self.report.read.side_effect = lambda _:self.events("delivered",messageId="<other@relay.example.invalid>")
         self.assertEqual(self.resend(),"uncertain")
         self.assertFalse(self.handles)

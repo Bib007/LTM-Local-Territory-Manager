@@ -40,7 +40,15 @@ adresse eller nøgle i URL. Brevos besked-id URL-kodes som filter i
 [GET /v3/smtp/statistics/events](https://developers.brevo.com/reference/get-email-event-report).
 Ingen vedvarende lagring af API-svar, eventdata eller besked-id.
 
-Højst ni GET efter 0, 1, 3, 7, 15, 27, 39, 51 og 59 sekunder fra pollingstart.
+Højst fire GET efter 0, 15, 35 og 59 sekunder fra pollingstart.
+[Brevos generelle grænse](https://developers.brevo.com/docs/api-limits) for
+GET /v3/smtp/statistics/events er fem kald pr. minut og to pr. sekund.
+Den isolerede pilot reserverer ét opslag til forhåndskontrollen. Hold
+kontoen fri for andre hændelsesopslag i mindst 61 sekunder før kontrollen
+og under prøven. Vent mindst 61 sekunder efter sidste leveringsbekræftelse
+før næste forhåndskontrol. Ved 429 standses prøven uden genforsøg.
+Dette er en grænse pr. isoleret prøve. Parallel drift kræver fælles
+kvotestyring på tværs af klienter og er ikke godkendt.
 Spring passerede tidspunkter over. Der sendes kun én POST. Stop før næste
 forsøg ved udløbet OTP eller 60 sekunders pollingbudget. Budgettet
 kontrolleres igen efter netværkskald. Socket-timeout er fire sekunder pr.
@@ -132,7 +140,7 @@ men den kan ikke alene indløses. Ingen garanti om præcis én ekstern levering.
    UUID med delivery.deliver(decision, request_id). Kræv accepted, faktisk
    modtagelse, korrekt DKIM/SPF/DMARC og fravær af links og handle. Samme
    UUID skal give duplicate uden mail. Stop ved usikkert udfald.
-6. Efter mindst 31 sekunder og inden beslutningen udløber bruges kun ét
+6. Efter mindst 61 sekunder fra leveringsbekræftelsen og inden beslutningen udløber bruges kun ét
    yderligere godkendt UUID. Kontrollér afvisning af første kodepar og
    engangsbrug af det nye til recovery_only. Verificér replay-afvisning
    og krav om UV-passkey. Ingen flere afsendelser. Fjern testdata og mails,

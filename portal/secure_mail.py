@@ -37,7 +37,8 @@ def local_token(path):
 
 
 SENDER = "noreply@auth.localterritorymanager.com"
-POLL_OFFSETS = (0, 1, 3, 7, 15, 27, 39, 51, 59)
+# Free: five event reads/minute, including one pilot preflight.
+POLL_OFFSETS = (0, 15, 35, 59)
 POLL_SECONDS = 60
 MAX_RESPONSE = 65536
 
