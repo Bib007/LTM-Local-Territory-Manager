@@ -37,6 +37,12 @@ class SessionsTest(unittest.TestCase):
         self.admin = self.authority(self.db)
         self.change(self.db, "create", 0, 1)
         self.change(self.db, "snapshot", 1, 1, role="publisher", group_id=self.g, enabled=True)
+        self.local_admin, local_pub = (fixture_id(k, 3) for k in ("account", "publisher"))
+        self.db.execute("BEGIN IMMEDIATE")
+        self.admin.apply(AccountCommand("create", self.local_admin, local_pub, 0, 1))
+        self.admin.apply(AccountCommand("snapshot", self.local_admin, local_pub, 1, 1,
+                                        role="administrator", group_id=self.g, enabled=True))
+        self.db.execute("COMMIT")
         self.service = self.new_service(self.db)
 
     def connect(self):
@@ -52,6 +58,8 @@ class SessionsTest(unittest.TestCase):
                                                        self.fresh_until,True))
 
     def change(self, db, action, previous, revision, **kw):
+        if action == "local_deny":
+            kw.update(actor_account_id=self.local_admin, actor_auth_revision=1)
         db.execute("BEGIN IMMEDIATE")
         try:
             self.authority(db).apply(AccountCommand(action,self.a,self.p,previous,revision,**kw))

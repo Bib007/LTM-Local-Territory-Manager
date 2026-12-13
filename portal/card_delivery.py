@@ -417,6 +417,130 @@ class ProtectedCardDelivery(Reservations):
             final_check()
             return ProtectedResult(result, final_check)
 
+    @classmethod
+    def _return_body(cls, raw):
+        data = profile.loads(raw)
+        require(type(data) is dict and REQUEST_KEYS | {"idempotency_key"} <= data.keys()
+                and data.keys() <= REQUEST_KEYS | {"idempotency_key", "complete", "completion_date"})
+        binding = cls._body(profile.canonical({k:data[k] for k in REQUEST_KEYS}))
+        profile.uuid(data["idempotency_key"], random=True)
+        complete = data.get("complete", True)
+        require(type(complete) is bool and (complete or "completion_date" not in data))
+        if "completion_date" in data:
+            day(data["completion_date"])
+        return binding, data, complete
+
+    def _return_request(self, session, evidence):
+        require(type(evidence) is VerifiedEnvelope and evidence.operation == "loans.return"
+                and _digest(evidence.body) == evidence.payload_sha256
+                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
+                    == (session.installation_id,session.epoch_id,session.auth_revision)
+                and self._clock().timestamp() < evidence.expires_at)
+        uuid(evidence.request_id)
+        uuid(evidence.operation_id)
+        binding, data, complete = self._return_body(evidence.body)
+        require(binding["auth_revision"] == session.auth_revision and binding["generation"] is not None)
+        return binding, data, complete
+
+    def _return_receipt(self, session, evidence, data):
+        rows = self._db.execute("""SELECT request_id,operation_id,idempotency_key,payload_sha256,
+            loan_id,return_event_id FROM c18_return_receipts WHERE account_id=? AND epoch_id=?
+            AND (request_id=? OR operation_id=? OR idempotency_key=?)""",
+            (session.account_id,session.epoch_id,evidence.request_id,evidence.operation_id,
+             data["idempotency_key"])).fetchall()
+        if not rows:
+            return None
+        require(len(rows) == 1 and rows[0][:5] == (evidence.request_id,evidence.operation_id,
+                data["idempotency_key"],evidence.payload_sha256,data["loan_id"]))
+        return rows[0]
+
+    def _closed_result(self, session, binding, receipt):
+        row = self._loan_row(binding["loan_id"])
+        require(row is not None and row["active"] == 0
+                and row["return_event_id"] == receipt[5]
+                and (row["account_id"],row["publisher_id"],row["auth_revision"])
+                    == (session.account_id,session.publisher_id,session.auth_revision)
+                and all(row[k] == binding[k] for k in ("card_id","generation","cycle_revision"))
+                and row["loan_revision"] == binding["loan_revision"]+1)
+        latest = self._latest(row["card_id"])
+        require(latest is not None and latest[0] == row["generation"]
+                and latest[2:4] == (binding["card_revision"],binding["projection_revision"])
+                and latest[4] in ("digital_return_pending","ownership_unresolved","in_box"))
+        event = self._proof_event(receipt[5])
+        payload = event["payload"]
+        require(event["event_type"] == "digital.return"
+                and (event["request_id"],event["operation_id"]) == receipt[:2]
+                and "revoke_request_id" not in payload
+                and all(payload[k] == binding[k] for k in ("card_id","loan_id","generation"))
+                and (payload["expected_loan_revision"],payload["expected_cycle_revision"])
+                    == (binding["loan_revision"],binding["cycle_revision"]))
+        return dict(self._result(row), closed=True)
+
+    def _return_guard(self, session, evidence, binding, data, receipt, proofs, *, final_checks):
+        before = self._snapshot(session, binding, material=False)
+        result = self._closed_result(session, binding, receipt)
+        def check():
+            require(self._db.in_transaction and self._snapshot(session, binding, material=False) == before
+                    and self._return_receipt(session,evidence,data) == receipt
+                    and self._closed_result(session,binding,receipt) == result
+                    and not self._db.execute("SELECT 1 FROM c17_material WHERE card_id=?",
+                                             (binding["card_id"],)).fetchone())
+            self._fresh_all(proofs)
+            require(self._clock().timestamp() < evidence.expires_at)
+        check()
+        if final_checks is not None:
+            final_checks.append(check)
+        return result
+
+    def retry_return(self, policy, session, evidence, *, final_checks=None):
+        self._require_policy(policy)
+        with self._atomic():
+            binding, data, _ = self._return_request(session,evidence)
+            actor, _ = policy._actor(session)
+            receipt = self._return_receipt(session,evidence,data)
+            require(receipt is not None)
+            # Only a minimal historical closure receipt, never old material or
+            # a new claim. Current auth and the original generation must match.
+            return self._return_guard(session,evidence,binding,data,receipt,
+                                      (actor.freshness,),final_checks=final_checks)
+
+    def return_loan(self, policy, session, evidence, *, final_checks=None):
+        self._require_policy(policy)
+        with self._atomic():
+            binding, data, complete = self._return_request(session,evidence)
+            existing = self._return_receipt(session,evidence,data)
+            if existing is not None:
+                return self.retry_return(policy,session,evidence,final_checks=final_checks)
+            before = self._snapshot(session,binding,material=False)
+            assignment, projection, proofs, expiry = self._authorize(policy,session,binding,before)
+            require(assignment["scope"] == DIGITAL and expiry is None)
+            row = self._loan_row(binding["loan_id"])
+            require(row is not None and row["active"] == 1
+                    and self._snapshot(session,binding,material=False) == before)
+            payload = dict(card_id=row["card_id"],generation=row["generation"],loan_id=row["loan_id"],
+                           expected_loan_revision=row["loan_revision"],expected_cycle_revision=row["cycle_revision"],
+                           complete=complete)
+            if complete:
+                # Same synthetic UTC calendar policy as C64 claim. No
+                # production calendar adapter or S-13 calculation is installed.
+                today = self._clock().date()
+                completion = day(data["completion_date"]) if "completion_date" in data else today
+                previous = projection["card"]["base"]["last_completed_date"]
+                require(day(row["cycle_start"]) <= completion <= today
+                        and (previous is None or day(previous) < completion))
+                payload.update(completion_id=str(uuid4()),completion_date=completion.isoformat())
+            event, _ = self._close_loan(row,payload,evidence.request_id,evidence.operation_id)
+            self._db.execute("DELETE FROM c17_material WHERE card_id=?", (row["card_id"],))
+            self._db.execute("INSERT INTO c18_return_receipts VALUES (?,?,?,?,?,?,?,?)",
+                (session.account_id,session.epoch_id,evidence.request_id,evidence.operation_id,
+                 data["idempotency_key"],evidence.payload_sha256,row["loan_id"],event["event_id"]))
+            final, _ = policy._actor(session)
+            require(self._accounts._binding(session.account_id) == before[1])
+            receipt = self._return_receipt(session,evidence,data)
+            require(receipt is not None)
+            return self._return_guard(session,evidence,binding,data,receipt,
+                                      (*proofs,final.freshness),final_checks=final_checks)
+
     def routes(self):
         def validate(body):
             self._body(body)
@@ -427,7 +551,7 @@ class ProtectedCardDelivery(Reservations):
         def guarded(method):
             def call(policy, session, evidence):
                 checks = []
-                if method in (self.claim, self.retry):
+                if method in (self.claim, self.retry, self.return_loan, self.retry_return):
                     result = method(policy, session, evidence, final_checks=checks)
                 else:
                     require(profile.loads(evidence.body) == {})
@@ -443,5 +567,9 @@ class ProtectedCardDelivery(Reservations):
             read = guarded(method)
             routes[op] = Route(routes[op].validate, read, read)
         routes["cards.claim"] = Route(routes["cards.claim"].validate, guarded(self.claim), guarded(self.retry))
+        def validate_return(body):
+            self._return_body(body)
+            return True
+        routes["loans.return"] = Route(validate_return, guarded(self.return_loan), guarded(self.retry_return))
         return {**routes, "cards.detail": Route(validate, self.deliver, self.deliver),
                 "cards.s12": Route(validate, self.deliver, self.deliver)}

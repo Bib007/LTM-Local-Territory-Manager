@@ -26,6 +26,9 @@ class AccountCommand:
     group_id: str | None = None
     enabled: bool | None = None
     reason: str | None = None
+    # C18 internal local-control binding. Never a browser-supplied actor.
+    actor_account_id: str | None = None
+    actor_auth_revision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,9 @@ class AccountAdministration:
     verify_desktop(command, installation_id, epoch_id) must authenticate the
     Desktop administrative decision (including explicit reactivation), not
     simply assert a portal session has administrator role.
-    verify_local has the separate local emergency-control authority.
+    verify_local authenticates the local administrator and exact command
+    including actor_account_id/actor_auth_revision without requiring Desktop.
+    The persisted current admin binding is independently checked below.
     Both must be read-only and bound to the exact command, in this transaction.
     freshness_for(state, installation_id, epoch_id) must read current verified
     A04 challenge/watermark/clock/guard evidence bound to this exact account
@@ -176,8 +181,20 @@ class AccountAdministration:
         uuid(c.publisher_id)
         require(type(c.expected_revision) is int and 0 <= c.expected_revision <= MAX_REVISION)
         require(positive(c.revision) <= MAX_REVISION)
-        verify = self._verify_local if c.action == "local_deny" else self._verify_desktop
+        local = c.action == "local_deny"
+        if local:
+            actor_id = uuid(c.actor_account_id)
+            actor_revision = positive(c.actor_auth_revision)
+        else:
+            require(c.actor_account_id is None and c.actor_auth_revision is None)
+        verify = self._verify_local if local else self._verify_desktop
         require(callable(verify) and verify(c, installation, epoch) is True)
+        if local:
+            # This deny-only path needs no D freshness callback. A technical
+            # operator or publisher cannot substitute for a current admin.
+            actor = self.state(actor_id)
+            require(actor is not None and actor.enabled and not actor.local_deny
+                    and actor.role == "administrator" and actor.revision == actor_revision)
 
         if c.action in ("snapshot", "reactivate"):
             require(type(c.role) is str and c.role in ROLES)

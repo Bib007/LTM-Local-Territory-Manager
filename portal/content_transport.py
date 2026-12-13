@@ -482,7 +482,7 @@ class ContentTransport:
             if op in ("cards.detail", "cards.s12"):
                 p.require(type(result) is ProtectedResult)
             if type(result) is ProtectedResult:
-                p.require(op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim")
+                p.require(op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return")
                           and callable(result.final_check))
                 guard = result.final_check
                 def final_check():

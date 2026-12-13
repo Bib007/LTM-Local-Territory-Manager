@@ -30,6 +30,10 @@ class AccountTest(unittest.TestCase):
         self.local = set()
         self.fresh = set()
         self.admin = self.service(self.db)
+        self.local_admin, self.local_pub = (fixture_id(k, 3) for k in ("account", "publisher"))
+        self.apply(AccountCommand("create", self.local_admin, self.local_pub, 0, 1))
+        self.apply(AccountCommand("snapshot", self.local_admin, self.local_pub, 1, 1,
+                                  role="administrator", group_id=self.g, enabled=True))
 
     def connect(self):
         db = sqlite3.connect(self.path, isolation_level=None, timeout=0.1)
@@ -45,6 +49,9 @@ class AccountTest(unittest.TestCase):
                 NOW + timedelta(minutes=1), True) if (state, i, e) in self.fresh else None)
 
     def command(self, action, previous, revision, **kwargs):
+        if action == "local_deny":
+            kwargs.setdefault("actor_account_id", self.local_admin)
+            kwargs.setdefault("actor_auth_revision", 1)
         return AccountCommand(action, self.a, self.p, previous, revision, **kwargs)
 
     def apply(self, c, *, approved=True):
@@ -347,6 +354,9 @@ class AccountTest(unittest.TestCase):
         # Even authorized emergency operations never adopt an unmanaged binding.
         admin = AccountAdministration(disk, verify_desktop=lambda c,i,e: True,
                                       verify_local=lambda c,i,e: True)
+        admin.apply(AccountCommand("create", self.local_admin, self.local_pub, 0, 1))
+        admin.apply(AccountCommand("snapshot", self.local_admin, self.local_pub, 1, 1,
+                                   role="administrator", group_id=self.g, enabled=True))
         admin.apply(self.command("local_deny", 7, 7))
         admin.apply(self.command("disable", 7, 8))
         self.assertIsNone(admin.state(self.a))

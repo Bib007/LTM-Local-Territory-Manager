@@ -27,7 +27,8 @@ MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"),
               MIGRATION.with_name("012_brevo_budget.sql"),
               MIGRATION.with_name("013_card_assignments.sql"),
               MIGRATION.with_name("014_atomic_reservations.sql"),
-              MIGRATION.with_name("015_protected_card_material.sql"))
+              MIGRATION.with_name("015_protected_card_material.sql"),
+              MIGRATION.with_name("016_return_receipts.sql"))
 SCHEMA_VERSION = len(MIGRATIONS)
 DB_NAME = "portal.sqlite3"
 LOCK_NAME = ".service.lock"

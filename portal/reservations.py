@@ -305,6 +305,30 @@ class Reservations(CardAssignments):
                 final_checks.append(check)
             return self._result(self._loan_row(loan))
 
+    def _close_loan(self, row, payload, request_id, operation_id, *, desktop_peer=None):
+        """One authoritative P closure; never surrender or release ownership."""
+        card, generation, loan = row["card_id"], row["generation"], row["loan_id"]
+        latest = self._latest(card)
+        require(row["active"] == 1 and latest is not None
+                and latest[0] == generation and latest[4] == "digital_issued"
+                and self._loan_row(loan) == row
+                and (payload["card_id"], payload["generation"], payload["loan_id"],
+                     payload["expected_loan_revision"], payload["expected_cycle_revision"])
+                    == (card, generation, loan, row["loan_revision"], row["cycle_revision"]))
+        revision = _revision(row["loan_revision"] + 1)
+        returned = self._append("digital.return", payload, request_id, operation_id,
+                                desktop_peer=desktop_peer)
+        require(self._db.execute("""UPDATE c64_loans SET active=0,loan_revision=?,return_event_id=?
+            WHERE loan_id=? AND active=1 AND generation=? AND loan_revision=? AND cycle_revision=?""",
+            (revision,returned["event_id"],loan,generation,row["loan_revision"],row["cycle_revision"])).rowcount == 1)
+        require(self._db.execute("""UPDATE assignments SET closed_at=?,loan_revision=?
+            WHERE loan_id=? AND card_id=? AND generation=? AND account_id=? AND publisher_id=?
+              AND scope=? AND closed_at IS NULL""", (self._clock().isoformat(),revision,loan,
+              card,generation,row["account_id"],row["publisher_id"],DIGITAL)).rowcount == 1)
+        require(self._db.execute("""UPDATE c64_reservations SET state='digital_return_pending'
+            WHERE card_id=? AND generation=? AND state='digital_issued'""", (card,generation)).rowcount == 1)
+        return returned, revision
+
     def _extra_event(self, event, evidence):
         # C16 has already handled byte-exact event duplicates. A different
         # event reusing a request or operation identity is a conflict, not a
@@ -364,19 +388,10 @@ class Reservations(CardAssignments):
             elif row is None or (row["card_id"],row["generation"]) != (card,generation):
                 result = dict(status="rejected",reason="wrong_loan")
             elif row["active"] == 1:
-                require(latest[4] == "digital_issued")
-                returned = append("digital.return", dict(card_id=card,generation=generation,loan_id=loan,
+                returned, revision = self._close_loan(row, dict(card_id=card,generation=generation,loan_id=loan,
                     expected_loan_revision=row["loan_revision"],expected_cycle_revision=row["cycle_revision"],
-                    complete=False,revoke_request_id=event["request_id"]))
-                revision = _revision(row["loan_revision"]+1)
-                self._db.execute("UPDATE c64_loans SET active=0,loan_revision=?,return_event_id=? WHERE loan_id=?",
-                                 (revision,returned["event_id"],loan))
-                require(self._db.execute("""UPDATE assignments SET closed_at=?,loan_revision=?
-                    WHERE loan_id=? AND card_id=? AND generation=? AND account_id=? AND publisher_id=?
-                      AND scope=? AND closed_at IS NULL""", (self._clock().isoformat(),revision,loan,
-                      card,generation,row["account_id"],row["publisher_id"],DIGITAL)).rowcount == 1)
-                self._db.execute("UPDATE c64_reservations SET state='digital_return_pending' WHERE card_id=? AND generation=?",
-                                 (card,generation))
+                    complete=False,revoke_request_id=event["request_id"]),
+                    event["request_id"], event["operation_id"], desktop_peer=event["peer_id"])
                 result = dict(status="closed",return_event_id=returned["event_id"],
                               return_sequence=returned["stream_sequence"],final_loan_revision=revision)
             else:
