@@ -221,6 +221,15 @@ class ProtectedCardDelivery(Reservations):
                 and request["auth_revision"] == session.auth_revision
                 and self._clock().timestamp() < evidence.expires_at)
         with self._atomic():
+            # Cheap deny-only lookup BEFORE loading any sensitive material.
+            # A foreign or mismatched ID cannot force the private BLOB to
+            # be loaded (or probe its size). This index is never authority.
+            require(self._db.execute("""SELECT 1 FROM assignments WHERE loan_id=? AND card_id=?
+                AND account_id=? AND publisher_id=? AND auth_revision=? AND closed_at IS NULL
+                AND card_revision=? AND loan_revision=? AND cycle_revision=? AND generation IS ?""",
+                (request["loan_id"], request["card_id"], session.account_id, session.publisher_id,
+                 session.auth_revision, request["card_revision"], request["loan_revision"],
+                 request["cycle_revision"], request["generation"])).fetchone() is not None)
             before = self._snapshot(session, request)
             row, data, fresh, expiry = self._authorize(policy, session, request, before)
             full, raw = self._material(data, before[8])
