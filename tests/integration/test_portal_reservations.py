@@ -515,11 +515,11 @@ class ReservationTests(unittest.TestCase):
         initialize_fresh(db,generate("small"),target=13)
         before=db.execute("SELECT * FROM schema_migrations").fetchall()
         scripts=_scripts()
-        with patch("portal.storage._scripts",return_value=scripts[:-1]+(scripts[-1]+b"CREATE TABLE broken(;\n",)):
-            with self.assertRaises(sqlite3.OperationalError):_migrate(db,fresh=False)
+        with patch("portal.storage._scripts",return_value=scripts[:13]+(scripts[13]+b"CREATE TABLE broken(;\n",)+scripts[14:]):
+            with self.assertRaises(sqlite3.OperationalError):_migrate(db,fresh=False,target=14)
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],13)
         self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='c64_loans'").fetchone())
-        _migrate(db,fresh=False)
+        _migrate(db,fresh=False,target=14)
         self.assertEqual(db.execute("SELECT * FROM schema_migrations WHERE version<=13").fetchall(),before)
         _validate(db,scripts,14,full=True)
 
