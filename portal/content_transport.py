@@ -480,7 +480,10 @@ class ContentTransport:
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
             if op in ("cards.detail", "cards.s12"):
-                p.require(type(result) is ProtectedResult and callable(result.final_check))
+                p.require(type(result) is ProtectedResult)
+            if type(result) is ProtectedResult:
+                p.require(op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim")
+                          and callable(result.final_check))
                 guard = result.final_check
                 def final_check():
                     self._b11._recheck(request, ("authenticated",), ctx)
