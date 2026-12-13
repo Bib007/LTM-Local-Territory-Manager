@@ -146,7 +146,9 @@ class DeliveryTests(unittest.TestCase):
         other = c16.Client(self.fixture).login()
         for op in ("cards.detail", "cards.s12"):
             for request in (body, physical):
-                self.rejected(other, op, request)
+                with patch.object(self.f.api,"_snapshot",wraps=self.f.api._snapshot) as snapshot:
+                    self.rejected(other, op, request)
+                    snapshot.assert_not_called()
             for key, value in (("card_id", physical["card_id"]), ("loan_id", physical["loan_id"]),
                                ("card_revision", 2), ("loan_revision", 2), ("cycle_revision", 2),
                                ("projection_revision", 2), ("auth_revision", 2), ("generation", 2),
