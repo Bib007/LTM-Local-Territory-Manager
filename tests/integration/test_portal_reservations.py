@@ -16,7 +16,8 @@ from portal.access_policy import AccessDenied, AccessPolicy
 from portal.card_assignments import _load, _pack
 from portal.content_transport import VerifiedEnvelope
 from portal.fixtures import generate
-from portal.reservations import Reservations
+from portal.reservations import Reservations, ClosingAckEvidence
+from portal.account_administration import AccountCommand
 from portal.storage import initialize_fresh, _migrate, _scripts, _validate
 
 
@@ -240,9 +241,79 @@ class ReservationTests(unittest.TestCase):
         self.f.now+=timedelta(days=2)
         self.assertEqual(db.execute("SELECT state FROM c64_reservations").fetchall(),[("digital_return_pending",)])
 
+    def test_exact_ack_surrender_release_and_new_generation(self):
+        data=self.ready()
+        result=self.f.claim(self.f.evidence(self.f.body(data)))
+        with self.f.tx():self.f.api.ingest_desktop(self.f.revoke(data,result["loan_id"]))
+        def ack_for(sequence):
+            return dict(stream_id=self.f.pstream,security_epoch_id=self.f.e,
+                        contiguous_sequence=sequence,committed_watermark=sequence,commit_id=str(uuid4()))
+        closing=ack_for(3)
+        with self.f.tx(),self.assertRaises(AccessDenied):
+            self.f.api.surrender(data["card_id"],1,data["handover_id"],closing)
+        self.db.execute("CREATE TABLE test_c64_acks(payload BLOB PRIMARY KEY)")
+        def verify(raw):
+            if self.db.execute("SELECT 1 FROM test_c64_acks WHERE payload=?",(raw,)).fetchone():
+                return ClosingAckEvidence(self.f.peer,self.f.i,self.f.e,raw,self.f.fresh())
+            return None
+        self.f.source.verify_closing_ack=verify
+        self.db.execute("INSERT INTO test_c64_acks VALUES (?)",(_pack(closing),))
+        with self.f.tx():
+            surrender=self.f.api.surrender(data["card_id"],1,data["handover_id"],closing)
+        with self.f.tx():
+            self.assertEqual(self.f.api.surrender(data["card_id"],1,data["handover_id"],closing),surrender)
+        self.assertEqual(self.f.available(),{"cards":[]})
+        ack=ack_for(surrender["stream_sequence"])
+        release=dict(card_id=data["card_id"],generation=1,handover_id=data["handover_id"],
+            target="in_box",proof_kind="surrender",proof_event_id=surrender["event_id"],
+            closing_stream_id=ack["stream_id"],closing_watermark=ack["committed_watermark"],
+            closing_commit_id=ack["commit_id"])
+        raw=self.f.event("reservation.release",release)
+        with self.f.tx(),self.assertRaises(AccessDenied):
+            self.f.api.ingest_desktop(raw)
+        self.assertEqual(self.db.execute("SELECT state FROM c64_reservations").fetchone()[0],"ownership_unresolved")
+        self.db.execute("INSERT INTO test_c64_acks VALUES (?)",(_pack(ack),))
+        with self.f.tx():self.assertTrue(self.f.api.ingest_desktop(raw))
+        self.assertEqual(self.db.execute("SELECT state FROM c64_reservations").fetchone()[0],"in_box")
+        self.assertEqual(self.f.available(),{"cards":[]})
+        newer=dict(data,generation=2,projection_revision=2,handover_id=str(uuid4()))
+        self.f.ingest("card.projection.upsert",newer)
+        self.assertEqual(self.f.available(),{"cards":[]})
+        self.f.ingest("reservation.grant",{k:newer[k] for k in ("card_id","generation","handover_id","card_revision","projection_revision")})
+        self.assertEqual(self.f.available()["cards"][0]["generation"],2)
+
+    def test_account_disable_races_claim(self):
+        data=self.ready()
+        evidence=self.f.evidence(self.f.body(data))
+        barrier=threading.Barrier(2)
+        results,errors=[],[]
+        def worker(claim):
+            try:
+                db=self.connect()
+                api=self.f.service(db,c16.SyntheticAuthority(self.f,db))
+                barrier.wait(timeout=3)
+                if claim:
+                    try:
+                        self.f.claim(evidence,db=db,api=api)
+                        results.append("claim")
+                    except AccessDenied:
+                        results.append("denied")
+                else:
+                    with self.f.tx(db):
+                        api._accounts.apply(AccountCommand("disable",self.f.a,self.f.pub,1,2))
+                    results.append("disabled")
+            except BaseException as exc:
+                errors.append(exc)
+        threads=[threading.Thread(target=worker,args=(claim,)) for claim in (False,True)]
+        for t in threads:t.start()
+        for t in threads:t.join(8)
+        self.assertEqual(errors,[])
+        self.assertIn("disabled",results)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM c64_loans WHERE active=1").fetchone()[0],int("claim" in results))
+        with self.assertRaises(AccessDenied):
+            self.f.claim(evidence)
+
     def test_migration_013_014_and_ddl_rollback(self):
-        db=sqlite3.connect(":memory:",isolation_level=None)
-        self.addCleanup(db.close)
         # Existing upgrade path requires DELETE journal mode; use a separate file.
         db=sqlite3.connect(Path(self.temp.name)/"upgrade.sqlite3",isolation_level=None)
         self.addCleanup(db.close)
