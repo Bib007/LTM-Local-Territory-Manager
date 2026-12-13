@@ -254,3 +254,40 @@ def seal(obj, signer, recipient_jwk, now):
         return token
     except Exception:
         raise Denied() from None
+
+
+def response_fits(operation, payload):
+    """Conservative size proof for a future authenticated P2B response.
+
+    Account for both nested base64url encodings, the complete signed
+    envelope, ES256's 64-byte signature, permitted header lengths, GCM's
+    12-byte IV and 16-byte tag, and compact separators. Use maximum allowed
+    origin JSON escaping, integer widths and fixed-length identifiers;
+    independent of a particular browser key, clock or session. The actual
+    seal/decrypt checks remain authoritative and unchanged.
+    """
+    def encoded(n):
+        return (4 * n + 2) // 3
+
+    try:
+        require(operation in ("cards.detail", "cards.s12") and type(payload) is dict)
+        require(len(canonical(payload)) <= PAYLOAD_LIMIT)
+        uid, key = "0" * 36, "A" * 43
+        # These are length placeholders, not a valid or transmitted envelope.
+        # Each origin code point can take at most six JSON bytes (escape).
+        message = dict(profile=PROFILE, contract_version=VERSION, origin="\x00" * 255,
+            installation_id=uid, security_epoch_id=uid, direction=P2B,
+            client_id=uid, client_signing_kid=key, client_encryption_kid=key,
+            server_signing_kid=key, server_encryption_kid=key,
+            sender_id=uid, recipient_id=uid, key_id=key, session_id=uid,
+            auth_revision=MAX_INT, endpoint=ENDPOINT, operation=operation,
+            operation_id=uid, request_id=uid, nonce_id=uid, reply_to="0"*64,
+            issued_at=MAX_INT, expires_at=MAX_INT, csrf=None,
+            payload_sha256="0"*64, payload=payload)
+        require(set(message) == FIELDS)
+        # Bound by existing parser header caps, not serialization assumptions.
+        inner = 1024 + encoded(len(canonical(message))) + encoded(64) + 2
+        outer = 2048 + encoded(12) + encoded(inner) + encoded(16) + 4
+        return inner <= LIMIT and outer <= LIMIT
+    except Denied:
+        return False
