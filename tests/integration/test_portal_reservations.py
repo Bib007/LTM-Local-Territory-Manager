@@ -14,7 +14,7 @@ from uuid import uuid4
 import test_portal_card_assignments as c16
 from portal.access_policy import AccessDenied, AccessPolicy
 from portal.card_assignments import _load, _pack
-from portal.content_transport import VerifiedEnvelope
+from portal.content_transport import Route, VerifiedEnvelope
 from portal.fixtures import generate
 from portal.reservations import Reservations, ClosingAckEvidence
 from portal.account_administration import AccountCommand
@@ -313,6 +313,201 @@ class ReservationTests(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             self.f.claim(evidence)
 
+    def _ack(self, sequence):
+        return dict(stream_id=self.f.pstream,security_epoch_id=self.f.e,
+                    contiguous_sequence=sequence,committed_watermark=sequence,commit_id=str(uuid4()))
+
+    def _ack_fixture(self):
+        # Test-only registry of pre-authorized exact ACK bytes; never a D
+        # commit verifier or a Desktop Store/offline safety test.
+        self.db.execute("CREATE TABLE test_c64_r1_acks(payload BLOB PRIMARY KEY)")
+        def verify(raw):
+            if self.db.execute("SELECT 1 FROM test_c64_r1_acks WHERE payload=?",(raw,)).fetchone():
+                return ClosingAckEvidence(self.f.peer,self.f.i,self.f.e,raw,self.f.fresh())
+            return None
+        self.f.source.verify_closing_ack=verify
+
+    def _register_ack(self, ack):
+        self.db.execute("INSERT INTO test_c64_r1_acks VALUES (?)",(_pack(ack),))
+
+    def _release_payload(self, data, proof, ack, kind):
+        return dict(card_id=data["card_id"],generation=data["generation"],handover_id=data["handover_id"],
+            target="in_box",proof_kind=kind,proof_event_id=proof["event_id"],
+            closing_stream_id=ack["stream_id"],closing_watermark=ack["committed_watermark"],
+            closing_commit_id=ack["commit_id"])
+
+    def _snapshot(self):
+        tables=("c64_reservations","c64_loans","c64_receipts","c64_outbox","c64_stream",
+                "c64_closures","c64_commands","assignments","events","cards",
+                "c16_projections","c16_receipts","c16_source")
+        return {name:self.db.execute("SELECT * FROM "+name+" ORDER BY rowid").fetchall() for name in tables}
+
+    def test_r1_unused_fence_release_physical_finish_and_new_generation(self):
+        data=self.ready()
+        original_grant={k:data[k] for k in ("card_id","generation","handover_id","card_revision","projection_revision")}
+        old_claim=self.f.evidence(self.f.body(data))
+        with self.f.tx():self.f.api.ingest_desktop(self.f.fence(data))
+        proof=self.f.outgoing()[-1]
+        self.assertEqual(proof["payload"]["status"],"fenced")
+        self.assertIs(proof["payload"]["tombstone"],True)
+        self.assertEqual(self.f.available(),{"cards":[]})
+        self._ack_fixture()
+        ack=self._ack(proof["stream_sequence"])
+        release=self._release_payload(data,proof,ack,"unused_fence")
+        raw=self.f.event("reservation.release",release)
+        before=self._snapshot()
+        with self.f.tx(),self.assertRaises(AccessDenied):
+            self.f.api.ingest_desktop(raw)
+        self.assertEqual(self._snapshot(),before)
+        self._register_ack(ack)
+        with self.f.tx():self.assertTrue(self.f.api.ingest_desktop(raw))
+        with self.f.tx():self.assertFalse(self.f.api.ingest_desktop(raw))
+        self.assertEqual(self.db.execute("SELECT state FROM c64_reservations").fetchall(),[("in_box",)])
+        self.assertEqual(self.f.available(),{"cards":[]})
+        physical=self.f.projection(physical=True)
+        physical["card"]["base"]=data["card"]["base"]
+        physical["projection_revision"]=2
+        self.f.ingest("physical.loan.project",physical)
+        self.assertEqual(self.f.read()["assignments"][0]["loan_id"],physical["loan_id"])
+        self.assertEqual(self.f.read()["assignments"][0]["loan_type"],"physical")
+        new=dict(data,generation=2,projection_revision=4,handover_id=str(uuid4()))
+        with self.assertRaises(AccessDenied):
+            self.f.ingest("card.projection.upsert",new)
+        self.f.invalidate(physical,reason="physical_return")
+        self.assertEqual(self.f.read(),{"assignments":[]})
+        self.assertIsNotNone(self.db.execute("SELECT closed_at FROM assignments WHERE loan_id=?",
+                                            (physical["loan_id"],)).fetchone()[0])
+        with self.assertRaises(AccessDenied):
+            self.f.ingest("card.projection.upsert",dict(data,projection_revision=4))
+        with self.assertRaises(AccessDenied):
+            self.f.ingest("reservation.grant",original_grant)
+        with self.assertRaises(AccessDenied):
+            self.f.claim(old_claim)
+        self.f.ingest("card.projection.upsert",new)
+        self.assertEqual(self.f.available(),{"cards":[]})
+        self.f.ingest("reservation.grant",{k:new[k] for k in original_grant})
+        self.assertEqual(self.f.available()["cards"][0]["generation"],2)
+        with self.assertRaises(AccessDenied):
+            self.f.claim(old_claim)
+        result=self.f.claim(self.f.evidence(self.f.body(new)))
+        self.assertEqual(result["generation"],2)
+        self.assertEqual(self.db.execute("SELECT generation,state FROM c64_reservations ORDER BY generation").fetchall(),
+                         [(1,"in_box"),(2,"digital_issued")])
+        self.assertEqual(self.db.execute("SELECT generation,proof_event_id,proof_kind,release_event_id FROM c64_closures").fetchall(),
+                         [(1,proof["event_id"],"unused_fence",_load(raw)["event_id"])])
+        self.assertEqual(self.db.execute("SELECT generation FROM c64_loans").fetchall(),[(2,)])
+
+    def test_r1_release_proof_mismatches_rollback_every_table(self):
+        data=self.ready()
+        result=self.f.claim(self.f.evidence(self.f.body(data)))
+        with self.f.tx():self.f.api.ingest_desktop(self.f.revoke(data,result["loan_id"]))
+        self._ack_fixture()
+        closing=self._ack(3)
+        self._register_ack(closing)
+        with self.f.tx():
+            surrender=self.f.api.surrender(data["card_id"],1,data["handover_id"],closing)
+        ack=self._ack(surrender["stream_sequence"])
+        self._register_ack(ack)
+        valid=self._release_payload(data,surrender,ack,"surrender")
+        # A lower, genuinely registered ACK must still fail to cover surrender.
+        for key,value in (("proof_event_id",self.f.outgoing()[0]["event_id"]),
+                          ("proof_kind","unused_fence"),("closing_stream_id",str(uuid4())),
+                          ("closing_commit_id",str(uuid4())),("closing_watermark",closing["committed_watermark"]),
+                          ("security_epoch_id",str(uuid4()))):
+            with self.subTest(key=key):
+                payload=dict(valid)
+                envelope={}
+                if key=="security_epoch_id":
+                    envelope[key]=value
+                else:
+                    payload[key]=value
+                    if key=="closing_watermark":
+                        payload["closing_commit_id"]=closing["commit_id"]
+                raw=self.f.event("reservation.release",payload,**envelope)
+                before=self._snapshot()
+                # Catch denial INSIDE the outer writer transaction to verify
+                # C16 savepoint rollback, not just outer transaction rollback.
+                with self.f.tx(),self.assertRaises(AccessDenied):
+                    self.f.api.ingest_desktop(raw)
+                self.assertEqual(self._snapshot(),before)
+                self.assertEqual(self.f.available(),{"cards":[]})
+        # A late callback expiration must roll back a tentative release too.
+        raw=self.f.event("reservation.release",valid)
+        before=self._snapshot()
+        original=self.f.source.verify_closing_ack
+        def delayed(raw_ack):
+            proof=original(raw_ack)
+            self.f.now=self.f.until
+            return proof
+        now=self.f.now
+        with patch.object(self.f.source,"verify_closing_ack",side_effect=delayed):
+            with self.f.tx(),self.assertRaises(AccessDenied):
+                self.f.api.ingest_desktop(raw)
+        self.assertEqual(self._snapshot(),before)
+        self.f.now=now
+        with self.f.tx():self.assertTrue(self.f.api.ingest_desktop(raw))
+        self.assertEqual(self.db.execute("SELECT state FROM c64_reservations").fetchall(),[("in_box",)])
+
+    def test_r1_complete_outgoing_a05_portal_batch(self):
+        from jsonschema import Draft202012Validator,FormatChecker
+        from referencing import Registry,Resource
+        data=self.ready()
+        request=self.f.evidence(self.f.body(data))
+        result=self.f.claim(request)
+        revoke=self.f.revoke(data,result["loan_id"])
+        with self.f.tx():self.f.api.ingest_desktop(revoke)
+        other,_,_=self.f.digital(index=2,claimed=False)
+        fence=self.f.fence(other)
+        with self.f.tx():self.f.api.ingest_desktop(fence)
+        self._ack_fixture()
+        ack=self._ack(4)
+        self._register_ack(ack)
+        with self.f.tx():self.f.api.surrender(data["card_id"],1,data["handover_id"],ack)
+        events=self.f.outgoing()
+        self.assertEqual([e["event_type"] for e in events],["digital.claim","digital.return",
+            "digital.revoke.result","reservation.fence.result","reservation.surrender"])
+        directory=c16.ROOT/"shared/contracts/v1"
+        schemas=[json.loads((directory/name).read_text()) for name in ("events.schema.json","messages.schema.json")]
+        registry=Registry().with_resources((schema["$id"],Resource.from_contents(schema)) for schema in schemas)
+        def validator(name):
+            return Draft202012Validator({"$ref":schemas[1]["$id"]+"#/$defs/"+name},
+                                        registry=registry,format_checker=FormatChecker())
+        envelope_validator=validator("event")
+        identity=dict(contract_version="1.0.0",installation_id=self.f.peer,peer_id=self.f.i,
+                      security_epoch_id=self.f.e,stream_id=self.f.pstream)
+        for sequence,event in enumerate(events,1):
+            with self.subTest(event=event["event_type"]):
+                envelope_validator.validate(event)
+                self.assertEqual({k:event[k] for k in identity},identity)
+                self.assertEqual(event["stream_sequence"],sequence)
+                self.assertEqual(event["payload_sha256"],hashlib.sha256(_pack(event["payload"])).hexdigest())
+                columns=("contract_version","installation_id","peer_id","security_epoch_id","operation_id",
+                         "request_id","occurred_at","stream_id","stream_sequence","event_type","payload_sha256")
+                stored=self.db.execute("SELECT "+",".join(columns)+" FROM events WHERE event_id=?",
+                                       (event["event_id"],)).fetchone()
+                self.assertEqual(stored,tuple(event[k] for k in columns))
+        batch=dict(identity,from_sequence=1,to_sequence=len(events),events=events)
+        validator("portalBatch").validate(batch)
+        self.assertFalse(validator("desktopBatch").is_valid(batch))
+        self.assertEqual(len({e["event_id"] for e in events}),len(events))
+        claim,returned,revoked,fenced,surrender=events
+        self.assertEqual((claim["request_id"],claim["operation_id"]),(request.request_id,request.operation_id))
+        self.assertEqual(claim["payload"]["loan_id"],result["loan_id"])
+        self.assertEqual(returned["payload"]["revoke_request_id"],_load(revoke)["request_id"])
+        self.assertIs(returned["payload"]["complete"],False)
+        for response,command in ((revoked,_load(revoke)),(fenced,_load(fence))):
+            self.assertEqual(response["payload"]["source_request_id"],command["request_id"])
+            self.assertEqual(response["payload"]["source_payload_sha256"],command["payload_sha256"])
+            self.assertEqual((response["request_id"],response["operation_id"]),
+                             (command["request_id"],command["operation_id"]))
+        self.assertEqual(revoked["payload"]["return_event_id"],returned["event_id"])
+        self.assertEqual(revoked["payload"]["return_sequence"],returned["stream_sequence"])
+        self.assertIs(fenced["payload"]["tombstone"],True)
+        self.assertEqual(surrender["payload"]["closing_commit_id"],ack["commit_id"])
+        self.assertEqual(surrender["payload"]["closing_stream_id"],ack["stream_id"])
+        self.assertEqual(surrender["payload"]["closing_watermark"],ack["committed_watermark"])
+        self.assertIs(surrender["payload"]["tombstone"],True)
+
     def test_migration_013_014_and_ddl_rollback(self):
         # Existing upgrade path requires DELETE journal mode; use a separate file.
         db=sqlite3.connect(Path(self.temp.name)/"upgrade.sqlite3",isolation_level=None)
@@ -364,6 +559,60 @@ class EncryptedReservationTests(unittest.TestCase):
         self.assertEqual(other.send("cards.mine",{}),{"assignments":[]})
         self.assertEqual(client.send("session.logout",{}),{"closed":True})
         self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
+
+    def test_r1_active_claim_retry_after_database_and_session_restart(self):
+        data,_,_=self.f.digital(claimed=False)
+        client=c16.Client(self.fixture).login()
+        payload=self.f.body(data)
+        message=client.prepare("cards.claim",payload)
+        result=client.open(client.wire(message),message)
+        self.assertIn("loan_id",result)
+        tables=("c64_reservations","c64_loans","c64_receipts","c64_outbox","assignments","events","b62_domain_requests")
+        def snapshot():
+            return {name:self.fixture.db.execute("SELECT * FROM "+name+" ORDER BY rowid").fetchall() for name in tables}
+        before=snapshot()
+        self.fixture.restart()
+        self.f.db=self.fixture.db
+        self.f.source=c16.SyntheticAuthority(self.f,self.f.db)
+        self.f.api=self.f.service(self.f.db,self.f.source)
+        self.fixture.transport._b11._authority=self.f.api
+        self.fixture.transport._routes=self.f.api.routes()
+        restarted=c16.Client(self.fixture).login()
+        self.assertNotEqual(restarted.session,client.session)
+        retry=restarted.prepare("cards.claim",payload,operation_id=message["operation_id"],request_id=message["request_id"])
+        self.assertEqual(restarted.open(restarted.wire(retry),retry),result)
+        self.assertEqual(snapshot(),before)
+        self.assertEqual(restarted.send("cards.mine",{})["assignments"][0]["loan_id"],result["loan_id"])
+
+    def test_r1_b11_original_cap_expires_after_successful_claim_handler(self):
+        data,_,_=self.f.digital(claimed=False)
+        client=c16.Client(self.fixture).login()
+        # Establish a short ORIGINAL authorization cap without expiring the
+        # signed B62 message, idle deadline or refreshed account evidence.
+        self.f.until=self.fixture.clock()+timedelta(seconds=5)
+        route=self.fixture.transport._routes["cards.claim"]
+        tables=("c64_reservations","c64_loans","c64_receipts","c64_outbox","c64_stream",
+                "assignments","events","b62_domain_requests","b62_nonces")
+        def snapshot():
+            return {name:self.fixture.db.execute("SELECT * FROM "+name+" ORDER BY rowid").fetchall() for name in tables}
+        before=snapshot()
+        completed=[]
+        def delayed(*args):
+            result=route.handler(*args)
+            completed.append(result["loan_id"])
+            self.assertEqual(self.fixture.count("c64_loans"),1)
+            # Later freshness is valid; must NOT extend the original B11 cap.
+            self.f.until=self.fixture.clock()+timedelta(hours=1)
+            self.fixture.advance(5)
+            return result
+        message=client.prepare("cards.claim",self.f.body(data))
+        with patch.dict(self.fixture.transport._routes,{"cards.claim":Route(route.validate,delayed,route.retry)}):
+            result=client.open(client.wire(message),message)
+        self.assertEqual(len(completed),1)
+        self.assertLess(self.fixture.clock().timestamp(),message["expires_at"])
+        self.assertEqual(result["status"],"rejected")
+        self.assertEqual(snapshot(),before)
+        self.assertEqual(client.send("cards.available",{})["cards"][0]["card_id"],data["card_id"])
 
     def test_recovery_only_and_preauth_no_claim(self):
         data,_,_=self.f.digital(claimed=False)
