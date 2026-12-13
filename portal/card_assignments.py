@@ -229,6 +229,12 @@ class CardAssignments:
                 (event["peer_id"], event["stream_id"], event["stream_sequence"]))
             return True
 
+    def _allow_physical_projection(self, old, data):
+        return old is None or old[1] == PHYSICAL
+
+    def _allow_inactive_invalidation(self, old, data):
+        return False
+
     def _project(self, data, old, *, digital):
         expected = PROJECTION | ({"generation", "handover_id"} if digital else PHYSICAL_KEYS)
         # IB stays off. Assets/addresses are discarded, never persisted or served.
@@ -263,7 +269,7 @@ class CardAssignments:
             require(old is None or old[2] == 0)
             high = generation
         else:
-            require(old is None or old[1] == PHYSICAL)
+            require(self._allow_physical_projection(old, data))
             self._account(data["account_id"], data["publisher_id"], data["auth_revision"])
             _revision(data["loan_revision"])
             _revision(data["cycle_revision"])
@@ -297,7 +303,7 @@ class CardAssignments:
         # A grant creates NO assignment. Only authoritative P loan state can.
 
     def _invalidate(self, data, old):
-        require(old is not None and old[2] == 1)
+        require(old is not None and (old[2] == 1 or self._allow_inactive_invalidation(old, data)))
         keys = {"projection_version", "card_id", "previous_projection_revision",
                 "projection_revision", "scope", "reason"}
         digital = old[1] == DIGITAL
