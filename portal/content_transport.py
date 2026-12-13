@@ -14,7 +14,7 @@ from uuid import uuid4
 from . import content_profile as p
 from .access_policy import AccessDenied
 from .content_replay import ReplayJournal
-from .session_security import (SessionSecurity, Request, VerifiedBinding,
+from .session_security import (SessionSecurity, Request, VerifiedBinding, CommitBounds,
                                RateLimited, cookie_header, clear_cookie_header, _origin)
 from .invitations import PURPOSE as INVITATION, charge_invitation
 from .account_recovery import charge_recovery
@@ -488,7 +488,12 @@ class ContentTransport:
                 def final_check():
                     self._b11._recheck(request, ("authenticated",), ctx)
                     p.require(self._binding(ctx.session_id) == binding)
-                    guard()
+                    deadline = guard()
+                    # Older trusted guards may return None. Card routes
+                    # supply the minimum of ALL original UTC proof deadlines.
+                    p.require(deadline is None or
+                              (isinstance(deadline,datetime) and deadline.tzinfo is timezone.utc))
+                    return CommitBounds(utc_until=deadline)
                 final_checks.append(final_check)
                 result = result.result
             p.require(type(result) is dict)
@@ -579,9 +584,21 @@ class ContentTransport:
                 if self._auth_finalize is not None and evidence is not None and m["operation"] in (
                         "auth.options", "auth.complete", "auth.recover", "auth.invitation.verify"):
                     self._auth_finalize(evidence)
-                for check in final_checks:
-                    check()
+                bounds = [check() for check in final_checks]
                 p.require(self._check_message_deadline(m) is keys)
+                if bounds:
+                    # All DB/state guards and session-renewal work are done.
+                    # One final pair of clock samples checks the original
+                    # UTC and monotonic caps together.
+                    p.require(all(type(b) is CommitBounds for b in bounds))
+                    utc = self._clock()
+                    mono = self._b11._now()
+                    p.require(isinstance(utc,datetime) and utc.tzinfo is timezone.utc
+                              and m["issued_at"] <= utc.timestamp() < m["expires_at"]
+                              and all(b.utc_until is None or utc < b.utc_until for b in bounds)
+                              and all(b.monotonic_until is None or mono < b.monotonic_until for b in bounds))
+                    if m["server_encryption_kid"] in self._retiring:
+                        p.require(mono < self._retiring[m["server_encryption_kid"]][1])
                 return response  # contextmanager commits BEFORE the caller receives it.
         except (p.Denied, AccessDenied, RateLimited):
             # No recipient available on unverified/malformed input. If the

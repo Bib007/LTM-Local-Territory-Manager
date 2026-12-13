@@ -385,8 +385,21 @@ class RevocationExpiryTests(unittest.TestCase):
                            ("cards.s12",binding),("cards.claim",self.f.body(data))):
             self.reject(client,op,payload)
         self.restart()
-        with self.assertRaises(profile.Denied):
-            c16.Client(self.fixture).login()
+        restarted = c16.Client(self.fixture)
+        restarted.begin()
+        before_sessions = self.f.db.execute("SELECT * FROM temp.b11_sessions").fetchall()
+        before_bindings = self.f.db.execute("SELECT * FROM temp.b62_bindings").fetchall()
+        before_proofs = self.f.db.execute("SELECT * FROM test_proofs").fetchall()
+        message = restarted.prepare("auth.complete",{"assertion":"SYNTHETIC_ASSERTION_CANARY"})
+        reply = restarted.wire(message)
+        self.assertIsNone(reply.cookie)
+        self.assertEqual(restarted.open(reply,message),{
+            "status":"rejected","error":{"code":"DENIED","message":"Denied","retryable":False,
+                                         "correlation_id":message["request_id"]}})
+        self.assertEqual(self.f.db.execute("SELECT * FROM temp.b11_sessions").fetchall(),before_sessions)
+        self.assertEqual(self.f.db.execute("SELECT * FROM temp.b62_bindings").fetchall(),before_bindings)
+        self.assertEqual(self.f.db.execute("SELECT * FROM test_proofs").fetchall(),before_proofs)
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM temp.b11_sessions WHERE kind='authenticated'").fetchone(),(0,))
         with self.f.tx():
             self.f.api._accounts.apply(AccountCommand("snapshot",self.f.a,self.f.pub,1,2,
                                                         role="publisher",group_id=self.f.g,enabled=True))

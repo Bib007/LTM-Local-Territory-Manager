@@ -69,6 +69,13 @@ def _origin(value):
     return value
 
 
+@dataclass(frozen=True)
+class CommitBounds:
+    """Internal, non-wire deadline caps for the last B62 pre-commit gate."""
+    utc_until: datetime | None = None
+    monotonic_until: float | None = None
+
+
 @dataclass(frozen=True, repr=False)
 class Secrets:
     token: str
@@ -415,12 +422,16 @@ class SessionSecurity:
     def _protected_locked(self, request, now, operation, body, handler, *, final_checks=None):
         require(self._db.in_transaction)
         digest, ctx, until, policy, session, checked = self._authenticated(request, now, operation, body)
+        # Keep the original idle cap separate from the absolute/freshness cap.
+        # A successful request may renew idle for the NEXT operation only.
+        original_idle, = self._db.execute("SELECT idle_until FROM temp.b11_sessions WHERE token_hash=?",
+                                          (digest,)).fetchone()
         # Authorization linearizes at the final successful check under
         # BEGIN IMMEDIATE, immediately before dispatch. The trusted
         # handler's domain result is published only after COMMIT.
         result = handler(policy, session, body)
         # Preserve the original session/authorization cap across domain callbacks.
-        self._recheck(request, ("authenticated",), ctx, caps=(until,))
+        self._recheck(request, ("authenticated",), ctx, caps=(until,original_idle))
         self._db.execute("""UPDATE temp.b11_sessions SET absolute_until=?,idle_until=?
             WHERE token_hash=?""", (until, min(checked + IDLE, until), digest))
         if final_checks is not None:
@@ -430,8 +441,13 @@ class SessionSecurity:
                 state = AccountAdministration(self._db).state(ctx.account_id)
                 require(not emergency_stopped(self._db) and state is not None and state.enabled and not state.local_deny
                         and (state.publisher_id,state.revision) == (ctx.publisher_id,ctx.revision))
-                self._recheck(request, ("authenticated",), ctx, caps=(until,))
+                self._recheck(request, ("authenticated",), ctx, caps=(until,original_idle))
+                return CommitBounds(monotonic_until=min(until,original_idle))
             final_checks.append(check)
+        else:
+            # Direct B11 operations also may not cross their old idle cap
+            # during the tentative session UPDATE.
+            self._recheck(request, ("authenticated",), ctx, caps=(until,original_idle))
         return result
 
     def rotate(self, request):

@@ -621,12 +621,14 @@ class MigrationTests(unittest.TestCase):
                 before=db.execute("SELECT * FROM schema_migrations").fetchall()
                 loans=db.execute("SELECT * FROM c64_loans").fetchall()
                 scripts=_scripts()
-                with patch("portal.storage._scripts",return_value=scripts[:-1]+(scripts[-1]+b"CREATE TABLE broken(;\n",)):
+                # Explicitly corrupt migration 015, not the new final 016.
+                broken = scripts[:14]+(scripts[14]+b"CREATE TABLE broken(;\n",)+scripts[15:]
+                with patch("portal.storage._scripts",return_value=broken):
                     with self.assertRaises(sqlite3.OperationalError):
-                        _migrate(db,fresh=False)
+                        _migrate(db,fresh=False,target=15)
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],14)
                 self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='c17_material'").fetchone())
-                _migrate(db,fresh=False)
+                _migrate(db,fresh=False,target=15)
                 _validate(db,scripts,15,full=True)
                 self.assertEqual(db.execute("SELECT * FROM schema_migrations WHERE version<=14").fetchall(),before)
                 self.assertEqual(db.execute("SELECT * FROM c64_loans").fetchall(),loans)
