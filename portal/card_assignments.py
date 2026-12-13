@@ -143,6 +143,19 @@ class CardAssignments:
         self._policy()._fresh(bounded, {"installation_id": i, "epoch_id": e})
         return bounded
 
+    def _fresh_all(self, proofs, *, expiry=None):
+        """Check each original proof and their joint deadline at one last sample."""
+        proofs = tuple(proofs)
+        for proof in proofs:
+            self._fresh(proof)
+        now = self._clock()
+        deadlines = [self._deadline(p) for p in proofs]
+        if expiry is not None:
+            deadlines.append(expiry)
+        require(now.tzinfo is timezone.utc and all(p.issued_at <= now for p in proofs)
+                and all(now < deadline for deadline in deadlines))
+        return min(deadlines) if deadlines else None
+
     def authorization(self, account_id):
         auth = self._accounts.authorization(account_id)
         if auth is None:
@@ -209,8 +222,12 @@ class CardAssignments:
         self._fresh(evidence.freshness)
         return event, evidence
 
-    def ingest_desktop(self, raw):
+    def ingest_desktop(self, raw, *, final_checks=None):
         """Apply one verified A05 D event. Caller owns durable commit and ACK.
+
+        A batching caller must collect final_checks and run them immediately
+        before its outer COMMIT, rolling back the whole transaction on failure.
+        No sync/ACK adapter is installed by this seam.
 
         Exact duplicates return False without restoring state or extending TTL.
         Other event families belong to the later common inbox, not this seam.
@@ -222,6 +239,12 @@ class CardAssignments:
                                         (event["event_id"],)).fetchone()
             if previous is not None:
                 require(previous == (digest,))
+                def check_duplicate():
+                    require(self._db.in_transaction)
+                    return self._fresh_all((evidence.freshness,))
+                check_duplicate()
+                if final_checks is not None:
+                    final_checks.append(check_duplicate)
                 return False
             source = self._db.execute("SELECT peer_id,stream_id,last_sequence FROM c16_source").fetchone()
             if source is not None:
@@ -232,15 +255,18 @@ class CardAssignments:
             old = self._record(card)
             kind = event["event_type"]
             if kind in ("card.projection.upsert", "physical.loan.project"):
-                self._project(payload, old, digital=kind == "card.projection.upsert")
+                proofs = self._project(payload, old, digital=kind == "card.projection.upsert")
             elif kind == "reservation.grant":
-                self._grant(payload, old, evidence)
+                proofs = self._grant(payload, old, evidence)
             elif kind == "projection.invalidate":
                 self._invalidate(payload, old)
+                proofs = ()
             else:
-                self._extra_event(event, evidence)
-            # Detect expiry during callbacks/processing before publication.
-            self._fresh(evidence.freshness)
+                proofs = self._extra_event(event, evidence)
+            require(type(proofs) is tuple)
+            proofs = (evidence.freshness, *proofs)
+            expiry = _time(payload["expires_at"]) if kind == "physical.loan.project" else None
+            self._fresh_all(proofs, expiry=expiry)
             columns = tuple(k for k in ENVELOPE if k != "payload")
             self._db.execute("INSERT INTO events(" + ",".join(columns) + ") VALUES (" +
                              ",".join("?" for _ in columns) + ")", tuple(event[k] for k in columns))
@@ -248,7 +274,12 @@ class CardAssignments:
             self._db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)
                 DO UPDATE SET last_sequence=excluded.last_sequence""",
                 (event["peer_id"], event["stream_id"], event["stream_sequence"]))
-            self._fresh(evidence.freshness)
+            def check():
+                require(self._db.in_transaction)
+                return self._fresh_all(proofs, expiry=expiry)
+            check()
+            if final_checks is not None:
+                final_checks.append(check)
             return True
 
     def _allow_physical_projection(self, old, data):
@@ -328,7 +359,7 @@ class CardAssignments:
                          (_pack(data), data["card_id"]))
         self._fresh(original)
         # A grant creates NO assignment. Only authoritative P loan state can.
-        return original
+        return (original,)
 
     def _invalidate(self, data, old):
         require(old is not None and (old[2] == 1 or self._allow_inactive_invalidation(old, data)))
@@ -470,11 +501,7 @@ class CardAssignments:
                 for lid, record, assignment, card in snapshots:
                     require(self._record(card) == record and self._db.execute(
                         "SELECT * FROM assignments WHERE loan_id=?", (lid,)).fetchone() == assignment)
-                for freshness in proofs:
-                    self._fresh(freshness)
-                now = self._clock()
-                require(now.tzinfo is timezone.utc and all(now < deadline for deadline in deadlines)
-                        and all(p.issued_at <= now < self._deadline(p) for p in proofs))
+                return self._fresh_all(proofs, expiry=min(deadlines) if deadlines else None)
             check()
             if final_checks is not None:
                 final_checks.append(check)
@@ -493,8 +520,7 @@ class CardAssignments:
             checks = []
             result = self.mine(policy, session, final_checks=checks)
             def check():
-                for verify in checks:
-                    verify()
+                return min(verify() for verify in checks)
             return ProtectedResult(result, check)
 
         return {"cards.mine": Route(validate, read, read)}

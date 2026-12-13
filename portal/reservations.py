@@ -5,6 +5,7 @@ operation can transfer ownership back to Desktop. The closing ACK/release
 integration requires a trusted durable common sync ACK lookup; no default exists.
 """
 import hashlib
+from datetime import datetime, timezone
 from uuid import uuid4
 from dataclasses import dataclass
 
@@ -12,6 +13,10 @@ from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, 
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
 from . import content_profile as profile
+
+
+def _time_from_evidence(evidence):
+    return datetime.fromtimestamp(evidence.expires_at, timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -79,9 +84,9 @@ class Reservations(CardAssignments):
         self._db.execute("INSERT INTO c64_reservations VALUES (?,?,?,?,?,?)",
                          (data["card_id"], data["generation"], data["handover_id"],
                           data["card_revision"], data["projection_revision"], "digital_ready"))
-        self._fresh(original)
-        self._fresh(accepted)
-        self._fresh(evidence.freshness)
+        proofs = (original, *accepted)
+        self._fresh_all((evidence.freshness, *proofs))
+        return proofs
 
     def card(self, card_id):
         proof = super().card(card_id)
@@ -183,10 +188,7 @@ class Reservations(CardAssignments):
                 for card, record, reservation in snapshots:
                     require(self._record(card) == record and self._latest(card) == reservation)
                     self._no_active(card)
-                for fresh in proofs:
-                    self._fresh(fresh)
-                now = self._clock()
-                require(all(f.issued_at <= now < self._deadline(f) for f in proofs))
+                return self._fresh_all(proofs)
             check()
             if final_checks is not None:
                 final_checks.append(check)
@@ -248,9 +250,8 @@ class Reservations(CardAssignments):
                     and self._record(status.card_id) == record
                     and self._latest(status.card_id) == reservation
                     and self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone() == assignment)
-            for fresh in (actor.freshness,status.freshness,final.freshness):
-                self._fresh(fresh)
-            require(self._clock().timestamp() < evidence.expires_at)
+            return self._fresh_all((actor.freshness,status.freshness,final.freshness),
+                                   expiry=_time_from_evidence(evidence))
         check()
         if final_checks is not None:
             final_checks.append(check)
@@ -317,11 +318,8 @@ class Reservations(CardAssignments):
                     self._accounts._binding(session.account_id),self._record(card),
                     self._latest(card),self._loan_row(loan),
                     self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone()))
-                if readiness is not None:
-                    readiness(True)
-                for fresh in proofs:
-                    self._fresh(fresh)
-                require(self._clock().timestamp() < evidence.expires_at)
+                readiness_proofs = readiness(True) if readiness is not None else ()
+                return self._fresh_all((*proofs,*readiness_proofs), expiry=_time_from_evidence(evidence))
             check()
             if final_checks is not None:
                 final_checks.append(check)
@@ -365,6 +363,7 @@ class Reservations(CardAssignments):
         def append(kind,payload):
             return self._append(kind,payload,event["request_id"],event["operation_id"],
                                 desktop_peer=event["peer_id"])
+        proofs = ()
         if event["event_type"] == "reservation.fence":
             require(data.keys() == {"card_id","generation","handover_id"})
             handover = uuid(data["handover_id"])
@@ -399,7 +398,7 @@ class Reservations(CardAssignments):
                 self._db.execute("INSERT INTO c64_closures VALUES (?,?,?,'unused_fence',NULL,NULL)",
                                  (card,generation,response["event_id"]))
         elif event["event_type"] == "reservation.release":
-            self._release(event,evidence)
+            proofs = self._release(event,evidence)
         elif event["event_type"] == "digital.revoke":
             require(data.keys() == {"card_id","generation","loan_id","reason"})
             loan = uuid(data["loan_id"])
@@ -427,7 +426,8 @@ class Reservations(CardAssignments):
             append("digital.revoke.result",{**source,**result})
         else:
             require(False)
-        self._fresh(evidence.freshness)
+        self._fresh_all((evidence.freshness,*proofs))
+        return proofs
 
     def _verified_ack(self, ack):
         require(type(ack) is dict and ack.keys() == {"stream_id","security_epoch_id",
@@ -535,8 +535,8 @@ class Reservations(CardAssignments):
         old = self._record(card)
         if old is not None and old[1] == DIGITAL and _load(old[4])["generation"] == generation:
             self._db.execute("UPDATE c16_projections SET active=0 WHERE card_id=?",(card,))
-        self._fresh(evidence.freshness)
-        self._fresh(fresh)
+        self._fresh_all((evidence.freshness,fresh))
+        return (fresh,)
 
     def routes(self):
         def available_body(raw):
@@ -550,8 +550,7 @@ class Reservations(CardAssignments):
                 else:
                     result = method(policy,session,evidence,final_checks=checks)
                 def check():
-                    for verify in checks:
-                        verify()
+                    return min(verify() for verify in checks)
                 return ProtectedResult(result, check)
             return call
         def claim_body(raw):

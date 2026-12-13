@@ -15,7 +15,7 @@ from .access_policy import (
 )
 from .card_assignments import _load, _pack, _revision, _time
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
-from .reservations import Reservations
+from .reservations import Reservations, _time_from_evidence
 from .s12_pdf import validate_asset
 
 MAX_SYNC = 8 * 1024 * 1024
@@ -82,9 +82,9 @@ class ProtectedCardDelivery(Reservations):
     pre-015 materials or fallback from the C16 summary/read index.
     """
 
-    def ingest_desktop(self, raw):
+    def ingest_desktop(self, raw, *, final_checks=None):
         require(type(raw) is bytes and 0 < len(raw) <= MAX_SYNC)
-        return super().ingest_desktop(raw)
+        return super().ingest_desktop(raw, final_checks=final_checks)
 
     def _approve(self, raw, asset):
         verify = getattr(self._source, "verify_front", None)
@@ -108,16 +108,16 @@ class ProtectedCardDelivery(Reservations):
             payload_sha256=excluded.payload_sha256,detail=excluded.detail""",
             (data["card_id"], data["projection_revision"], data["card_revision"],
              _digest(raw), _pack(data["card"])))
-        self._fresh_all((approval, *proofs))
-        if not digital:
-            require(self._clock() < _time(data["expires_at"]))
+        proofs = (approval, *proofs)
+        self._fresh_all(proofs, expiry=None if digital else _time(data["expires_at"]))
+        return proofs
 
     def _invalidate(self, data, old):
         super()._invalidate(data, old)
         self._db.execute("DELETE FROM c17_material WHERE card_id=?", (data["card_id"],))
 
     def _extra_event(self, event, evidence):
-        super()._extra_event(event, evidence)
+        proofs = super()._extra_event(event, evidence)
         card = event["payload"]["card_id"]
         old = self._record(card)
         latest = self._latest(card)
@@ -127,6 +127,7 @@ class ProtectedCardDelivery(Reservations):
                 and _load(old[4])["generation"] == latest[0]
                 and latest[4] not in ("digital_ready", "digital_issued")):
             self._db.execute("DELETE FROM c17_material WHERE card_id=?", (card,))
+        return proofs
 
     @staticmethod
     def _body(raw):
@@ -225,13 +226,6 @@ class ProtectedCardDelivery(Reservations):
             dict(request, s12_front=asset),
         )
 
-    def _fresh_all(self, proofs, *, expiry=None):
-        for proof in proofs:
-            self._fresh(proof)
-        now = self._clock()
-        require(all(p.issued_at <= now < self._deadline(p) for p in proofs)
-                and (expiry is None or now < expiry))
-
     def _claim_readiness(self, policy, session, actor, proof, data, loan, date):
         """One shared check for a ready candidate and a NEW atomic claim.
 
@@ -278,6 +272,7 @@ class ProtectedCardDelivery(Reservations):
                         and not self._db.execute("SELECT 1 FROM assignments WHERE card_id=? AND closed_at IS NULL",
                                                  (data["card_id"],)).fetchone())
             self._fresh_all(proofs)
+            return proofs
 
         guard(False)
         return guard
@@ -314,9 +309,12 @@ class ProtectedCardDelivery(Reservations):
             def check():
                 require(self._accounts._binding(session.account_id) == account
                         and final.revision == actor.revision)
+                # Earlier cards may expire during the last candidate's
+                # checks. Preserve their original proofs, not new approvals.
+                proofs = [actor.freshness, final.freshness]
                 for _, guard in accepted:
-                    guard(False)
-                self._fresh_all((actor.freshness, final.freshness))
+                    proofs.extend(guard(False))
+                return self._fresh_all(proofs)
             check()
             if final_checks is not None:
                 final_checks.append(check)
@@ -361,9 +359,8 @@ class ProtectedCardDelivery(Reservations):
                 for request, before, expiry in checks:
                     require(self._snapshot(session, request, material=False) == before)
                     require(expiry is None or self._clock() < expiry)
-                self._fresh_all(proofs)
-                now = self._clock()
-                require(all(expiry is None or now < expiry for _, _, expiry in checks))
+                physical = [expiry for _, _, expiry in checks if expiry is not None]
+                return self._fresh_all(proofs, expiry=min(physical) if physical else None)
 
             check()
             if final_checks is not None:
@@ -409,12 +406,8 @@ class ProtectedCardDelivery(Reservations):
                 # No authority callback after this check. B62 invokes it again
                 # after response encryption/cleanup, still BEFORE commit.
                 require(self._db.in_transaction and self._snapshot(session, request) == before)
-                for proof in fresh:
-                    self._fresh(proof)
-                now = self._clock()
-                require(all(proof.issued_at <= now < self._deadline(proof) for proof in fresh)
-                        and (expiry is None or now < expiry)
-                        and now.timestamp() < evidence.expires_at)
+                envelope = _time_from_evidence(evidence)
+                return self._fresh_all(fresh, expiry=min(expiry,envelope) if expiry is not None else envelope)
 
             final_check()
             return ProtectedResult(result, final_check)
@@ -487,8 +480,7 @@ class ProtectedCardDelivery(Reservations):
                     and self._closed_result(session,binding,receipt) == result
                     and not self._db.execute("SELECT 1 FROM c17_material WHERE card_id=?",
                                              (binding["card_id"],)).fetchone())
-            self._fresh_all(proofs)
-            require(self._clock().timestamp() < evidence.expires_at)
+            return self._fresh_all(proofs, expiry=_time_from_evidence(evidence))
         check()
         if final_checks is not None:
             final_checks.append(check)
@@ -559,8 +551,7 @@ class ProtectedCardDelivery(Reservations):
                     require(profile.loads(evidence.body) == {})
                     result = method(policy, session, final_checks=checks)
                 def check():
-                    for verify in checks:
-                        verify()
+                    return min(verify() for verify in checks)
                 return ProtectedResult(result, check)
             return call
 
