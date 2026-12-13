@@ -4,10 +4,10 @@ CREATE TABLE c64_reservations (
     handover_id TEXT NOT NULL,
     card_revision INTEGER,
     projection_revision INTEGER,
-    state TEXT NOT NULL CHECK(state IN ('digital_ready','digital_issued','digital_return_pending','ownership_unresolved')),
+    state TEXT NOT NULL CHECK(state IN ('digital_ready','digital_issued','digital_return_pending','ownership_unresolved','in_box')),
     PRIMARY KEY(card_id,generation),
-    CHECK((card_revision IS NULL AND projection_revision IS NULL AND state='ownership_unresolved')
-        OR (card_revision>0 AND projection_revision>0))
+    CHECK((card_revision IS NULL AND projection_revision IS NULL AND state IN ('ownership_unresolved','in_box'))
+        OR (card_revision IS NOT NULL AND projection_revision IS NOT NULL AND card_revision>0 AND projection_revision>0))
 ) STRICT;
 CREATE TABLE c64_loans (
     loan_id TEXT PRIMARY KEY,
@@ -56,4 +56,16 @@ CREATE TABLE c64_commands (
     operation_id TEXT NOT NULL UNIQUE,
     event_id TEXT NOT NULL UNIQUE,
     payload_sha256 TEXT NOT NULL
+) STRICT;
+CREATE TABLE c64_closures (
+    card_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    proof_event_id TEXT NOT NULL UNIQUE REFERENCES events(event_id),
+    proof_kind TEXT NOT NULL CHECK(proof_kind IN ('surrender','unused_fence')),
+    surrender_ack BLOB,
+    release_event_id TEXT UNIQUE,
+    FOREIGN KEY(card_id,generation) REFERENCES c64_reservations(card_id,generation),
+    PRIMARY KEY(card_id,generation),
+    CHECK((proof_kind='surrender' AND surrender_ack IS NOT NULL) OR
+          (proof_kind='unused_fence' AND surrender_ack IS NULL))
 ) STRICT;
