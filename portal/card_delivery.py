@@ -138,18 +138,31 @@ class ProtectedCardDelivery(Reservations):
             _revision(data["generation"])
         return data
 
+    def _material_receipt(self, digest, scope):
+        if digest is None or scope not in (DIGITAL, PHYSICAL):
+            return None
+        kind = "card.projection.upsert" if scope == DIGITAL else "physical.loan.project"
+        return self._db.execute("""SELECT e.event_id,e.payload_sha256,r.envelope_sha256,s.peer_id,s.stream_id
+            FROM events e JOIN c16_receipts r ON r.event_id=e.event_id
+            JOIN c16_source s ON e.peer_id=s.peer_id AND e.stream_id=s.stream_id
+            WHERE e.installation_id=? AND e.security_epoch_id=? AND e.event_type=?
+            AND e.payload_sha256=? ORDER BY e.event_id""",
+            (*self._instance(), kind, digest)).fetchall()
+
     def _snapshot(self, session, data):
         """Current persisted evidence, no source callbacks; same writer lock."""
         card, loan = data["card_id"], data["loan_id"]
+        record = self._record(card)
+        material = self._db.execute("""SELECT projection_revision,card_revision,payload_sha256,detail
+                FROM c17_material WHERE card_id=?""", (card,)).fetchone()
         return (
             self._instance(), self._accounts._binding(session.account_id),
             self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone(),
             self._db.execute("SELECT card_revision FROM cards WHERE card_id=?", (card,)).fetchone(),
-            self._record(card), self._latest(card), self._loan_row(loan),
+            record, self._latest(card), self._loan_row(loan),
             self._db.execute("SELECT loan_id FROM c64_loans WHERE card_id=? AND active=1",
                              (card,)).fetchall(),
-            self._db.execute("""SELECT projection_revision,card_revision,payload_sha256,detail
-                FROM c17_material WHERE card_id=?""", (card,)).fetchone(),
+            material, self._material_receipt(material[2], record[1]) if record and material else None,
         )
 
     def _material(self, data, material):
@@ -161,11 +174,7 @@ class ProtectedCardDelivery(Reservations):
         require(len(raw) <= MAX_SYNC and _digest(raw) == material[2])
         # Exact material is bound to the C16 verified incoming event, not
         # merely an asset hash or a stale separately uploaded file.
-        kind = "card.projection.upsert" if data["scope"] == DIGITAL else "physical.loan.project"
-        require(self._db.execute("""SELECT 1 FROM events e JOIN c16_receipts r ON r.event_id=e.event_id
-            JOIN c16_source s ON e.peer_id=s.peer_id AND e.stream_id=s.stream_id
-            WHERE e.installation_id=? AND e.security_epoch_id=? AND e.event_type=?
-            AND e.payload_sha256=?""", (*self._instance(), kind, material[2])).fetchone() is not None)
+        require(bool(self._material_receipt(material[2], data["scope"])))
         return full, raw
 
     def _authorize(self, policy, session, request, before):
@@ -237,8 +246,10 @@ class ProtectedCardDelivery(Reservations):
                 require(self._db.in_transaction and self._snapshot(session, request) == before)
                 for proof in fresh:
                     self._fresh(proof)
-                require(expiry is None or self._clock() < expiry)
-                require(self._clock().timestamp() < evidence.expires_at)
+                now = self._clock()
+                require(all(proof.issued_at <= now < proof.expires_at for proof in fresh)
+                        and (expiry is None or now < expiry)
+                        and now.timestamp() < evidence.expires_at)
 
             final_check()
             return ProtectedResult(result, final_check)
