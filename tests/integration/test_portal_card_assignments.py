@@ -120,7 +120,9 @@ class Setup:
         kind = "physical.loan.project" if physical else "card.projection.upsert"
         data = copy.deepcopy(PAYLOADS[kind])
         data.update(card_id=fixture_id("card", index), projection_revision=1, card_revision=1)
-        data["card"]["base"]["number"] = "TEST-C16-" + str(index)
+        existing = self.db.execute("SELECT number FROM cards WHERE card_id=?",
+                                   (data["card_id"],)).fetchone()
+        data["card"]["base"]["number"] = existing[0] if existing else "TEST-C16-" + str(index)
         data["card"]["addresses"] = [{"address_id": str(uuid4()), "address_revision": 1,
                                       "label": "TEST-PRIVATE-ADDRESS-CANARY"}]
         if physical:
@@ -430,6 +432,124 @@ class AssignmentTests(unittest.TestCase):
         raw=self.f.event("physical.loan.project",changed)
         with self.f.tx():self.denied(self.f.api.ingest_desktop,raw)
         self.assertEqual(self.f.read()["assignments"][0]["cycle_revision"],1)
+
+    def domain_snapshot(self):
+        return {table: self.db.execute("SELECT * FROM " + table + " ORDER BY 1").fetchall()
+                for table in ("cards", "assignments", "c16_projections", "c16_source",
+                              "events", "c16_receipts")}
+
+    def test_new_card_revision_updates_number_and_preserves_identity(self):
+        data = self.f.projection(physical=True)
+        self.f.ingest("physical.loan.project", data)
+        identity = self.db.execute("SELECT card_id,label FROM cards WHERE card_id=?",
+                                   (data["card_id"],)).fetchone()
+        updated = copy.deepcopy(data)
+        updated.update(card_revision=2, projection_revision=2)
+        updated["card"]["base"]["number"] = "TEST-RENUMBERED"
+        self.f.ingest("physical.loan.project", updated)
+        self.assertEqual(self.db.execute("SELECT card_revision,number FROM cards WHERE card_id=?",
+            (data["card_id"],)).fetchone(), (2, "TEST-RENUMBERED"))
+        self.assertEqual(self.db.execute("SELECT card_id,label FROM cards WHERE card_id=?",
+                                         (data["card_id"],)).fetchone(), identity)
+        row = self.f.read()["assignments"][0]
+        self.assertEqual((row["card_id"], row["loan_id"], row["card_revision"], row["number"]),
+                         (data["card_id"], data["loan_id"], 2, "TEST-RENUMBERED"))
+
+    def test_same_revision_rejects_number_conflict_with_and_without_projection(self):
+        data = self.f.projection(physical=True)
+        for projected in (False, True):
+            with self.subTest(projected=projected):
+                if projected:
+                    self.f.ingest("physical.loan.project", data)
+                changed = copy.deepcopy(data)
+                changed["projection_revision"] = 2 if projected else 1
+                changed["card"]["base"]["number"] = "TEST-CONFLICTING-NUMBER"
+                raw = self.f.event("physical.loan.project", changed)
+                before = self.domain_snapshot()
+                with self.f.tx():
+                    self.denied(self.f.api.ingest_desktop, raw)
+                    self.assertEqual(self.domain_snapshot(), before)
+                self.assertEqual(self.domain_snapshot(), before)
+
+    def test_number_uniqueness_conflict_rolls_back_revision_index_and_receipt(self):
+        data = self.f.projection(physical=True)
+        self.f.ingest("physical.loan.project", data)
+        updated = copy.deepcopy(data)
+        updated.update(card_revision=2, projection_revision=2, loan_revision=2,
+                       cycle_revision=2, cycle_start="2026-12-12")
+        updated["card"]["base"]["number"] = self.db.execute(
+            "SELECT number FROM cards WHERE card_id=?", (fixture_id("card", 2),)).fetchone()[0]
+        raw = self.f.event("physical.loan.project", updated)
+        before = self.domain_snapshot()
+        with self.f.tx():
+            self.denied(self.f.api.ingest_desktop, raw)
+            self.assertEqual(self.domain_snapshot(), before)
+        self.assertEqual(self.domain_snapshot(), before)
+
+    def test_number_update_rolls_back_with_outer_transaction(self):
+        data = self.f.projection(physical=True)
+        self.f.ingest("physical.loan.project", data)
+        updated = copy.deepcopy(data)
+        updated.update(card_revision=2, projection_revision=2)
+        updated["card"]["base"]["number"] = "TEST-ROLLED-BACK-NUMBER"
+        raw = self.f.event("physical.loan.project", updated)
+        before = self.domain_snapshot()
+        with self.assertRaisesRegex(RuntimeError, "outer rollback"):
+            with self.f.tx():
+                self.f.api.ingest_desktop(raw)
+                self.assertEqual(self.db.execute("SELECT card_revision,number FROM cards WHERE card_id=?",
+                    (data["card_id"],)).fetchone(), (2, "TEST-ROLLED-BACK-NUMBER"))
+                raise RuntimeError("outer rollback")
+        self.assertEqual(self.domain_snapshot(), before)
+
+    def index_expiry_rollback(self, expiring):
+        start = self.f.now
+        for indexed in (False, True):
+            with self.subTest(indexed=indexed):
+                self.f.now = start
+                _, loan, status = self.f.digital(index=2 if indexed else 1, claimed=indexed)
+                # Exercise both a tentative INSERT and a tentative UPDATE.
+                self.f.status(replace(status, loan_revision=2))
+                short = replace(self.f.fresh(), expires_at=start + timedelta(seconds=5))
+                projection = short if expiring == "projection" else self.f.fresh()
+                get_status = self.f.source.digital_loan_status
+                authorize = self.f.api._accounts.authorization
+                callbacks = []
+
+                def loan_status(lid):
+                    current = get_status(lid)
+                    return replace(current, freshness=short) if expiring == "status" else current
+
+                def delayed_account(account_id):
+                    auth = authorize(account_id)
+                    callbacks.append(account_id)
+                    if len(callbacks) == 1 and expiring == "account":
+                        return replace(auth, freshness=short)
+                    if len(callbacks) == 2:
+                        # The final account proof remains valid, including when
+                        # it replaces a shorter original account proof.
+                        self.f.now += timedelta(seconds=5)
+                    return auth
+
+                before = self.domain_snapshot()
+                with patch.object(self.f.source, "projection_freshness", return_value=projection), \
+                        patch.object(self.f.source, "digital_loan_status", side_effect=loan_status), \
+                        patch.object(self.f.api._accounts, "authorization", side_effect=delayed_account):
+                    with self.f.tx():
+                        self.denied(self.f.api.index_digital_loan, loan)
+                        self.assertEqual(self.domain_snapshot(), before)
+                self.assertEqual(callbacks, [self.f.a, self.f.a])
+                self.assertEqual(self.domain_snapshot(), before)
+                self.assertLess(self.f.now, self.f.until)
+
+    def test_index_rechecks_original_projection_expiry_after_last_account_callback(self):
+        self.index_expiry_rollback("projection")
+
+    def test_index_rechecks_original_status_expiry_after_last_account_callback(self):
+        self.index_expiry_rollback("status")
+
+    def test_index_preserves_original_account_deadline_despite_refreshed_proof(self):
+        self.index_expiry_rollback("account")
 
     def test_rollback_of_intake_and_outer_transaction(self):
         data = self.f.projection(physical=True)

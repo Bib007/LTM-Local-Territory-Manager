@@ -141,3 +141,17 @@ Uvicorn and jsonschema dependencies. The unchanged PR workflows install the full
 pinned environment, run portal/A05/package isolation and actual Chromium tests.
 Record exact results and tested commit in the PR/C2 handoff; local dependency
 failures and skipped browser tests must not be reported as passes.
+
+## C16-R1 revision
+
+A newer authoritative card revision updates both `cards.number` and
+`cards.card_revision` in the same operation savepoint as projection/index/event
+state. An unchanged revision cannot change the persisted number, even before a
+first projection. Unique-number conflicts and outer failure roll everything back.
+
+Digital index updates retain the original projection, P loan status and account
+freshness proofs. After the final account callback, all original proofs and the
+final account proof are checked again without further authority callbacks.
+A refreshed proof cannot extend this operation's original authorization window.
+Clock-advance tests expire each original proof independently at its exact deadline
+while the other proofs remain valid, for both index insertion and update.

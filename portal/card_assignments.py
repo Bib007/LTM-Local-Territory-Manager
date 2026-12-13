@@ -156,8 +156,9 @@ class CardAssignments:
     def _account(self, account, publisher, revision):
         i, e = self._instance()
         from .access_policy import Session
-        self._policy()._actor(Session(uuid(account), uuid(publisher), i, e,
-                                      _revision(revision), "authenticated"))
+        auth, _ = self._policy()._actor(Session(uuid(account), uuid(publisher), i, e,
+                                              _revision(revision), "authenticated"))
+        return auth.freshness
 
     def _envelope(self, raw):
         event = _load(raw)
@@ -227,7 +228,7 @@ class CardAssignments:
                 and data["scope"] == (DIGITAL if digital else PHYSICAL))
         rev, cr = _revision(data["projection_revision"]), _revision(data["card_revision"])
         require(old is None or rev > old[0])
-        cardrow = self._db.execute("SELECT card_revision FROM cards WHERE card_id=?",
+        cardrow = self._db.execute("SELECT card_revision,number FROM cards WHERE card_id=?",
                                   (data["card_id"],)).fetchone()
         require(cardrow is None or cr >= cardrow[0])
         detail = data["card"]
@@ -235,6 +236,7 @@ class CardAssignments:
                 {"base", "addresses", "street_lines", "s12_front"})
         base = self._policy()._base(data)
         require(detail["base"].keys() == set(base) - {"card_id"})
+        require(cardrow is None or cr > cardrow[0] or base["number"] == cardrow[1])
         if old is not None:
             previous = _load(old[4])
             if cr == previous["card_revision"]:
@@ -263,7 +265,8 @@ class CardAssignments:
             self._assignment(data, generation=None)
         minimal = {k: v for k, v in data.items() if k != "card"}
         minimal["card"] = {"base": detail["base"]}
-        self._db.execute("UPDATE cards SET card_revision=? WHERE card_id=?", (cr, data["card_id"]))
+        self._db.execute("UPDATE cards SET card_revision=?,number=? WHERE card_id=?",
+                         (cr, base["number"], data["card_id"]))
         self._db.execute("""INSERT INTO c16_projections VALUES (?,?,?,1,?,?,NULL)
             ON CONFLICT(card_id) DO UPDATE SET projection_revision=excluded.projection_revision,
             scope=excluded.scope,active=1,generation_high_water=excluded.generation_high_water,
@@ -349,7 +352,7 @@ class CardAssignments:
             require(type(status) is DigitalLoanStatus and status.active is True
                     and status.fenced is False and status.loan_id == loan_id)
             self._fresh(status.freshness)
-            self._account(status.account_id, status.publisher_id, status.auth_revision)
+            account_freshness = self._account(status.account_id, status.publisher_id, status.auth_revision)
             proof = self.card(status.card_id)
             data = proof.payload
             self._policy()._grant(proof, data)
@@ -363,8 +366,12 @@ class CardAssignments:
                 "loan_revision", "cycle_revision", "auth_revision", "issued_date", "cycle_start")}
             assignment["scope"] = DIGITAL
             self._assignment(assignment, generation=status.generation)
-            self._fresh(status.freshness)
-            self._account(status.account_id, status.publisher_id, status.auth_revision)
+            final_account = self._account(status.account_id, status.publisher_id, status.auth_revision)
+            # Last potentially delaying authority callback has returned. Keep
+            # every original proof: a refreshed account/projection cannot extend
+            # the deadline that authorized this operation's tentative mutation.
+            for freshness in (status.freshness, proof.freshness, account_freshness, final_account):
+                self._fresh(freshness)
 
     def mine(self, policy, session, *, loan_id=None):
         """Minimal summaries. IDs are lookups; identity comes solely from B11.
