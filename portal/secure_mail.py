@@ -37,7 +37,8 @@ def local_token(path):
 
 
 SENDER = "noreply@auth.localterritorymanager.com"
-POLL_DELAYS = (0, 1, 2, 4, 8, 12)
+POLL_OFFSETS = (0, 1, 3, 7, 15, 27, 39, 51, 59)
+POLL_SECONDS = 60
 MAX_RESPONSE = 65536
 
 
@@ -90,14 +91,21 @@ class BrevoMail:
         # No recipient, API key, code or handle in the query.
         path = "/v3/smtp/statistics/events?" + urlencode(
             {"messageId":mid,"limit":50,"sort":"desc","days":2})
-        end = time.monotonic()+45
-        for delay in POLL_DELAYS:
+        # Absolute offsets keep network latency from accumulating across polls.
+        began = time.monotonic()
+        end = began + POLL_SECONDS
+        for offset in POLL_OFFSETS:
             now, expires = check()
-            if now+delay >= expires or time.monotonic()+delay >= end:
+            delay = began + offset - time.monotonic()
+            if offset and delay <= 0:
+                continue
+            if now + max(0,delay) >= expires or time.monotonic() >= end:
                 return "uncertain"
-            if delay:
+            if delay > 0:
                 time.sleep(delay)
             check()
+            if time.monotonic() >= end:
+                return "uncertain"
             with closing(self._connection(ctx)) as conn:
                 conn.connect()
                 check()

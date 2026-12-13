@@ -159,11 +159,31 @@ class Isolated(unittest.TestCase):
         self.response.status = 201
         self.report.read.side_effect = lambda _:self.events("deferred")
         self.assertEqual(self.resend(),"uncertain")
-        self.assertEqual(len(self.polls),6)
+        self.assertEqual(len(self.polls),9)
         self.report.read.side_effect = lambda _:(self.f.advance(TTL),self.events("delivered"))[1]
         self.assertEqual(self.resend(),"expired")
         self.assertEqual(self.resend(),"denied")
         self.assertFalse(self.handles)
+
+    def test_minute_window_one_submission(self):
+        ticks = [0]
+        self.sleep.side_effect = lambda delay: ticks.append(ticks[-1]+delay)
+        self.report.read.side_effect = lambda _: self.events("delivered") if ticks[-1]>=59 else self.events()
+        with patch("portal.secure_mail.time.monotonic",side_effect=lambda:ticks[-1]):
+            self.assertEqual(self.send(),"accepted")
+        self.assertEqual(ticks,[0,1,3,7,15,27,39,51,59])
+        self.assertEqual((len(self.inbox),len(self.handles)),(1,1))
+
+    def test_response_at_sixty_seconds_never_unlocks(self):
+        ticks = [0]
+        def late(_):
+            ticks[0] = 60
+            return self.events("delivered")
+        self.report.read.side_effect = late
+        with patch("portal.secure_mail.time.monotonic",side_effect=lambda:ticks[0]):
+            self.assertEqual(self.send(),"uncertain")
+        self.assertEqual((len(self.inbox),len(self.polls),len(self.handles)),(1,1,0))
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c15_codes").fetchone(),(0,))
 
     def test_exact_delivery_after_delay(self):
         self.report.read.side_effect = [self.events(),self.events("deferred"),
@@ -177,7 +197,7 @@ class Isolated(unittest.TestCase):
     def test_201_without_matching_event_never_unlocks(self):
         self.report.read.side_effect = lambda _:self.events("delivered",email="other@example.invalid")
         self.assertEqual(self.send(),"uncertain")
-        self.assertEqual((len(self.inbox),len(self.polls)),(1,6))
+        self.assertEqual((len(self.inbox),len(self.polls)),(1,9))
         self.report.read.side_effect = lambda _:self.events("delivered",messageId="<other@relay.example.invalid>")
         self.assertEqual(self.resend(),"uncertain")
         self.assertFalse(self.handles)

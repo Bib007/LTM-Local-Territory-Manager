@@ -40,8 +40,9 @@ adresse eller nøgle i URL. Brevos besked-id URL-kodes som filter i
 [GET /v3/smtp/statistics/events](https://developers.brevo.com/reference/get-email-event-report).
 Ingen vedvarende lagring af API-svar, eventdata eller besked-id.
 
-Højst seks GET med ventetider 0, 1, 2, 4, 8, 12 sekunder. Stop før næste
-forsøg ved udløbet OTP eller 45 sekunders pollingbudget. Budgettet
+Højst ni GET efter 0, 1, 3, 7, 15, 27, 39, 51 og 59 sekunder fra pollingstart.
+Spring passerede tidspunkter over. Der sendes kun én POST. Stop før næste
+forsøg ved udløbet OTP eller 60 sekunders pollingbudget. Budgettet
 kontrolleres igen efter netværkskald. Socket-timeout er fire sekunder pr.
 operation. Kun delivered med eksakt messageId og email samt tidszoneangivet
 date mellem afsendelsessekund og aktuel tid inden udløb kan bruges. Hvis
