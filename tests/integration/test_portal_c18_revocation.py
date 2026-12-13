@@ -585,6 +585,35 @@ class RevocationExpiryTests(unittest.TestCase):
         self.assertEqual(self.snapshot(journal=True),before)
         self.assertIn("addresses",client.send("cards.detail",binding))
 
+    def test_r1_final_utc_sample_retains_b62_clock_rollback_latch(self):
+        client, _, binding = self.digital()
+        transport = self.fixture.transport
+        route = transport._routes["cards.detail"]
+        original_deadline = transport._check_message_deadline
+        passed, rollback = [], []
+        def handler(*args):
+            result = route.handler(*args)
+            def final():
+                deadline = result.final_check()
+                passed.append(True)
+                return deadline
+            return replace(result,final_check=final)
+        def last_message(message):
+            keys = original_deadline(message)
+            if passed and not rollback:
+                # The last ordinary message check has already succeeded.
+                rollback.append(True)
+                self.fixture.utc -= timedelta(seconds=1)
+            return keys
+        before = self.snapshot(journal=True)
+        with patch.dict(transport._routes,{"cards.detail":Route(route.validate,handler,route.retry)}), \
+             patch.object(transport,"_check_message_deadline",side_effect=last_message):
+            self.reject(client,"cards.detail",binding)
+        self.assertEqual(passed,[True])
+        self.assertEqual(rollback,[True])
+        self.assertTrue(transport._clock_failed)
+        self.assertEqual(self.snapshot(journal=True),before)
+
     def test_r1_return_retry_original_actor_proof_and_neutral_physical(self):
         client, _, binding = self.digital()
         physical = self.f.projection(physical=True,index=2)

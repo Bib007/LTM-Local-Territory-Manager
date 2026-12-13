@@ -197,7 +197,7 @@ class ContentTransport:
                 db.execute("ROLLBACK")
             raise
 
-    def _time(self):
+    def _checked_utc(self):
         with self._clock_lock:
             p.require(not self._clock_failed)
             value = self._clock()
@@ -207,7 +207,10 @@ class ContentTransport:
                 self._clock_failed = True
                 raise p.Denied()
             self._last_utc = current
-            return current
+            return value
+
+    def _time(self):
+        return int(self._checked_utc().timestamp())
 
     def _descriptor(self, keys, instance):
         s, e = keys.public()
@@ -591,7 +594,9 @@ class ContentTransport:
                     # One final pair of clock samples checks the original
                     # UTC and monotonic caps together.
                     p.require(all(type(b) is CommitBounds for b in bounds))
-                    utc = self._clock()
+                    # Preserve B62's existing clock-rollback latch even at
+                    # the new final (sub-second UTC proof) sample.
+                    utc = self._checked_utc()
                     mono = self._b11._now()
                     p.require(isinstance(utc,datetime) and utc.tzinfo is timezone.utc
                               and m["issued_at"] <= utc.timestamp() < m["expires_at"]
