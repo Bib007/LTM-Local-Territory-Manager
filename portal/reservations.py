@@ -451,6 +451,8 @@ class Reservations(CardAssignments):
         require(closure is not None and closure[:2] == (uuid(data["proof_event_id"]),data["proof_kind"])
                 and closure[3] is None)
         proof = self._proof_event(closure[0])
+        require(proof["event_type"] == ("reservation.surrender" if closure[1] == "surrender" else "reservation.fence.result")
+                and proof["payload"]["tombstone"] is True)
         require(proof["payload"]["card_id"] == card and proof["payload"]["generation"] == generation
                 and proof["payload"]["handover_id"] == data["handover_id"] and
                 proof["stream_id"] == data["closing_stream_id"] and
