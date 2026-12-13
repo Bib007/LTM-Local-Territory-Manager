@@ -2,15 +2,31 @@
 
 Only a verified C16 grant can create digital_ready. No timeout or browser
 operation can transfer ownership back to Desktop. The closing ACK/release
-integration is intentionally absent until a durable common sync journal exists.
+integration requires a trusted durable common sync ACK lookup; no default exists.
 """
 import hashlib
 from uuid import uuid4
+from dataclasses import dataclass
 
-from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, require, uuid
+from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, require, uuid
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
 from .content_transport import Route, VerifiedEnvelope
 from . import content_profile as profile
+
+
+@dataclass(frozen=True)
+class ClosingAckEvidence:
+    """Trusted adapter result from authenticated durable ACK/restore journal.
+
+    Exact A05 ACK bytes and both installation identities are bound. Merely
+    parsing a caller-supplied ACK, or reconstructing it from P's outbox, is
+    explicitly not a valid implementation of verify_closing_ack.
+    """
+    installation_id: str
+    peer_id: str
+    epoch_id: str
+    ack: bytes
+    freshness: Freshness
 
 
 class Reservations(CardAssignments):
@@ -20,7 +36,7 @@ class Reservations(CardAssignments):
     local outbox must not be sent until D/P pairing and the common sync
     transport can verify and adopt its stream. No automatic stream rotation.
     """
-    _event_types = TYPES | {"reservation.fence", "digital.revoke"}
+    _event_types = TYPES | {"reservation.fence", "digital.revoke", "reservation.release"}
     _claim_keys = {"card_id", "card_revision", "projection_revision",
                    "generation", "idempotency_key"}
 
@@ -34,13 +50,28 @@ class Reservations(CardAssignments):
             WHERE card_id=? ORDER BY generation DESC LIMIT 1""", (uuid(card),)).fetchone()
 
     def _project(self, data, old, *, digital):
-        # Until a verified release exists, neither another generation nor a
-        # physical replacement may adopt this card. No implicit D ownership.
-        require(self._latest(data["card_id"]) is None)
+        latest = self._latest(data["card_id"])
+        require(latest is None or latest[4] == "in_box")
+        # A migrated C16-only digital generation is not proved released.
+        require(latest is not None or old is None or old[1] != DIGITAL)
+        if digital and latest is not None:
+            require(_revision(data["generation"]) > latest[0])
         super()._project(data, old, digital=digital)
 
+    def _allow_physical_projection(self, old, data):
+        if super()._allow_physical_projection(old,data):
+            return True
+        latest = self._latest(data["card_id"])
+        return old[2] == 0 and latest is not None and latest[4] == "in_box"
+
+    def _allow_inactive_invalidation(self, old, data):
+        latest = self._latest(data["card_id"])
+        return (old[1] == DIGITAL and latest is not None and latest[4] == "in_box"
+                and old[0] == _load(old[4])["projection_revision"])
+
     def _grant(self, data, old, evidence):
-        require(self._latest(data["card_id"]) is None)
+        latest = self._latest(data["card_id"])
+        require(latest is None or (latest[4] == "in_box" and data["generation"] > latest[0]))
         require(old is not None)
         original = self._source.projection_freshness(old[4])
         self._fresh(original)
@@ -267,13 +298,14 @@ class Reservations(CardAssignments):
             handover = uuid(data["handover_id"])
             source["handover_id"] = handover
             record = self._record(card)
-            if latest is None:
-                # A legacy grant is not proven unused. A projection alone is
-                # safe to fence, only if its generation and handover match.
-                require(record is None or record[5] is None)
+            if latest is None or (latest[4] == "in_box" and generation > latest[0]):
+                # Legacy grants cannot be assumed unused. A previously released
+                # generation is historical; a new pending projection must match.
                 if record is not None and record[1] == DIGITAL:
                     old = _load(record[4])
-                    require((old["generation"],old["handover_id"]) == (generation,handover))
+                    if latest is None or old["generation"] > latest[0]:
+                        require(record[5] is None and
+                                (old["generation"],old["handover_id"]) == (generation,handover))
                 self._db.execute("INSERT INTO c64_reservations VALUES (?,?,?,NULL,NULL,'ownership_unresolved')",
                                  (card,generation,handover))
                 result = dict(status="fenced",tombstone=True)
@@ -289,8 +321,13 @@ class Reservations(CardAssignments):
                 require(active is not None)
                 result = dict(status="active_loan",loan_id=active[0])
             else:
-                result = dict(status="rejected",reason="generation_fenced")
-            append("reservation.fence.result",{**source,**result})
+                result = dict(status="rejected",reason="conflict" if latest[4] == "digital_return_pending" else "generation_fenced")
+            response = append("reservation.fence.result",{**source,**result})
+            if result["status"] == "fenced":
+                self._db.execute("INSERT INTO c64_closures VALUES (?,?,?,'unused_fence',NULL,NULL)",
+                                 (card,generation,response["event_id"]))
+        elif event["event_type"] == "reservation.release":
+            self._release(event,evidence)
         elif event["event_type"] == "digital.revoke":
             require(data.keys() == {"card_id","generation","loan_id","reason"})
             loan = uuid(data["loan_id"])
@@ -317,7 +354,7 @@ class Reservations(CardAssignments):
                 result = dict(status="closed",return_event_id=returned["event_id"],
                               return_sequence=returned["stream_sequence"],final_loan_revision=revision)
             else:
-                require(latest[4] == "digital_return_pending")
+                require(latest[4] in ("digital_return_pending","ownership_unresolved","in_box"))
                 original = self._db.execute("SELECT envelope FROM c64_outbox WHERE event_id=?",
                                             (row["return_event_id"],)).fetchone()
                 require(original is not None)
@@ -328,6 +365,113 @@ class Reservations(CardAssignments):
         else:
             require(False)
         self._fresh(evidence.freshness)
+
+    def _verified_ack(self, ack):
+        require(type(ack) is dict and ack.keys() == {"stream_id","security_epoch_id",
+            "contiguous_sequence","committed_watermark","commit_id"})
+        i, epoch = self._instance()
+        saved = self._db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchone()
+        require(saved is not None and saved[1:] == (i,epoch,uuid(ack["stream_id"]))
+                and ack["security_epoch_id"] == epoch)
+        w = _revision(ack["contiguous_sequence"])
+        require(w == _revision(ack["committed_watermark"]))
+        uuid(ack["commit_id"])
+        # P must actually have a complete durable prefix; an ACK-shaped
+        # payload or max(sequence) alone cannot establish D commit.
+        count = self._db.execute("""SELECT count(*) FROM events e JOIN c64_outbox o ON o.event_id=e.event_id
+            WHERE e.installation_id=? AND e.peer_id=? AND e.security_epoch_id=? AND e.stream_id=?
+            AND e.stream_sequence BETWEEN 1 AND ?""", (*saved,w)).fetchone()[0]
+        require(count == w)
+        raw = _pack(ack)
+        verify = getattr(self._source,"verify_closing_ack",None)
+        require(callable(verify))
+        proof = verify(raw)
+        require(type(proof) is ClosingAckEvidence and
+                (proof.installation_id,proof.peer_id,proof.epoch_id,proof.ack) == (*saved[:3],raw))
+        self._fresh(proof.freshness)
+        return proof.freshness
+
+    def _closure(self, card, generation):
+        return self._db.execute("""SELECT proof_event_id,proof_kind,surrender_ack,release_event_id
+            FROM c64_closures WHERE card_id=? AND generation=?""",(card,generation)).fetchone()
+
+    def _proof_event(self, event_id):
+        row = self._db.execute("SELECT envelope FROM c64_outbox WHERE event_id=?",(uuid(event_id),)).fetchone()
+        require(row is not None)
+        event = _load(row[0])
+        require(event["event_id"] == event_id)
+        return event
+
+    def _no_active(self, card):
+        require(not self._db.execute("SELECT 1 FROM c64_loans WHERE card_id=? AND active=1",(card,)).fetchone())
+        require(not self._db.execute("SELECT 1 FROM assignments WHERE card_id=? AND closed_at IS NULL",(card,)).fetchone())
+
+    def surrender(self, card, generation, handover, ack):
+        """Internal sync seam, never a browser route; outer caller commits."""
+        with self._atomic():
+            latest = self._latest(uuid(card))
+            require(latest is not None and latest[:2] == (_revision(generation),uuid(handover)))
+            self._no_active(card)
+            fresh = self._verified_ack(ack)
+            existing = self._closure(card,generation)
+            if existing is not None:
+                require(existing[1] == "surrender" and existing[2] == _pack(ack))
+                result = self._proof_event(existing[0])
+                self._fresh(fresh)
+                return result
+            require(latest[4] == "digital_return_pending")
+            # This local implementation owns only C64 events. Require the
+            # whole current P prefix to be durably acknowledged before surrender.
+            saved = self._db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchone()
+            high = self._db.execute("""SELECT MAX(stream_sequence) FROM events
+                WHERE installation_id=? AND peer_id=? AND security_epoch_id=? AND stream_id=?""",saved).fetchone()[0]
+            require(high == ack["committed_watermark"])
+            require(self._db.execute("SELECT 1 FROM c64_loans WHERE card_id=? AND generation=? AND active=0",
+                                     (card,generation)).fetchone() is not None)
+            event = self._append("reservation.surrender",dict(card_id=card,generation=generation,
+                handover_id=handover,closing_stream_id=ack["stream_id"],
+                closing_watermark=ack["committed_watermark"],closing_commit_id=ack["commit_id"],
+                tombstone=True),str(uuid4()),str(uuid4()))
+            self._db.execute("INSERT INTO c64_closures VALUES (?,?,?,'surrender',?,NULL)",
+                             (card,generation,event["event_id"],_pack(ack)))
+            self._db.execute("UPDATE c64_reservations SET state='ownership_unresolved' WHERE card_id=? AND generation=?",
+                             (card,generation))
+            self._fresh(fresh)
+            return event
+
+    def _release(self, event, evidence):
+        data = event["payload"]
+        require(data.keys() == {"card_id","generation","handover_id","closing_watermark","target",
+                "proof_event_id","proof_kind","closing_stream_id","closing_commit_id"} and data["target"] == "in_box")
+        card,generation = data["card_id"],data["generation"]
+        latest = self._latest(card)
+        require(latest is not None and latest[:2] == (generation,uuid(data["handover_id"]))
+                and latest[4] == "ownership_unresolved")
+        closure = self._closure(card,generation)
+        require(closure is not None and closure[:2] == (uuid(data["proof_event_id"]),data["proof_kind"])
+                and closure[3] is None)
+        proof = self._proof_event(closure[0])
+        require(proof["payload"]["card_id"] == card and proof["payload"]["generation"] == generation
+                and proof["payload"]["handover_id"] == data["handover_id"] and
+                proof["stream_id"] == data["closing_stream_id"] and
+                _revision(data["closing_watermark"]) >= proof["stream_sequence"])
+        self._no_active(card)
+        fresh = self._verified_ack(dict(stream_id=data["closing_stream_id"],security_epoch_id=event["security_epoch_id"],
+            contiguous_sequence=data["closing_watermark"],committed_watermark=data["closing_watermark"],
+            commit_id=data["closing_commit_id"]))
+        self._fresh(evidence.freshness)
+        self._fresh(fresh)
+        # This is a projection of D's verified committed box ownership, not
+        # a P instruction that releases physical stock. Preserve every tombstone.
+        self._db.execute("UPDATE c64_closures SET release_event_id=? WHERE card_id=? AND generation=?",
+                         (event["event_id"],card,generation))
+        self._db.execute("UPDATE c64_reservations SET state='in_box' WHERE card_id=? AND generation=?",
+                         (card,generation))
+        old = self._record(card)
+        if old is not None and old[1] == DIGITAL and _load(old[4])["generation"] == generation:
+            self._db.execute("UPDATE c16_projections SET active=0 WHERE card_id=?",(card,))
+        self._fresh(evidence.freshness)
+        self._fresh(fresh)
 
     def routes(self):
         def available_body(raw):
