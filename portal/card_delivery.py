@@ -109,6 +109,8 @@ class ProtectedCardDelivery(Reservations):
             (data["card_id"], data["projection_revision"], data["card_revision"],
              _digest(raw), _pack(data["card"])))
         self._fresh_all((approval, *proofs))
+        if not digital:
+            require(self._clock() < _time(data["expires_at"]))
 
     def _invalidate(self, data, old):
         super()._invalidate(data, old)

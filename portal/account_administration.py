@@ -9,7 +9,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from .access_policy import (
-    AccessDenied, Authorization, Freshness, ROLES, positive, require, uuid,
+    AccessDenied, Authorization, Freshness, ROLES, emergency_stopped, positive, require, uuid,
 )
 
 MAX_REVISION = 2**63 - 1
@@ -29,6 +29,14 @@ class AccountCommand:
     # C18 internal local-control binding. Never a browser-supplied actor.
     actor_account_id: str | None = None
     actor_auth_revision: int | None = None
+
+
+@dataclass(frozen=True)
+class EmergencyStopCommand:
+    """Trusted local-control command, never a public browser operation."""
+    command_id: str
+    actor_account_id: str
+    actor_auth_revision: int
 
 
 @dataclass(frozen=True)
@@ -59,10 +67,11 @@ class AccountAdministration:
     """
 
     def __init__(self, connection, *, verify_desktop=None, verify_local=None,
-                 freshness_for=None):
+                 freshness_for=None, verify_local_stop=None):
         self._db = connection
         self._verify_desktop = verify_desktop
         self._verify_local = verify_local
+        self._verify_local_stop = verify_local_stop
         self._freshness_for = freshness_for
 
     def _instance(self):
@@ -131,6 +140,8 @@ class AccountAdministration:
     def authorization(self, account_id):
         """B09 Authorization provider. No cached evidence or fabricated freshness."""
         installation, epoch = self._instance()
+        if emergency_stopped(self._db):
+            return None
         current = self.state(account_id)
         if current is None or not current.enabled or current.local_deny:
             return None
@@ -143,6 +154,44 @@ class AccountAdministration:
         return Authorization(current.account_id, current.publisher_id, current.group_id,
                              current.role, current.revision, current.enabled,
                              current.local_deny, proof)
+
+    def activate_emergency_stop(self, command):
+        """Irreversible local deny latch until a separately approved recovery.
+
+        The trusted local verifier authenticates the exact command and actor
+        with separate local-control credentials. No D proof or public session
+        is sufficient by itself. A current enabled domain admin is mandatory.
+        Never mutate a loan, reservation, grant or synchronization watermark.
+        """
+        require(self._db.in_transaction and type(command) is EmergencyStopCommand
+                and self._db.execute("PRAGMA user_version").fetchone()[0] >= 16
+                and self._db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
+        self._db.execute("SAVEPOINT c18_emergency_stop")
+        try:
+            self._db.execute("UPDATE instance SET ib_enabled=ib_enabled")
+            installation, epoch = self._instance()
+            uuid(command.command_id)
+            uuid(command.actor_account_id)
+            positive(command.actor_auth_revision)
+            verify = self._verify_local_stop
+            require(callable(verify) and verify(command, installation, epoch) is True)
+            actor = self.state(command.actor_account_id)
+            require(actor is not None and actor.enabled and not actor.local_deny
+                    and actor.role == "administrator" and actor.revision == command.actor_auth_revision)
+            existing = self._db.execute("SELECT command_id,actor_account_id,actor_auth_revision,installation_id,epoch_id "
+                                        "FROM c18_emergency_stop WHERE singleton=1").fetchone()
+            expected = (command.command_id,command.actor_account_id,command.actor_auth_revision,installation,epoch)
+            if existing is None:
+                self._db.execute("INSERT INTO c18_emergency_stop VALUES (1,?,?,?,?,?)", expected)
+            else:
+                require(existing == expected)
+            self._db.execute("RELEASE c18_emergency_stop")
+        except BaseException as exc:
+            self._db.execute("ROLLBACK TO c18_emergency_stop")
+            self._db.execute("RELEASE c18_emergency_stop")
+            if isinstance(exc, sqlite3.IntegrityError):
+                raise AccessDenied() from None
+            raise
 
     def apply(self, command):
         """Apply one command atomically; failure rolls back only this operation.

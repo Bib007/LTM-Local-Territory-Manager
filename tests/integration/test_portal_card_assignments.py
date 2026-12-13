@@ -87,7 +87,7 @@ class Setup:
 
     def fresh(self):
         return Freshness(self.i, self.e, self.issued, self.until,
-                         self.valid_freshness)
+                         self.valid_freshness, clock_skew_seconds=0)
 
     def accounts(self, db):
         return AccountAdministration(db, verify_desktop=lambda c,i,e: True,

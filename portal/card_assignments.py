@@ -23,6 +23,7 @@ from .account_administration import MAX_REVISION
 LIMIT = 8 * 1024 * 1024
 # O06 synthetic development maximum, not a production approval.
 MAX_OFFLINE_FRESHNESS = timedelta(hours=8)
+MAX_CLOCK_SKEW_SECONDS = 60
 ENVELOPE = frozenset("""contract_version installation_id peer_id security_epoch_id
     operation_id request_id occurred_at event_id stream_id stream_sequence
     event_type payload_sha256 payload""".split())
@@ -130,7 +131,9 @@ class CardAssignments:
     def _deadline(proof):
         require(type(proof) is Freshness and isinstance(proof.issued_at, datetime)
                 and isinstance(proof.expires_at, datetime)
-                and proof.issued_at.tzinfo is timezone.utc and proof.expires_at.tzinfo is timezone.utc)
+                and proof.issued_at.tzinfo is timezone.utc and proof.expires_at.tzinfo is timezone.utc
+                and type(proof.clock_skew_seconds) in (int, float)
+                and abs(proof.clock_skew_seconds) <= MAX_CLOCK_SKEW_SECONDS)
         return min(proof.expires_at, proof.issued_at + MAX_OFFLINE_FRESHNESS)
 
     def _fresh(self, proof):

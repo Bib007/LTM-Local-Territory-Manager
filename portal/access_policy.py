@@ -108,6 +108,9 @@ class Freshness:
     issued_at: datetime
     expires_at: datetime
     verified: bool
+    # C18 card authority requires an authenticated measurement from the
+    # trusted adapter, not an estimate derived from the client's clock.
+    clock_skew_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -221,6 +224,12 @@ def _utc(value):
     return isinstance(value, datetime) and value.tzinfo is timezone.utc
 
 
+def emergency_stopped(db):
+    """Durable C18 deny latch, independent of epochs, sessions and D freshness."""
+    return (db.execute("PRAGMA user_version").fetchone()[0] >= 16
+            and db.execute("SELECT 1 FROM c18_emergency_stop WHERE singleton=1").fetchone() is not None)
+
+
 class AccessPolicy:
     def __init__(self, connection, authority: Authority, *, clock=None):
         self._db = connection
@@ -247,7 +256,8 @@ class AccessPolicy:
                 and proof.issued_at <= now < proof.expires_at)
 
     def _actor(self, session):
-        require(type(session) is Session and session.kind == "authenticated")
+        require(type(session) is Session and session.kind == "authenticated"
+                and not emergency_stopped(self._db))
         uuid(session.account_id)
         uuid(session.publisher_id)
         positive(session.auth_revision)

@@ -11,3 +11,11 @@ CREATE TABLE c18_return_receipts (
     UNIQUE(account_id,epoch_id,operation_id),
     UNIQUE(account_id,epoch_id,idempotency_key)
 ) STRICT;
+CREATE TABLE c18_emergency_stop (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    command_id TEXT NOT NULL UNIQUE,
+    actor_account_id TEXT NOT NULL REFERENCES accounts(account_id),
+    actor_auth_revision INTEGER NOT NULL CHECK(actor_auth_revision>0),
+    installation_id TEXT NOT NULL,
+    epoch_id TEXT NOT NULL
+) STRICT;

@@ -17,7 +17,7 @@ from math import isfinite
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .access_policy import AccessDenied, AccessPolicy, Session, require, uuid, positive
+from .access_policy import AccessDenied, AccessPolicy, Session, emergency_stopped, require, uuid, positive
 from .account_administration import AccountAdministration
 
 IDLE = 30 * 60
@@ -428,7 +428,7 @@ class SessionSecurity:
                 # B62 may spend time sealing the result. Preserve the original
                 # monotonic session cap, and read durable deny/revision again.
                 state = AccountAdministration(self._db).state(ctx.account_id)
-                require(state is not None and state.enabled and not state.local_deny
+                require(not emergency_stopped(self._db) and state is not None and state.enabled and not state.local_deny
                         and (state.publisher_id,state.revision) == (ctx.publisher_id,ctx.revision))
                 self._recheck(request, ("authenticated",), ctx, caps=(until,))
             final_checks.append(check)
