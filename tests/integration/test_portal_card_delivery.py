@@ -432,6 +432,8 @@ class DeliveryTests(unittest.TestCase):
                     self.assertNotIn(canary.encode(),raw)
                     self.assertNotIn(canary.encode(),raw2)
                     self.assertNotIn(canary,output.getvalue())
+                    for table in ("b62_nonces","b62_domain_requests"):
+                        self.assertNotIn(canary,str(self.f.db.execute("SELECT * FROM "+table).fetchall()))
         finally:
             root.removeHandler(handler)
         retry = client.prepare("cards.s12",body,request_id=msg["request_id"],operation_id=msg["operation_id"])
@@ -449,6 +451,10 @@ class MigrationTests(unittest.TestCase):
                 f=c64.Setup(db)
                 data,_,_=f.digital(claimed=False)
                 f.claim(f.evidence(f.body(data)))
+                # Fixture-only evidence tables are NOT part of the production
+                # schema. Keep the actual C16/C64 records and remove helpers.
+                for table in ("test_c16_events","test_c16_proofs","test_c16_loans"):
+                    db.execute("DROP TABLE "+table)
                 before=db.execute("SELECT * FROM schema_migrations").fetchall()
                 loans=db.execute("SELECT * FROM c64_loans").fetchall()
                 scripts=_scripts()
