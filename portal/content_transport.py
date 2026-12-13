@@ -88,6 +88,17 @@ class Route:
 
 
 @dataclass(frozen=True, repr=False)
+class ProtectedResult:
+    """Trusted C17 response plus original-proof guard; never serialized.
+
+    Guard runs after the encrypted response is prepared, under the same
+    writer lock and before commit. No result or guard is cached.
+    """
+    result: dict
+    final_check: object
+
+
+@dataclass(frozen=True, repr=False)
 class Binding:
     session_id: str
     client_id: str
@@ -416,7 +427,7 @@ class ContentTransport:
                       server_challenge=challenge)
         return result, cookie_header(secret.token)
 
-    def _dispatch(self, m, ctx, binding, request, evidence, now):
+    def _dispatch(self, m, ctx, binding, request, evidence, now, final_checks):
         op, payload = m["operation"], m["payload"]
         self._journal.reserve(m)
         if op in AUTH:
@@ -468,6 +479,15 @@ class ContentTransport:
             self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
+            if op in ("cards.detail", "cards.s12"):
+                p.require(type(result) is ProtectedResult and callable(result.final_check))
+                guard = result.final_check
+                def final_check():
+                    self._b11._recheck(request, ("authenticated",), ctx)
+                    p.require(self._binding(ctx.session_id) == binding)
+                    guard()
+                final_checks.append(final_check)
+                result = result.result
             p.require(type(result) is dict)
             return result
         return self._b11._protected_locked(request, now, op, evidence.body, handler), None
@@ -494,6 +514,7 @@ class ContentTransport:
                 peek = p.validate_message(parsed.peek(), self._time())
                 p.require(peek["direction"] == p.B2P
                           and self._check_message_deadline(peek) is keys)
+                final_checks = []
                 if peek["operation"] == "bootstrap.begin":
                     self._b11._rate(now, "start")
                     p.require(set(peek["payload"]) == {"signing_jwk", "encryption_jwk", "client_challenge"})
@@ -545,7 +566,7 @@ class ContentTransport:
                         self._b11._recheck(req, ("pre_auth",), ctx)
                         p.require(self._binding(ctx.session_id) == binding
                                   and self._check_message_deadline(m) is keys)
-                    result, cookie = self._dispatch(m, ctx, binding, req, evidence, now)
+                    result, cookie = self._dispatch(m, ctx, binding, req, evidence, now, final_checks)
                 # Recheck profile TTL after trusted callbacks; fail closed if
                 # encryption/validation cannot finish before request expiry.
                 p.require(type(result) is dict and self._check_message_deadline(m) is keys)
@@ -554,6 +575,8 @@ class ContentTransport:
                 if self._auth_finalize is not None and evidence is not None and m["operation"] in (
                         "auth.options", "auth.complete", "auth.recover", "auth.invitation.verify"):
                     self._auth_finalize(evidence)
+                for check in final_checks:
+                    check()
                 p.require(self._check_message_deadline(m) is keys)
                 return response  # contextmanager commits BEFORE the caller receives it.
         except (p.Denied, AccessDenied, RateLimited):
