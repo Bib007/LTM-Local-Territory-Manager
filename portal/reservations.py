@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, require, uuid
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
-from .content_transport import Route, VerifiedEnvelope
+from .content_transport import ProtectedResult, Route, VerifiedEnvelope
 from . import content_profile as profile
 
 
@@ -161,22 +161,35 @@ class Reservations(CardAssignments):
                                      (card,)).fetchone())
         return proof, data
 
-    def available(self, policy, session):
+    def available(self, policy, session, *, final_checks=None):
         self._require_policy(policy)
         with self._atomic():
             actor, instance = policy._actor(session)
+            account = self._accounts._binding(session.account_id)
             proofs = [actor.freshness]
-            result = []
+            result, snapshots = [], []
             for (card,) in self._db.execute("""SELECT r.card_id FROM c64_reservations r
                 JOIN c16_projections p ON p.card_id=r.card_id
                 WHERE r.state='digital_ready' AND p.active=1 ORDER BY r.card_id""").fetchall():
                 proof, data = self._ready(policy, instance, card)
                 proofs.append(proof.freshness)
+                snapshots.append((card,self._record(card),self._latest(card)))
                 result.append({**policy._base(data), **{k:data[k] for k in
                     ("card_revision", "projection_revision", "generation")}})
             final, _ = policy._actor(session)
-            for fresh in (*proofs, final.freshness):
-                self._fresh(fresh)
+            proofs.append(final.freshness)
+            def check():
+                require(self._db.in_transaction and self._accounts._binding(session.account_id) == account)
+                for card, record, reservation in snapshots:
+                    require(self._record(card) == record and self._latest(card) == reservation)
+                    self._no_active(card)
+                for fresh in proofs:
+                    self._fresh(fresh)
+                now = self._clock()
+                require(all(f.issued_at <= now < self._deadline(f) for f in proofs))
+            check()
+            if final_checks is not None:
+                final_checks.append(check)
             return {"cards": result}
 
     @classmethod
@@ -228,11 +241,13 @@ class Reservations(CardAssignments):
         account = self._accounts._binding(session.account_id)
         record = self._record(status.card_id)
         reservation = self._latest(status.card_id)
+        assignment = self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone()
         def check():
             require(self._db.in_transaction and self._loan_row(loan) == snapshot
                     and self._accounts._binding(session.account_id) == account
                     and self._record(status.card_id) == record
-                    and self._latest(status.card_id) == reservation)
+                    and self._latest(status.card_id) == reservation
+                    and self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone() == assignment)
             for fresh in (actor.freshness,status.freshness,final.freshness):
                 self._fresh(fresh)
             require(self._clock().timestamp() < evidence.expires_at)
@@ -294,7 +309,14 @@ class Reservations(CardAssignments):
             indexed = self.index_digital_loan(loan)
             require(type(indexed) is tuple)
             proofs = (actor.freshness,proof.freshness,final.freshness,*indexed)
+            snapshot = (self._accounts._binding(session.account_id),self._record(card),
+                        self._latest(card),self._loan_row(loan),
+                        self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone())
             def check():
+                require(self._db.in_transaction and snapshot == (
+                    self._accounts._binding(session.account_id),self._record(card),
+                    self._latest(card),self._loan_row(loan),
+                    self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone()))
                 if readiness is not None:
                     readiness(True)
                 for fresh in proofs:
@@ -519,11 +541,22 @@ class Reservations(CardAssignments):
     def routes(self):
         def available_body(raw):
             return profile.loads(raw) == {}
-        def available(policy,session,evidence):
-            require(available_body(evidence.body))
-            return self.available(policy,session)
+        def guarded(method):
+            def call(policy,session,evidence):
+                checks = []
+                if method == self.available:
+                    require(available_body(evidence.body))
+                    result = method(policy,session,final_checks=checks)
+                else:
+                    result = method(policy,session,evidence,final_checks=checks)
+                def check():
+                    for verify in checks:
+                        verify()
+                return ProtectedResult(result, check)
+            return call
         def claim_body(raw):
             self._claim_body(raw)
             return True
+        available = guarded(self.available)
         return {**super().routes(), "cards.available": Route(available_body,available,available),
-                "cards.claim": Route(claim_body,self.claim,self.retry)}
+                "cards.claim": Route(claim_body,guarded(self.claim),guarded(self.retry))}

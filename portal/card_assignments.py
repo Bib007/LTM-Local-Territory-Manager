@@ -417,7 +417,7 @@ class CardAssignments:
                 self._fresh(freshness)
             return proofs
 
-    def mine(self, policy, session, *, loan_id=None):
+    def mine(self, policy, session, *, loan_id=None, final_checks=None):
         """Minimal summaries. IDs are lookups; identity comes solely from B11.
 
         Revalidate all selected records under the same writer lock. Invalid
@@ -434,20 +434,21 @@ class CardAssignments:
                     (actor.account_id, actor.publisher_id))]
             else:
                 ids = [uuid(loan_id)]
-            result, deadlines = [], [actor.freshness.expires_at]
+            result, deadlines, proofs, snapshots = [], [], [actor.freshness], []
+            account = self._accounts._binding(session.account_id)
             for lid in ids:
-                row, proof, data = policy._loan(session, lid)
-                deadlines.append(proof.freshness.expires_at)
+                row, proof, data = policy._loan(session, lid, proofs=proofs)
+                snapshots.append((lid, self._record(row["card_id"]), self._db.execute(
+                    "SELECT * FROM assignments WHERE loan_id=?", (lid,)).fetchone(), row["card_id"]))
                 if row["scope"] == PHYSICAL:
                     deadlines.append(_time(data["expires_at"]))
                 if row["scope"] == DIGITAL:
                     # B09 own_card predates the independent P ledger seam.
                     # Reuse its stronger digital status check, never the row alone.
-                    policy._group_digital(row, instance)
+                    proofs.extend(policy._group_digital(row, instance))
                     status = self.digital_loan_status(lid)
                     require(type(status) is DigitalLoanStatus)
-                    self._fresh(status.freshness)
-                    deadlines.append(status.freshness.expires_at)
+                    proofs.append(self._fresh(status.freshness))
                 base = policy._base(data)
                 result.append({k: base[k] for k in (
                     "card_id", "number", "name", "area", "visit_count", "last_completed_date")})
@@ -458,25 +459,42 @@ class CardAssignments:
                                   loan_type="digital" if row["scope"] == DIGITAL else "physical")
             # Read linearizes here, after processing and all proof callbacks.
             # Repeat checks against the final clock to catch expiry mid-list.
-            policy._actor(session)
+            final, _ = policy._actor(session)
+            proofs.append(final.freshness)
             for lid in ids:
-                row, _, _ = policy._loan(session, lid)
+                row, _, _ = policy._loan(session, lid, proofs=proofs)
                 if row["scope"] == DIGITAL:
-                    policy._group_digital(row, instance)
-            now = self._clock()
-            require(now.tzinfo is timezone.utc and all(now < deadline for deadline in deadlines))
+                    proofs.extend(policy._group_digital(row, instance))
+            def check():
+                require(self._db.in_transaction and self._accounts._binding(session.account_id) == account)
+                for lid, record, assignment, card in snapshots:
+                    require(self._record(card) == record and self._db.execute(
+                        "SELECT * FROM assignments WHERE loan_id=?", (lid,)).fetchone() == assignment)
+                for freshness in proofs:
+                    self._fresh(freshness)
+                now = self._clock()
+                require(now.tzinfo is timezone.utc and all(now < deadline for deadline in deadlines)
+                        and all(p.issued_at <= now < self._deadline(p) for p in proofs))
+            check()
+            if final_checks is not None:
+                final_checks.append(check)
             return {"assignments": result}
 
     def routes(self):
         """Explicit B62 opt-in; no default/public endpoint or new wire fields."""
         from .content_profile import loads
-        from .content_transport import Route
+        from .content_transport import Route, ProtectedResult
 
         def validate(body):
             return loads(body) == {}
 
         def read(policy, session, evidence):
             require(validate(evidence.body))
-            return self.mine(policy, session)
+            checks = []
+            result = self.mine(policy, session, final_checks=checks)
+            def check():
+                for verify in checks:
+                    verify()
+            return ProtectedResult(result, check)
 
         return {"cards.mine": Route(validate, read, read)}

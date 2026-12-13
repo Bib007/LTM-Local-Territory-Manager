@@ -599,7 +599,8 @@ class EncryptedReservationTests(unittest.TestCase):
         completed=[]
         def delayed(*args):
             result=route.handler(*args)
-            completed.append(result["loan_id"])
+            # C18 retains original domain proof guards through B62 sealing.
+            completed.append(result.result["loan_id"])
             self.assertEqual(self.fixture.count("c64_loans"),1)
             # Later freshness is valid; must NOT extend the original B11 cap.
             self.f.until=self.fixture.clock()+timedelta(hours=1)

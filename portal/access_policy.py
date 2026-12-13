@@ -332,13 +332,17 @@ class AccessPolicy:
                 == (data["card_revision"], data["projection_revision"], data["generation"]))
         # Authorization only. Claim transaction/CAS belongs to reservation tasks.
 
-    def _loan(self, session, loan_id):
+    def _loan(self, session, loan_id, *, proofs=None):
         auth, instance = self._actor(session)
+        if proofs is not None:
+            proofs.append(auth.freshness)
         uuid(loan_id)
         row = self._one("SELECT * FROM assignments WHERE loan_id=? AND closed_at IS NULL", (loan_id,))
         require(row["account_id"] == auth.account_id and row["publisher_id"] == auth.publisher_id
                 and row["auth_revision"] == auth.revision)
         proof, data = self._card(row["card_id"], instance)
+        if proofs is not None:
+            proofs.append(proof.freshness)
         require(row["card_revision"] == data["card_revision"] and row["scope"] == data.get("scope"))
         if row["scope"] == DIGITAL:
             self._grant(proof, data)
@@ -434,6 +438,7 @@ class AccessPolicy:
         require(current.issued_date == loan["issued_date"] and current.cycle_start == loan["cycle_start"]
                 and positive(current.projection_revision) == data["projection_revision"]
                 and uuid(current.handover_id) == data["handover_id"])
+        return proof.freshness, current.freshness
 
     def _overdue(self, group, instance, publisher_id, card_id, loan_type, issued_date, cycle_start):
         getter = getattr(self._authority, "overdue_deadline", None)
