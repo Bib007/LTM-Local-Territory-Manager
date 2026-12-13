@@ -237,7 +237,11 @@ class Reservations(CardAssignments):
             require(loan is not None)
             return self._retry_locked(policy,session,evidence,data,actor,loan)
 
-    def claim(self, policy, session, evidence):
+    def _claim_readiness(self, policy, session, actor, proof, data, loan, date):
+        """Optional C17 readiness guard; C64 alone has no material authority."""
+        return None
+
+    def claim(self, policy, session, evidence, *, final_checks=None):
         self._require_policy(policy)
         with self._atomic():
             request = self._request(session,evidence)
@@ -254,6 +258,7 @@ class Reservations(CardAssignments):
             # UTC is the synthetic cycle-date policy. Real D calendar policy
             # remains an integration prerequisite, never inferred from browser.
             date = self._clock().date().isoformat()
+            readiness = self._claim_readiness(policy,session,actor,proof,data,loan,date)
             changed = self._db.execute("""UPDATE c64_reservations SET state='digital_issued'
                 WHERE card_id=? AND generation=? AND handover_id=? AND card_revision=?
                   AND projection_revision=? AND state='digital_ready'""",
@@ -277,6 +282,10 @@ class Reservations(CardAssignments):
             for fresh in (actor.freshness,proof.freshness,final.freshness):
                 self._fresh(fresh)
             require(self._clock().timestamp() < evidence.expires_at)
+            if readiness is not None:
+                readiness(True)
+                if final_checks is not None:
+                    final_checks.append(lambda: readiness(True))
             return self._result(self._loan_row(loan))
 
     def _extra_event(self, event, evidence):
