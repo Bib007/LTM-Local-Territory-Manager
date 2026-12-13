@@ -23,7 +23,7 @@ from portal import content_profile as profile
 from portal.access_policy import AccessDenied
 from portal.account_administration import AccountCommand
 from portal.card_assignments import _load, _pack
-from portal.card_delivery import FrontApproval, ProtectedCardDelivery
+from portal.card_delivery import FrontApproval, ProtectedCardDelivery, REQUEST_KEYS
 from portal.content_http import install_content_route
 from portal.content_transport import Reply
 from portal.s12_pdf import MAX_PDF, static_pdf, validate_asset, validate_pdf
@@ -365,20 +365,179 @@ class DeliveryTests(unittest.TestCase):
         self.rejected(client,"cards.detail",body)
         self.rejected(client,"cards.s12",body)
 
-    def test_b62_size_cap_fail_closed_without_truncation(self):
-        data = self.f.projection()
-        # A valid static PDF within A05's 2 MiB limit, too large for one
-        # existing B62 32 KiB response. No ad-hoc chunk or plaintext fallback.
-        line = b"BT /F1 12 Tf 20 40 Td ("+b"A"*200+b") Tj ET\n"
-        data["card"]["s12_front"] = asset(static_pdf(line*200))
+    def _stage(self, data):
         self.f.ingest("card.projection.upsert",data)
         self.f.ingest("reservation.grant",{k:data[k] for k in
             ("card_id","generation","handover_id","card_revision","projection_revision")})
+        return data
+
+    def _reservation_snapshot(self):
+        tables = ("c64_reservations","c64_loans","c64_receipts","c64_outbox","c64_stream",
+                  "c64_closures","c64_commands","assignments","events","c16_projections",
+                  "c16_receipts","c16_source","c17_material")
+        return {t:self.f.db.execute("SELECT * FROM "+t+" ORDER BY rowid").fetchall() for t in tables}
+
+    def test_b62_size_cap_fail_closed_before_reservation(self):
+        data = self.f.projection()
+        # A valid static PDF within A05's 2 MiB limit, too large for B62.
+        line = b"BT /F1 12 Tf 20 40 Td ("+b"A"*200+b") Tj ET\n"
+        data["card"]["s12_front"] = asset(static_pdf(line*200))
+        self._stage(data)
+        valid = self._stage(self.f.projection(index=2))
         client = c16.Client(self.fixture).login()
-        loan = client.send("cards.claim",self.f.body(data))["loan_id"]
-        body = self.f.request(data,loan)
-        self.assertEqual(client.send("cards.detail",body)["addresses"][0]["label"],ADDRESS)
+        before = self._reservation_snapshot()
+        # Direct claim without any preceding available query.
+        self.rejected(client,"cards.claim",self.f.body(data))
+        self.assertEqual(self._reservation_snapshot(),before)
+        self.assertEqual([x["card_id"] for x in client.send("cards.available",{})["cards"]],[valid["card_id"]])
+        self.assertEqual(self._reservation_snapshot(),before)
+        loan = client.send("cards.claim",self.f.body(valid))["loan_id"]
+        self.assertEqual(client.send("cards.s12",self.f.request(valid,loan))["s12_front"],
+                         valid["card"]["s12_front"])
+        self.assertEqual(self.f.db.execute("SELECT state FROM c64_reservations WHERE card_id=?",
+                                           (data["card_id"],)).fetchone(),("digital_ready",))
+
+    def test_r1_mine_logout_restart_login_without_saved_claim(self):
+        client, _, _ = self.digital()
+        self.physical()
+        original = client.session
+        before = self._reservation_snapshot()
+        self.assertEqual(client.send("session.logout",{}),{"closed":True})
+        self.fixture.restart()
+        self.f.db = self.fixture.db
+        self.f.source = c16.SyntheticAuthority(self.f,self.f.db)
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.fixture.transport._b11._authority = self.f.api
+        self.fixture.transport._routes = self.f.api.routes()
+        restarted = c16.Client(self.fixture).login()
+        self.assertNotEqual(restarted.session,original)
+        # Reconstruct each request ONLY from the current encrypted cards.mine
+        # response; no original claim ID, client cache or fixture generation.
+        summaries = restarted.send("cards.mine",{})["assignments"]
+        self.assertEqual({s["loan_type"] for s in summaries},{"digital","physical"})
+        expected = REQUEST_KEYS | {"number","name","area","visit_count","last_completed_date",
+                                   "issued_date","cycle_start","status","loan_type"}
+        for summary in summaries:
+            self.assertEqual(set(summary),expected)
+            self.assertEqual(summary["auth_revision"],restarted.rev)
+            self.assertEqual(summary["generation"],1 if summary["loan_type"]=="digital" else None)
+            request = {key:summary[key] for key in REQUEST_KEYS}
+            detail = restarted.send("cards.detail",request)
+            self.assertEqual(detail["addresses"][0]["label"],ADDRESS)
+            self.assertEqual(detail["loan_type"],summary["loan_type"])
+            pdf = restarted.send("cards.s12",request)
+            self.assertIn(CANARY.encode(),base64.b64decode(pdf["s12_front"]["content_b64"]))
+        self.assertEqual(self._reservation_snapshot(),before)
+        self.fixture.a,self.fixture.pub=self.f.a2,self.f.pub2
+        other=c16.Client(self.fixture).login()
+        self.assertEqual(other.send("cards.mine",{}),{"assignments":[]})
+
+    def test_r1_mixed_unavailable_material_direct_claim_and_valid_card(self):
+        missing = self._stage(self.f.projection(index=1))
+        tampered = self._stage(self.f.projection(index=2))
+        stale = self._stage(self.f.projection(index=3))
+        geo = self.f.projection(index=4)
+        geo["card"]["street_lines"] = ["X"*300 for _ in range(150)]
+        self._stage(geo)
+        valid = self._stage(self.f.projection(index=5))
+        self.f.db.execute("DELETE FROM c17_material WHERE card_id=?",(missing["card_id"],))
+        self.f.db.execute("UPDATE c17_material SET detail=? WHERE card_id=?",
+                         (b"not valid JSON",tampered["card_id"]))
+        self.f.db.execute("DELETE FROM test_c17_approvals WHERE payload=?",(_pack(stale),))
+        client=c16.Client(self.fixture).login()
+        before=self._reservation_snapshot()
+        for data in (missing,tampered,stale,geo):
+            with self.subTest(card=data["card_id"]):
+                self.rejected(client,"cards.claim",self.f.body(data))
+                self.assertEqual(self._reservation_snapshot(),before)
+        available=client.send("cards.available",{})["cards"]
+        self.assertEqual([c["card_id"] for c in available],[valid["card_id"]])
+        self.assertEqual(self._reservation_snapshot(),before)
+        result=client.send("cards.claim",self.f.body(valid))
+        self.assertIn("loan_id",result)
+        self.assertEqual(self.fixture.count("c64_loans"),1)
+
+    def test_r1_existing_claim_retry_and_mine_when_material_lost(self):
+        data=self._stage(self.f.projection())
+        client=c16.Client(self.fixture).login()
+        payload=self.f.body(data)
+        message=client.prepare("cards.claim",payload)
+        result=client.open(client.wire(message),message)
+        self.f.db.execute("DELETE FROM c17_material WHERE card_id=?",(data["card_id"],))
+        before=self._reservation_snapshot()
+        retry=client.prepare("cards.claim",payload,request_id=message["request_id"],
+                             operation_id=message["operation_id"])
+        self.assertEqual(client.open(client.wire(retry),retry),result)
+        self.assertEqual(self._reservation_snapshot(),before)
+        summary=client.send("cards.mine",{})["assignments"][0]
+        self.assertEqual(summary["loan_id"],result["loan_id"])
+        self.assertEqual(summary["generation"],data["generation"])
+        body={k:summary[k] for k in REQUEST_KEYS}
         self.rejected(client,"cards.s12",body)
+        self.rejected(client,"cards.detail",body)
+        self.rejected(client,"cards.claim",self.f.body(data))
+        self.assertEqual(self._reservation_snapshot(),before)
+
+    def test_r1_readiness_original_approval_expiry_after_index_and_seal(self):
+        data=self._stage(self.f.projection())
+        client=c16.Client(self.fixture).login()
+        original=self.f.source.verify_front
+        def short(raw):
+            return replace(original(raw),freshness=replace(self.f.fresh(),
+                           expires_at=self.fixture.clock()+timedelta(seconds=5)))
+        before=self._reservation_snapshot()
+        counts=tuple(self.fixture.count(t) for t in ("b62_nonces","b62_domain_requests"))
+        index=self.f.api.index_digital_loan
+        def delayed(loan):
+            index(loan)
+            self.fixture.advance(5)
+        with patch.object(self.f.source,"verify_front",side_effect=short), \
+             patch.object(self.f.api,"index_digital_loan",side_effect=delayed):
+            self.rejected(client,"cards.claim",self.f.body(data))
+        self.assertEqual(self._reservation_snapshot(),before)
+        self.assertEqual(tuple(self.fixture.count(t) for t in ("b62_nonces","b62_domain_requests")),counts)
+        response=self.fixture.transport._response
+        delayed_once=[]
+        def slow(*args,**kw):
+            reply=response(*args,**kw)
+            if not delayed_once:
+                delayed_once.append(True)
+                self.fixture.advance(5)
+            return reply
+        with patch.object(self.f.source,"verify_front",side_effect=short), \
+             patch.object(self.fixture.transport,"_response",side_effect=slow):
+            self.rejected(client,"cards.claim",self.f.body(data))
+        self.assertEqual(delayed_once,[True])
+        self.assertEqual(self._reservation_snapshot(),before)
+        self.assertEqual(tuple(self.fixture.count(t) for t in ("b62_nonces","b62_domain_requests")),counts)
+        self.assertEqual(client.send("cards.available",{})["cards"][0]["card_id"],data["card_id"])
+
+    def test_r1_nested_jose_bound_and_real_seal(self):
+        # Exercise the transport size proof at its boundary, including the
+        # case where the JSON itself fits but the conservative envelope does not.
+        data=self._stage(self.f.projection())
+        client=c16.Client(self.fixture).login()
+        request=self.f.request(data,str(uuid4()))
+        skeleton=dict(request,s12_front=data["card"]["s12_front"])
+        # Padding is a synthetic size probe, not an accepted C17 wire field.
+        low,high=0,profile.PAYLOAD_LIMIT
+        while low < high:
+            mid=(low+high+1)//2
+            if profile.response_fits("cards.s12",dict(skeleton,pad="X"*mid)):
+                low=mid
+            else:
+                high=mid-1
+        self.assertGreater(low,0)
+        fits=dict(skeleton,pad="X"*low)
+        too_big=dict(skeleton,pad="X"*(low+1))
+        self.assertTrue(profile.response_fits("cards.s12",fits))
+        self.assertFalse(profile.response_fits("cards.s12",too_big))
+        self.assertLessEqual(len(profile.canonical(too_big)),profile.PAYLOAD_LIMIT)
+        msg=client.prepare("cards.s12",request)
+        reply=self.fixture.transport._response(msg,self.fixture.server,client.enc,fits)
+        self.assertLessEqual(len(reply.body),profile.LIMIT)
+        self.assertEqual(client.open(reply,msg),fits)
+
 
     def test_http_neutral_endpoint_no_store_no_file_and_replay(self):
         client, data, body = self.digital()
@@ -453,6 +612,8 @@ class MigrationTests(unittest.TestCase):
                 f=c64.Setup(db)
                 data,_,_=f.digital(claimed=False)
                 f.claim(f.evidence(f.body(data)))
+                ready,_,_=f.digital(index=2,claimed=False)
+                saved_proofs=db.execute("SELECT payload FROM test_c16_proofs").fetchall()
                 # Fixture-only evidence tables are NOT part of the production
                 # schema. Keep the actual C16/C64 records and remove helpers.
                 for table in ("test_c16_events","test_c16_proofs","test_c16_loans"):
@@ -470,6 +631,20 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT * FROM schema_migrations WHERE version<=14").fetchall(),before)
                 self.assertEqual(db.execute("SELECT * FROM c64_loans").fetchall(),loans)
                 self.assertEqual(db.execute("SELECT count(*) FROM c17_material").fetchone()[0],0)
+                # Re-establish only the synthetic C16 projection proof after
+                # migration. No actual C17 material/approval may be invented.
+                db.execute("CREATE TABLE test_c16_proofs(payload BLOB PRIMARY KEY)")
+                db.executemany("INSERT INTO test_c16_proofs VALUES (?)",saved_proofs)
+                f.api=ProtectedCardDelivery(db,f.accounts(db),authority=f.source,
+                                            stream_id=f.pstream,clock=f.clock)
+                states=db.execute("SELECT * FROM c64_reservations ORDER BY card_id").fetchall()
+                events=db.execute("SELECT * FROM events ORDER BY event_id").fetchall()
+                self.assertEqual(f.available(),{"cards":[]})
+                with self.assertRaises(AccessDenied):
+                    f.claim(f.evidence(f.body(ready)))
+                self.assertEqual(db.execute("SELECT * FROM c64_reservations ORDER BY card_id").fetchall(),states)
+                self.assertEqual(db.execute("SELECT * FROM c64_loans").fetchall(),loans)
+                self.assertEqual(db.execute("SELECT * FROM events ORDER BY event_id").fetchall(),events)
             finally:
                 db.close()
 
