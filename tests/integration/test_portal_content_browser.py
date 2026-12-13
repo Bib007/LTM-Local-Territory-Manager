@@ -161,7 +161,7 @@ class BrowserInterop(unittest.TestCase):
                         # Switch the isolated synthetic server to the actual
                         # C17/C64 routes on the same connection and B11 binding.
                         # No browser code or production adapter is added.
-                        from test_portal_card_delivery import Setup, ADDRESS, STREET, CANARY
+                        from test_portal_card_delivery import Setup, ADDRESS, STREET, CANARY, REQUEST_KEYS
                         delivery = Setup(f.db, clock=f.clock)
                         f.transport._b11._authority = delivery.api
                         f.transport._routes = delivery.api.routes()
@@ -181,6 +181,19 @@ class BrowserInterop(unittest.TestCase):
                         self.assertEqual(page.evaluate("body=>client.send('cards.s12',body)",physical_body)["s12_front"],
                                          physical["card"]["s12_front"])
                         self.assertEqual(page.evaluate("body=>client.send('cards.s12',body)",dict(body,card_id=physical["card_id"]))["status"],"rejected")
+                        # Fresh browser login must rediscover both bindings
+                        # without access to the prior claim response.
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                        page.evaluate("()=>{window.client=null;window.data=null;window.ids=null;}")
+                        page.evaluate("async ([d,p])=>{window.client=await mod.createContentClient(d,p);await client.bootstrap()}",[descriptor,fingerprint])
+                        self.assertEqual(page.evaluate("()=>client.send('auth.complete',{assertion:'SYNTHETIC_ASSERTION_CANARY'})")["kind"],"authenticated")
+                        summaries=page.evaluate("()=>client.send('cards.mine',{})")["assignments"]
+                        self.assertEqual({s["loan_type"] for s in summaries},{"digital","physical"})
+                        for summary in summaries:
+                            binding={k:summary[k] for k in REQUEST_KEYS}
+                            self.assertEqual(page.evaluate("b=>client.send('cards.detail',b)",binding)["loan_type"],summary["loan_type"])
+                            self.assertIn("s12_front",page.evaluate("b=>client.send('cards.s12',b)",binding))
+                        body={k:next(s for s in summaries if s["loan_type"]=="digital")[k] for k in REQUEST_KEYS}
                         with delivery.tx():
                             delivery.api.ingest_desktop(delivery.revoke(card,body["loan_id"]))
                         self.assertEqual(page.evaluate("body=>client.send('cards.s12',body)",body)["status"],"rejected")
