@@ -414,11 +414,13 @@ class SessionSecurity:
 
     def _protected_locked(self, request, now, operation, body, handler):
         require(self._db.in_transaction)
-        digest, _, until, policy, session, checked = self._authenticated(request, now, operation, body)
+        digest, ctx, until, policy, session, checked = self._authenticated(request, now, operation, body)
         # Authorization linearizes at the final successful check under
         # BEGIN IMMEDIATE, immediately before dispatch. The trusted
         # handler's domain result is published only after COMMIT.
         result = handler(policy, session, body)
+        # Preserve the original session/authorization cap across domain callbacks.
+        self._recheck(request, ("authenticated",), ctx, caps=(until,))
         self._db.execute("""UPDATE temp.b11_sessions SET absolute_until=?,idle_until=?
             WHERE token_hash=?""", (until, min(checked + IDLE, until), digest))
         return result
