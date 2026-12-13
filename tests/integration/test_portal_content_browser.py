@@ -158,6 +158,32 @@ class BrowserInterop(unittest.TestCase):
                         rejected=page.evaluate("()=>client.send('cards.claim',{...data,value:'conflicting'},ids)")
                         self.assertEqual(rejected["status"],"rejected")
                         self.assertEqual(page.evaluate("()=>client.send('session.rotate',{})")["kind"],"authenticated")
+                        # Switch the isolated synthetic server to the actual
+                        # C17/C64 routes on the same connection and B11 binding.
+                        # No browser code or production adapter is added.
+                        from test_portal_card_delivery import Setup, ADDRESS, STREET, CANARY
+                        delivery = Setup(f.db, clock=f.clock)
+                        f.transport._b11._authority = delivery.api
+                        f.transport._routes = delivery.api.routes()
+                        card, _, _ = delivery.digital(claimed=False)
+                        loan = page.evaluate("body=>client.send('cards.claim',body)",delivery.body(card))
+                        body = delivery.request(card,loan["loan_id"])
+                        detail = page.evaluate("body=>client.send('cards.detail',body)",body)
+                        self.assertEqual(detail["addresses"][0]["label"],ADDRESS)
+                        self.assertEqual(detail["street_lines"],[STREET])
+                        pdf = page.evaluate("body=>client.send('cards.s12',body)",body)
+                        self.assertEqual(pdf["s12_front"],card["card"]["s12_front"])
+                        self.assertIn(CANARY.encode(),base64.b64decode(pdf["s12_front"]["content_b64"]))
+                        physical = delivery.projection(physical=True,index=2)
+                        delivery.ingest("physical.loan.project",physical)
+                        physical_body = delivery.request(physical,physical["loan_id"])
+                        self.assertEqual(page.evaluate("body=>client.send('cards.detail',body)",physical_body)["loan_type"],"physical")
+                        self.assertEqual(page.evaluate("body=>client.send('cards.s12',body)",physical_body)["s12_front"],
+                                         physical["card"]["s12_front"])
+                        self.assertEqual(page.evaluate("body=>client.send('cards.s12',body)",dict(body,card_id=physical["card_id"]))["status"],"rejected")
+                        with delivery.tx():
+                            delivery.api.ingest_desktop(delivery.revoke(card,body["loan_id"]))
+                        self.assertEqual(page.evaluate("body=>client.send('cards.s12',body)",body)["status"],"rejected")
                         self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
                     finally:
                         browser.close()
@@ -181,7 +207,10 @@ class BrowserInterop(unittest.TestCase):
                     self.assertEqual(len(out.split(b".")),5)
                     for marker in (b"SYNTHETIC_OTP_CANARY",b"SYNTHETIC_AUTH_CANARY",b"SYNTHETIC_ASSERTION_CANARY",
                                    b"SYNTHETIC_OPTIONS_CANARY",b"SYNTHETIC_REQUEST_CANARY",b"SYNTHETIC_CARD_CANARY",
-                                   b"SYNTHETIC_IB_CANARY",b"SYNTHETIC_ERROR_CANARY",b"cards.claim",b"auth.recover"):
+                                   b"SYNTHETIC_IB_CANARY",b"SYNTHETIC_ERROR_CANARY",b"cards.claim",b"auth.recover",
+                                   b"cards.detail",b"cards.s12",ADDRESS.encode(),STREET.encode(),CANARY.encode(),
+                                   body["card_id"].encode(),body["loan_id"].encode(),
+                                   card["card"]["s12_front"]["content_b64"].encode()):
                         self.assertNotIn(marker,repr((headers,raw,response_headers,out)).encode())
                 self.assertEqual(f.count("test_receipts"),1)
             finally:
