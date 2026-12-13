@@ -51,3 +51,9 @@ CREATE TABLE c64_outbox (
     event_id TEXT PRIMARY KEY REFERENCES events(event_id),
     envelope BLOB NOT NULL
 ) STRICT;
+CREATE TABLE c64_commands (
+    request_id TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL UNIQUE,
+    event_id TEXT NOT NULL UNIQUE,
+    payload_sha256 TEXT NOT NULL
+) STRICT;
