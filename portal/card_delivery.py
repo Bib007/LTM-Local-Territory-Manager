@@ -6,10 +6,11 @@ original D projection; never infer approval from a PDF's syntax or a hash.
 """
 import hashlib
 from dataclasses import dataclass
+from uuid import uuid4
 
 from . import content_profile as profile
 from .access_policy import (
-    AccessPolicy, DIGITAL, PHYSICAL, DigitalLoanStatus, Freshness, require,
+    AccessDenied, AccessPolicy, DIGITAL, PHYSICAL, DigitalLoanStatus, Freshness, require,
     uuid, positive, day, position, sequence, string,
 )
 from .card_assignments import _load, _pack, _revision, _time
@@ -149,12 +150,12 @@ class ProtectedCardDelivery(Reservations):
             AND e.payload_sha256=? ORDER BY e.event_id""",
             (*self._instance(), kind, digest)).fetchall()
 
-    def _snapshot(self, session, data):
+    def _snapshot(self, session, data, *, material=True):
         """Current persisted evidence, no source callbacks; same writer lock."""
         card, loan = data["card_id"], data["loan_id"]
         record = self._record(card)
         material = self._db.execute("""SELECT projection_revision,card_revision,payload_sha256,detail
-                FROM c17_material WHERE card_id=?""", (card,)).fetchone()
+                FROM c17_material WHERE card_id=?""", (card,)).fetchone() if material else None
         return (
             self._instance(), self._accounts._binding(session.account_id),
             self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone(),
@@ -210,6 +211,164 @@ class ProtectedCardDelivery(Reservations):
         require(day(row["issued_date"]) <= day(row["cycle_start"]))
         return row, data, fresh, expiry
 
+    @staticmethod
+    def _results(request, row, detail):
+        # Shared actual response construction: readiness must size exactly the
+        # fields delivered, not a smaller estimate or only the PDF bytes.
+        base, addresses, streets, asset = detail
+        return (
+            dict(request, **{k:v for k,v in base.items() if k != "card_id"},
+                 addresses=addresses, street_lines=streets, issued_date=row["issued_date"],
+                 cycle_start=row["cycle_start"],
+                 loan_type="digital" if row["scope"] == DIGITAL else "physical"),
+            dict(request, s12_front=asset),
+        )
+
+    def _fresh_all(self, proofs, *, expiry=None):
+        for proof in proofs:
+            self._fresh(proof)
+        now = self._clock()
+        require(all(p.issued_at <= now < p.expires_at for p in proofs)
+                and (expiry is None or now < expiry))
+
+    def _claim_readiness(self, policy, session, actor, proof, data, loan, date):
+        """One shared check for a ready candidate and a NEW atomic claim.
+
+        Called under C64's writer lock after its grant/no-loan checks.
+        Capture the exact material/receipt and original approvals. No state
+        changes here; the guard tolerates only C64's expected ready->issued
+        transition and the one exact newly created loan/index.
+        """
+        request = {k:data[k] for k in ("card_id","card_revision","projection_revision","generation")}
+        request.update(loan_id=loan, loan_revision=1, cycle_revision=1, auth_revision=actor.revision)
+        row = dict(request, scope=DIGITAL, issued_date=date, cycle_start=date,
+                   account_id=actor.account_id, publisher_id=actor.publisher_id)
+        before = self._snapshot(session, request)
+        require(before[2] is None and before[6] is None and not before[7]
+                and before[5] == (data["generation"], data["handover_id"], data["card_revision"],
+                                  data["projection_revision"], "digital_ready")
+                and before[4] is not None and _load(before[4][4]) == data)
+        full, raw = self._material(data, before[8])
+        detail = _details(full)
+        approval = self._approve(raw, detail[3])
+        payload, pdf = self._results(request, row, detail)
+        require(profile.response_fits("cards.detail", payload)
+                and profile.response_fits("cards.s12", pdf))
+        proofs = (actor.freshness, proof.freshness, approval)
+
+        def guard(claimed):
+            current = self._snapshot(session, request)
+            # All immutable material/account/projection bindings must match.
+            require(all(current[i] == before[i] for i in (0,1,3,4,8,9))
+                    and current[5] == (*before[5][:4], "digital_issued" if claimed else "digital_ready"))
+            if claimed:
+                ledger = current[6]
+                require(ledger is not None and ledger["active"] == 1
+                        and ledger["return_event_id"] is None
+                        and all(ledger[k] == row[k] for k in (
+                            "loan_id","card_id","generation","account_id","publisher_id",
+                            "auth_revision","loan_revision","cycle_revision","issued_date","cycle_start"))
+                        and current[7] == [(loan,)])
+                assignment = policy._one("SELECT * FROM assignments WHERE loan_id=? AND closed_at IS NULL",
+                                         (loan,))
+                require(all(assignment[k] == row[k] for k in LOAN_FIELDS + ("generation","scope")))
+            else:
+                require(current[2] is None and current[6] is None and not current[7]
+                        and not self._db.execute("SELECT 1 FROM assignments WHERE card_id=? AND closed_at IS NULL",
+                                                 (data["card_id"],)).fetchone())
+            self._fresh_all(proofs)
+
+        guard(False)
+        return guard
+
+    def available(self, policy, session, *, final_checks=None):
+        self._require_policy(policy)
+        with self._atomic():
+            actor, instance = policy._actor(session)
+            account = self._accounts._binding(session.account_id)
+            candidates = []
+            for (card,) in self._db.execute("""SELECT r.card_id FROM c64_reservations r
+                JOIN c16_projections p ON p.card_id=r.card_id
+                WHERE r.state='digital_ready' AND p.active=1 ORDER BY r.card_id""").fetchall():
+                try:
+                    # Isolate a malformed/unavailable card. Unexpected DB or
+                    # infrastructure failure still fails the whole request.
+                    with self._atomic():
+                        proof, data = self._ready(policy, instance, card)
+                        guard = self._claim_readiness(policy, session, actor, proof, data,
+                                                      str(uuid4()), self._clock().date().isoformat())
+                        summary = {**policy._base(data), **{k:data[k] for k in
+                                   ("card_revision","projection_revision","generation")}}
+                    candidates.append((summary, guard))
+                except (AccessDenied, profile.Denied):
+                    continue
+            final, _ = policy._actor(session)
+            accepted = []
+            for summary, guard in candidates:
+                try:
+                    guard(False)
+                    accepted.append((summary, guard))
+                except (AccessDenied, profile.Denied):
+                    continue
+            def check():
+                require(self._accounts._binding(session.account_id) == account
+                        and final.revision == actor.revision)
+                for _, guard in accepted:
+                    guard(False)
+                self._fresh_all((actor.freshness, final.freshness))
+            check()
+            if final_checks is not None:
+                final_checks.append(check)
+            return {"cards": [summary for summary, _ in accepted]}
+
+    def mine(self, policy, session, *, loan_id=None, final_checks=None):
+        """Minimal own-loan summaries with complete C17 request bindings.
+
+        No material access is necessary: an existing loan remains visible
+        even if its PDF/geometry is temporarily unavailable. The assignment
+        index supplies lookup IDs only; _authorize checks C64/C16 ownership.
+        """
+        self._require_policy(policy)
+        with self._atomic():
+            actor, instance = policy._actor(session)
+            account = self._accounts._binding(session.account_id)
+            ids = [row[0] for row in self._db.execute("""SELECT loan_id FROM assignments
+                    WHERE account_id=? AND publisher_id=? AND closed_at IS NULL ORDER BY loan_id""",
+                    (actor.account_id, actor.publisher_id))] if loan_id is None else [uuid(loan_id)]
+            result, checks = [], []
+            proofs = [actor.freshness]
+            for lid in ids:
+                row = policy._one("SELECT * FROM assignments WHERE loan_id=? AND closed_at IS NULL", (lid,))
+                require(row["account_id"] == actor.account_id and row["publisher_id"] == actor.publisher_id)
+                record = self._record(row["card_id"])
+                require(record is not None)
+                request = {k:row[k] for k in REQUEST_KEYS - {"projection_revision"}}
+                request["projection_revision"] = record[0]
+                before = self._snapshot(session, request, material=False)
+                row, data, fresh, expiry = self._authorize(policy, session, request, before)
+                base = policy._base(data)
+                result.append({**{k:base[k] for k in ("number","name","area","visit_count","last_completed_date")},
+                               **request, "issued_date":row["issued_date"], "cycle_start":row["cycle_start"],
+                               "status":"active", "loan_type":"digital" if row["scope"] == DIGITAL else "physical"})
+                proofs.extend(fresh)
+                checks.append((request, before, expiry))
+            final, _ = policy._actor(session)
+            proofs.append(final.freshness)
+
+            def check():
+                require(self._accounts._binding(session.account_id) == account and final.revision == actor.revision)
+                for request, before, expiry in checks:
+                    require(self._snapshot(session, request, material=False) == before)
+                    require(expiry is None or self._clock() < expiry)
+                self._fresh_all(proofs)
+                now = self._clock()
+                require(all(expiry is None or now < expiry for _, _, expiry in checks))
+
+            check()
+            if final_checks is not None:
+                final_checks.append(check)
+            return {"assignments": result}
+
     def deliver(self, policy, session, evidence):
         require(type(policy) is AccessPolicy and policy._db is self._db and policy._authority is self
                 and type(evidence) is VerifiedEnvelope
@@ -233,15 +392,11 @@ class ProtectedCardDelivery(Reservations):
             before = self._snapshot(session, request)
             row, data, fresh, expiry = self._authorize(policy, session, request, before)
             full, raw = self._material(data, before[8])
-            base, addresses, streets, asset = _details(full)
-            result = dict(request)
-            if evidence.operation == "cards.detail":
-                result.update(base, addresses=addresses, street_lines=streets,
-                              issued_date=row["issued_date"], cycle_start=row["cycle_start"],
-                              loan_type="digital" if row["scope"] == DIGITAL else "physical")
-            else:
-                fresh.append(self._approve(raw, asset))
-                result["s12_front"] = asset
+            detail = _details(full)
+            result, pdf = self._results(request, row, detail)
+            if evidence.operation == "cards.s12":
+                fresh.append(self._approve(raw, detail[3]))
+                result = pdf
             # Reauthorize once after material validation/approval. Preserve the
             # ORIGINAL proofs and physical expiry, not just refreshed proofs.
             _, _, final_fresh, final_expiry = self._authorize(policy, session, request, before)
@@ -270,6 +425,24 @@ class ProtectedCardDelivery(Reservations):
 
         # Exact read retries reauthorize and reread the same current material;
         # no sensitive result or ciphertext is cached in the replay journal.
-        return {**super().routes(),
-                "cards.detail": Route(validate, self.deliver, self.deliver),
+        def guarded(method):
+            def call(policy, session, evidence):
+                checks = []
+                if method == self.claim:
+                    result = method(policy, session, evidence, final_checks=checks)
+                else:
+                    require(profile.loads(evidence.body) == {})
+                    result = method(policy, session, final_checks=checks)
+                def check():
+                    for verify in checks:
+                        verify()
+                return ProtectedResult(result, check)
+            return call
+
+        routes = super().routes()
+        for op, method in (("cards.available", self.available), ("cards.mine", self.mine)):
+            read = guarded(method)
+            routes[op] = Route(routes[op].validate, read, read)
+        routes["cards.claim"] = Route(routes["cards.claim"].validate, guarded(self.claim), self.retry)
+        return {**routes, "cards.detail": Route(validate, self.deliver, self.deliver),
                 "cards.s12": Route(validate, self.deliver, self.deliver)}
