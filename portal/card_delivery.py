@@ -522,7 +522,7 @@ class ProtectedCardDelivery(Reservations):
             if complete:
                 # Same synthetic UTC calendar policy as C64 claim. No
                 # production calendar adapter or S-13 calculation is installed.
-                completion = self._completion_date(binding,projection,row["cycle_start"],data)
+                completion = self._completion_date(projection,row["cycle_start"],data)
                 payload.update(completion_id=str(uuid4()),completion_date=completion)
             event, _ = self._close_loan(row,payload,evidence.request_id,evidence.operation_id)
             self._db.execute("DELETE FROM c17_material WHERE card_id=?", (row["card_id"],))
@@ -572,13 +572,18 @@ class ProtectedCardDelivery(Reservations):
                 and rows[0][9:] == (data["loan_revision"],data["cycle_revision"]))
         return rows[0]
 
-    def _completion_date(self, binding, projection, cycle_start, data):
+    def _completion_date(self, projection, cycle_start, data):
+        # Store loan.finish allows equality with cycle_start, and D20
+        # explicitly increments revisions for same-day retains. Distinct
+        # cycles are fenced by revisions/IDs, never by a strict day increase.
         today = self._clock().date()
         completion = day(data["completion_date"]) if "completion_date" in data else today
         previous = projection["card"]["base"]["last_completed_date"]
+        # A05 also calls for checking previous completion. Preserve the
+        # existing fail-closed historical floor (now inclusive); a Desktop
+        # backdate before a later historical completion needs D2 review.
         require(day(cycle_start) <= completion <= today
-                and (previous is None or day(previous) < completion)
-                and (binding["cycle_revision"] == 1 or day(cycle_start) < completion))
+                and (previous is None or day(previous) <= completion))
         return completion.isoformat()
 
     def _retain_result(self, policy, session, evidence, binding, data, receipt, *,
@@ -603,6 +608,10 @@ class ProtectedCardDelivery(Reservations):
                     and payload["next_cycle_revision"] == binding["cycle_revision"]+1)
             current.update(loan_revision=_revision(binding["loan_revision"]+1),
                            cycle_revision=_revision(binding["cycle_revision"]+1))
+        # A receipt is not a capability. Reauthorize the exact resulting
+        # active cycle (or unchanged physical projection). A later cycle or
+        # closed loan denies rather than returning stale active-state success
+        # or creating another event. D24 owns historical reconciliation.
         before = self._snapshot(session,current,material=False)
         row,_,current_proofs,current_expiry = self._authorize(policy,session,current,before)
         require(row["scope"] == (PHYSICAL if physical else DIGITAL))
@@ -643,7 +652,7 @@ class ProtectedCardDelivery(Reservations):
             row,projection,proofs,expiry = self._authorize(policy,session,binding,before)
             require(row["scope"] == (PHYSICAL if physical else DIGITAL)
                     and self._snapshot(session,binding,material=False) == before)
-            completion = self._completion_date(binding,projection,row["cycle_start"],data)
+            completion = self._completion_date(projection,row["cycle_start"],data)
             payload = dict(card_id=row["card_id"],loan_id=row["loan_id"],
                            expected_loan_revision=row["loan_revision"],
                            expected_cycle_revision=row["cycle_revision"],completion_date=completion)

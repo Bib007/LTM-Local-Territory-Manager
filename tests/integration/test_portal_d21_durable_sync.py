@@ -206,7 +206,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                               self.dstream,self.pstream,witness_key=self.witness_key,tls=tls or self.tls)
 
     def extra_socket(self, *, acceptor=None, binding=None, credential=None, client_name="desktop",
-                     context=None):
+                     context=None, return_pair=False):
         raw_client,raw_server = socket.socketpair()
         self.addCleanup(raw_client.close)
         self.addCleanup(raw_server.close)
@@ -229,7 +229,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             server = self.enterContext(future.result(timeout=5))
         self.assertEqual(hashlib.sha256(client.getpeercert(binary_form=True)).hexdigest(),
                          (binding or self.binding).portal_pin)
-        return server
+        return (client,server) if return_pair else server
 
     def domain(self,source,operation,*,index=0,evidence=None):
         return self.inbox.domain(operation,connection=self.server,source=source,
@@ -422,12 +422,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
 
 
-    def d22_action_evidence(self, source, data, operation, *, complete=None):
+    def d22_action_evidence(self, source, data, operation, *, complete=None, **changes):
         evidence = self.material_evidence(source,data)
         body = _load(evidence.body)
         body["idempotency_key"] = uid()
         if complete is not None:
             body["complete"] = complete
+        body.update(changes)
         return replace(evidence,operation=operation,body=_pack(body),payload_sha256=digest(body))
 
     def test_d22_retain_return_and_physical_request_are_distinct(self):
@@ -472,8 +473,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(AccessDenied):
             offline("return",forbidden)
         with closing(sqlite3.connect(self.path)) as db:
-            events = sorted((_load(r[0]) for r in db.execute("SELECT envelope FROM c64_outbox")),
-                            key=lambda e:e["stream_sequence"])
+            stored = [r[0] for r in db.execute("SELECT o.envelope FROM c64_outbox o "
+                                                "JOIN events e ON e.event_id=o.event_id ORDER BY e.stream_sequence")]
+            events = [_load(raw) for raw in stored]
             self.assertEqual([e["event_type"] for e in events],
                 ["digital.claim","digital.retain","digital.return","physical.retain.request"])
             self.assertEqual([e["stream_sequence"] for e in events],[1,2,3,4])
@@ -489,20 +491,161 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); "
             "print('\\n'.join(sorted(r[0].hex() for r in db.execute('SELECT envelope FROM c64_outbox'))))",
             str(self.path)],check=True,capture_output=True,text=True)
-        self.assertEqual(process.stdout.splitlines(),sorted(_pack(e).hex() for e in events))
+        self.assertEqual(process.stdout.splitlines(),sorted(raw.hex() for raw in stored))
+        # Reopen the guarded adapter with a fresh TLS acceptor and handshake.
+        # The old process-local offline window is not available after reopen.
+        self.tls = self.acceptor("portal")
         self.inbox = self.new_inbox()
         with self.assertRaises(AccessDenied):
             self.inbox.offline_domain("retain",session=self.session(),evidence=retain)
-        server = self.extra_socket(acceptor=self.tls)
-        message = self.sync_message("/v1/sync/exchange",
-            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=2))
-        response = self.inbox.receive(_pack(message),endpoint=message["endpoint"],
-                                      connection=server,source=source)
-        result = _load(response)["result"]
-        self.assertEqual(result["batch"]["events"],events[:2])
+        self.client,self.server = self.extra_socket(acceptor=self.tls,return_pair=True)
+        def poll(maximum):
+            message = self.sync_message("/v1/sync/exchange",
+                dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=maximum))
+            return _load(self.deliver(source,message))["result"]
+        result = poll(2)
+        self.assertEqual([_pack(e) for e in result["batch"]["events"]],stored[:2])
         self.assertTrue(result["more_available"])
         self.assertNotIn("ack",result)
+        # A fresh poll of the entire unacknowledged prefix MUST include both
+        # retained and returned events, with unchanged canonical wire bytes.
+        result = poll(100)
+        self.assertEqual([_pack(e) for e in result["batch"]["events"]],stored)
+        self.assertEqual([e["event_id"] for e in result["batch"]["events"]],
+                         [e["event_id"] for e in events])
+        self.assertEqual([e["stream_sequence"] for e in result["batch"]["events"]],[1,2,3,4])
+        self.assertEqual((result["batch"]["from_sequence"],result["batch"]["to_sequence"]),(1,4))
+        self.assertFalse(result["more_available"])
+        self.assertNotIn("ack",result)
+        # The reopened verified domain still exposes only the active physical
+        # assignment. Neither old retain nor return can resurrect a loan.
+        active = self.domain(source,"mine")["assignments"]
+        self.assertEqual([a["loan_id"] for a in active],[physical["loan_id"]])
+        self.assertEqual(self.domain(source,"return",evidence=returned),closed)
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"retain",evidence=retain)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT active,loan_revision,cycle_revision,return_event_id "
+                "FROM c64_loans WHERE loan_id=?",(closed["loan_id"],)).fetchone(),
+                (0,3,2,events[2]["event_id"]))
+            self.assertEqual(db.execute("SELECT state FROM c64_reservations WHERE card_id=?",
+                (digital["card_id"],)).fetchone(),("digital_return_pending",))
+            self.assertEqual([r[0] for r in db.execute("SELECT o.envelope FROM c64_outbox o "
+                "JOIN events e ON e.event_id=o.event_id ORDER BY e.stream_sequence")],stored)
 
+
+
+    def test_d22_r1_same_day_cycles_complete_return_and_stale_receipts(self):
+        # Desktop's actual Store allows same-day completion and retains the
+        # original loan; D20 tracks the cycle revision even on a same day.
+        today = date.today().isoformat()
+        self.store.mutate("completion.record",{"card_id":self.digital,"date":today})
+        physical_loan = self.store.active_loan(self.physical)
+        self.store.mutate("loan.finish",{"id":physical_loan["id"],"date":today,
+                                         "complete":True,"retain":True})
+        self.stage(self.physical)
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,4))
+        physical = source.snapshot["events"][0]["payload"]
+        digital = source.snapshot["events"][2]["payload"]
+        self.assertEqual(digital["card"]["base"]["last_completed_date"],today)
+        self.assertEqual(physical["card"]["base"]["last_completed_date"],today)
+        self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        self.client.close()
+        self.server.close()
+        def act(operation,evidence):
+            return self.inbox.offline_domain(operation,session=self.session(),evidence=evidence)
+        earlier = (date.fromisoformat(today)-timedelta(days=1)).isoformat()
+        future = (date.fromisoformat(today)+timedelta(days=1)).isoformat()
+        def rejected(operation,evidence):
+            before,guard = self.snapshot_portal(),self.inbox.guard.read_bytes()
+            with self.assertRaises(AccessDenied):
+                act(operation,evidence)
+            self.assertEqual(self.snapshot_portal(),before)
+            self.assertEqual(self.inbox.guard.read_bytes(),guard)
+            self.assertFalse(self.inbox.pending.exists())
+        for wrong in (earlier,future):
+            rejected("retain",self.d22_action_evidence(source,digital,"loans.retain",
+                                                        completion_date=wrong))
+        first = self.d22_action_evidence(source,digital,"loans.retain",completion_date=today)
+        one = act("retain",first)
+        self.assertEqual((one["loan_revision"],one["cycle_revision"]),(2,2))
+        self.assertEqual(act("retain",first),one)
+        second = self.d22_action_evidence(source,digital,"loans.retain",loan_revision=2,
+                                            cycle_revision=2,completion_date=today)
+        two = act("retain",second)
+        self.assertEqual((two["loan_revision"],two["cycle_revision"]),(3,3))
+        self.assertEqual(one["loan_id"],two["loan_id"])
+        self.assertNotEqual(one["event_id"],two["event_id"])
+        self.assertEqual(act("retain",second),two)
+        rejected("retain",first)
+        for wrong in (earlier,future):
+            rejected("return",self.d22_action_evidence(source,digital,"loans.return",complete=True,
+                        loan_revision=3,cycle_revision=3,completion_date=wrong))
+        returned = self.d22_action_evidence(source,digital,"loans.return",complete=True,
+                        loan_revision=3,cycle_revision=3,completion_date=today)
+        closed = act("return",returned)
+        self.assertTrue(closed["closed"])
+        self.assertEqual((closed["loan_revision"],closed["cycle_revision"]),(4,3))
+        self.assertEqual(act("return",returned),closed)
+        rejected("retain",first)
+        rejected("retain",second)
+        physical_data = dict(physical,generation=None)
+        revisions = dict(loan_revision=physical["loan_revision"],cycle_revision=physical["cycle_revision"])
+        for wrong in (earlier,future):
+            rejected("physical_retain",self.d22_action_evidence(source,physical_data,
+                        "loans.physical.retain",completion_date=wrong,**revisions))
+        request = self.d22_action_evidence(source,physical_data,"loans.physical.retain",
+                    completion_date=today,**revisions)
+        pending = act("physical_retain",request)
+        self.assertEqual(pending["status"],"pending")
+        self.assertEqual(act("physical_retain",request),pending)
+        with closing(sqlite3.connect(self.path)) as db:
+            events = [_load(r[0]) for r in db.execute("SELECT o.envelope FROM c64_outbox o "
+                       "JOIN events e ON e.event_id=o.event_id ORDER BY e.stream_sequence")]
+            self.assertEqual([e["event_type"] for e in events],
+                ["digital.claim","digital.retain","digital.retain","digital.return","physical.retain.request"])
+            self.assertEqual([e["payload"]["completion_date"] for e in events[1:]],[today]*4)
+            self.assertEqual(len({e["payload"]["completion_id"] for e in events[1:4]}),3)
+            self.assertTrue(events[3]["payload"]["complete"])
+            self.assertNotIn("completion_id",events[4]["payload"])
+            self.assertEqual(db.execute("SELECT loan_revision,cycle_revision,closed_at FROM assignments WHERE loan_id=?",
+                (physical["loan_id"],)).fetchone(),(physical["loan_revision"],physical["cycle_revision"],None))
+            self.assertEqual(db.execute("SELECT active,loan_revision,cycle_revision,cycle_start FROM c64_loans WHERE loan_id=?",
+                (closed["loan_id"],)).fetchone(),(0,4,3,today))
+
+    def test_d22_r1_invalid_a05_event_rolls_back_domain_and_guard(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        data = source.snapshot["events"][1]["payload"]
+        claim = self.claim_evidence(source,data)
+        original = Reservations._append
+        def invalid(kind,field):
+            def append(api,event_type,payload,*args,**kwargs):
+                self.assertEqual(event_type,kind)
+                payload = dict(payload)
+                payload.pop(field)
+                return original(api,event_type,payload,*args,**kwargs)
+            return append
+        def reject(operation,evidence,kind,field):
+            before,guard = self.snapshot_portal(),self.inbox.guard.read_bytes()
+            with patch.object(Reservations,"_append",invalid(kind,field)),self.assertRaises(AccessDenied):
+                self.domain(source,operation,evidence=evidence)
+            self.assertEqual(self.snapshot_portal(),before)
+            self.assertEqual(self.inbox.guard.read_bytes(),guard)
+            self.assertFalse(self.inbox.pending.exists())
+        # Claim updates the reservation/loan before enqueue: even those
+        # writes must roll back when the exact A05 payload is invalid.
+        reject("claim",claim,"digital.claim","cycle_date")
+        self.domain(source,"claim",evidence=claim)
+        retain = self.d22_action_evidence(source,data,"loans.retain")
+        reject("retain",retain,"digital.retain","completion_id")
+        returned = self.d22_action_evidence(source,data,"loans.return",complete=True)
+        reject("return",returned,"digital.return","completion_id")
+        self.domain(source,"return",evidence=returned)
 
     def d22_ready_window(self):
         self.stage(self.digital,digital=True)

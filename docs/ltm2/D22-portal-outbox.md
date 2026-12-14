@@ -1,4 +1,4 @@
-# D22 — Portal outbox (partial synthetic candidate)
+# D22-R1 — Portal outbox (synthetic candidate)
 
 Base: `d1bf93390795320e89803edd0b82df4a17cd9ce6`. D21 push-CI #49403604980 verified successful.
 Migration 020 adds only action receipts; no wire contract change. No production listener activation.
@@ -35,3 +35,40 @@ fresh OS-process reading of exact durable bytes. Actual abrupt power-loss,
 full application process-restart operation and independent restore evidence
 remain external gates. Mixed actual C65 transmission is D66 integration. Existing production quarantine and G41 remain unchanged.
 No changes to D23, D24, D66, real data or release.
+
+
+## R1 review closure
+
+- Store loan.finish permits completion on the current cycle_start date.
+  create_completion writes an independent completion ID and advances
+  last_completed only to a later maximum. D20 explicitly increments loan
+  and cycle revisions for same-day retain. allocation_rows / s13_pdf read
+  those individual completions and suppress the phantom post-return row;
+  Portal never calculates S-13. R1 removes the strict date-increase rule
+  and accepts equality with the projected last_completed_date. It keeps
+  the existing synthetic UTC calendar and rejects dates before cycle_start
+  or after trusted today. A05 §1 also requires checking previous completion:
+  the existing historical lower bound is retained, now inclusive. **D2
+  decision:** Desktop permits a backdate within the current cycle but
+  before a later historical last_completed; A05 does not specify whether
+  that is admissible in P. R1 denies that ambiguous case conservatively,
+  rather than silently relaxing the previous-history check. No wire
+  change; production shared service-day timezone remains an existing gate.
+- An exact retain retry returns its original minimal result only while
+  the resulting active cycle and current scope remain exact. After a later
+  retain or closure it fails closed; the immutable receipt/event survives,
+  no new mutation or historical access is granted. Physical requests
+  remain pending only for the unchanged current projection. Historical
+  reconciliation/status across changed revisions is D24, not a new API here.
+- The common C64/C65 append validates the generated P envelope, direction,
+  identity/hash and closed event-specific A05 schema before insert, inside
+  the domain savepoint. Poll repeats validation, never reconstructs events.
+- The restart regression compares all raw bytes across a new OS reader
+  process and a reopened guarded adapter with a fresh real TLS handshake.
+  Both digital.retain and digital.return appear in the full authorized
+  poll in original sequence with identical IDs/bytes; closed loan and
+  remaining physical assignment are checked. The OS reader is still raw
+  SQL; a full application-process/physical restart remains unverified.
+- Negative tests cover invalid event rollback (claim/retain/return),
+  same-day repeated retains and completed return, physical retain on the
+  same day, older/future dates, superseded and closed retain retries.

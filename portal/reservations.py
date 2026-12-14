@@ -15,6 +15,7 @@ from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, 
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
 from .sync_identity import journal_peer, bound_stream
+from .assignment_sync import validate_portal_event
 from . import content_profile as profile
 
 
@@ -174,6 +175,10 @@ class Reservations(CardAssignments):
                      event_id=str(uuid4()), stream_id=self._stream_id, stream_sequence=sequence,
                      event_type=kind, payload_sha256=hashlib.sha256(_pack(payload)).hexdigest(),
                      payload=payload)
+        # Validate the actual generated envelope and its exact A05 payload
+        # inside the same savepoint as the caller's domain mutation.
+        validate_portal_event(event,installation_id=i,peer_id=peer,
+                              epoch_id=epoch,stream_id=self._stream_id)
         require(not self._event_exists(event["event_id"]))
         table, outbox = self._outgoing_tables(kind)
         columns = tuple(k for k in ENVELOPE if k != "payload")

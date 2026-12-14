@@ -125,6 +125,32 @@ def parse_request(raw, *, endpoint, binding, desktop_stream, portal_stream,
         raise AccessDenied() from None
 
 
+def validate_portal_event(event, *, installation_id, peer_id, epoch_id, stream_id):
+    """Validate a new P envelope before persistence, and again on read.
+
+    The A05 event schema uses the closed, event-type-specific payload
+    references. Schema validity alone neither establishes domain authority
+    nor acknowledges delivery; those remain the dispatcher's responsibility.
+    """
+    try:
+        require(type(event) is dict and event["event_type"] in P_EVENTS)
+        _identity(event,(installation_id,peer_id,epoch_id,"1.0.0"))
+        require(installation_id != peer_id and event["stream_id"] == stream_id)
+        _sequence(event["stream_sequence"],minimum=1)
+        require(_hash(event["payload"]) == event["payload_sha256"])
+        for key in REVISIONS:
+            if key in event:
+                require(_sequence(event[key],minimum=1) ==
+                        _sequence(event["payload"].get(key),minimum=1))
+        validator = _validator().evolve(schema={"$ref":
+            "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/event"})
+        require(validator.is_valid(event))
+        require(len(rfc8785.dumps(event)) <= MAX_BODY)
+    except (ValueError,TypeError,KeyError,UnicodeError,RecursionError,
+            OverflowError,rfc8785.CanonicalizationError):
+        raise AccessDenied() from None
+
+
 # D22 reads C64/C65's exact immutable envelopes, not a second journal.
 _P_COLUMNS = ("event_id","contract_version","installation_id","peer_id",
               "security_epoch_id","operation_id","request_id","occurred_at",
@@ -185,18 +211,12 @@ def read_portal_prefix(db, binding, stream, *, maximum):
             require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
             event = json.loads(raw.decode("utf-8"),object_pairs_hook=_unique_pairs,
                                parse_constant=_invalid_constant)
-            require(type(event) is dict and rfc8785.dumps(event) == raw
+            validate_portal_event(event,installation_id=binding.portal_id,
+                                  peer_id=binding.desktop_id,epoch_id=binding.epoch_id,
+                                  stream_id=stream)
+            require(rfc8785.dumps(event) == raw
                     and tuple(event[k] for k in _P_COLUMNS) == row[:-1]
-                    and event["event_type"] in P_EVENTS
-                    and tuple(event[key] for key in IDENTITY) ==
-                        (binding.portal_id,binding.desktop_id,binding.epoch_id,binding.contract_version)
-                    and event["stream_id"] == stream
-                    and _sequence(event["stream_sequence"],minimum=1) == seq
-                    and _hash(event["payload"]) == event["payload_sha256"])
-            for key in REVISIONS:
-                if key in event:
-                    require(_sequence(event[key],minimum=1) ==
-                            _sequence(event["payload"].get(key),minimum=1))
+                    and event["stream_sequence"] == seq)
             batch["events"].append(event)
             batch["to_sequence"] = seq
             # Reserve space for the response envelope and sync state.
