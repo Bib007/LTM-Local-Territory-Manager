@@ -7,6 +7,8 @@ a service peer. No private key or raw pairing secret is stored in SQLite.
 """
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 import hashlib
 import hmac
 import json
@@ -16,12 +18,16 @@ import sqlite3
 import time
 from uuid import uuid4
 
+from cryptography import x509
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .access_policy import AccessDenied, require, uuid, emergency_stopped
 from .storage import _check_files, _existing_header
-from .peer_tls import presented_client_fingerprint
+from .peer_tls import presented_client_fingerprint, private_key_path
 
 VERSION = "1.0.0"
 PAIR_SECONDS = 120
@@ -77,6 +83,76 @@ def admin_message(action, nonce, deadline, binding, credential_id=None):
                       ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
+def _admin_pin(key):
+    return hashlib.sha256(key.public_bytes(serialization.Encoding.Raw,
+                                          serialization.PublicFormat.Raw)).hexdigest()
+
+
+def admin_root_message(portal_id, epoch_id, nonce, deadline, public_key):
+    for value in (portal_id, epoch_id, nonce):
+        uuid(value)
+    require(type(deadline) is int and isinstance(public_key, Ed25519PublicKey))
+    return json.dumps(["ltm-d19-local-admin-root-v1", portal_id, epoch_id,
+                       nonce, deadline, _admin_pin(public_key)],
+                      ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def pairing_message(challenge_id, code, binding):
+    """Both service keys sign the exact single-use ceremony, not a wire event."""
+    uuid(challenge_id)
+    require(type(binding) is Binding and type(code) is str and len(code) == 43 and code.isascii())
+    binding.checked()
+    return json.dumps(["ltm-d19-pair-possession-v1", challenge_id,
+                       hashlib.sha256(code.encode("ascii")).hexdigest(), *binding.fields()],
+                      ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def _ec_key(key):
+    return isinstance(key, (ec.EllipticCurvePublicKey, ec.EllipticCurvePrivateKey)) and isinstance(
+        key.curve, (ec.SECP256R1, ec.SECP384R1))
+
+
+def _certificates(binding, desktop_certificate, portal_certificate, now):
+    """Pin each leaf AND require distinct actual keys and TLS certificate roles.
+
+    Chain validation remains OpenSSL's job at mutual TLS handshake. An
+    independently approved fingerprint cannot be substituted by a remote claim.
+    """
+    keys = []
+    instant = datetime.fromtimestamp(now, timezone.utc)
+    try:
+        for raw, expected, usage, opposite in (
+                (desktop_certificate, binding.desktop_pin, ExtendedKeyUsageOID.CLIENT_AUTH,
+                 ExtendedKeyUsageOID.SERVER_AUTH),
+                (portal_certificate, binding.portal_pin, ExtendedKeyUsageOID.SERVER_AUTH,
+                 ExtendedKeyUsageOID.CLIENT_AUTH)):
+            require(type(raw) is bytes and 0 < len(raw) <= 65536)
+            cert = x509.load_der_x509_certificate(raw)
+            require(hmac.compare_digest(cert.fingerprint(hashes.SHA256()).hex(), expected)
+                    and cert.not_valid_before_utc <= instant < cert.not_valid_after_utc
+                    and not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
+            usages = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+            require(usage in usages and opposite not in usages)
+            key = cert.public_key()
+            require(_ec_key(key))
+            keys.append(key)
+        require(keys[0].public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+                != keys[1].public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
+        return keys
+    except (ValueError, TypeError, x509.ExtensionNotFound, OverflowError):
+        raise AccessDenied() from None
+
+
+def sign_local_proof(key_file, challenge_id, code, binding):
+    """Portal signs locally with its OWN private key; never import a D key."""
+    try:
+        key = serialization.load_pem_private_key(Path(private_key_path(key_file)).read_bytes(), password=None)
+        require(_ec_key(key))
+        return key.sign(pairing_message(challenge_id, code, binding), ec.ECDSA(hashes.SHA256()))
+    except (OSError, ValueError, TypeError):
+        raise AccessDenied() from None
+
+
 class PairingRegistry:
     def __init__(self, path, *, admin_public_key, clock=time.time):
         require(isinstance(admin_public_key, Ed25519PublicKey))
@@ -88,7 +164,7 @@ class PairingRegistry:
         return int(self.clock())
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, initial=False):
         try:
             _check_files(self.path)
             _existing_header(self.path)
@@ -100,7 +176,31 @@ class PairingRegistry:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     require(db.execute("PRAGMA user_version").fetchone()[0] >= 18)
-                    yield db
+                    now = self._now()
+                    rows = db.execute("SELECT high_water FROM d19_clock").fetchall()
+                    if not rows:
+                        require(initial and now >= 0 and
+                                all(db.execute("SELECT 1 FROM " + table).fetchone() is None
+                                    for table in ("d19_admin_root", "d19_peer", "d19_credentials",
+                                                  "d19_challenges", "d19_admin_commands")))
+                        db.execute("INSERT INTO d19_clock VALUES (1,?)", (now,))
+                    else:
+                        require(len(rows) == 1 and now >= rows[0][0])
+                        db.execute("UPDATE d19_clock SET high_water=? WHERE singleton=1", (now,))
+                    db.execute("SAVEPOINT d19_operation")
+                    try:
+                        if not initial:
+                            self._require_root(db)
+                        yield db
+                    except BaseException:
+                        # Keep the observed clock even when an operation is
+                        # denied, so an expired code cannot reopen on rollback.
+                        if db.in_transaction:
+                            db.execute("ROLLBACK TO d19_operation")
+                            db.execute("RELEASE d19_operation")
+                            db.execute("COMMIT")
+                        raise
+                    db.execute("RELEASE d19_operation")
                     db.execute("COMMIT")
                 except BaseException:
                     if db.in_transaction:
@@ -108,6 +208,41 @@ class PairingRegistry:
                     raise
         except (sqlite3.Error, OSError, ValueError):
             raise AccessDenied() from None
+
+    @staticmethod
+    def _time(db):
+        return db.execute("SELECT high_water FROM d19_clock WHERE singleton=1").fetchone()[0]
+
+    def _require_root(self, db):
+        instance = db.execute("SELECT installation_id,epoch_id FROM instance").fetchall()
+        require(len(instance) == 1 and
+                db.execute("SELECT portal_id,epoch_id,public_key_sha256 FROM d19_admin_root").fetchall()
+                == [(*instance[0], _admin_pin(self.admin))])
+
+    def provision_admin(self, portal_id, epoch_id, *, nonce, deadline, signature):
+        """One-time local provisioning of an independently installed admin root.
+
+        No listener or constructor ever creates/replaces it. A missing root
+        after pairing is a denial; replacing the admin key needs recovery.
+        The OS-local provisioning process is the initial trust boundary.
+        """
+        with self._transaction(initial=True) as db:
+            now = self._time(db)
+            require(type(deadline) is int and now < deadline <= now + PAIR_SECONDS
+                    and type(signature) is bytes and
+                    db.execute("SELECT installation_id,epoch_id FROM instance").fetchall()
+                    == [(portal_id, epoch_id)] and
+                    all(db.execute("SELECT 1 FROM " + table).fetchone() is None
+                        for table in ("d19_admin_root", "d19_peer", "d19_credentials",
+                                      "d19_challenges", "d19_admin_commands")))
+            try:
+                self.admin.verify(signature, admin_root_message(portal_id, epoch_id,
+                                                                 nonce, deadline, self.admin))
+            except (InvalidSignature, ValueError, TypeError):
+                raise AccessDenied() from None
+            db.execute("INSERT INTO d19_admin_root VALUES (1,?,?,?)",
+                       (portal_id, epoch_id, _admin_pin(self.admin)))
+            db.execute("INSERT INTO d19_admin_commands VALUES (?)", (nonce,))
 
     @staticmethod
     def _instance(db, binding):
@@ -136,15 +271,17 @@ class PairingRegistry:
             raise AccessDenied() from None
         db.execute("INSERT INTO d19_admin_commands VALUES (?)", (nonce,))
 
-    def issue(self, binding, *, nonce, deadline, signature, previous_id=None):
+    def issue(self, binding, *, nonce, deadline, signature, desktop_certificate,
+              portal_certificate, previous_id=None):
         """Explicit local approval of independently compared fingerprints.
 
         No implicit issuance after loss or restart. A rotation must name the
         currently active, non-overlap credential; a previous peer never resets.
         """
         with self._transaction() as db:
-            now = self._now()
+            now = self._time(db)
             self._instance(db, binding)
+            _certificates(binding, desktop_certificate, portal_certificate, now)
             require(not emergency_stopped(db))
             self._admin(db, "pair" if previous_id is None else "rotate",
                         nonce, deadline, binding, previous_id, signature, now)
@@ -175,17 +312,19 @@ class PairingRegistry:
                         min(deadline, now + PAIR_SECONDS)))
         return challenge_id, code
 
-    def redeem(self, challenge_id, code, binding):
+    def redeem(self, challenge_id, code, binding, *, desktop_certificate,
+               portal_certificate, desktop_proof, portal_proof):
         """Local ceremony only, not a wire endpoint. Each failure is durable.
 
         The exact key fingerprints were independently approved in issue().
-        Actual private-key possession is separately proved by mutual TLS.
+        Each key proves possession by signing the same challenge and binding;
+        OpenSSL separately validates the certificate chain at actual mutual TLS.
         Return only after SQLite FULL commit. Never grant sync here.
         """
         uuid(challenge_id)
         result = None
         with self._transaction() as db:
-            now = self._now()
+            now = self._time(db)
             row = db.execute("SELECT desktop_id,portal_id,epoch_id,contract_version,"
                              "desktop_pin,portal_pin,previous_id,verifier,expires_at,attempts,consumed "
                              "FROM d19_challenges WHERE challenge_id=?", (challenge_id,)).fetchone()
@@ -198,7 +337,13 @@ class PairingRegistry:
                          and len(code) == 43 and code.isascii()
                          and hmac.compare_digest(hashlib.sha256(code.encode("ascii")).digest(), row[7])
                          and not emergency_stopped(db))
-            except AccessDenied:
+                if valid:
+                    keys = _certificates(binding, desktop_certificate, portal_certificate, now)
+                    message = pairing_message(challenge_id, code, binding)
+                    for key, proof in zip(keys, (desktop_proof, portal_proof)):
+                        require(type(proof) is bytes and 0 < len(proof) <= 256)
+                        key.verify(proof, message, ec.ECDSA(hashes.SHA256()))
+            except (AccessDenied, InvalidSignature, ValueError, TypeError):
                 valid = False
             if valid:
                 peer = self._peer(db)
@@ -222,7 +367,7 @@ class PairingRegistry:
     def revoke(self, binding, credential_id, *, nonce, deadline, signature):
         uuid(credential_id)
         with self._transaction() as db:
-            now = self._now()
+            now = self._time(db)
             self._instance(db, binding)
             require(self._peer(db) == binding.identity())
             self._admin(db, "revoke", nonce, deadline, binding, credential_id, signature, now)
@@ -245,7 +390,7 @@ class PairingRegistry:
         with self._transaction() as db:
             self._instance(db, binding)
             require(not emergency_stopped(db) and self._peer(db) == binding.identity())
-            matches = [r[0] for r in self._active(db, self._now())
+            matches = [r[0] for r in self._active(db, self._time(db))
                        if r[1:3] == (binding.desktop_pin, binding.portal_pin)]
             require(len(matches) == 1)
             return matches[0]

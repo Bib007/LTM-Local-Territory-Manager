@@ -27,10 +27,13 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from distrikt.app.peer_tls import connect_local_peer
+from distrikt.app.peer_binding import PeerDenied, sign_pairing_proof
 from portal.access_policy import AccessDenied
 from portal.app import create_app
 from portal.peer_listener import LocalListenerConfig, local_listener
-from portal.peer_pairing import Binding, PairingRegistry, admin_message
+from portal.peer_pairing import (
+    Binding, PairingRegistry, admin_message, admin_root_message, sign_local_proof,
+)
 from portal.storage import development_store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,6 +100,11 @@ class PairingTests(unittest.TestCase):
         self.key = ed25519.Ed25519PrivateKey.generate()
         self.now = int(time.time())
         self.registry = self.fresh_registry()
+        nonce, deadline = uid(), self.now + 90
+        self.registry.provision_admin(
+            portal_id, epoch_id, nonce=nonce, deadline=deadline,
+            signature=self.key.sign(admin_root_message(portal_id, epoch_id, nonce, deadline,
+                                                       self.key.public_key())))
 
     def fresh_registry(self):
         return PairingRegistry(self.path, admin_public_key=self.key.public_key(),
@@ -111,11 +119,36 @@ class PairingTests(unittest.TestCase):
     def issue(self, binding=None, old=None):
         binding = binding or self.binding
         return self.registry.issue(binding, previous_id=old,
+                                   **self.certificates(binding),
                                    **self.signed("pair" if old is None else "rotate", binding, old))
+
+    def cert_name(self, fingerprint):
+        return next(name for name, value in self.pins.items() if value == fingerprint)
+
+    def certificates(self, binding):
+        def der(pin):
+            return ssl.PEM_cert_to_DER_cert((self.folder / (self.cert_name(pin) + ".pem")).read_text())
+        return dict(desktop_certificate=der(binding.desktop_pin),
+                    portal_certificate=der(binding.portal_pin))
+
+    def redeem(self, challenge, code, binding, *, registry=None, **overrides):
+        args = self.certificates(binding)
+        try:
+            args["desktop_proof"] = sign_pairing_proof(
+                key_file=self.folder / (self.cert_name(binding.desktop_pin) + ".key"),
+                challenge_id=challenge, code=code, desktop_id=binding.desktop_id,
+                portal_id=binding.portal_id, epoch_id=binding.epoch_id,
+                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin)
+            args["portal_proof"] = sign_local_proof(
+                self.folder / (self.cert_name(binding.portal_pin) + ".key"), challenge, code, binding)
+        except (PeerDenied, AccessDenied):
+            args.update(desktop_proof=b"invalid", portal_proof=b"invalid")
+        args.update(overrides)
+        return (registry or self.registry).redeem(challenge, code, binding, **args)
 
     def pair(self):
         challenge, code = self.issue()
-        credential = self.registry.redeem(challenge, code, self.binding)
+        credential = self.redeem(challenge, code, self.binding)
         self.assertNotIn(code.encode(), self.path.read_bytes())
         return credential
 
@@ -196,22 +229,22 @@ class PairingTests(unittest.TestCase):
     def test_expired_reused_and_key_bound_code(self):
         challenge, code = self.issue()
         with self.assertRaises(AccessDenied):
-            self.registry.redeem(challenge, code, replace(self.binding, desktop_pin=self.pins["desktop2"]))
+            self.redeem(challenge, code, replace(self.binding, desktop_pin=self.pins["desktop2"]))
         self.now += 91
         with self.assertRaises(AccessDenied):
-            self.registry.redeem(challenge, code, self.binding)
+            self.redeem(challenge, code, self.binding)
         challenge, code = self.issue()
-        self.registry.redeem(challenge, code, self.binding)
+        self.redeem(challenge, code, self.binding)
         with self.assertRaises(AccessDenied):
-            self.registry.redeem(challenge, code, self.binding)
+            self.redeem(challenge, code, self.binding)
 
     def test_rate_limit_survives_registry_restart(self):
         challenge, code = self.issue()
         for _ in range(5):
             with self.assertRaises(AccessDenied):
-                self.fresh_registry().redeem(challenge, "invalid", self.binding)
+                self.redeem(challenge, "invalid", self.binding, registry=self.fresh_registry())
         with self.assertRaises(AccessDenied):
-            self.fresh_registry().redeem(challenge, code, self.binding)
+            self.redeem(challenge, code, self.binding, registry=self.fresh_registry())
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT attempts,consumed FROM d19_challenges").fetchone(), (5, 0))
 
@@ -221,7 +254,7 @@ class PairingTests(unittest.TestCase):
         def redeem():
             barrier.wait(timeout=5)
             try:
-                return self.fresh_registry().redeem(challenge, code, self.binding)
+                return self.redeem(challenge, code, self.binding, registry=self.fresh_registry())
             except AccessDenied:
                 return None
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -233,26 +266,80 @@ class PairingTests(unittest.TestCase):
     def test_unauthorized_bootstrap_rotation_and_replayed_signature(self):
         unauthorized = ed25519.Ed25519PrivateKey.generate()
         with self.assertRaises(AccessDenied):
-            self.registry.issue(self.binding, **self.signed("pair", signer=unauthorized))
+            self.registry.issue(self.binding, **self.certificates(self.binding),
+                                **self.signed("pair", signer=unauthorized))
         signed = self.signed("pair")
-        challenge, code = self.registry.issue(self.binding, **signed)
+        challenge, code = self.registry.issue(self.binding, **self.certificates(self.binding), **signed)
         self.now += 91
         with self.assertRaises(AccessDenied):
-            self.registry.issue(self.binding, **signed)
+            self.registry.issue(self.binding, **self.certificates(self.binding), **signed)
         credential = self.pair()
         new = replace(self.binding, desktop_pin=self.pins["desktop2"])
         with self.assertRaises(AccessDenied):
-            self.registry.issue(new, previous_id=credential,
+            self.registry.issue(new, previous_id=credential, **self.certificates(new),
                                 **self.signed("rotate", new, credential, signer=unauthorized))
         with self.assertRaises(AccessDenied):
             self.registry.revoke(self.binding, credential,
                                  **self.signed("revoke", self.binding, credential, signer=unauthorized))
 
+    def test_admin_root_cannot_be_replaced_on_restart(self):
+        rogue = ed25519.Ed25519PrivateKey.generate()
+        restarted = PairingRegistry(self.path, admin_public_key=rogue.public_key(),
+                                    clock=lambda: self.now)
+        with self.assertRaises(AccessDenied):
+            restarted.issue(self.binding, **self.certificates(self.binding),
+                            **self.signed("pair", signer=rogue))
+        nonce, deadline = uid(), self.now + 90
+        with self.assertRaises(AccessDenied):
+            restarted.provision_admin(self.binding.portal_id, self.binding.epoch_id,
+                nonce=nonce, deadline=deadline,
+                signature=rogue.sign(admin_root_message(self.binding.portal_id, self.binding.epoch_id,
+                                                        nonce, deadline, rogue.public_key())))
+        self.pair()
+
+    def test_wrong_service_key_proof_consumed_and_both_keys_required(self):
+        challenge, code = self.issue()
+        for field in ("desktop_proof", "portal_proof"):
+            with self.assertRaises(AccessDenied):
+                self.redeem(challenge, code, self.binding, **{field: b"bad signature"})
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT attempts,consumed FROM d19_challenges").fetchone(), (2, 0))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM d19_credentials").fetchone()[0], 0)
+        self.redeem(challenge, code, self.binding)
+
+    def test_same_private_key_with_distinct_leaf_certificates_rejected(self):
+        key = serialization.load_pem_private_key((self.folder / "desktop.key").read_bytes(), None)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TEST shared key")])
+        now = datetime.now(timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+                .sign(key, hashes.SHA256()))
+        binding = replace(self.binding, portal_pin=cert.fingerprint(hashes.SHA256()).hex())
+        with self.assertRaises(AccessDenied):
+            self.registry.issue(binding, desktop_certificate=self.certificates(self.binding)["desktop_certificate"],
+                                portal_certificate=cert.public_bytes(serialization.Encoding.DER),
+                                **self.signed("pair", binding))
+
+    def test_clock_rollback_cannot_reopen_expired_challenge(self):
+        challenge, code = self.issue()
+        original = self.now
+        self.now += 91
+        with self.assertRaises(AccessDenied):
+            self.redeem(challenge, code, self.binding)
+        self.now = original
+        with self.assertRaises(AccessDenied):
+            self.redeem(challenge, code, self.binding)
+        self.now = original + 92
+        self.pair()
+
     def test_rotation_and_revocation_on_established_tls_connection(self):
         old = self.pair()
         new = replace(self.binding, desktop_pin=self.pins["desktop2"])
         challenge, code = self.issue(new, old)
-        new_credential = self.registry.redeem(challenge, code, new)
+        new_credential = self.redeem(challenge, code, new)
         port = self.listener()
         with self.connect(port, "desktop2") as secure:
             self.assertEqual(self.request(secure, self.message())[0], 503)
@@ -271,7 +358,7 @@ class PairingTests(unittest.TestCase):
         old = self.pair()
         new = replace(self.binding, desktop_pin=self.pins["desktop2"])
         challenge, code = self.issue(new, old)
-        current = self.registry.redeem(challenge, code, new)
+        current = self.redeem(challenge, code, new)
         self.now += 301
         # The listener uses real time; registry checks the synthetic deadline
         # directly for deterministic overlap coverage.
@@ -298,12 +385,12 @@ class PairingTests(unittest.TestCase):
         challenge, code = self.issue(new, old)
         with patch("portal.peer_pairing.uuid4", return_value=UUID(old)):
             with self.assertRaises(AccessDenied):
-                self.registry.redeem(challenge, code, new)
+                self.redeem(challenge, code, new)
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT overlap_until FROM d19_credentials").fetchone(), (None,))
             self.assertEqual(db.execute("SELECT consumed FROM d19_challenges WHERE challenge_id=?",
                                         (challenge,)).fetchone(), (0,))
-        self.registry.redeem(challenge, code, new)
+        self.redeem(challenge, code, new)
 
     def test_stale_restore_never_reopens_application_authority(self):
         credential = self.pair()

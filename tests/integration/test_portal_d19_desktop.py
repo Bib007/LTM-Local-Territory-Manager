@@ -76,7 +76,7 @@ class DesktopBindingTests(fixture.PairingTests):
         self.desktop.provision(binding, **self.signed_local("pair", binding))
         new_peer = replace(self.binding, desktop_pin=self.pins["desktop2"])
         challenge, code = self.issue(new_peer, old)
-        new = self.registry.redeem(challenge, code, new_peer)
+        new = self.redeem(challenge, code, new_peer)
         new_binding = self.local_binding(new, port, self.pins["desktop2"])
         with self.assertRaises(PeerDenied):
             self.desktop.rotate(new_binding, old,
@@ -98,6 +98,20 @@ class DesktopBindingTests(fixture.PairingTests):
         reused = replace(binding, credential_id=fixture.uid())
         with self.assertRaises(PeerDenied):
             self.desktop.rotate(reused, new, **self.signed_local("rotate", reused, new))
+
+    def test_desktop_admin_secret_replacement_and_clock_rollback_fail_closed(self):
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        self.admin_file.write_bytes(b"x"*32)
+        with self.assertRaises(PeerDenied):
+            self.desktop_store().binding(credential)
+        self.admin_file.write_bytes(self.admin_secret)
+        self.now += 10
+        self.desktop.binding(credential)
+        self.now -= 10
+        with self.assertRaises(PeerDenied):
+            self.desktop_store().binding(credential)
 
     def test_desktop_old_snapshot_and_missing_registry_do_not_authorize_sync(self):
         old = self.pair()

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import ssl
+import subprocess
 import time
 from uuid import UUID
 
@@ -102,6 +103,35 @@ def admin_message(action, binding, nonce, deadline, previous_id=None):
                       ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
+def sign_pairing_proof(*, key_file, challenge_id, code, desktop_id, portal_id,
+                       epoch_id, desktop_pin, portal_pin, contract_version=VERSION):
+    """Local-only ECDSA proof, using the system OpenSSL CLI, not Portal code.
+
+    D's service private key never leaves its local directory. Only the
+    signature and public certificate participate in the out-of-band ceremony.
+    """
+    for value in (challenge_id, desktop_id, portal_id, epoch_id):
+        canonical_uuid(value)
+    fingerprint(desktop_pin)
+    fingerprint(portal_pin)
+    require(desktop_id != portal_id and desktop_pin != portal_pin
+            and contract_version == VERSION and type(code) is str
+            and len(code) == 43 and code.isascii())
+    message = json.dumps(["ltm-d19-pair-possession-v1", challenge_id,
+                          hashlib.sha256(code.encode("ascii")).hexdigest(),
+                          desktop_id, portal_id, epoch_id, contract_version,
+                          desktop_pin, portal_pin], ensure_ascii=True,
+                         separators=(",", ":")).encode("ascii")
+    try:
+        result = subprocess.run(["openssl", "dgst", "-sha256", "-sign", private_key_path(key_file)],
+                                input=message, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=5, check=True)
+        require(0 < len(result.stdout) <= 256)
+        return result.stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise PeerDenied() from None
+
+
 class DesktopPeerStore:
     def __init__(self, root, *, admin_key_file, clock=time.time):
         self.root = Path(root)
@@ -139,10 +169,11 @@ class DesktopPeerStore:
     def _verify(self, action, binding, nonce, deadline, signature, previous_id, now):
         require(type(deadline) is int and now < deadline <= now + COMMAND_SECONDS
                 and type(signature) is bytes and len(signature) == 32)
-        expected = hmac.digest(self._key(),
-                               admin_message(action, binding, nonce, deadline, previous_id),
+        key = self._key()
+        expected = hmac.digest(key, admin_message(action, binding, nonce, deadline, previous_id),
                                "sha256")
         require(hmac.compare_digest(expected, signature))
+        return hashlib.sha256(key).hexdigest()
 
     @contextmanager
     def _transaction(self, *, fresh=False):
@@ -158,7 +189,23 @@ class DesktopPeerStore:
                     if not fresh:
                         require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
                                 and db.execute("PRAGMA user_version").fetchone()[0] == 1)
-                    yield db
+                    if not fresh:
+                        require(db.execute("SELECT pin FROM admin_root").fetchall()
+                                == [(hashlib.sha256(self._key()).hexdigest(),)])
+                        now = self._now()
+                        rows = db.execute("SELECT high_water FROM clock").fetchall()
+                        require(len(rows) == 1 and now >= rows[0][0])
+                        db.execute("UPDATE clock SET high_water=? WHERE singleton=1", (now,))
+                    db.execute("SAVEPOINT d19_operation")
+                    try:
+                        yield db
+                    except BaseException:
+                        if db.in_transaction:
+                            db.execute("ROLLBACK TO d19_operation")
+                            db.execute("RELEASE d19_operation")
+                            db.execute("COMMIT")
+                        raise
+                    db.execute("RELEASE d19_operation")
                     db.execute("COMMIT")
                 except BaseException:
                     if db.in_transaction:
@@ -179,6 +226,10 @@ class DesktopPeerStore:
                 os.close(fd)
         except OSError:
             raise PeerDenied() from None
+
+    @staticmethod
+    def _time(db):
+        return db.execute("SELECT high_water FROM clock WHERE singleton=1").fetchone()[0]
 
     @staticmethod
     def _insert(db, binding, now):
@@ -203,7 +254,7 @@ class DesktopPeerStore:
         """One-time, explicit local provisioning after independent pin comparison."""
         require(type(binding) is LocalBinding)
         now = self._now()
-        self._verify("pair", binding, nonce, deadline, signature, None, now)
+        admin_pin = self._verify("pair", binding, nonce, deadline, signature, None, now)
         self._create()
         with self._transaction(fresh=True) as db:
             db.execute("CREATE TABLE peer(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
@@ -214,6 +265,12 @@ class DesktopPeerStore:
                        "desktop_pin TEXT NOT NULL,portal_pin TEXT NOT NULL,activated_at INTEGER NOT NULL,"
                        "overlap_until INTEGER,revoked_at INTEGER,UNIQUE(desktop_pin,portal_pin))")
             db.execute("CREATE TABLE admin_nonces(nonce TEXT PRIMARY KEY NOT NULL)")
+            db.execute("CREATE TABLE admin_root(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                       "pin TEXT NOT NULL)")
+            db.execute("CREATE TABLE clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                       "high_water INTEGER NOT NULL CHECK(high_water>=0))")
+            db.execute("INSERT INTO admin_root VALUES (1,?)", (admin_pin,))
+            db.execute("INSERT INTO clock VALUES (1,?)", (now,))
             db.execute(f"PRAGMA application_id={APPLICATION_ID}")
             db.execute("PRAGMA user_version=1")
             db.execute("INSERT INTO admin_nonces VALUES (?)", (nonce,))
@@ -224,7 +281,7 @@ class DesktopPeerStore:
         require(type(binding) is LocalBinding)
         canonical_uuid(previous_id)
         with self._transaction() as db:
-            now = self._now()
+            now = self._time(db)
             self._verify("rotate", binding, nonce, deadline, signature, previous_id, now)
             require(self._identity(db) == binding.identity())
             active = self._active(db, now)
@@ -244,7 +301,7 @@ class DesktopPeerStore:
     def revoke(self, binding, *, nonce, deadline, signature):
         require(type(binding) is LocalBinding)
         with self._transaction() as db:
-            now = self._now()
+            now = self._time(db)
             self._verify("revoke", binding, nonce, deadline, signature, None, now)
             require(self._identity(db) == binding.identity())
             db.execute("INSERT INTO admin_nonces VALUES (?)", (nonce,))
@@ -256,7 +313,7 @@ class DesktopPeerStore:
         canonical_uuid(credential_id)
         with self._transaction() as db:
             desktop, portal, epoch, version, port, endpoint = self._identity(db)
-            rows = [r for r in self._active(db, self._now()) if r[0] == credential_id]
+            rows = [r for r in self._active(db, self._time(db)) if r[0] == credential_id]
             require(len(rows) == 1)
             _, desktop_pin, portal_pin, _ = rows[0]
             return LocalBinding(desktop, portal, epoch, credential_id, desktop_pin,
@@ -288,7 +345,9 @@ class DesktopPeerStore:
         require(Path(key_file) != self.admin_key_file)
         try:
             pem = Path(cert_file).read_text(encoding="ascii")
-            der = ssl.PEM_cert_to_DER_cert(pem)
+            end = "-----END CERTIFICATE-----"
+            require(pem.startswith("-----BEGIN CERTIFICATE-----") and end in pem)
+            der = ssl.PEM_cert_to_DER_cert(pem.split(end, 1)[0] + end)
             require(hmac.compare_digest(hashlib.sha256(der).hexdigest(), binding.desktop_pin))
         except (OSError, ValueError):
             raise PeerDenied() from None

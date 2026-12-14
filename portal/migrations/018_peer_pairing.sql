@@ -31,3 +31,13 @@ CREATE TABLE d19_challenges (
     attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 5),
     consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1))
 ) STRICT;
+CREATE TABLE d19_admin_root (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    portal_id TEXT NOT NULL,
+    epoch_id TEXT NOT NULL,
+    public_key_sha256 TEXT NOT NULL CHECK(length(public_key_sha256)=64)
+) STRICT;
+CREATE TABLE d19_clock (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    high_water INTEGER NOT NULL CHECK(high_water>=0)
+) STRICT;
