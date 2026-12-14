@@ -25,6 +25,10 @@ from .card_assignments import DesktopEvidence, _pack, _load
 from .peer_listener import _validator
 from .peer_pairing import Binding, PairingRegistry
 from .reservations import Reservations
+from .card_delivery import ProtectedCardDelivery
+from .access_policy import AccessPolicy
+from .domain_guard import _verified_scope
+from .peer_tls import BoundPortalTLS
 from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock
 from .sync_identity import journal_peer
 
@@ -139,7 +143,7 @@ class SyntheticInbox:
     callbacks are read-only, contain no network I/O, and must retain the
     original proof window. No source or proof is deserialized from a request.
     """
-    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key):
+    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls):
         self.path = Path(path)
         # persistent_store and any normal product profile cannot opt in.
         require(os.name == "posix" and self.path.name == DB_NAME
@@ -152,6 +156,8 @@ class SyntheticInbox:
         self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
         require(self.desktop_stream != self.portal_stream)
         require(type(witness_key) is bytes and len(witness_key) == 32)
+        require(type(tls) is BoundPortalTLS)
+        self._tls = tls
         self._witness_key = witness_key
         self.guard = self.path.with_name(".d21-guard.json")
         self.pending = self.path.with_name(".d21-pending.json")
@@ -169,7 +175,7 @@ class SyntheticInbox:
                     and db.execute("PRAGMA user_version").fetchone()[0] >= 19)
             yield db
 
-    def _identity(self, db, state):
+    def _identity(self, db, state, *, domain=False):
         require((state["desktop_id"],state["portal_id"],state["epoch_id"]) ==
                 self.binding.identity()[:3]
                 and (state["desktop_stream"],state["portal_stream"]) ==
@@ -184,9 +190,10 @@ class SyntheticInbox:
         require(db.execute("SELECT count(*) FROM c16_receipts").fetchone()[0] == state["watermark"]
                 and db.execute("SELECT count(*) FROM c65_inbound_receipts").fetchone()[0] == 0)
         # No P->D application or output adoption in D21.
-        require(db.execute("SELECT 1 FROM c64_stream").fetchone() is None
-                and db.execute("SELECT 1 FROM c64_outbox").fetchone() is None
-                and db.execute("SELECT 1 FROM c65_outbox").fetchone() is None)
+        require(db.execute("SELECT 1 FROM c65_outbox").fetchone() is None)
+        if not domain:
+            require(db.execute("SELECT 1 FROM c64_stream").fetchone() is None
+                    and db.execute("SELECT 1 FROM c64_outbox").fetchone() is None)
 
     def provision(self):
         """Explicit one-time empty-history fixture ceremony; never recover."""
@@ -221,9 +228,19 @@ class SyntheticInbox:
             require(_mark(db) == mark)
             _clear_pending(self.pending)
 
+    def _local_pin(self, connection):
+        try:
+            return self._tls.local_pin(connection,binding=self.binding,credential_id=self.credential_id)
+        except (ValueError,OSError):
+            raise AccessDenied() from None
+
+    def _live_transport(self, connection):
+        require(self.registry.transport_binding(connection,local_pin=self._local_pin(connection),
+                                                binding=self.binding) == self.credential_id)
+
     def _transport(self, db, connection):
         require(self.registry._transport_binding_locked(db,connection,
-            local_pin=self.binding.portal_pin,binding=self.binding) == self.credential_id)
+            local_pin=self._local_pin(connection),binding=self.binding) == self.credential_id)
 
     def _proof(self, source, window):
         self.registry.deadlines.check(window,self.registry.clock())
@@ -244,6 +261,23 @@ class SyntheticInbox:
         require(db.in_transaction and db.total_changes == changes)
         require(all(type(d) is datetime and d.tzinfo is timezone.utc for d in deadlines)
                 and self.clock() < min(deadlines))
+        return min(deadlines)
+
+    def _publish_check(self, db, mark, connection, source, window, deadline, *, domain=False):
+        # Revalidate committed guard and live credential at the response
+        # linearization point under the same writer lock. No domain callback
+        # may extend the original aggregate deadline.
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark == _mark(db))
+            self._identity(db,mark["state"],domain=domain)
+            self._transport(db,connection)
+            self._proof(source,window)
+            self._transport(db,connection)
+            self.registry.deadlines.check(window,self.registry.clock())
+            require(self.clock() < deadline)
+        finally:
+            db.rollback()
 
     def receive(self, raw, *, endpoint, connection, source):
         """Return response bytes only after DB and committed guard are durable."""
@@ -251,8 +285,7 @@ class SyntheticInbox:
         window = self.registry.deadlines.capture(start,int(start)+5)
         original = self._proof(source,window)
         with _slot_lock(self.path.parent):
-            require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
-                                                    binding=self.binding) == self.credential_id)
+            self._live_transport(connection)
             with self._db() as db:
                 require(not os.path.lexists(self.pending))
                 old = _read_guard(self.guard)
@@ -274,12 +307,13 @@ class SyntheticInbox:
                     db.execute("BEGIN IMMEDIATE")
                     try:
                         require(_mark(db) == old)
-                        self._final(db,source,window,connection,(),original)
+                        deadline = self._final(db,source,window,connection,(),original)
                         db.rollback()
                     except BaseException:
                         if db.in_transaction:
                             db.rollback()
                         raise
+                    self._publish_check(db,old,connection,source,window,deadline)
                     return previous[1]
                 require(db.execute("""SELECT 1 FROM d21_requests
                     WHERE operation_id=? OR idempotency_key=?""",
@@ -293,32 +327,33 @@ class SyntheticInbox:
                 try:
                     db.execute("BEGIN IMMEDIATE")
                     require(_mark(db) == old)
-                    self._transport(db,connection)
-                    self._proof(source,window)
-                    checks = []
-                    accounts = AccountAdministration(db,freshness_for=source.account_freshness)
-                    api = Reservations(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
-                    result = {}
-                    if endpoint.endswith("/hello"):
-                        require(message["body"]["state"]["outbound"]["sequence"] >= state["watermark"]
-                                and source.verify_state(message["body"]["state"]) is True)
-                        result["outcome"] = "ready"
-                    else:
-                        batch = message["body"].get("batch")
-                        if batch is not None:
-                            result["ack"] = self._apply_batch(db,api,batch,state,commit_id,checks)
-                        result["more_available"] = False
-                    state = _state(db)
-                    db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
-                    state = _state(db)
-                    result["state"] = _wire_state(state)
-                    response = _response(message,result,self.clock)
-                    db.execute("INSERT INTO d21_requests VALUES(?,?,?,?,?)",
-                        (message["request_id"],message["operation_id"],message["idempotency_key"],digest,response))
-                    self._identity(db,state)
-                    mark = _mark(db)
-                    self._final(db,source,window,connection,checks,original)
-                    # No potentially delaying callback after the final check.
+                    with _verified_scope(db,self,connection,source,window,original,old,commit_id):
+                        self._transport(db,connection)
+                        self._proof(source,window)
+                        checks = []
+                        accounts = AccountAdministration(db,freshness_for=source.account_freshness)
+                        api = Reservations(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
+                        result = {}
+                        if endpoint.endswith("/hello"):
+                            require(message["body"]["state"]["outbound"]["sequence"] >= state["watermark"]
+                                    and source.verify_state(message["body"]["state"]) is True)
+                            result["outcome"] = "ready"
+                        else:
+                            batch = message["body"].get("batch")
+                            if batch is not None:
+                                result["ack"] = self._apply_batch(db,api,batch,state,commit_id,checks)
+                            result["more_available"] = False
+                        state = _state(db)
+                        db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
+                        state = _state(db)
+                        result["state"] = _wire_state(state)
+                        response = _response(message,result,self.clock)
+                        db.execute("INSERT INTO d21_requests VALUES(?,?,?,?,?)",
+                            (message["request_id"],message["operation_id"],message["idempotency_key"],digest,response))
+                        self._identity(db,state)
+                        mark = _mark(db)
+                        deadline = self._final(db,source,window,connection,checks,original)
+                        # No potentially delaying callback after the final check.
                     attempted = True
                     db.commit()
                 except BaseException:
@@ -332,11 +367,80 @@ class SyntheticInbox:
                 _write_guard(self.guard,mark)
                 require(_mark(db) == mark and _read_guard(self.guard) == mark)
                 _clear_pending(self.pending)
-                self._proof(source,window)
-                require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
-                                                        binding=self.binding) == self.credential_id)
-                self._proof(source,window)
+                self._publish_check(db,mark,connection,source,window,deadline)
                 return response
+
+    def domain(self, operation, *, connection, source, session, evidence=None):
+        """Narrow local synthetic domain dispatcher. No caller SQL/callback.
+
+        Only summaries, existing C64 claim and existing C17 delivery are
+        permitted. Material must already have C17 authority; R1 placeholders
+        do not confer it. No browser route or D24/D66 command is installed.
+        """
+        require(operation in ("available","mine","claim","detail","s12"))
+        start = self.registry.clock()
+        window = self.registry.deadlines.capture(start,int(start)+5)
+        original = self._proof(source,window)
+        write = operation == "claim"
+        with _slot_lock(self.path.parent):
+            self._live_transport(connection)
+            with self._db() as db:
+                require(not os.path.lexists(self.pending))
+                old = _read_guard(self.guard)
+                require(old.get("status") == "committed" and old == _mark(db))
+                self._identity(db,old["state"],domain=True)
+                commit_id = str(uuid4()) if write else None
+                if write:
+                    _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
+                    _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})
+                attempted = False
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    with _verified_scope(db,self,connection,source,window,original,old,commit_id):
+                        accounts = AccountAdministration(db,freshness_for=source.account_freshness)
+                        cls = ProtectedCardDelivery if operation in ("detail","s12") else Reservations
+                        api = cls(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
+                        policy = AccessPolicy(db,api,clock=self.clock)
+                        checks = []
+                        if operation == "available":
+                            result = api.available(policy,session,final_checks=checks)
+                        elif operation == "mine":
+                            result = api.mine(policy,session,final_checks=checks)
+                        elif write:
+                            result = api.claim(policy,session,evidence,final_checks=checks)
+                        else:
+                            require(evidence is not None and evidence.operation == "cards."+operation)
+                            protected = api.deliver(policy,session,evidence)
+                            result = protected.result
+                            checks.append(protected.final_check)
+                        if write:
+                            db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
+                            self._identity(db,_state(db),domain=True)
+                            mark = _mark(db)
+                        else:
+                            # C's no-op writer acquisition is permitted, but
+                            # reads must not persist any domain change.
+                            require(_mark(db) == old)
+                            mark = old
+                        deadline = self._final(db,source,window,connection,checks,original)
+                    if write:
+                        attempted = True
+                        db.commit()
+                    else:
+                        db.rollback()
+                except BaseException:
+                    if db.in_transaction:
+                        db.rollback()
+                    if write and not attempted and _mark(db) == old:
+                        _write_guard(self.guard,old)
+                        _clear_pending(self.pending)
+                    raise
+                if write:
+                    _write_guard(self.guard,mark)
+                    require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                    _clear_pending(self.pending)
+                self._publish_check(db,mark,connection,source,window,deadline,domain=True)
+                return result
 
     def committed_receipt(self, request_raw, response_raw, *, connection):
         """Separate local fixture witness of the exact durable response.
@@ -346,8 +450,7 @@ class SyntheticInbox:
         """
         require(type(request_raw) is bytes and type(response_raw) is bytes)
         with _slot_lock(self.path.parent):
-            require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
-                                                    binding=self.binding) == self.credential_id)
+            self._live_transport(connection)
             with self._db() as db:
                 require(not os.path.lexists(self.pending))
                 mark = _read_guard(self.guard)

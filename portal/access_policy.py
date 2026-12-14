@@ -14,6 +14,8 @@ from types import MappingProxyType
 from typing import Protocol
 from uuid import UUID
 
+from .domain_guard import require_domain
+
 ROLES = frozenset(("publisher", "group_assistant", "group_overseer", "administrator"))
 GROUP_ROLES = frozenset(("group_assistant", "group_overseer"))
 DIGITAL = "digital_reservation"
@@ -21,8 +23,6 @@ PHYSICAL = "own_physical_loan"
 # Internal proof discriminator, NOT a new A05 wire version or a default threshold.
 DESKTOP_CALENDAR_RULE = "desktop_four_calendar_months_v1"
 
-
-from .domain_guard import require_domain
 
 class AccessDenied(PermissionError):
     def __init__(self):

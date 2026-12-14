@@ -19,30 +19,43 @@ def marked(db):
 def require_domain(db):
     from .access_policy import require
     if marked(db):
+        from .storage import _slot_owned
         scope = getattr(_local,"scope",None)
-        require(db.in_transaction and scope is not None and scope[0] is db)
+        require(db.in_transaction and scope is not None and scope[0] is db
+                and _slot_owned(scope[1]))
 
 
 @contextmanager
-def _verified_scope(db, guard, pending, old, commit_id=None):
-    """Private dispatcher seam; caller holds the shared slot writer lock.
+def _verified_scope(db, inbox, connection, source, window, original, old, commit_id=None):
+    """Private dispatcher seam; no caller-provided capability or callback.
 
-    Revalidate the exact database and sidecars inside BEGIN IMMEDIATE.
-    No token from a remote request can open this scope.
+    The exact database, writer lock, local guard, TLS binding and original
+    witness must all agree inside BEGIN IMMEDIATE. No adapter/connection is
+    exposed by the dispatcher. Trust boundary is the local Python process.
     """
     from .access_policy import require
-    from .assignment_inbox import _mark, _read_guard
+    from .assignment_inbox import SyntheticInbox, _mark, _read_guard
+    from .storage import _slot_owned
+    require(type(inbox) is SyntheticInbox)
     main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
+    guard,pending = inbox.guard,inbox.pending
     require(db.in_transaction and getattr(_local,"scope",None) is None
-            and Path(main).parent == guard.parent == pending.parent
+            and Path(main) == inbox.path and _slot_owned(inbox.path.parent)
             and old.get("status") == "committed" and old == _mark(db))
-    if commit_id is None:
-        require(not os.path.lexists(pending) and _read_guard(guard) == old)
-    else:
-        require(_read_guard(pending) == {"status":"pending","next_commit_id":commit_id}
-                and _read_guard(guard) == {"status":"pending","previous":old,"next_commit_id":commit_id})
-    _local.scope = (db,commit_id)
+    def guard_check():
+        require(db.in_transaction and _slot_owned(inbox.path.parent))
+        if commit_id is None:
+            require(not os.path.lexists(pending) and _read_guard(guard) == old)
+        else:
+            require(_read_guard(pending) == {"status":"pending","next_commit_id":commit_id}
+                    and _read_guard(guard) == {"status":"pending","previous":old,"next_commit_id":commit_id})
+    guard_check()
+    inbox._transport(db,connection)
+    inbox._proof(source,window)
+    require(inbox.clock() < original and old == _mark(db))
+    _local.scope = (db,inbox.path.parent)
     try:
         yield
+        guard_check()
     finally:
         _local.scope = None

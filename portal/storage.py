@@ -5,6 +5,7 @@ import sqlite3
 import stat
 import tempfile
 import time
+import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -229,9 +230,19 @@ def _existing_header(path):
         raise ValueError("Unrecognized portal database header")
 
 
+_slot_owners = threading.local()
+
+
+def _slot_owned(folder):
+    return Path(folder) in getattr(_slot_owners,"folders",())
+
+
 @contextmanager
 def _slot_lock(folder):
     import fcntl
+    folder = Path(folder)
+    if _slot_owned(folder):
+        raise ValueError("Nested portal writer lock")
     lock = folder / LOCK_NAME
     fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
@@ -250,7 +261,13 @@ def _slot_lock(folder):
                 if time.monotonic() >= deadline:
                     raise ValueError("Synthetic portal slot already in use") from None
                 time.sleep(0.05)
-        yield
+        folders = getattr(_slot_owners,"folders",set())
+        _slot_owners.folders = folders
+        folders.add(folder)
+        try:
+            yield
+        finally:
+            folders.remove(folder)
     finally:
         os.close(fd)
 
