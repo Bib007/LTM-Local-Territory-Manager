@@ -85,6 +85,15 @@ def _write_guard(path, value):
             os.unlink(name)
 
 
+def _clear_pending(path):
+    path.unlink()
+    directory = os.open(path.parent,os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def _read_guard(path):
     _private(path)
     fd = os.open(path,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -142,6 +151,7 @@ class SyntheticInbox:
         self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
         require(self.desktop_stream != self.portal_stream)
         self.guard = self.path.with_name(".d21-guard.json")
+        self.pending = self.path.with_name(".d21-pending.json")
         self.clock = lambda: datetime.fromtimestamp(self.registry.clock(),timezone.utc)
 
     @contextmanager
@@ -167,6 +177,8 @@ class SyntheticInbox:
                            if state["watermark"] else None))
         require(db.execute("SELECT count(*),coalesce(max(sequence),0) FROM d21_inbox").fetchone()
                 == (state["watermark"],state["watermark"]))
+        require(db.execute("SELECT count(*) FROM c16_receipts").fetchone()[0] == state["watermark"]
+                and db.execute("SELECT count(*) FROM c65_inbound_receipts").fetchone()[0] == 0)
         # No P->D application or output adoption in D21.
         require(db.execute("SELECT 1 FROM c64_stream").fetchone() is None
                 and db.execute("SELECT 1 FROM c64_outbox").fetchone() is None
@@ -175,7 +187,7 @@ class SyntheticInbox:
     def provision(self):
         """Explicit one-time empty-history fixture ceremony; never recover."""
         with _slot_lock(self.path.parent), self._db() as db:
-            require(not os.path.lexists(self.guard))
+            require(not os.path.lexists(self.guard) and not os.path.lexists(self.pending))
             self.registry._require_root(db)
             require(journal_peer(db) == self.binding.desktop_id
                     and self.registry._peer(db) == self.binding.identity())
@@ -187,6 +199,7 @@ class SyntheticInbox:
                 require(db.execute("SELECT 1 FROM "+table).fetchone() is None)
             commit_id = str(uuid4())
             before = _db_hash(db)
+            _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
             _write_guard(self.guard,{"status":"pending","next_commit_id":commit_id})
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -202,6 +215,7 @@ class SyntheticInbox:
                 raise
             _write_guard(self.guard,mark)
             require(_mark(db) == mark)
+            _clear_pending(self.pending)
 
     def _transport(self, db, connection):
         require(self.registry._transport_binding_locked(db,connection,
@@ -216,12 +230,14 @@ class SyntheticInbox:
         return original
 
     def _final(self, db, source, window, connection, checks, original):
+        changes = db.total_changes
         deadlines = [original]
         for check in checks:
             deadlines.append(check())
         deadlines.append(self._proof(source,window))
         self._transport(db,connection)
         self.registry.deadlines.check(window,self.registry.clock())
+        require(db.in_transaction and db.total_changes == changes)
         require(all(type(d) is datetime and d.tzinfo is timezone.utc for d in deadlines)
                 and self.clock() < min(deadlines))
 
@@ -234,13 +250,14 @@ class SyntheticInbox:
             require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
                                                     binding=self.binding) == self.credential_id)
             with self._db() as db:
+                require(not os.path.lexists(self.pending))
                 old = _read_guard(self.guard)
                 require(old.get("status") == "committed" and old == _mark(db))
                 state = old["state"]
                 self._identity(db,state)
                 message = parse_request(raw,endpoint=endpoint,binding=self.binding,
                     desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
-                    desktop_committed=state["watermark"],portal_high=0)
+                    desktop_committed=0 if endpoint.endswith("/hello") else state["watermark"],portal_high=0)
                 # A P->D ACK cannot be proved by this D->P-only adapter.
                 require(endpoint in ("/v1/sync/hello","/v1/sync/exchange"))
                 if endpoint.endswith("/exchange"):
@@ -264,6 +281,9 @@ class SyntheticInbox:
                     WHERE operation_id=? OR idempotency_key=?""",
                     (message["operation_id"],message["idempotency_key"])).fetchone() is None)
                 commit_id = str(uuid4())
+                # A separate fsynced pending fence survives even if replacing
+                # the committed guard succeeds but its directory fsync fails.
+                _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
                 _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})
                 attempted = False
                 try:
@@ -276,7 +296,8 @@ class SyntheticInbox:
                     api = Reservations(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
                     result = {}
                     if endpoint.endswith("/hello"):
-                        require(source.verify_state(message["body"]["state"]) is True)
+                        require(message["body"]["state"]["outbound"]["sequence"] >= state["watermark"]
+                                and source.verify_state(message["body"]["state"]) is True)
                         result["outcome"] = "ready"
                     else:
                         batch = message["body"].get("batch")
@@ -301,10 +322,12 @@ class SyntheticInbox:
                         db.rollback()
                     if not attempted and _mark(db) == old:
                         _write_guard(self.guard,old)
+                        _clear_pending(self.pending)
                     raise
                 # A failed/uncertain guard commit leaves no usable ACK.
                 _write_guard(self.guard,mark)
                 require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                _clear_pending(self.pending)
                 self._proof(source,window)
                 require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
                                                         binding=self.binding) == self.credential_id)

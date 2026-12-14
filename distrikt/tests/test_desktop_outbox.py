@@ -24,18 +24,24 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
               for name in ("rfc8785", "jsonschema", "referencing", "rfc3339_validator"))
 
 
-def provision(store, cards, projected=(), *, identity=None):
+def provision(store, cards, projected=(), *, identity=None, account_mappings=None):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     bindings = {}
+    account_mappings = account_mappings or {}
     for module in OBJECT_MODULES:
         legacy = "settings" if module == "main" else module
         for record in store.all(legacy, deleted=True) + store.all(legacy):
-            ident = new_uuid()
+            ident = (account_mappings[record["id"]][0]
+                     if module == "publishers" and record["id"] in account_mappings else new_uuid())
             store.db.execute("INSERT INTO main.d20_objects VALUES(?,?,?,?,?)",
                              (module, record["id"], ident, 1, int(module == "loans")))
             bindings[(module, record["id"])] = ident
     accounts = {}
+    for publisher,(publisher_id,account_id) in account_mappings.items():
+        assert bindings[("publishers",publisher)] == publisher_id
+        store.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",(publisher,publisher_id,account_id))
+        accounts[publisher] = account_id
     for card, ownership in cards:
         loan = store.active_loan(card) if card in projected else None
         if card in projected:

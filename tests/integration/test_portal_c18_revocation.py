@@ -265,7 +265,9 @@ class RevocationExpiryTests(unittest.TestCase):
         self.f.db.execute("UPDATE instance SET epoch_id=?",(self.f.e,))
         with self.assertRaises(AccessDenied):
             self.f.ingest("card.projection.upsert",data)
-        self.assertEqual(self.f.read(),{"assignments":[]})
+        # D21-R1: prior-epoch journal is now quarantined, including reads.
+        with self.assertRaises(AccessDenied):
+            self.f.read()
         self.assertEqual(self.f.db.execute("SELECT state FROM c64_reservations").fetchall(),
                          [("digital_return_pending",)])
 
