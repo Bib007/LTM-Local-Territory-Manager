@@ -6,7 +6,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from geo_store import GeoStore, address_key
@@ -16,6 +16,7 @@ from followup_store import FollowupStore
 from setup_store import SetupStore
 from ui_errors import UIError
 from territory_numbers import TerritoryNumbering, internal_code
+from desktop_outbox import guard_path, OutboxQuarantined
 
 MODULES = {'settings': 'indstillinger', 'cards': 'kort', 'publishers': 'forkyndere',
            'loans': 'udleveringer', 'completions': 'gennemgange', 'ib': 'ib',
@@ -70,6 +71,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         self._geo_card_before=None
         self._known_record_changes=0
         self.root = Path(root).expanduser().resolve()
+        self._desktop_outbox = None
+        # No production activation until the complete D20/G41 path is reviewed.
+        guard = guard_path(self.root)
+        if guard.exists() or guard.is_symlink():
+            raise OutboxQuarantined('Guarded Desktop startup is not enabled')
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.root, 0o700)
         for filename in MODULES.values():
@@ -79,6 +85,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 try:
                     version = probe.execute('PRAGMA user_version').fetchone()[0]
                     tables = probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    if any(t[0].startswith('d20_') for t in tables):
+                        raise OutboxQuarantined('Guarded Desktop startup is not enabled')
                     if version != 1 or not any(t[0] == 'records' for t in tables):
                         raise RuntimeError('Ukendt databaseformat: ' + filename + '. Data er ikke ændret.')
                 finally:
@@ -135,7 +143,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
 
     @contextmanager
     def transaction(self):
-        with self.lock:
+        with self.lock, (self._desktop_outbox.writer() if self._desktop_outbox else nullcontext()) as outbox:
             before=self.db.total_changes
             self._dirty_modules=set()
             # Capture just the original card rows touched by this transaction.
@@ -145,7 +153,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 yield
+                if outbox is not None:
+                    outbox.before_commit()
                 self.db.commit()
+                if outbox is not None:
+                    outbox.after_commit()
                 if self.db.total_changes!=before:
                     self.revision=uuid.uuid4().hex
                     # Keep an immutable geo_state snapshot for non-geographic card
@@ -166,7 +178,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                             or self._dirty_modules.intersection({'geo','ignored','ib'})
                             or ('cards' in self._dirty_modules and not self._boundary_cards_unchanged())):
                         self._boundary_report_cache=None
-            except Exception:
+            except BaseException:
                 self.db.rollback()
                 raise
             finally:
