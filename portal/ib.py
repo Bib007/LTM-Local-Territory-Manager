@@ -1,0 +1,428 @@
+"""C65 synthetic-only IB authority, using C17/C18 and the existing A05 events.
+
+D remains master of confirmed IB entries and administrative decisions. No
+production adapter, listener, public admin route, or new A05 wire type.
+"""
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo
+from uuid import uuid4
+
+from . import content_profile as profile
+from .access_policy import DIGITAL, day, emergency_stopped, require, sequence, uuid
+from .card_assignments import _load, _pack, _revision
+from .card_delivery import ProtectedCardDelivery, REQUEST_KEYS, REVISION_KEYS, _details, _digest, _text
+from .content_transport import ProtectedResult, Route, VerifiedEnvelope
+from .reservations import _time_from_evidence
+
+EXTRAS = frozenset(("ib_entries", "ib_count"))
+OPS = {
+    "ib.address.reports": ("ib.address.report", frozenset(("address_id", "address_revision", "ib_date"))),
+    "ib.note.requests": ("ib.note.request", frozenset(("note", "ib_date"))),
+    "ib.delete.requests": ("ib.delete.request", frozenset(("ib_id", "expected_ib_revision"))),
+    "ib.date.requests": ("ib.date.request", frozenset(("ib_id", "expected_ib_revision", "new_date"))),
+}
+OPEN = frozenset(("pending_desktop", "pending_admin"))
+TERMINAL = frozenset(("approved", "rejected", "conflict", "new_in_desktop"))
+
+
+@dataclass(frozen=True, repr=False)
+class IBResultApproval:
+    """Internal D adapter proof of exact result AND durable originating event.
+
+    admin_authorized is an independent verification in D, never a browser
+    role, field, or inference from a syntactically valid result event.
+    """
+    result_sha256: str
+    request_event_id: str
+    request_payload_sha256: str
+    admin_authorized: bool
+    freshness: object
+
+
+class IBChanges(ProtectedCardDelivery):
+    _event_types = ProtectedCardDelivery._event_types | {"ib.case.result"}
+
+    def __init__(self, db, accounts, *, authority, stream_id, clock=None,
+                 synthetic_ib_enabled=False):
+        super().__init__(db, accounts, authority=authority, stream_id=stream_id, clock=clock)
+        require(type(synthetic_ib_enabled) is bool)
+        # Keep the existing instance/config/B09/B10/B11 production IB gate
+        # closed. This separate trusted service opt-in is for synthetic
+        # fixtures ONLY and is never read from a browser or environment.
+        self._synthetic_ib_enabled = synthetic_ib_enabled
+        self._ib_routes = {
+            op: Route(self._validator(op), self.submit, self.retry_submit) for op in OPS
+        }
+        self._ib_routes["ib.cases"] = Route(self._validator("ib.cases"), self.case_status, self.case_status)
+
+    def _ib_gate(self):
+        require(self._db.in_transaction and self._synthetic_ib_enabled is True
+                and not emergency_stopped(self._db))
+
+    def routes(self):
+        routes = super().routes()
+        if self._synthetic_ib_enabled is True:
+            routes.update(self._ib_routes)
+        return routes
+
+    def ingest_desktop(self, raw, *, final_checks=None):
+        # Before even the exact duplicate path, disable all IB intake.
+        obj = _load(raw)
+        data = obj["payload"]
+        ib = obj["event_type"] == "ib.case.result" or bool(
+            data.keys() & (EXTRAS | {"s12_ib_back"}))
+        if not ib:
+            return super().ingest_desktop(raw, final_checks=final_checks)
+        self._ib_gate()
+        # D66 must retain these guards through its OUTER durable commit.
+        require(type(final_checks) is list)
+        checks = []
+        with self._atomic():
+            result = super().ingest_desktop(raw, final_checks=checks)
+            def guard():
+                self._ib_gate()
+                return min(check() for check in checks)
+            guard()
+            final_checks.append(guard)
+            return result
+
+    def _projection_extras(self, data, *, digital):
+        extras = frozenset(data.keys() & EXTRAS)
+        if extras:
+            self._ib_gate()
+            require(digital and "ib_entries" in extras)
+        # s12_ib_back is deliberately NOT accepted by this service.
+        return extras
+
+    def _validate_entries(self, data):
+        addresses = {entry["address_id"] for entry in data["card"]["addresses"]}
+        ids, seen_addresses, entries = set(), set(), []
+        for entry in sequence(data["ib_entries"], 10000):
+            require(type(entry) is dict and entry.keys() in (
+                {"ib_id", "ib_revision", "ib_date", "address_id"},
+                {"ib_id", "ib_revision", "ib_date", "approved_note"}))
+            iid = uuid(entry["ib_id"])
+            require(iid not in ids)
+            ids.add(iid)
+            _revision(entry["ib_revision"])
+            self._date(entry["ib_date"])
+            if "address_id" in entry:
+                aid = uuid(entry["address_id"])
+                require(aid in addresses and aid not in seen_addresses)
+                seen_addresses.add(aid)
+            else:
+                _text(entry["approved_note"], 2000)
+            entries.append(entry)
+        if "ib_count" in data:
+            require(type(data["ib_count"]) is int and data["ib_count"] == len(entries))
+        return entries
+
+    def _project(self, data, old, *, digital):
+        extras = self._projection_extras(data, digital=digital)
+        if extras:
+            self._validate_entries(data)
+        proofs = super()._project(data, old, digital=digital)
+        self._db.execute("DELETE FROM c65_projection_ib WHERE card_id=?", (data["card_id"],))
+        if extras:
+            self._ib_gate()
+            self._db.execute("INSERT INTO c65_projection_ib VALUES (?,?,?,?)",
+                (data["card_id"], data["projection_revision"], data["generation"],
+                 _pack({k:data[k] for k in extras})))
+        return proofs
+
+    def _ib_projection(self, card):
+        return self._db.execute("SELECT projection_revision,generation,extras FROM c65_projection_ib WHERE card_id=?",
+                                (card,)).fetchone()
+
+    def _snapshot(self, session, data, *, material=True):
+        before = super()._snapshot(session, data, material=material)
+        if not material:
+            return before
+        # Extend C17's receipt snapshot slot, also checked by its claim guard.
+        return (*before[:9], (before[9], self._ib_projection(data["card_id"])))
+
+    def _material(self, data, material):
+        extra = self._ib_projection(data["card_id"])
+        if extra is not None:
+            require(extra[:2] == (data["projection_revision"], data["generation"]))
+            extras = _load(extra[2])
+            require(type(extras) is dict and "ib_entries" in extras and extras.keys() <= EXTRAS)
+            data = dict(data, **extras)
+        # C17 reconstructs and verifies the exact ORIGINAL A05 full projection
+        # and receipt. Its ordinary detail/S12 response still has no IB fields.
+        return super()._material(data, material)
+
+    def _date(self, value):
+        # A05's synthetic Danish service-day zone, not a production clock adapter.
+        result = day(value)
+        require(result <= self._clock().astimezone(ZoneInfo("Europe/Copenhagen")).date())
+        return result.isoformat()
+
+    @staticmethod
+    def _binding(data):
+        require(type(data) is dict and REQUEST_KEYS <= data.keys())
+        result = {k:data[k] for k in REQUEST_KEYS}
+        for key in ("card_id", "loan_id"):
+            uuid(result[key])
+        for key in REVISION_KEYS | {"generation"}:
+            _revision(result[key])
+        return result
+
+    @classmethod
+    def _request_body(cls, op, raw):
+        data = profile.loads(raw)
+        cls._binding(data)
+        if op == "ib.cases":
+            require(data.keys() == REQUEST_KEYS | {"case_id"})
+            uuid(data["case_id"])
+            return data
+        require(op in OPS and data.keys() == REQUEST_KEYS | OPS[op][1] | {"idempotency_key"})
+        profile.uuid(data["idempotency_key"], random=True)
+        for key in ("address_id", "ib_id"):
+            if key in data:
+                uuid(data[key])
+        for key in ("address_revision", "expected_ib_revision"):
+            if key in data:
+                _revision(data[key])
+        for key in ("ib_date", "new_date"):
+            if key in data:
+                day(data[key])
+        if "note" in data:
+            _text(data["note"], 2000)
+        return data
+
+    @classmethod
+    def _validator(cls, op):
+        def validate(raw):
+            cls._request_body(op, raw)
+            return True
+        return validate
+
+    def _evidence(self, session, evidence):
+        self._ib_gate()
+        require(type(evidence) is VerifiedEnvelope
+                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision) ==
+                    (session.installation_id,session.epoch_id,session.auth_revision)
+                and _digest(evidence.body) == evidence.payload_sha256
+                and self._clock().timestamp() < evidence.expires_at)
+        uuid(evidence.request_id)
+        uuid(evidence.operation_id)
+        return self._request_body(evidence.operation, evidence.body)
+
+    def _authorized(self, policy, session, binding):
+        self._ib_gate()
+        self._require_policy(policy)
+        require(binding["auth_revision"] == session.auth_revision)
+        # Foreign scope must fail BEFORE reading any IB or material BLOB.
+        require(self._db.execute("""SELECT 1 FROM assignments WHERE loan_id=? AND card_id=?
+            AND account_id=? AND publisher_id=? AND auth_revision=? AND closed_at IS NULL
+            AND card_revision=? AND loan_revision=? AND cycle_revision=? AND generation=? AND scope=?""",
+            (binding["loan_id"],binding["card_id"],session.account_id,session.publisher_id,
+             session.auth_revision,binding["card_revision"],binding["loan_revision"],
+             binding["cycle_revision"],binding["generation"],DIGITAL)).fetchone() is not None)
+        before = self._snapshot(session, binding)
+        row, data, proofs, expiry = self._authorize(policy, session, binding, before)
+        require(row["scope"] == DIGITAL and expiry is None)
+        full, _ = self._material(data, before[8])
+        # Absence of an authoritative IB projection is not an empty list.
+        require("ib_entries" in full)
+        entries = self._validate_entries(full)
+        addresses = _details(full)[1]
+        return before, proofs, entries, addresses
+
+    def _cases(self, card):
+        return self._db.execute("SELECT * FROM c65_cases WHERE card_id=? ORDER BY case_id", (card,)).fetchall()
+
+    def _finish(self, policy, session, binding, before, proofs, result, evidence=None):
+        saved_cases = self._cases(binding["card_id"])
+        # Preserve BOTH original and later proofs; recheck after all callbacks
+        # and the response sealing in B62, under the same writer transaction.
+        current, more, _, _ = self._authorized(policy, session, binding)
+        require(current == before)
+        proofs = (*proofs, *more)
+        def guard():
+            self._ib_gate()
+            require(self._snapshot(session,binding) == before
+                    and self._cases(binding["card_id"]) == saved_cases)
+            expiry = _time_from_evidence(evidence) if evidence is not None else None
+            return self._fresh_all(proofs, expiry=expiry)
+        require(len(profile.canonical(result)) <= profile.PAYLOAD_LIMIT)
+        guard()
+        return ProtectedResult(result, guard)
+
+    def _overlay(self, binding, entries):
+        deleted, refresh = set(), False
+        for kind, iid, revision, status in self._db.execute("""SELECT kind,ib_id,expected_ib_revision,status
+            FROM c65_cases WHERE card_id=? AND generation=? AND projection_revision=?
+            AND status IN ('approved','new_in_desktop')""",
+            (binding["card_id"],binding["generation"],binding["projection_revision"])):
+            if kind == "ib.delete.request" and status == "approved":
+                deleted.add((iid,revision))
+            else:
+                # A05 result omits the new authoritative IB revision/content.
+                refresh = True
+        return [e for e in entries if (e["ib_id"],e["ib_revision"]) not in deleted], refresh
+
+    def list_entries(self, policy, session, binding, *, final_checks):
+        """Trusted internal read seam. A05 has no standalone list operation.
+
+        The caller must retain final_checks until its authorized encrypted
+        response/outer commit. Do not expose this as an unsealed HTTP API.
+        """
+        require(type(final_checks) is list and type(binding) is dict and binding.keys() == REQUEST_KEYS)
+        binding = self._binding(binding)
+        with self._atomic():
+            before, proofs, entries, _ = self._authorized(policy, session, binding)
+            entries, refresh = self._overlay(binding,entries)
+            result = self._finish(policy,session,binding,before,proofs,
+                                  {"entries":entries,"requires_refresh":refresh})
+            final_checks.append(result.final_check)
+            return result.result
+
+    def _receipt(self, session, evidence, data):
+        rows = self._db.execute("""SELECT case_id,request_id,operation_id,idempotency_key,payload_sha256
+            FROM c65_cases WHERE account_id=? AND epoch_id=? AND
+            (request_id=? OR operation_id=? OR idempotency_key=?)""",
+            (session.account_id,session.epoch_id,evidence.request_id,evidence.operation_id,data["idempotency_key"])).fetchall()
+        if not rows:
+            return None
+        require(len(rows) == 1 and rows[0][1:] == (evidence.request_id,evidence.operation_id,
+                data["idempotency_key"],evidence.payload_sha256))
+        return rows[0][0]
+
+    @staticmethod
+    def _accepted(case):
+        # Durable receipt of submission only; never permanent D approval.
+        return {"case_id":case,"case_revision":1,"accepted":True}
+
+    def retry_submit(self, policy, session, evidence):
+        return self._submit(policy,session,evidence,retry_only=True)
+
+    def submit(self, policy, session, evidence):
+        return self._submit(policy,session,evidence,retry_only=False)
+
+    def _submit(self, policy, session, evidence, *, retry_only):
+        with self._atomic():
+            data = self._evidence(session,evidence)
+            require(evidence.operation in OPS)
+            binding = self._binding(data)
+            before, proofs, entries, addresses = self._authorized(policy,session,binding)
+            existing = self._receipt(session,evidence,data)
+            if existing is not None:
+                return self._finish(policy,session,binding,before,proofs,self._accepted(existing),evidence)
+            require(not retry_only)
+            kind = OPS[evidence.operation][0]
+            case = str(uuid4())
+            card, loan = binding["card_id"],binding["loan_id"]
+            payload = {"case_id":case,"case_revision":1}
+            iid = aid = expected = notehash = None
+            status = "pending_admin"
+            if kind == "ib.address.report":
+                aid = data["address_id"]
+                require(any((a["address_id"],a["address_revision"]) ==
+                            (aid,data["address_revision"]) for a in addresses))
+                require(not any(e.get("address_id") == aid for e in entries))
+                require(not self._db.execute("""SELECT 1 FROM c65_cases WHERE card_id=? AND address_id=?
+                    AND (status='pending_desktop' OR (status='new_in_desktop' AND generation=? AND projection_revision=?))""",
+                    (card,aid,binding["generation"],binding["projection_revision"])).fetchone())
+                iid = str(uuid4())
+                payload.update(card_id=card,loan_id=loan,address_id=aid,address_revision=data["address_revision"],
+                               ib_id=iid,ib_date=self._date(data["ib_date"]))
+                status = "pending_desktop"  # O03: no admin review; D revalidates.
+            elif kind == "ib.note.request":
+                note = data["note"]
+                require(not any(e.get("approved_note") == note for e in entries))
+                notehash = _digest(note.encode("utf-8"))
+                require(not self._db.execute("""SELECT 1 FROM c65_cases WHERE card_id=? AND note_sha256=?
+                    AND (status='pending_admin' OR (status IN ('approved','new_in_desktop')
+                         AND generation=? AND projection_revision=?))""",
+                    (card,notehash,binding["generation"],binding["projection_revision"])).fetchone())
+                payload.update(card_id=card,loan_id=loan,note=note,ib_date=self._date(data["ib_date"]))
+            else:
+                iid, expected = data["ib_id"],data["expected_ib_revision"]
+                require(any((e["ib_id"],e["ib_revision"]) == (iid,expected) for e in entries))
+                require(not self._db.execute("""SELECT 1 FROM c65_cases WHERE card_id=? AND ib_id=?
+                    AND kind IN ('ib.delete.request','ib.date.request') AND
+                    (status='pending_admin' OR (status='approved' AND generation=? AND projection_revision=?))""",
+                    (card,iid,binding["generation"],binding["projection_revision"])).fetchone())
+                payload.update(ib_id=iid,expected_ib_revision=expected)
+                if kind == "ib.date.request":
+                    payload["new_date"] = self._date(data["new_date"])
+            event = self._append(kind,payload,evidence.request_id,evidence.operation_id)
+            self._db.execute("""INSERT INTO c65_cases
+                (case_id,card_id,loan_id,generation,projection_revision,account_id,epoch_id,auth_revision,
+                 request_id,operation_id,idempotency_key,payload_sha256,event_id,kind,ib_id,address_id,
+                 expected_ib_revision,note_sha256,case_revision,status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (case,card,loan,binding["generation"],binding["projection_revision"],session.account_id,
+                 session.epoch_id,session.auth_revision,evidence.request_id,evidence.operation_id,
+                 data["idempotency_key"],evidence.payload_sha256,event["event_id"],kind,iid,aid,expected,notehash,1,status))
+            return self._finish(policy,session,binding,before,proofs,self._accepted(case),evidence)
+
+    def case_status(self, policy, session, evidence):
+        with self._atomic():
+            data = self._evidence(session,evidence)
+            require(evidence.operation == "ib.cases")
+            binding = self._binding(data)
+            before, proofs, _, _ = self._authorized(policy,session,binding)
+            row = self._db.execute("""SELECT case_revision,status,ib_id FROM c65_cases WHERE case_id=?
+                AND card_id=? AND loan_id=? AND generation=? AND projection_revision=?
+                AND account_id=? AND epoch_id=? AND auth_revision=?""",
+                (data["case_id"],binding["card_id"],binding["loan_id"],binding["generation"],
+                 binding["projection_revision"],session.account_id,session.epoch_id,session.auth_revision)).fetchone()
+            require(row is not None)
+            # pending_desktop is INTERNAL: no A05 permanent status before D.
+            result = {"case_id":data["case_id"],"case_revision":row[0]}
+            if row[1] == "pending_desktop":
+                result["pending_desktop"] = True
+            else:
+                result["status"] = row[1]
+                if row[1] in ("approved","new_in_desktop") and row[2] is not None:
+                    result["ib_id"] = row[2]
+            return self._finish(policy,session,binding,before,proofs,result,evidence)
+
+    def _extra_event(self, event, evidence):
+        if event["event_type"] != "ib.case.result":
+            return super()._extra_event(event,evidence)
+        self._ib_gate()
+        data = event["payload"]
+        require(data.keys() in ({"case_id","case_revision","status"},
+                                {"case_id","case_revision","status","ib_id"}))
+        case = uuid(data["case_id"])
+        revision = _revision(data["case_revision"])
+        status = data["status"]
+        require(type(status) is str and status in TERMINAL | {"pending_admin"})
+        iid = uuid(data["ib_id"]) if "ib_id" in data else None
+        row = self._db.execute("SELECT kind,ib_id,case_revision,status,event_id FROM c65_cases WHERE case_id=?",(case,)).fetchone()
+        require(row is not None and row[3] in OPEN and revision == row[2]+1)
+        kind, original_id = row[:2]
+        if kind == "ib.address.report":
+            require(status in ("new_in_desktop","rejected","conflict"))
+        if status == "new_in_desktop":
+            require(kind in ("ib.address.report","ib.note.request") and iid is not None)
+        if kind != "ib.note.request" and iid is not None:
+            require(iid == original_id)
+        if kind == "ib.note.request" and iid is not None:
+            require(status in ("approved","new_in_desktop"))
+        # No client-controlled administrator route. D proof correlates the
+        # exact historical submission even after return/revoke/deactivation.
+        original = self._proof_event(row[4])
+        require(original["event_type"] == kind and original["payload"]["case_id"] == case)
+        verify = getattr(self._source,"verify_ib_result",None)
+        require(callable(verify))
+        proof = verify(_pack(event),_pack(original))
+        require(type(proof) is IBResultApproval and proof.result_sha256 == _digest(_pack(event))
+                and proof.request_event_id == original["event_id"]
+                and proof.request_payload_sha256 == original["payload_sha256"]
+                and type(proof.admin_authorized) is bool)
+        if kind != "ib.address.report" and status in ("approved","rejected","new_in_desktop"):
+            require(proof.admin_authorized is True)
+        fresh = self._fresh(proof.freshness)
+        require(self._db.execute("SELECT kind,ib_id,case_revision,status,event_id FROM c65_cases WHERE case_id=?",(case,)).fetchone() == row)
+        require(self._db.execute("""UPDATE c65_cases SET case_revision=?,status=?,ib_id=?
+            WHERE case_id=? AND case_revision=? AND status=?""",
+            (revision,status,iid if iid is not None else original_id,case,row[2],row[3])).rowcount == 1)
+        self._db.execute("INSERT INTO c65_results VALUES (?,?,?,?,?)",
+                         (case,revision,event["event_id"],status,iid))
+        self._ib_gate()
+        return (fresh,)

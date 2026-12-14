@@ -253,9 +253,10 @@ class CardAssignments:
                 require(source[:2] == (event["peer_id"], event["stream_id"])
                         and event["stream_sequence"] > source[2])
             payload = event["payload"]
-            card = uuid(payload["card_id"])
-            old = self._record(card)
             kind = event["event_type"]
+            # C65 case results have no card_id in their closed A05 payload.
+            # Only the explicitly opted-in C65 adapter accepts that type.
+            old = None if kind == "ib.case.result" else self._record(uuid(payload["card_id"]))
             if kind in ("card.projection.upsert", "physical.loan.project"):
                 proofs = self._project(payload, old, digital=kind == "card.projection.upsert")
             elif kind == "reservation.grant":
@@ -290,10 +291,15 @@ class CardAssignments:
     def _allow_inactive_invalidation(self, old, data):
         return False
 
+    def _projection_extras(self, data, *, digital):
+        # Only a separate, explicitly opted-in synthetic C65 service may
+        # recognize additional A05 IB fields. The C16 base stays unchanged.
+        return frozenset()
+
     def _project(self, data, old, *, digital):
         expected = PROJECTION | ({"generation", "handover_id"} if digital else PHYSICAL_KEYS)
-        # IB stays off. Assets/addresses are discarded, never persisted or served.
-        require(data.keys() == expected and data["projection_version"] == "1.0.0"
+        extras = self._projection_extras(data, digital=digital)
+        require(data.keys() == expected | extras and data["projection_version"] == "1.0.0"
                 and data["scope"] == (DIGITAL if digital else PHYSICAL))
         rev, cr = _revision(data["projection_revision"]), _revision(data["card_revision"])
         require(old is None or rev > old[0])
@@ -332,7 +338,7 @@ class CardAssignments:
             require(self._clock() < _time(data["expires_at"]))
             require(active is None or active == (data["loan_id"], PHYSICAL))
             self._assignment(data, generation=None)
-        minimal = {k: v for k, v in data.items() if k != "card"}
+        minimal = {k: v for k, v in data.items() if k != "card" and k not in extras}
         minimal["card"] = {"base": detail["base"]}
         self._db.execute("UPDATE cards SET card_revision=?,number=? WHERE card_id=?",
                          (cr, base["number"], data["card_id"]))

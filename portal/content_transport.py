@@ -465,10 +465,16 @@ class ContentTransport:
             self._b11._logout_locked(request, now)
             self._cleanup()
             return {"closed": True}, clear_cookie_header()
-        # IB stays disabled in the B08/B11 synthetic installation. The codec
-        # supports sensitive JSON but no actual IB access can be enabled here.
-        p.require(ctx.kind == "authenticated" and op in self._routes and not op.startswith("ib."))
+        p.require(ctx.kind == "authenticated" and op in self._routes)
         route = self._routes[op]
+        if op.startswith("ib."):
+            # Preserve B62 default-off, even for an accidentally registered
+            # route. Only the exact guarded synthetic C65 adapter may opt in.
+            from .ib import IBChanges
+            authority = self._b11._authority
+            p.require(isinstance(authority, IBChanges))
+            authority._ib_gate()
+            p.require(authority._ib_routes.get(op) is route)
         p.require(route.validate(evidence.body) is True)
         idem = None
         if op in MUTATIONS:
@@ -482,11 +488,11 @@ class ContentTransport:
             self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
-            if op in ("cards.detail", "cards.s12"):
+            if op in ("cards.detail", "cards.s12") or op.startswith("ib."):
                 p.require(type(result) is ProtectedResult)
             if type(result) is ProtectedResult:
-                p.require(op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return")
-                          and callable(result.final_check))
+                p.require((op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return")
+                           or op.startswith("ib.")) and callable(result.final_check))
                 guard = result.final_check
                 def final_check():
                     self._b11._recheck(request, ("authenticated",), ctx)
