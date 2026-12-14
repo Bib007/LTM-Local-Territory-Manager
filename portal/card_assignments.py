@@ -19,6 +19,7 @@ from .access_policy import (
     Projection, day, positive, require, uuid,
 )
 from .account_administration import MAX_REVISION
+from .sync_identity import journal_peer
 
 LIMIT = 8 * 1024 * 1024
 # O06 synthetic development maximum, not a production approval.
@@ -111,6 +112,7 @@ class CardAssignments:
             # Upgrade a deferred transaction before reading any authority. Busy
             # or stale snapshots must retry the entire outer transaction.
             db.execute("UPDATE instance SET ib_enabled=ib_enabled")
+            journal_peer(db)
             yield
             db.execute("RELEASE c16_operation")
         except BaseException as exc:
@@ -169,6 +171,7 @@ class CardAssignments:
             WHERE card_id=?""", (uuid(card_id),)).fetchone()
 
     def card(self, card_id):
+        journal_peer(self._db)
         row = self._record(card_id)
         require(row is not None and row[2] == 1 and self._source is not None)
         # Freshness is re-read from the exact current source binding; a stored
@@ -208,7 +211,10 @@ class CardAssignments:
         for key in ("installation_id", "peer_id", "security_epoch_id", "event_id",
                     "operation_id", "request_id", "stream_id"):
             uuid(event[key])
-        require((event["installation_id"], event["security_epoch_id"]) == self._instance())
+        require((event["peer_id"], event["security_epoch_id"]) == self._instance()
+                and event["installation_id"] != event["peer_id"])
+        remote = journal_peer(self._db)
+        require(remote is None or remote == event["installation_id"])
         _time(event["occurred_at"])
         _revision(event["stream_sequence"])
         payload = event["payload"]
@@ -276,7 +282,7 @@ class CardAssignments:
                 return False
             source = self._db.execute("SELECT peer_id,stream_id,last_sequence FROM c16_source").fetchone()
             if source is not None:
-                require(source[:2] == (event["peer_id"], event["stream_id"])
+                require(source[:2] == (event["installation_id"], event["stream_id"])
                         and event["stream_sequence"] > source[2])
             payload = event["payload"]
             kind = event["event_type"]
@@ -299,7 +305,7 @@ class CardAssignments:
             self._record_incoming(event,digest)
             self._db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)
                 DO UPDATE SET last_sequence=excluded.last_sequence""",
-                (event["peer_id"], event["stream_id"], event["stream_sequence"]))
+                (event["installation_id"], event["stream_id"], event["stream_sequence"]))
             def check():
                 require(self._db.in_transaction)
                 return self._fresh_all(proofs, expiry=expiry)

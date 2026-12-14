@@ -40,6 +40,10 @@ class SyntheticAuthority:
 
     def verify_desktop(self, raw):
         assert self.db.in_transaction
+        event = _load(raw)
+        if (event["installation_id"],event["peer_id"],event["security_epoch_id"],event["stream_id"]) != (
+                self.f.peer,self.f.i,self.f.e,self.f.stream):
+            return None
         row = self.db.execute("SELECT handover FROM test_c16_events WHERE digest=?",
                               (hashlib.sha256(raw).hexdigest(),)).fetchone()
         return None if row is None else DesktopEvidence(self.f.fresh(), bool(row[0]))
@@ -137,7 +141,7 @@ class Setup:
 
     def event(self, kind, payload, *, register=True, handover=True, **kw):
         self.seq += 1
-        e = dict(contract_version="1.0.0", installation_id=self.i, peer_id=self.peer,
+        e = dict(contract_version="1.0.0", installation_id=self.peer, peer_id=self.i,
                  security_epoch_id=self.e, event_id=str(uuid4()), operation_id=str(uuid4()),
                  request_id=str(uuid4()), occurred_at=self.clock().isoformat().replace("+00:00", "Z"),
                  stream_id=self.stream, stream_sequence=self.seq, event_type=kind,

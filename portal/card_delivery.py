@@ -147,8 +147,8 @@ class ProtectedCardDelivery(Reservations):
         kind = "card.projection.upsert" if scope == DIGITAL else "physical.loan.project"
         return self._db.execute("""SELECT e.event_id,e.payload_sha256,r.envelope_sha256,s.peer_id,s.stream_id
             FROM events e JOIN c16_receipts r ON r.event_id=e.event_id
-            JOIN c16_source s ON e.peer_id=s.peer_id AND e.stream_id=s.stream_id
-            WHERE e.installation_id=? AND e.security_epoch_id=? AND e.event_type=?
+            JOIN c16_source s ON e.installation_id=s.peer_id AND e.stream_id=s.stream_id
+            WHERE e.peer_id=? AND e.security_epoch_id=? AND e.event_type=?
             AND e.payload_sha256=? ORDER BY e.event_id""",
             (*self._instance(), kind, digest)).fetchall()
 

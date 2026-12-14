@@ -284,10 +284,10 @@ class IBChanges(ProtectedCardDelivery):
         # projection may affect that new loan; an older decision is already
         # covered by the newer authoritative projection.
         i, epoch = self._instance()
-        rows = self._db.execute("""SELECT e.peer_id,e.stream_id,e.stream_sequence
+        rows = self._db.execute("""SELECT e.installation_id,e.stream_id,e.stream_sequence
             FROM c17_material m JOIN events e ON e.payload_sha256=m.payload_sha256
             JOIN c16_receipts r ON r.event_id=e.event_id
-            WHERE m.card_id=? AND m.projection_revision=? AND e.installation_id=?
+            WHERE m.card_id=? AND m.projection_revision=? AND e.peer_id=?
             AND e.security_epoch_id=? AND e.event_type='card.projection.upsert'""",
             (binding["card_id"],binding["projection_revision"],i,epoch)).fetchall()
         require(len(rows) == 1)
@@ -296,7 +296,7 @@ class IBChanges(ProtectedCardDelivery):
             FROM c65_cases c JOIN c65_results r ON r.case_id=c.case_id AND r.case_revision=c.case_revision
             JOIN c65_events e ON e.event_id=r.event_id
             WHERE c.card_id=? AND c.status IN ('approved','new_in_desktop')
-            AND e.installation_id=? AND e.security_epoch_id=? AND e.peer_id=? AND e.stream_id=?
+            AND e.peer_id=? AND e.security_epoch_id=? AND e.installation_id=? AND e.stream_id=?
             AND e.stream_sequence>?""",(binding["card_id"],i,epoch,peer,stream,seq)).fetchall()
 
     def _overlay(self, binding, entries, *, later=None):

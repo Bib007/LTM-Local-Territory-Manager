@@ -10,6 +10,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .config import validate_slot
+from .access_policy import AccessDenied
+from .sync_identity import journal_peer
 from .fixtures import generate
 
 APPLICATION_ID = 0x4C544D50
@@ -88,6 +90,10 @@ def _validate(connection, scripts, version, *, full=False):
         if not isinstance(value, str) or str(UUID(value)) != value:
             raise ValueError("Invalid portal identity")
     if full:
+        try:
+            journal_peer(connection)
+        except AccessDenied:
+            raise ValueError("Inconsistent sync identity history; manual review required") from None
         if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Portal database integrity check failed")
         if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:

@@ -468,7 +468,7 @@ class IBTests(unittest.TestCase):
         self.reject("ib.address.reports",self.address())
         approved = set()
         def verify(raw):
-            return ClosingAckEvidence(self.f.peer,self.f.i,self.f.e,raw,self.f.fresh()) if raw in approved else None
+            return ClosingAckEvidence(self.f.i,self.f.peer,self.f.e,raw,self.f.fresh()) if raw in approved else None
         self.f.source.verify_closing_ack = verify
         def ack_for(seq):
             return dict(stream_id=self.f.pstream,security_epoch_id=self.f.e,contiguous_sequence=seq,

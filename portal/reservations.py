@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, require, uuid
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
+from .sync_identity import journal_peer
 from . import content_profile as profile
 
 
@@ -138,22 +139,22 @@ class Reservations(CardAssignments):
 
     def _append(self, kind, payload, request_id, operation_id, *, desktop_peer=None):
         i, epoch = self._instance()
-        pinned = self._db.execute("SELECT peer_id FROM c16_source").fetchone()
-        peer = uuid(desktop_peer) if desktop_peer is not None else (pinned[0] if pinned else None)
-        require(peer is not None and peer != i and (pinned is None or pinned == (peer,)))
+        pinned = journal_peer(self._db)
+        peer = uuid(desktop_peer) if desktop_peer is not None else pinned
+        require(peer is not None and peer != i and (pinned is None or pinned == peer))
         # A05 reverses installation/peer for P -> D.
-        identity = (peer, i, epoch, self._stream_id)
+        identity = (i, peer, epoch, self._stream_id)
         saved = self._db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchone()
         if saved is None:
             # Do not silently create a second P stream or adopt legacy history.
             require(not any(self._db.execute("SELECT 1 FROM "+table+" WHERE installation_id=? AND peer_id=?",
-                                           (peer,i)).fetchone() for table in self._event_tables()))
+                                           (i,peer)).fetchone() for table in self._event_tables()))
             self._db.execute("INSERT INTO c64_stream VALUES (1,?,?,?,?)", identity)
         else:
             require(saved == identity)
         sequence = self._stream_high(identity)+1
         _revision(sequence)
-        event = dict(contract_version="1.0.0", installation_id=peer, peer_id=i,
+        event = dict(contract_version="1.0.0", installation_id=i, peer_id=peer,
                      security_epoch_id=epoch, operation_id=uuid(operation_id),
                      request_id=uuid(request_id), occurred_at=self._clock().isoformat().replace("+00:00","Z"),
                      event_id=str(uuid4()), stream_id=self._stream_id, stream_sequence=sequence,
@@ -378,7 +379,7 @@ class Reservations(CardAssignments):
                       card_id=card,generation=generation)
         def append(kind,payload):
             return self._append(kind,payload,event["request_id"],event["operation_id"],
-                                desktop_peer=event["peer_id"])
+                                desktop_peer=event["installation_id"])
         proofs = ()
         if event["event_type"] == "reservation.fence":
             require(data.keys() == {"card_id","generation","handover_id"})
@@ -428,7 +429,7 @@ class Reservations(CardAssignments):
                 returned, revision = self._close_loan(row, dict(card_id=card,generation=generation,loan_id=loan,
                     expected_loan_revision=row["loan_revision"],expected_cycle_revision=row["cycle_revision"],
                     complete=False,revoke_request_id=event["request_id"]),
-                    event["request_id"], event["operation_id"], desktop_peer=event["peer_id"])
+                    event["request_id"], event["operation_id"], desktop_peer=event["installation_id"])
                 result = dict(status="closed",return_event_id=returned["event_id"],
                               return_sequence=returned["stream_sequence"],final_loan_revision=revision)
             else:
@@ -450,7 +451,7 @@ class Reservations(CardAssignments):
             "contiguous_sequence","committed_watermark","commit_id"})
         i, epoch = self._instance()
         saved = self._db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchone()
-        require(saved is not None and saved[1:] == (i,epoch,uuid(ack["stream_id"]))
+        require(saved is not None and saved[0] == i and saved[2:] == (epoch,uuid(ack["stream_id"]))
                 and ack["security_epoch_id"] == epoch)
         w = _revision(ack["contiguous_sequence"])
         require(w == _revision(ack["committed_watermark"]))

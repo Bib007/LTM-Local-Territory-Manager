@@ -254,7 +254,7 @@ class ReservationTests(unittest.TestCase):
         self.db.execute("CREATE TABLE test_c64_acks(payload BLOB PRIMARY KEY)")
         def verify(raw):
             if self.db.execute("SELECT 1 FROM test_c64_acks WHERE payload=?",(raw,)).fetchone():
-                return ClosingAckEvidence(self.f.peer,self.f.i,self.f.e,raw,self.f.fresh())
+                return ClosingAckEvidence(self.f.i,self.f.peer,self.f.e,raw,self.f.fresh())
             return None
         self.f.source.verify_closing_ack=verify
         self.db.execute("INSERT INTO test_c64_acks VALUES (?)",(_pack(closing),))
@@ -323,7 +323,7 @@ class ReservationTests(unittest.TestCase):
         self.db.execute("CREATE TABLE test_c64_r1_acks(payload BLOB PRIMARY KEY)")
         def verify(raw):
             if self.db.execute("SELECT 1 FROM test_c64_r1_acks WHERE payload=?",(raw,)).fetchone():
-                return ClosingAckEvidence(self.f.peer,self.f.i,self.f.e,raw,self.f.fresh())
+                return ClosingAckEvidence(self.f.i,self.f.peer,self.f.e,raw,self.f.fresh())
             return None
         self.f.source.verify_closing_ack=verify
 
@@ -473,7 +473,7 @@ class ReservationTests(unittest.TestCase):
             return Draft202012Validator({"$ref":schemas[1]["$id"]+"#/$defs/"+name},
                                         registry=registry,format_checker=FormatChecker())
         envelope_validator=validator("event")
-        identity=dict(contract_version="1.0.0",installation_id=self.f.peer,peer_id=self.f.i,
+        identity=dict(contract_version="1.0.0",installation_id=self.f.i,peer_id=self.f.peer,
                       security_epoch_id=self.f.e,stream_id=self.f.pstream)
         for sequence,event in enumerate(events,1):
             with self.subTest(event=event["event_type"]):
