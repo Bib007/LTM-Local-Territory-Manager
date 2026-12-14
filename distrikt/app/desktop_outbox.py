@@ -1,9 +1,4 @@
-"""D20 local transaction participant. No pairing, transport or activation API.
-
-Only synthetic fixtures currently provision this schema. A guarded database
-must not be opened by the normal Store startup until the remaining D20/G41
-integration is implemented.
-"""
+"""D20 transaction participant. Synthetic-only startup; no transport or activation."""
 import hashlib
 import json
 import os
@@ -26,23 +21,35 @@ def require(condition):
 
 
 def canonical(value):
-    """RFC 8785 integer/string subset; reject floating-point payloads.
+    """Use the same pinned RFC 8785 implementation as the A05/Portal tests."""
+    import rfc8785
+    return rfc8785.dumps(value)
 
-    All fields of projection.invalidate are in this subset. Do not silently
-    extend this encoder to projections containing coordinates or other floats.
-    """
-    if value is None or type(value) is bool or type(value) is str:
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if type(value) is int:
-        require(abs(value) <= 9007199254740991)
-        return str(value).encode("ascii")
-    if type(value) is list:
-        return b"[" + b",".join(canonical(item) for item in value) + b"]"
-    if type(value) is dict:
-        require(all(type(key) is str for key in value))
-        keys = sorted(value, key=lambda key: key.encode("utf-16-be"))
-        return b"{" + b",".join(canonical(key) + b":" + canonical(value[key]) for key in keys) + b"}"
-    raise OutboxQuarantined("Unsupported canonical payload")
+
+class Contracts:
+    """Load normative schemas locally. No network resolution or Portal import."""
+    def __init__(self, directory):
+        from jsonschema import Draft202012Validator, FormatChecker
+        from referencing import Registry, Resource
+        directory = Path(directory)
+        messages, events = [json.loads((directory / name).read_text(encoding="utf-8"))
+                            for name in ("messages.schema.json", "events.schema.json")]
+        for schema in (messages, events):
+            Draft202012Validator.check_schema(schema)
+        registry = Registry().with_resources((s["$id"], Resource.from_contents(s))
+                                             for s in (messages, events))
+        self.event = Draft202012Validator({"$ref": messages["$id"] + "#/$defs/event"},
+                                           registry=registry, format_checker=FormatChecker())
+        self.direction = frozenset(messages["$defs"]["desktopBatch"]["allOf"][1]
+                                   ["properties"]["events"]["items"]["properties"]["event_type"]["enum"])
+
+    def validate(self, event):
+        require(event.get("event_type") in self.direction)
+        require(self.event.is_valid(event))
+        require(event["payload_sha256"] == digest(event["payload"]))
+        for key in ("generation", "card_revision", "loan_revision", "cycle_revision", "auth_revision"):
+            if key in event:
+                require(event["payload"].get(key) == event[key])
 
 
 def digest(value):
@@ -54,7 +61,10 @@ def new_uuid():
 
 
 def checked_uuid(value):
-    require(type(value) is str and str(uuid.UUID(value)) == value)
+    try:
+        require(type(value) is str and str(uuid.UUID(value)) == value)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise OutboxQuarantined('Invalid identity') from exc
     return value
 
 
@@ -131,10 +141,10 @@ def verify_sqlite(db, root):
         require(db.execute("PRAGMA " + alias + ".synchronous").fetchone()[0] == 2)
         if alias == "main":
             require(path.name == "indstillinger.sqlite3")
-    require(len(devices) == len(mounts) == 1 and len(seen) >= 2)
+    require(len(devices) == len(mounts) == 1 and len(seen) == 11)
 
 
-# No automatic migration or bootstrap. The normal Store refuses this marker.
+# No automatic migration or bootstrap. Only synthetic tests provision these tables.
 SCHEMA = """
 CREATE TABLE main.d20_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL);
 CREATE TABLE main.d20_events (sequence INTEGER PRIMARY KEY CHECK(sequence>0),
@@ -150,12 +160,75 @@ CREATE TABLE main.d20_objects (
     module TEXT NOT NULL, local_id TEXT NOT NULL, object_id TEXT NOT NULL UNIQUE,
     revision INTEGER NOT NULL CHECK(revision>0), cycle_revision INTEGER NOT NULL CHECK(cycle_revision>=0),
     PRIMARY KEY(module,local_id));
+CREATE TABLE main.d20_accounts (local_publisher_id TEXT PRIMARY KEY,
+    publisher_id TEXT NOT NULL UNIQUE, account_id TEXT NOT NULL UNIQUE);
+CREATE TABLE main.d20_commits (watermark INTEGER PRIMARY KEY CHECK(watermark>0),
+    commit_id TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL UNIQUE);
 """
 
 
+RECORD_MODULES = ("main", "cards", "publishers", "loans", "completions", "ib",
+                  "visits", "maps", "geo", "ignored", "notes")
+DIRECT = frozenset(("cards", "loans", "completions", "ib", "maps", "notes"))
+GLOBAL = frozenset(("main", "publishers", "visits", "geo", "ignored"))
+
+
+def rows(db, table):
+    return [list(row) for row in db.execute("SELECT * FROM " + table + " ORDER BY 1")]
+
+
 def registry_hash(db):
-    return digest([list(map(list, db.execute("SELECT * FROM main.d20_cards ORDER BY local_id"))),
-                   list(map(list, db.execute("SELECT * FROM main.d20_objects ORDER BY module,local_id")))])
+    return digest([rows(db, "main." + name) for name in
+                   ("d20_cards", "d20_objects", "d20_accounts", "d20_commits")])
+
+
+def domain_hash(db):
+    # Raw persisted record strings (including deletion metadata), not a lossy
+    # projection. A selectively restored attached file must fail verification.
+    return digest([rows(db, module + ".records") for module in RECORD_MODULES]
+                  + [rows(db, "notes.task_images")])
+
+
+def acquire_instance(root):
+    import fcntl
+    path = str(guard_path(root)) + ".instance"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def verify_bindings(db):
+    # Every current or soft-deleted local card must have an explicit mapping.
+    local = {row[0] for row in db.execute("SELECT id FROM cards.records")}
+    registered = {row[0] for row in db.execute("SELECT local_id FROM main.d20_cards")}
+    require(local <= registered)
+    for local_id, card, ownership, revision, projection, loan, account in rows(db, "main.d20_cards"):
+        checked_uuid(card)
+        require(ownership in ("desktop", "reserved", "unresolved") and revision > 0)
+        if loan is None:
+            require(account is None)
+            continue
+        require(ownership == "desktop" and projection > 0)
+        checked_uuid(loan); checked_uuid(account)
+        bound = db.execute("""SELECT l.payload,l.deleted_at,a.account_id
+            FROM main.d20_objects o JOIN loans.records l ON l.id=o.local_id
+            JOIN main.d20_accounts a ON a.local_publisher_id=json_extract(l.payload,'$.publisher_id')
+            JOIN publishers.records p ON p.id=a.local_publisher_id AND p.deleted_at IS NULL
+            WHERE o.module='loans' AND o.object_id=?""", (loan,)).fetchall()
+        require(len(bound) == 1)
+        payload, deleted, mapped = bound[0]
+        record = json.loads(payload)
+        require(deleted is None and not record.get("returned") and record["card_id"] == local_id
+                and mapped == account)
+    for _, _, ident, revision, cycle in rows(db, "main.d20_objects"):
+        checked_uuid(ident)
+        require(revision > 0 and cycle >= 0)
+    for _, publisher, account in rows(db, "main.d20_accounts"):
+        checked_uuid(publisher); checked_uuid(account)
 
 
 def state(db):
@@ -171,17 +244,18 @@ def initial_state(db, installation_id, peer_id, security_epoch_id, stream_id):
                 peer_id=checked_uuid(peer_id), security_epoch_id=checked_uuid(security_epoch_id),
                 stream_id=checked_uuid(stream_id), guard_revision=1, commit_watermark=0,
                 commit_id=new_uuid(), stream_sequence=0, journal_head_sha256="0"*64,
-                registry_sha256=registry_hash(db))
+                registry_sha256=registry_hash(db), domain_sha256=domain_hash(db))
 
 
-def journal_head(db, current):
+def journal_head(db, current, contracts):
     head = "0"*64
     sequence = 0
     for number, ident, raw in db.execute("SELECT sequence,event_id,body FROM main.d20_events ORDER BY sequence"):
         event = json.loads(raw)
         sequence += 1
         require(number == sequence == event["stream_sequence"] and ident == event["event_id"])
-        require(canonical(event).decode() == raw and event["payload_sha256"] == digest(event["payload"]))
+        require(canonical(event).decode() == raw)
+        contracts.validate(event)
         for key in ("contract_version", "installation_id", "peer_id", "security_epoch_id", "stream_id"):
             require(event[key] == current[key])
         head = digest([head, event])
@@ -195,24 +269,64 @@ class DesktopOutbox:
     No send/read-for-send function is provided. D19 remains unconditionally
     quarantined. No ownership transition or recovery operation is provided.
     """
-    def __init__(self, store):
+    def __init__(self, store, contracts):
+        self.contracts = Contracts(contracts)
         self.db = store.db
         self.lock = store.lock
         self.root = Path(store.root)
         self.path = guard_path(self.root)
         self.active = None
         self.poisoned = False
-        # These TEMP triggers also catch direct SQL and undo of these tables.
-        # Full cross-module and restore coverage remains a separate blocker.
+        self.internal = False
+        # A connection-local authorizer plus triggers covers raw record SQL,
+        # including old and new identity, soft deletion and undo. Unknown tables,
+        # DDL, direct commit and registry writes are not application entrypoints.
+        self.db.execute("PRAGMA recursive_triggers=ON")
         self.db.create_function("d20_record_write", 3, self._record_write)
-        for module in ("cards", "loans", "completions"):
-            for operation, old, new in (("INSERT", "NULL", "NEW.payload"),
-                                        ("UPDATE", "OLD.payload", "NEW.payload"),
-                                        ("DELETE", "OLD.payload", "NULL")):
+        for module in RECORD_MODULES:
+            for operation, old, new in (("INSERT", "NULL", "NEW"),
+                                        ("UPDATE", "OLD", "NEW"),
+                                        ("DELETE", "OLD", "NULL")):
+                def image(side):
+                    return ("NULL" if side == "NULL" else
+                            "json_array(" + ",".join(side + "." + k for k in
+                                                     ("id","payload","deleted_at","batch")) + ")")
                 self.db.execute(
                     "CREATE TEMP TRIGGER d20_" + module + "_" + operation.lower() +
                     " BEFORE " + operation + " ON " + module + ".records BEGIN SELECT "
-                    "d20_record_write('" + module + "'," + old + "," + new + "); END")
+                    "d20_record_write('" + module + "'," + image(old) + "," + image(new) + "); END")
+        self.db.set_authorizer(self._authorize)
+
+    def _authorize(self, action, arg1, arg2, database, source):
+        deny = sqlite3.SQLITE_DENY
+        ok = sqlite3.SQLITE_OK
+        if self.poisoned:
+            return deny
+        if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
+                      sqlite3.SQLITE_RECURSIVE):
+            return ok
+        if action == sqlite3.SQLITE_PRAGMA:
+            return ok if arg2 is None and arg1 in ("database_list", "journal_mode", "synchronous",
+                                                  "page_size", "freelist_count", "user_version") else deny
+        if action == sqlite3.SQLITE_TRANSACTION:
+            if arg1 == "ROLLBACK":
+                return ok
+            if self.active is not None and (arg1 == "BEGIN" or
+                                            arg1 == "COMMIT" and self.active.attempted):
+                return ok
+            return deny
+        if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
+            if self.active is not None:
+                if self.internal and database == "main" and arg1 in (
+                        "d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits"):
+                    return ok
+                if database in RECORD_MODULES and arg1 == "records" and not self.active.attempted:
+                    return ok
+                self.active.denied = True
+            return deny
+        if self.active is not None:
+            self.active.denied = True
+        return deny
 
     def verify(self):
         require(not self.poisoned and not self.db.in_transaction)
@@ -220,22 +334,37 @@ class DesktopOutbox:
         current = state(self.db)
         require(read_guard(self.path) == {"status": "committed", "state": current})
         require(current["registry_sha256"] == registry_hash(self.db))
-        require(current["journal_head_sha256"] == journal_head(self.db, current))
+        require(current["journal_head_sha256"] == journal_head(self.db, current, self.contracts))
+        require(current["domain_sha256"] == domain_hash(self.db))
+        verify_bindings(self.db)
+        commits = rows(self.db, "main.d20_commits")
+        require(len(commits) == current["commit_watermark"] and
+                all(row[0] == i for i, row in enumerate(commits, 1)))
+        if commits:
+            require(commits[-1][1] == current["commit_id"])
+        require(current["guard_revision"] == current["commit_watermark"] + 1)
+        for key in ("installation_id","peer_id","security_epoch_id","stream_id","commit_id"):
+            checked_uuid(current[key])
+        require(current["contract_version"] == "1.0.0")
         return current
 
     @contextmanager
     def writer(self):
-        import fcntl  # unsupported platforms fail before a guarded mutation
+        import fcntl
         with self.lock:
             require(self.active is None and not self.poisoned)
             fd = os.open(str(self.path) + ".lock",
                          os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
-                previous = self.verify()
-                ticket = _Ticket(self, previous)
-                durable_replace(self.path, {"status": "pending", "state": previous,
-                                            "next_commit_id": ticket.commit_id})
+                try:
+                    previous = self.verify()
+                    ticket = _Ticket(self, previous)
+                    durable_replace(self.path, {"status": "pending", "state": previous,
+                                                "next_commit_id": ticket.commit_id})
+                except BaseException:
+                    self.poisoned = True
+                    raise
                 self.active = ticket
                 try:
                     yield ticket
@@ -243,22 +372,18 @@ class DesktopOutbox:
                 finally:
                     self.active = None
                     if not ticket.finished:
-                        if not ticket.attempted and not self.db.in_transaction and state(self.db) == previous:
-                            # Known in-process rollback only; never clear pending on startup.
-                            require(registry_hash(self.db) == previous["registry_sha256"])
-                            require(journal_head(self.db, previous) == previous["journal_head_sha256"])
-                            durable_replace(self.path, {"status": "committed", "state": previous})
+                        if not ticket.attempted:
+                            try:
+                                require(not self.db.in_transaction and state(self.db) == previous)
+                                require(registry_hash(self.db) == previous["registry_sha256"])
+                                require(domain_hash(self.db) == previous["domain_sha256"])
+                                require(journal_head(self.db, previous, self.contracts) == previous["journal_head_sha256"])
+                                durable_replace(self.path, {"status": "committed", "state": previous})
+                            except BaseException:
+                                self.poisoned = True
+                                raise
                         else:
                             self.poisoned = True
-            except BaseException:
-                # A guard I/O error or unknown outcome cannot be retried on this object.
-                if self.active is None:
-                    try:
-                        if read_guard(self.path).get("status") != "committed":
-                            self.poisoned = True
-                    except BaseException:
-                        self.poisoned = True
-                raise
             finally:
                 os.close(fd)
 
@@ -268,18 +393,41 @@ class DesktopOutbox:
             require(ticket is not None and not ticket.attempted and self.db.in_transaction)
             before = json.loads(old) if old is not None else None
             after = json.loads(new) if new is not None else None
-            for record in (before, after):
-                if record is None:
-                    continue
-                ident = record["id"] if module == "cards" else record["card_id"]
-                require(ticket.ownership.get(ident) == "desktop")
-                ticket.cards.add(ident)
-            if module != "cards":
-                ident = (after or before)["id"]
-                key = (module, ident)
-                cycle = module == "loans" and (before is None or after is None
-                    or before.get("cycle_start") != after.get("cycle_start"))
-                ticket.objects[key] = ticket.objects.get(key, False) or cycle
+            if before == after:
+                return 1
+            require(before is None or after is None or before[0] == after[0])
+            records = [json.loads(row[1]) for row in (before, after) if row is not None]
+            require(all(record.get("id") == (after or before)[0] for record in records))
+            ident = (after or before)[0]
+            key = (module, ident)
+            original = ticket.changes.get(key, (before, None))[0]
+            ticket.changes[key] = (original, after)
+            if module == "notes" and all(record.get("entity") == "activity" for record in records):
+                # Generated local audit metadata has no authority over cards.
+                return 1
+            if module in DIRECT:
+                for record in records:
+                    card = record["id"] if module == "cards" else record.get("card_id")
+                    if card:
+                        require(ticket.ownership.get(card) == "desktop")
+                        ticket.cards.add(card)
+                    elif module == "notes" and not record.get("loan_id"):
+                        # Unbound notes are local-only; no domain authority.
+                        continue
+                    elif module in ("maps", "ib"):
+                        ticket.global_change = True
+                    else:
+                        require(False)
+            elif module in GLOBAL:
+                # Broad edits can affect geometry, identity, authorisation or
+                # projections indirectly. Conservative global fence until
+                # D24/D66/F33 provide narrower audited dependency mappings.
+                ticket.global_change = True
+            else:
+                require(False)
+            if ticket.global_change:
+                require(all(value == "desktop" for value in ticket.ownership.values()))
+                ticket.cards.update(ticket.ownership)
             return 1
         except BaseException:
             if ticket is not None:
@@ -297,18 +445,53 @@ class _Ticket:
         self.request_id = new_uuid()
         self.ownership = dict(self.db.execute("SELECT local_id,ownership FROM main.d20_cards"))
         self.cards = set()
-        self.objects = {}
+        self.changes = {}
+        self.global_change = False
         self.denied = self.attempted = self.finished = False
 
     def before_commit(self):
         require(self.db.in_transaction and not self.denied and not self.attempted)
         current = dict(self.previous)
-        for (module, ident), cycle in sorted(self.objects.items()):
+        self.owner.internal = True
+        try:
+            self._persist(current)
+        finally:
+            self.owner.internal = False
+        self.next = current
+        # From here on even a commit exception is an unknown outcome.
+        self.attempted = True
+
+    def _persist(self, current):
+        changed = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1]}
+        # Same-day retain is valid in Store: a new completion with the same
+        # still-active loan is also a cycle transition, even if date is unchanged.
+        completed = set()
+        for (module, ident), (before, after) in changed.items():
+            if module == "completions" and before is None and after is not None and after[2] is None:
+                loan = json.loads(after[1]).get("loan_id")
+                if loan:
+                    completed.add(loan)
+        for (module, ident), (before, after) in sorted(changed.items()):
+            if module in ("cards", "notes"):
+                continue
+            old = json.loads(before[1]) if before else {}
+            new = json.loads(after[1]) if after else {}
+            cycle = module == "loans" and before is not None and after is not None and (
+                old.get("cycle_start") != new.get("cycle_start") or
+                ident in completed and not new.get("returned"))
             self.db.execute("""INSERT INTO main.d20_objects VALUES(?,?,?,?,?)
                 ON CONFLICT(module,local_id) DO UPDATE SET revision=revision+1,
                 cycle_revision=cycle_revision+?""",
                 (module, ident, new_uuid(), 1, int(module == "loans"), int(cycle)))
-        for local_id in sorted(self.cards):
+        # Retain can be a no-op loan row update if the same date was used.
+        for ident in completed:
+            if ("loans", ident) in changed:
+                continue
+            row = self.db.execute("SELECT payload,deleted_at FROM loans.records WHERE id=?", (ident,)).fetchone()
+            if row and row[1] is None and not json.loads(row[0]).get("returned"):
+                self.db.execute("""UPDATE main.d20_objects SET revision=revision+1,
+                    cycle_revision=cycle_revision+1 WHERE module='loans' AND local_id=?""", (ident,))
+        for local_id in sorted(self.cards if changed else ()):
             row = self.db.execute("""SELECT card_id,card_revision,projection_revision,
                 projected_loan_id,projected_account_id FROM main.d20_cards WHERE local_id=?""",
                 (local_id,)).fetchone()
@@ -323,27 +506,34 @@ class _Ticket:
                            previous_projection_revision=projection, projection_revision=projection+1,
                            scope="own_physical_loan", loan_id=checked_uuid(loan),
                            account_id=checked_uuid(account), reason="card_changed")
-            self._append_invalidation(current, payload)
+            self._append_event(current, "projection.invalidate", payload)
             self.db.execute("""UPDATE main.d20_cards SET projection_revision=?,
                 projected_loan_id=NULL,projected_account_id=NULL WHERE local_id=?""",
                 (projection+1, local_id))
+        if not changed:
+            return
+        watermark = current["commit_watermark"] + 1
+        self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
+                        (watermark, self.commit_id, self.operation_id, self.request_id))
         current.update(guard_revision=current["guard_revision"]+1,
-                       commit_watermark=current["commit_watermark"]+1,
-                       commit_id=self.commit_id, registry_sha256=registry_hash(self.db))
+                       commit_watermark=watermark, commit_id=self.commit_id,
+                       registry_sha256=registry_hash(self.db), domain_sha256=domain_hash(self.db))
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
-        self.next = current
-        # From here on even a commit exception is an unknown outcome.
-        self.attempted = True
+        verify_bindings(self.db)
 
-    def _append_invalidation(self, current, payload):
+    def _append_event(self, current, event_type, payload):
+        # Private transaction primitive: future D21/D24/D66 adapters must first
+        # implement exact domain authorisation/binding, never expose arbitrary enqueue.
+        require(self.owner.internal and self.db.in_transaction and not self.attempted)
         sequence = current["stream_sequence"] + 1
         event = {key: current[key] for key in ("contract_version", "installation_id",
                  "peer_id", "security_epoch_id", "stream_id")}
         event.update(operation_id=self.operation_id, request_id=self.request_id,
                      occurred_at=datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
                      event_id=new_uuid(), stream_sequence=sequence,
-                     event_type="projection.invalidate", payload=payload, payload_sha256=digest(payload))
+                     event_type=event_type, payload=payload, payload_sha256=digest(payload))
+        self.owner.contracts.validate(event)
         self.db.execute("INSERT INTO main.d20_events VALUES(?,?,?)",
                         (sequence, event["event_id"], canonical(event).decode()))
         current["stream_sequence"] = sequence
@@ -352,6 +542,7 @@ class _Ticket:
     def after_commit(self):
         require(self.attempted and not self.db.in_transaction and state(self.db) == self.next)
         require(registry_hash(self.db) == self.next["registry_sha256"])
-        require(journal_head(self.db, self.next) == self.next["journal_head_sha256"])
+        require(journal_head(self.db, self.next, self.owner.contracts) == self.next["journal_head_sha256"])
+        require(domain_hash(self.db) == self.next["domain_sha256"])
         durable_replace(self.owner.path, {"status": "committed", "state": self.next})
         self.finished = True

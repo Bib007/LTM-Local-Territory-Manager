@@ -109,6 +109,7 @@ class GeoStore(MainBoundaryStore):
         return self._info_cache
     def geo_state(self):
         with self.lock:
+            self._assert_access()
             if self._geo_cache is not None:return self._geo_cache
             rows=self.all('geo');addresses=[r for r in rows if r.get('entity')=='address']
             owners={};polygons=[]

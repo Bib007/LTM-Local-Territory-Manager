@@ -65,13 +65,18 @@ def split_fingerprint(card, limit):
 
 
 class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,FollowupStore):
-    def __init__(self, root):
+    def __init__(self, root, *, _d20_test_contracts=None):
         self.geo_generation=0
         self.workflow_init()
         self._geo_card_before=None
         self._known_record_changes=0
         self.root = Path(root).expanduser().resolve()
         self._desktop_outbox = None
+        self._d20_instance = None
+        self._d20_failed = False
+        if _d20_test_contracts is not None:
+            self._open_d20_fixture(_d20_test_contracts)
+            return
         # No production activation until the complete D20/G41 path is reviewed.
         guard = guard_path(self.root)
         if guard.exists() or guard.is_symlink():
@@ -141,8 +146,68 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     'history_years': DEFAULT_HISTORY_YEARS, 'schema': 1})
         self.purge_expired()
 
+    def _open_d20_fixture(self, contracts):
+        """Explicit test-only opening of an existing, independently provisioned fixture.
+
+        No schema creation, migrations, purge or repair before verification.
+        Normal application callers cannot activate the synthetic path.
+        """
+        from desktop_outbox import DesktopOutbox, acquire_instance, read_guard, require
+        self.lock = threading.RLock()
+        self._d20_instance = acquire_instance(self.root)
+        try:
+            require(read_guard(guard_path(self.root)).get("status") == "committed")
+            for filename in MODULES.values():
+                path = self.root / (filename + '.sqlite3')
+                require(path.is_file() and not path.is_symlink())
+            main = self.root / (MODULES['settings'] + '.sqlite3')
+            self.db = sqlite3.connect(main.as_uri() + '?mode=rw', uri=True,
+                                      check_same_thread=False, cached_statements=0)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute('PRAGMA busy_timeout=10000')
+            for module, filename in MODULES.items():
+                alias = 'main' if module == 'settings' else module
+                path = self.root / (filename + '.sqlite3')
+                if alias != 'main':
+                    self.db.execute('ATTACH DATABASE ? AS ' + alias, (path.as_uri()+'?mode=rw',))
+                require(self.db.execute('PRAGMA '+alias+'.user_version').fetchone()[0] == 1)
+                require(self.db.execute('PRAGMA '+alias+'.journal_mode').fetchone()[0] == 'delete')
+                self.db.execute('PRAGMA '+alias+'.synchronous=FULL')
+                self.db.execute('PRAGMA '+alias+'.secure_delete=ON')
+            self.db.execute("SELECT json_extract('{}', '$.id')").fetchone()
+            self._sqlite_json = True
+            self._desktop_outbox = DesktopOutbox(self, contracts)
+            self._desktop_outbox.verify()
+        except BaseException:
+            self.close()
+            raise
+
+    def _assert_access(self):
+        if self._d20_failed or (self._desktop_outbox and self._desktop_outbox.poisoned):
+            raise OutboxQuarantined('Desktop outbox quarantined')
+
+    def _quarantine_d20(self):
+        self._d20_failed = True
+        self._geo_cache = self._info_cache = self._boundary_report_cache = None
+        self._undo = None
+        self._setup_previews.clear()
+        self.revision = uuid.uuid4().hex
+        self.close()
+
     @contextmanager
     def transaction(self):
+        with self.lock:
+            self._assert_access()
+            try:
+                with self._transaction():
+                    yield
+            except BaseException:
+                if self._desktop_outbox and self._desktop_outbox.poisoned:
+                    self._quarantine_d20()
+                raise
+
+    @contextmanager
+    def _transaction(self):
         with self.lock, (self._desktop_outbox.writer() if self._desktop_outbox else nullcontext()) as outbox:
             before=self.db.total_changes
             self._dirty_modules=set()
@@ -265,17 +330,20 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                                 (json.dumps(item,ensure_ascii=False),row['id']))
 
     def all(self, module, deleted=False):
+        self._assert_access()
         sql = 'SELECT * FROM ' + self.alias(module) + '.records WHERE deleted_at IS ' + ('NOT NULL' if deleted else 'NULL')
         rows = self.db.execute(sql).fetchall()
         return [dict(json.loads(r['payload']), **({'_deleted_at': r['deleted_at'], '_batch': r['batch']} if deleted else {})) for r in rows]
 
     def get(self, module, ident, deleted=False):
+        self._assert_access()
         row = self.db.execute('SELECT * FROM ' + self.record_table(module) + ' WHERE id=?', (ident,)).fetchone()
         if row and (deleted or not row['deleted_at']):
             return json.loads(row['payload'])
         return None
 
     def put(self, module, item):
+        self._assert_access()
         if module=='loans' and item.get('card_id') and not item.get('returned'):
             card=self.get('cards',item['card_id'])
             if card and card.get('planned'):
@@ -294,6 +362,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         return item
 
     def active_loan(self, card_id):
+        self._assert_access()
         if self._sqlite_json:
             row=self.db.execute(
                 'SELECT payload FROM '+self.record_table('loans')+
@@ -454,6 +523,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         return sorted(groups.values(), key=lambda r: r['at'], reverse=True)
 
     def mark_deleted(self, module, ident, batch, stamp):
+        self._assert_access()
         self._dirty_modules.add(module)
         self._track_record_write(module,ident)
         cursor=self.db.execute('UPDATE ' + self.alias(module) + '.records SET deleted_at=?,batch=? WHERE id=? AND deleted_at IS NULL', (stamp, batch, ident))
@@ -1424,4 +1494,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             return d.replace(year=year, day=28).isoformat()
 
     def close(self):
-        self.db.close()
+        try:
+            if getattr(self, 'db', None) is not None:
+                self.db.close()
+        finally:
+            if self._d20_instance is not None:
+                os.close(self._d20_instance)
+                self._d20_instance = None
