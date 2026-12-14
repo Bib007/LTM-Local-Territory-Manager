@@ -1,5 +1,6 @@
 """D20 transaction participant. Synthetic-only startup; no transport or activation."""
 import hashlib
+import hmac
 import base64
 import time
 import json
@@ -183,6 +184,7 @@ CREATE TABLE main.d20_commits (watermark INTEGER PRIMARY KEY CHECK(watermark>0),
 # Additive, explicitly provisioned D21 test fixture; old D20 registries are
 # unchanged and are not automatically upgraded.
 D21_SCHEMA = """
+CREATE TABLE main.d21_config (singleton INTEGER PRIMARY KEY CHECK(singleton=1), portal_stream TEXT NOT NULL, witness_key_sha256 TEXT NOT NULL);
 CREATE TABLE main.d21_delivery (
     last_sequence INTEGER PRIMARY KEY CHECK(last_sequence>0),
     first_sequence INTEGER NOT NULL CHECK(first_sequence>0 AND first_sequence<=last_sequence),
@@ -191,11 +193,13 @@ CREATE TABLE main.d21_delivery (
 """
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class SyntheticDeliveryEvidence:
-    batch: bytes
-    ack: bytes
-    witness_sha256: str
+    request: bytes
+    response: bytes
+    witness: bytes
+    signature: str
+    witness_key: bytes
     wall: float
     mono: float
     final_check: object
@@ -208,6 +212,14 @@ def elapsed():
 
 def has_delivery(db):
     return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d21_delivery'").fetchone() is not None
+
+
+def delivery_config(db):
+    row = db.execute("SELECT portal_stream,witness_key_sha256 FROM main.d21_config WHERE singleton=1").fetchone()
+    require(row is not None)
+    checked_uuid(row[0])
+    require(len(row[1]) == 64 and all(c in "0123456789abcdef" for c in row[1]))
+    return tuple(row)
 
 
 def delivery_high(db):
@@ -238,6 +250,8 @@ def _delivery_ack(current,ack,last):
 def verify_delivery(db,current):
     if not has_delivery(db):
         return
+    stream,_ = delivery_config(db)
+    require(stream != current["stream_id"])
     high = 0
     for last,first,commit_id,batch_hash,raw,witness in rows(db,"main.d21_delivery"):
         require(first == high+1 and type(witness) is str and len(witness) == 64
@@ -264,7 +278,9 @@ def verify_schema(db):
             expected.update(("d20_state","d20_events","d20_cards","d20_objects",
                              "d20_accounts","d20_commits"))
             if has_delivery(db):
-                expected.add("d21_delivery")
+                expected.update(("d21_delivery","d21_config"))
+                require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d21_config)")) ==
+                        ("singleton","portal_stream","witness_key_sha256"))
                 require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d21_delivery)")) ==
                         ("last_sequence","first_sequence","commit_id","batch_sha256","ack","witness_sha256"))
         elif module == "notes":
@@ -298,7 +314,7 @@ def rows(db, table):
 def registry_hash(db):
     names = ("d20_cards","d20_objects","d20_accounts","d20_commits")
     if has_delivery(db):
-        names += ("d21_delivery",)
+        names += ("d21_config","d21_delivery")
     return digest([rows(db,"main."+name) for name in names])
 
 
@@ -911,20 +927,40 @@ class _Ticket:
 
     def _persist_delivery(self,current):
         proof = self.delivery
-        batch,ack = json.loads(proof.batch),json.loads(proof.ack)
-        require(canonical(batch) == proof.batch and canonical(ack) == proof.ack)
+        request,response,witness = (json.loads(raw) for raw in (proof.request,proof.response,proof.witness))
+        require(all(canonical(obj) == raw for obj,raw in ((request,proof.request),(response,proof.response),(witness,proof.witness))))
+        portal_stream,key_hash = delivery_config(self.db)
+        require(type(proof.witness_key) is bytes and len(proof.witness_key) == 32
+                and hashlib.sha256(proof.witness_key).hexdigest() == key_hash
+                and type(proof.signature) is str
+                and hmac.compare_digest(hmac.digest(proof.witness_key,proof.witness,"sha256").hex(),proof.signature))
+        require(self.owner.contracts.request.is_valid(request) and self.owner.contracts.sync_response.is_valid(response)
+                and request["endpoint"] == "/v1/sync/exchange" and response["status"] == "committed"
+                and all(request[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version"))
+                and request["payload_sha256"] == digest(request["body"])
+                and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint"))
+                and request["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0}
+                and "ack" not in request["body"] and "batch" not in response["result"])
+        batch,ack = request["body"]["batch"],response["result"]["ack"]
+        require((witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"]) ==
+                (current["installation_id"],current["peer_id"],current["security_epoch_id"],current["contract_version"])
+                and witness["request_sha256"] == digest(request) and witness["response_sha256"] == digest(response)
+                and witness["batch_sha256"] == digest(batch) and witness["ack"] == ack
+                and response["result"]["state"]["outbound"] == {"stream_id":portal_stream,"sequence":0}
+                and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
+                and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
+        ack_raw = canonical(ack).decode()
         first,last = batch["from_sequence"],batch["to_sequence"]
         require(batch == journal_batch(self.db,current,first,last))
         _delivery_ack(current,ack,last)
         previous = self.db.execute("SELECT first_sequence,commit_id,batch_sha256,ack FROM main.d21_delivery WHERE last_sequence=?",
                                    (last,)).fetchone()
         if previous is not None:
-            require(tuple(previous) == (first,ack["commit_id"],digest(batch),proof.ack.decode()))
+            require(tuple(previous) == (first,ack["commit_id"],digest(batch),ack_raw))
             return False
-        require(first == delivery_high(self.db)+1 and len(proof.witness_sha256) == 64
-                and all(c in "0123456789abcdef" for c in proof.witness_sha256))
+        require(first == delivery_high(self.db)+1)
         self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
-            (last,first,ack["commit_id"],digest(batch),proof.ack.decode(),proof.witness_sha256))
+            (last,first,ack["commit_id"],digest(batch),ack_raw,digest({"proof":witness,"signature":proof.signature})))
         return True
 
     def _persist_assignment(self, current):

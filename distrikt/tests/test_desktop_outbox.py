@@ -24,11 +24,12 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
               for name in ("rfc8785", "jsonschema", "referencing", "rfc3339_validator"))
 
 
-def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=False):
+def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
-    if delivery:
+    if delivery is not None:
         store.db.executescript(D21_SCHEMA)
+        store.db.execute("INSERT INTO main.d21_config VALUES(1,?,?)",delivery)
     bindings = {}
     account_mappings = account_mappings or {}
     for module in OBJECT_MODULES:

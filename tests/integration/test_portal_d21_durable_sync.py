@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import secrets
 from pathlib import Path
 import socket
 import sqlite3
@@ -131,6 +132,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         super().setUp()
         self.credential = self.pair()
         self.dstream,self.pstream = uid(),uid()
+        self.witness_key = secrets.token_bytes(32)
         listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
         listener.bind(("127.0.0.1",0))
         listener.listen(1)
@@ -177,7 +179,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             account,publisher = self.accounts[0]
             fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
                 identity=(*self.binding.identity()[:3],self.dstream),
-                account_mappings={self.publisher:(publisher,account)},delivery=True)
+                account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()))
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root)
@@ -186,7 +188,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.inbox.provision()
 
     def new_inbox(self):
-        return SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,self.pstream)
+        return SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,self.pstream,witness_key=self.witness_key)
 
     def stage(self, local_id, *, digital=False, expected=None, removed=True):
         with self.store.transaction():
@@ -229,7 +231,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def deliver(self,source,message,*,drop=False,adopt=False):
         # Actual TLS exchange; send/receive occurs before/after Portal TX.
         raw = _pack(message)
-        attempt = (prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,raw)
+        attempt = (prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,raw,witness_key=self.witness_key)
                    if adopt else None)
         self.client.sendall(raw)
         received = self.read_exact(self.server,len(raw))
@@ -365,12 +367,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.stage(self.digital,digital=True)
         source = self.witness()
         message = self.exchange(source,1,3)
-        attempt = prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,_pack(message))
+        attempt = prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,_pack(message),witness_key=self.witness_key)
         response = self.deliver(source,message)
         receipt = self.inbox.committed_receipt(_pack(message),response,connection=self.server)
         before = self.store._desktop_outbox.verify()
-        for changed in (dict(receipt,credential_id=uid()),dict(receipt,response_sha256="0"*64),
-                        dict(receipt,ack=dict(receipt["ack"],commit_id=uid()))):
+        for changed in (dict(receipt,signature="0"*64),
+                        dict(receipt,proof=dict(receipt["proof"],credential_id=uid())),
+                        dict(receipt,proof=dict(receipt["proof"],response_sha256="0"*64)),
+                        dict(receipt,proof=dict(receipt["proof"],ack=dict(receipt["proof"]["ack"],commit_id=uid())))):
             with self.assertRaises(d20.suite_module.OutboxQuarantined):
                 accept_synthetic_ack(attempt,response,changed)
             self.assertEqual(self.store._desktop_outbox.verify(),before)

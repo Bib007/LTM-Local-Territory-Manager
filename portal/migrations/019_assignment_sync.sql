@@ -4,7 +4,7 @@ CREATE TABLE d21_state (
     desktop_stream TEXT NOT NULL, portal_stream TEXT NOT NULL,
     watermark INTEGER NOT NULL CHECK(watermark>=0),
     revision INTEGER NOT NULL CHECK(revision>0), commit_id TEXT NOT NULL,
-    journal_head TEXT NOT NULL
+    journal_head TEXT NOT NULL, witness_key_sha256 TEXT NOT NULL
 ) STRICT;
 CREATE TABLE d21_batches (
     first_sequence INTEGER NOT NULL CHECK(first_sequence>0),

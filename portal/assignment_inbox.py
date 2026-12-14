@@ -8,6 +8,7 @@ production activation, release, P->D application or arbitrary mutation API.
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ from .sync_identity import journal_peer
 
 _ZERO = "0"*64
 _STATE = ("desktop_id","portal_id","epoch_id","desktop_stream","portal_stream",
-          "watermark","revision","commit_id","journal_head")
+          "watermark","revision","commit_id","journal_head","witness_key_sha256")
 
 
 def _digest(obj):
@@ -138,7 +139,7 @@ class SyntheticInbox:
     callbacks are read-only, contain no network I/O, and must retain the
     original proof window. No source or proof is deserialized from a request.
     """
-    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream):
+    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key):
         self.path = Path(path)
         # persistent_store and any normal product profile cannot opt in.
         require(os.name == "posix" and self.path.name == DB_NAME
@@ -150,6 +151,8 @@ class SyntheticInbox:
         self.credential_id = uuid(credential_id)
         self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
         require(self.desktop_stream != self.portal_stream)
+        require(type(witness_key) is bytes and len(witness_key) == 32)
+        self._witness_key = witness_key
         self.guard = self.path.with_name(".d21-guard.json")
         self.pending = self.path.with_name(".d21-pending.json")
         self.clock = lambda: datetime.fromtimestamp(self.registry.clock(),timezone.utc)
@@ -171,6 +174,7 @@ class SyntheticInbox:
                 self.binding.identity()[:3]
                 and (state["desktop_stream"],state["portal_stream"]) ==
                 (self.desktop_stream,self.portal_stream)
+                and state["witness_key_sha256"] == hashlib.sha256(self._witness_key).hexdigest()
                 and journal_peer(db) == self.binding.desktop_id)
         source = db.execute("SELECT peer_id,stream_id,last_sequence FROM c16_source").fetchone()
         require(source == ((self.binding.desktop_id,self.desktop_stream,state["watermark"])
@@ -204,8 +208,8 @@ class SyntheticInbox:
             db.execute("BEGIN IMMEDIATE")
             try:
                 require(_db_hash(db) == before)
-                db.execute("INSERT INTO d21_state VALUES(1,?,?,?,?,?,0,1,?,?)",
-                           (*self.binding.identity()[:3],self.desktop_stream,self.portal_stream,commit_id,_ZERO))
+                db.execute("INSERT INTO d21_state VALUES(1,?,?,?,?,?,0,1,?,?,?)",
+                           (*self.binding.identity()[:3],self.desktop_stream,self.portal_stream,commit_id,_ZERO,hashlib.sha256(self._witness_key).hexdigest()))
                 mark = _mark(db)
                 self._identity(db,mark["state"])
                 db.commit()
@@ -374,7 +378,7 @@ class SyntheticInbox:
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
                         request_sha256=_digest(request),response_sha256=_digest(response),
                         batch_sha256=_digest(batch),ack=ack,guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
-                    return witness
+                    return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
                 finally:
                     db.rollback()
 
