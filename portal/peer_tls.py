@@ -1,6 +1,28 @@
 """D19 TLS primitives only; a TLS handshake is not peer authorization."""
 import hashlib
 import ssl
+import os
+import stat
+import time
+from pathlib import Path
+
+
+def private_key_path(key_file):
+    """POSIX synthetic gate; never silently accept an unprotected key."""
+    path = Path(key_file)
+    if os.name != "posix" or not path.is_absolute():
+        raise ValueError("Peer key storage unavailable")
+    info = path.lstat()
+    parent = path.parent.lstat()
+    if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1 or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) & 0o077
+            or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+            or stat.S_IMODE(parent.st_mode) & 0o077):
+        raise ValueError("Peer key storage unavailable")
+    return str(path)
+
+
 
 
 def server_context(*, ca_file, cert_file, key_file):
@@ -14,7 +36,7 @@ def server_context(*, ca_file, cert_file, key_file):
     context.verify_mode = ssl.CERT_REQUIRED
     context.num_tickets = 0
     context.load_verify_locations(cafile=str(ca_file))
-    context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    context.load_cert_chain(certfile=str(cert_file), keyfile=private_key_path(key_file))
     return context
 
 
@@ -30,6 +52,9 @@ def presented_client_fingerprint(connection):
             or connection.version() != "TLSv1.3"):
         raise ValueError("Peer transport rejected")
     certificate = connection.getpeercert(binary_form=True)
-    if not certificate:
+    info = connection.getpeercert()
+    now = time.time()
+    if (not certificate or not info
+            or not ssl.cert_time_to_seconds(info["notBefore"]) <= now < ssl.cert_time_to_seconds(info["notAfter"])):
         raise ValueError("Peer transport rejected")
     return hashlib.sha256(certificate).hexdigest()

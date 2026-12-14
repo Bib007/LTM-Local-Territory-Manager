@@ -29,6 +29,10 @@ OVERLAP_SECONDS = 300
 MAX_ATTEMPTS = 5
 
 
+class Quarantined(AccessDenied):
+    """Authenticated transport is not independent restore authorization."""
+
+
 def pin(value):
     require(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None)
     return value
@@ -246,9 +250,19 @@ class PairingRegistry:
             require(len(matches) == 1)
             return matches[0]
 
+    def authorize_status(self, connection, *, local_pin):
+        # No claimed identity on a GET. Resolve only the authenticated socket
+        # against the durable single peer binding, then deny absent guard.
+        with self._transaction() as db:
+            peer = self._peer(db)
+            require(peer is not None)
+        binding = Binding(peer[0], peer[1], peer[2],
+                          presented_client_fingerprint(connection), local_pin, peer[3])
+        self.authorize_sync(connection, local_pin=local_pin, binding=binding)
+
     def authorize_sync(self, connection, *, local_pin, binding):
         self.transport_binding(connection, local_pin=local_pin, binding=binding)
         # G41 must independently verify rollback/fencing evidence for BOTH
         # sides and serialize it with the domain transaction. No provider
         # exists yet: fail closed even if the remote reports an intact guard.
-        raise AccessDenied()
+        raise Quarantined()

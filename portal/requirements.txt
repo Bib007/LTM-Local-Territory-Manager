@@ -26,3 +26,13 @@ pyasn1==0.6.5
 pyasn1-modules==0.4.2
 pyOpenSSL==26.5.1
 webauthn==2.8.0
+
+# D19 closed A05 validation on the separate local listener.
+# A05 uses UUID/date/date-time formats; date-time requires rfc3339-validator.
+attrs==26.1.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+referencing==0.37.0
+rpds-py==2026.5.1
+rfc3339-validator==0.1.4
+six==1.17.0

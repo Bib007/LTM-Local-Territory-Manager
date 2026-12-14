@@ -13,7 +13,7 @@ from .session_security import SECURITY_HEADERS
 FRONTEND = Path(__file__).resolve().parent / "frontend"
 
 
-def create_app(*, mode=None, profile="small", config=None):
+def create_app(*, mode=None, profile="small", config=None, peer_listener=None):
     # Preserve the A06 factory entry point while sharing validation with the CLI.
     if config is None:
         config = PortalConfig(mode=mode, profile=profile)
@@ -32,7 +32,13 @@ def create_app(*, mode=None, profile="small", config=None):
             app.state.database_path = path
             app.state.ready = True
             try:
-                yield
+                if peer_listener is None:
+                    yield
+                else:
+                    # Explicit trusted local composition; never browser input.
+                    from .peer_listener import local_listener
+                    with local_listener(path, peer_listener, browser_port=config.port):
+                        yield
             finally:
                 # Mark unavailable before the owned temporary store is removed.
                 app.state.ready = False
