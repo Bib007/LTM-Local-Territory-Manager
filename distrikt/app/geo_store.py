@@ -96,6 +96,8 @@ class GeoStore(MainBoundaryStore):
         return signature([change['id'],change['kind'],change.get('before'),proposed])
 
     def geo_info(self, rows=None):
+        if getattr(self, '_d20_failed', False):
+            self._assert_access()
         if self._info_cache is not None:return self._info_cache
         # geo_state already decoded this immutable snapshot under the Store lock.
         # Reusing it avoids a second full SQLite read/JSON decode on cold loads.

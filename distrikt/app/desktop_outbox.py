@@ -446,11 +446,16 @@ class _Ticket:
         self.ownership = dict(self.db.execute("SELECT local_id,ownership FROM main.d20_cards"))
         self.cards = set()
         self.changes = {}
+        self.retained = set()
         self.global_change = False
         self.denied = self.attempted = self.finished = False
 
     def before_commit(self):
         require(self.db.in_transaction and not self.denied and not self.attempted)
+        for ident in self.retained:
+            require(any(module == "completions" and before is None and after is not None
+                        and json.loads(after[1]).get("loan_id") == ident
+                        for (module, _), (before, after) in self.changes.items()))
         current = dict(self.previous)
         self.owner.internal = True
         try:
@@ -463,14 +468,9 @@ class _Ticket:
 
     def _persist(self, current):
         changed = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1]}
-        # Same-day retain is valid in Store: a new completion with the same
-        # still-active loan is also a cycle transition, even if date is unchanged.
-        completed = set()
-        for (module, ident), (before, after) in changed.items():
-            if module == "completions" and before is None and after is not None and after[2] is None:
-                loan = json.loads(after[1]).get("loan_id")
-                if loan:
-                    completed.add(loan)
+        # A same-day retain is not distinguishable from a no-op loan row update.
+        # The existing Store loan.finish path records that exact operation.
+        completed = self.retained
         for (module, ident), (before, after) in sorted(changed.items()):
             if module in ("cards", "notes"):
                 continue
@@ -489,8 +489,9 @@ class _Ticket:
                 continue
             row = self.db.execute("SELECT payload,deleted_at FROM loans.records WHERE id=?", (ident,)).fetchone()
             if row and row[1] is None and not json.loads(row[0]).get("returned"):
-                self.db.execute("""UPDATE main.d20_objects SET revision=revision+1,
+                updated = self.db.execute("""UPDATE main.d20_objects SET revision=revision+1,
                     cycle_revision=cycle_revision+1 WHERE module='loans' AND local_id=?""", (ident,))
+                require(updated.rowcount == 1)
         for local_id in sorted(self.cards if changed else ()):
             row = self.db.execute("""SELECT card_id,card_revision,projection_revision,
                 projected_loan_id,projected_account_id FROM main.d20_cards WHERE local_id=?""",

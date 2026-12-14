@@ -914,6 +914,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 c['in_folder'] = False
                 self.put('cards', c)
             self.put('loans', loan)
+            if retain and self._desktop_outbox:
+                self._desktop_outbox.active.retained.add(loan['id'])
             if note:self.put('notes',{'id':new_id(),'card_id':c['id'],'loan_id':loan['id'],'date':day,'text':note,'created':now('microseconds'),'resolved':False})
             if revise_ib:
                 # Written atomically with the return; the loan ID is the deduplication key.

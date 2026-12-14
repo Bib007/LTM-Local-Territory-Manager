@@ -68,7 +68,7 @@ def snapshot(store,version):
 
 def write_snapshot(store,version,out,*,browser=False,actor_id=None):
     with store.lock, tempfile.TemporaryDirectory() as temp:
-        if store._desktop_outbox:
+        if getattr(store, '_desktop_outbox', None):
             raise OutboxQuarantined('Guarded backup is not supported before G41')
         if browser:require_store_archive_access(store,actor_id)
         with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
@@ -95,7 +95,7 @@ def write_snapshot(store,version,out,*,browser=False,actor_id=None):
 class Restores:
     def __init__(self,store,version):self.store=store;self.version=version;self.pending={}
     def preview(self,payload):
-        if self.store._desktop_outbox:
+        if getattr(self.store, '_desktop_outbox', None):
             raise OutboxQuarantined('Guarded restore is not supported before G41')
         source=io.BytesIO(payload) if isinstance(payload,bytes) else payload
         if not 0<source.seek(0,io.SEEK_END)<=MAX_ARCHIVE:raise archive_limit_error()
@@ -224,7 +224,7 @@ class Restores:
 
     def apply(self,token):
         with self.store.lock:
-            if self.store._desktop_outbox:
+            if getattr(self.store, '_desktop_outbox', None):
                 raise OutboxQuarantined('Guarded restore is not supported before G41')
             if self._may_have_public_maps():
                 raise ValueError('Fjern først offentlig adgang til de nuværende kort under Deling og QR. Derefter kan du importere uden at efterlade delte billeder uden registrering.')
@@ -262,7 +262,7 @@ class Restores:
     def reset_beta(self,confirmation,revision):
         """Called only by the beta-gated HTTP route, under the sharing lock."""
         with self.store.lock:
-            if self.store._desktop_outbox:
+            if getattr(self.store, '_desktop_outbox', None):
                 raise OutboxQuarantined('Guarded reset is not supported before G41')
             if confirmation!='NULSTIL BETA':raise ValueError('Skriv NULSTIL BETA for at bekræfte.')
             if revision!=self.store.revision:raise ValueError('Data er ændret. Genindlæs og kontrollér nulstillingen igen.')
