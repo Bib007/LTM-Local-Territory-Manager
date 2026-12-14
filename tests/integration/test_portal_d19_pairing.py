@@ -55,7 +55,7 @@ def material(folder):
           .sign(ca_key, hashes.SHA256()))
     (folder / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     pins = {}
-    for label in ("portal", "portal2", "desktop", "desktop2", "desktop_short", "unknown", "expired"):
+    for label in ("portal", "portal2", "portal_short", "desktop", "desktop2", "desktop_short", "unknown", "expired"):
         key = ec.generate_private_key(ec.SECP256R1())
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TEST " + label)])
         server = label.startswith("portal")
@@ -64,7 +64,7 @@ def material(folder):
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
                 .not_valid_before(now - timedelta(days=2))
                 .not_valid_after(now - timedelta(days=1) if label == "expired" else
-                                 now + timedelta(minutes=10) if label == "desktop_short" else
+                                 now + timedelta(minutes=10) if label in ("desktop_short","portal_short") else
                                  now + timedelta(days=1))
                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
                 .add_extension(x509.SubjectAlternativeName([san]), critical=False)

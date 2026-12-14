@@ -65,3 +65,27 @@ exchange. D66 real account/group/IB/material and geometry flows are
 excluded. No generic browser writer integration, pending-guard recovery
 or independent power-loss proof. The test transport uses real TLS
 sockets but is not a new HTTP production route. No production data.
+
+## R2 security closure (synthetic only)
+
+The D21 acceptor loads the exact fingerprinted Portal leaf bytes into a fresh
+SSLContext and records the established socket, TLS object, context, credential
+and complete D19 identity. No caller-supplied expected local pin or arbitrary
+existing socket proves the local leaf. Both leaf validity intervals, current
+D19 revocation and overlap are checked before outer commit and publication.
+No automatic guard recovery after D19 registry changes.
+
+Marked databases (D21 state or surviving sidecar) deny direct C-domain calls
+outside the private writer scope. The scope revalidates the local guard and
+pending fence on the exact connection inside BEGIN IMMEDIATE under the shared
+slot lock, with current TLS and original witness. Only the local dispatcher
+allows available, mine, existing C64 claim and existing C17 delivery. It
+retains aggregate final_checks through outer commit and revalidates committed
+guard and TLS before exposing results; reads roll back, claim commits guard
+before publication. No connection or generic mutation callback is exported.
+R1 placeholder projection material still does not confer C17 access.
+
+D21 claim can leave a P-outbox record; D→P intake still refuses any nonempty
+P stream. No P→D transport/ingestion, D24/D66 or browser expansion. No
+production activation, and no G41 substitute. Direct C adapter denial after
+pending guard and before/after normal authorized claim is regression-tested.

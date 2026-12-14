@@ -5,12 +5,14 @@ or activate the shipped D19 listener. No real data or network inside a TX.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from dataclasses import replace
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import secrets
 from pathlib import Path
 import socket
+import ssl
 import sqlite3
 import tempfile
 import unittest
@@ -24,11 +26,13 @@ from distrikt.app.assignment_sync import (capture_synthetic_snapshot, read_synth
 from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.assignment_inbox import SyntheticInbox, _read_guard
-from portal.card_assignments import DesktopEvidence, _load, _pack
+from portal.card_assignments import CardAssignments, DesktopEvidence, _load, _pack
+from portal.card_delivery import ProtectedCardDelivery
+from portal.ib import IBChanges
 from portal.content_transport import VerifiedEnvelope
 from portal.fixtures import fixture_id, generate
 from portal.peer_pairing import Quarantined
-from portal.peer_tls import server_context
+from portal.peer_tls import BoundPortalTLS, server_context
 from portal.reservations import Reservations
 from portal.storage import initialize_fresh, _migrate
 from portal.sync_identity import journal_peer
@@ -139,13 +143,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         listener.settimeout(5)
         local = self.local_binding(self.credential,listener.getsockname()[1])
         self.desktop.provision(local,**self.signed_local("pair",local))
-        context = server_context(ca_file=self.folder/"ca.pem",cert_file=self.folder/"portal.pem",
-                                 key_file=self.folder/"portal.key")
+        self.tls = self.acceptor("portal")
         def accept():
             raw,_ = listener.accept()
             raw.settimeout(5)
             try:
-                return context.wrap_socket(raw,server_side=True)
+                return self.tls.wrap(raw,binding=self.binding,credential_id=self.credential)
             except BaseException:
                 raw.close()
                 raise
@@ -187,8 +190,43 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.inbox = self.new_inbox()
         self.inbox.provision()
 
-    def new_inbox(self):
-        return SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,self.pstream,witness_key=self.witness_key)
+    def acceptor(self, name):
+        return BoundPortalTLS(ca_file=self.folder/"ca.pem",cert_file=self.folder/(name+".pem"),
+                              key_file=self.folder/(name+".key"))
+
+    def new_inbox(self, *, binding=None, credential=None, tls=None):
+        return SyntheticInbox(self.path,self.registry,binding or self.binding,credential or self.credential,
+                              self.dstream,self.pstream,witness_key=self.witness_key,tls=tls or self.tls)
+
+    def extra_socket(self, *, acceptor=None, binding=None, credential=None, client_name="desktop",
+                     context=None):
+        raw_client,raw_server = socket.socketpair()
+        self.addCleanup(raw_client.close)
+        self.addCleanup(raw_server.close)
+        raw_client.settimeout(5)
+        raw_server.settimeout(5)
+        client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client_context.check_hostname = False
+        client_context.minimum_version = ssl.TLSVersion.TLSv1_3
+        client_context.load_verify_locations(cafile=str(self.folder/"ca.pem"))
+        client_context.load_cert_chain(str(self.folder/(client_name+".pem")),
+                                       str(self.folder/(client_name+".key")))
+        def accept():
+            if acceptor is not None:
+                return acceptor.wrap(raw_server,binding=binding or self.binding,
+                                     credential_id=credential or self.credential)
+            return context.wrap_socket(raw_server,server_side=True)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(accept)
+            client = self.enterContext(client_context.wrap_socket(raw_client,server_hostname="localhost"))
+            server = self.enterContext(future.result(timeout=5))
+        self.assertEqual(hashlib.sha256(client.getpeercert(binary_form=True)).hexdigest(),
+                         (binding or self.binding).portal_pin)
+        return server
+
+    def domain(self,source,operation,*,index=0,evidence=None):
+        return self.inbox.domain(operation,connection=self.server,source=source,
+                                 session=self.session(index),evidence=evidence)
 
     def stage(self, local_id, *, digital=False, expected=None, removed=True):
         with self.store.transaction():
@@ -245,16 +283,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         return result
 
     @contextmanager
-    def api(self,source,*,commit=False):
+    def unguarded_api(self,source,cls=Reservations):
         with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
-            api = Reservations(db,AccountAdministration(db,freshness_for=source.account_freshness),
-                authority=source,stream_id=self.pstream,clock=self.inbox.clock)
+            api = cls(db,AccountAdministration(db,freshness_for=source.account_freshness),
+                authority=source,**({} if cls is CardAssignments else {"stream_id":self.pstream}),clock=self.inbox.clock)
             try:
                 yield api
-                if commit:
-                    db.commit()
             finally:
                 if db.in_transaction:
                     db.rollback()
@@ -280,6 +316,39 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             server_encryption_kid="test",nonce_id=uid(),issued_at=self.now,expires_at=self.now+30,
             request_hash="test")
 
+    def material_evidence(self,source,data):
+        body = {k:data[k] for k in ("card_id","generation","card_revision","projection_revision")}
+        body.update(loan_id=uid(),loan_revision=1,cycle_revision=1,auth_revision=1)
+        return replace(self.claim_evidence(source,data),operation="cards.detail",body=_pack(body),
+                       payload_sha256=digest(body))
+
+    def assert_direct_denied(self,source,data):
+        evidence = self.claim_evidence(source,data)
+        material = self.material_evidence(source,data)
+        for cls in (CardAssignments,Reservations,ProtectedCardDelivery,IBChanges):
+            with self.unguarded_api(source,cls) as api:
+                policy = AccessPolicy(api._db,api,clock=api._clock)
+                operations = [lambda:api.mine(policy,self.session()),
+                              lambda:api.card(data["card_id"]),
+                              lambda:api.authorization(self.session().account_id),
+                              lambda:policy.available(self.session(),data["card_id"]),
+                              lambda:api.ingest_desktop(_pack(source.snapshot["events"][0])),
+                              lambda:api._accounts.state(self.session().account_id),
+                              lambda:api._accounts.apply(AccountCommand("disable",self.session().account_id,
+                                  self.session().publisher_id,1,2))]
+                if isinstance(api,Reservations):
+                    operations += [lambda:api.available(policy,self.session()),
+                                   lambda:api.claim(policy,self.session(),evidence)]
+                if isinstance(api,ProtectedCardDelivery):
+                    operations += [lambda:api.deliver(policy,self.session(),material),
+                                   lambda:api.deliver(policy,self.session(),replace(material,operation="cards.s12"))]
+                if isinstance(api,IBChanges):
+                    operations += [lambda:api.submit(policy,self.session(),material),
+                                   lambda:api.case_status(policy,self.session(),material)]
+                for operation in operations:
+                    with self.assertRaises(AccessDenied):
+                        operation()
+
     def test_first_sync_physical_update_freeze_projection_grant_and_exclusive_claim(self):
         self.stage(self.physical)
         source = self.witness()
@@ -287,8 +356,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(_load(self.deliver(source,hello))["result"]["outcome"],"ready")
         result = _load(self.deliver(source,self.exchange(source,1,1),adopt=True))
         self.assertEqual(result["result"]["ack"]["contiguous_sequence"],1)
-        with self.api(source) as api:
-            original = api.mine(AccessPolicy(api._db,api,clock=api._clock),self.session())["assignments"][0]
+        original = self.domain(source,"mine")["assignments"][0]
         self.assertEqual(original["name"],"TEST-D21-PHYSICAL")
         with self.store.transaction():
             card = self.store.require("cards",self.physical)
@@ -298,8 +366,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         source = self.witness()
         result = _load(self.deliver(source,self.exchange(source,2,3),adopt=True))
         self.assertEqual(result["result"]["ack"]["contiguous_sequence"],3)
-        with self.api(source) as api:
-            current = api.mine(AccessPolicy(api._db,api,clock=api._clock),self.session())["assignments"][0]
+        current = self.domain(source,"mine")["assignments"][0]
         self.assertEqual(current["name"],"TEST-D21-UPDATED")
         self.assertEqual(current["loan_id"],original["loan_id"])
         self.assertGreater(current["card_revision"],original["card_revision"])
@@ -307,8 +374,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         source = self.witness()
         for seq in (4,5):
             self.deliver(source,self.exchange(source,seq,seq),adopt=True)
-            with self.api(source) as api:
-                self.assertEqual(api.available(AccessPolicy(api._db,api,clock=api._clock),self.session()),{"cards":[]})
+            self.assertEqual(self.domain(source,"available"),{"cards":[]})
         self.deliver(source,self.exchange(source,6,6),adopt=True)
         self.assertIsNone(read_synthetic_batch(self.store,self.desktop,self.client,self.credential))
         self.assertEqual(self.deliver(source,hello),_pack(_load(self.deliver(source,hello))))
@@ -317,18 +383,22 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.store.mutate("loan.issue",{"card_id":self.digital,"publisher_id":self.publisher,
                                            "date":date.today().isoformat(),"initial":True})
         data = source.snapshot["events"][4]["payload"]
-        # The existing C64 claim is tested after the last guarded sync. It is
-        # not a new receiver endpoint or a D21 general mutation bypass.
-        with self.api(source,commit=True) as api:
-            policy = AccessPolicy(api._db,api,clock=api._clock)
-            first = api.claim(policy,self.session(),self.claim_evidence(source,data))
-            with self.assertRaises(AccessDenied):
-                api.claim(policy,self.session(1),self.claim_evidence(source,data))
-            self.assertEqual(api._db.execute("SELECT count(*) FROM c64_loans WHERE active=1").fetchone(),(1,))
-            event = _load(api._db.execute("SELECT envelope FROM c64_outbox").fetchone()[0])
+        # No direct adapter or generic caller transaction is authorized.
+        self.assertEqual(len(self.domain(source,"available")["cards"]),1)
+        self.assert_direct_denied(source,data)
+        evidence = self.claim_evidence(source,data)
+        first = self.domain(source,"claim",evidence=evidence)
+        self.assertEqual(self.domain(source,"claim",evidence=evidence),first)
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"claim",index=1,evidence=self.claim_evidence(source,data))
+        self.assertEqual(self.domain(source,"mine")["assignments"][-1]["loan_type"] in ("digital","physical"),True)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM c64_loans WHERE active=1").fetchone(),(1,))
+            event = _load(db.execute("SELECT envelope FROM c64_outbox").fetchone()[0])
             self.assertEqual((event["installation_id"],event["peer_id"],event["stream_id"]),
                              (self.binding.portal_id,self.binding.desktop_id,self.pstream))
             self.assertTrue(first["loan_id"])
+        self.assert_direct_denied(source,data)
         with self.assertRaises(Quarantined):
             self.registry.authorize_sync(self.server,local_pin=self.binding.portal_pin,binding=self.binding)
 
@@ -429,6 +499,133 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(_read_guard(self.inbox.guard)["status"],"pending")
         self.assertEqual(len(self.snapshot_portal()["d21_inbox"]),3)
         self.inbox = self.new_inbox()
+        before = self.snapshot_portal()
+        data = source.snapshot["events"][1]["payload"]
+        self.assert_direct_denied(source,data)
+        for operation in ("available","mine","claim","detail","s12"):
+            with self.assertRaises(AccessDenied):
+                self.domain(source,operation,evidence=self.claim_evidence(source,data))
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,message)
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertEqual(before["c64_loans"],[])
+
+    def test_claim_guard_commit_failure_quarantines_all_domain_access(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        data = source.snapshot["events"][1]["payload"]
+        self.assertEqual(len(self.domain(source,"available")["cards"]),1)
+        from portal import assignment_inbox as module
+        write = module._write_guard
+        def failed_guard(path,value):
+            if path == self.inbox.guard and value["status"] == "committed":
+                raise OSError("injected claim guard fsync failure")
+            write(path,value)
+        evidence = self.claim_evidence(source,data)
+        with patch.object(module,"_write_guard",side_effect=failed_guard),self.assertRaises(OSError):
+            self.domain(source,"claim",evidence=evidence)
+        self.assertTrue(self.inbox.pending.exists())
+        before = self.snapshot_portal()
+        self.assertEqual(len(before["c64_loans"]),1)
+        self.assert_direct_denied(source,data)
+        for operation in ("available","mine","claim","detail","s12"):
+            with self.assertRaises(AccessDenied):
+                self.domain(source,operation,evidence=evidence)
+        self.assertEqual(self.snapshot_portal(),before)
+
+    def test_claim_original_final_checks_before_outer_commit(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        data = source.snapshot["events"][1]["payload"]
+        evidence = replace(self.claim_evidence(source,data),expires_at=self.now+2)
+        original = Reservations.claim
+        before = self.snapshot_portal()
+        def slow(api,*args,**kwargs):
+            result = original(api,*args,**kwargs)
+            self.assertTrue(kwargs["final_checks"])
+            self.now += 3
+            self.ticks += 3
+            return result
+        with patch.object(Reservations,"claim",slow),self.assertRaises(AccessDenied):
+            self.domain(source,"claim",evidence=evidence)
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertFalse(self.inbox.pending.exists())
+        self.assertEqual(len(self.domain(source,"available")["cards"]),1)
+
+    def test_wrong_local_certificate_and_unregistered_socket(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        message = self.exchange(source,1,3)
+        before = self.snapshot_portal()
+        # Real TLS handshake under a different, CA-valid Portal leaf with
+        # the same Desktop client certificate; R1 trusted the expected pin.
+        wrong_binding = replace(self.binding,portal_pin=self.pins["portal2"])
+        wrong = self.acceptor("portal2")
+        wrong_socket = self.extra_socket(acceptor=wrong,binding=wrong_binding)
+        wrong_inbox = self.new_inbox(tls=wrong)
+        with self.assertRaises(AccessDenied):
+            wrong_inbox.receive(_pack(message),endpoint=message["endpoint"],connection=wrong_socket,source=source)
+        # Exact same actual certificate and SSLContext, but no registered
+        # handshake record: not an authorized socket.
+        unknown = self.extra_socket(context=self.server.context)
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive(_pack(message),endpoint=message["endpoint"],connection=unknown,source=source)
+        self.assertEqual(self.snapshot_portal(),before)
+
+    def test_rotation_exact_socket_credential_and_local_expiry(self):
+        new_binding = replace(self.binding,portal_pin=self.pins["portal_short"])
+        challenge,code = self.issue(new_binding,self.credential)
+        new_credential = self.redeem(challenge,code,new_binding)
+        tls = self.acceptor("portal_short")
+        new_socket = self.extra_socket(acceptor=tls,binding=new_binding,credential=new_credential)
+        inbox = self.new_inbox(binding=new_binding,credential=new_credential,tls=tls)
+        inbox._live_transport(new_socket)
+        with self.assertRaises(AccessDenied):
+            inbox._live_transport(self.server)
+        with self.assertRaises(AccessDenied):
+            self.inbox._live_transport(new_socket)
+        # Current old overlap still matches only the old socket/credential.
+        self.inbox._live_transport(self.server)
+        self.revoke(self.credential)
+        with self.assertRaises(AccessDenied):
+            self.inbox._live_transport(self.server)
+        expiry = tls._leaf.not_valid_after_utc.timestamp()
+        self.assertLess(expiry,ssl.cert_time_to_seconds(new_socket.getpeercert()["notAfter"]))
+        with patch.object(tls,"_now",return_value=expiry),self.assertRaises(AccessDenied):
+            inbox._live_transport(new_socket)
+        # Rotation changes guarded registry history; no automatic recovery.
+        with self.assertRaises(AccessDenied):
+            self.domain(self.witness(),"mine")
+
+    def test_external_certificate_expiry_on_bound_socket(self):
+        new_binding = replace(self.binding,desktop_pin=self.pins["desktop_short"])
+        challenge,code = self.issue(new_binding,self.credential)
+        new_credential = self.redeem(challenge,code,new_binding)
+        secure = self.extra_socket(acceptor=self.tls,binding=new_binding,credential=new_credential,
+                                   client_name="desktop_short")
+        inbox = self.new_inbox(binding=new_binding,credential=new_credential)
+        inbox._live_transport(secure)
+        expiry = ssl.cert_time_to_seconds(secure.getpeercert()["notAfter"])
+        self.assertLess(expiry,self.tls._leaf.not_valid_after_utc.timestamp())
+        with patch.object(self.tls,"_now",return_value=expiry),self.assertRaises(AccessDenied):
+            inbox._live_transport(secure)
+
+    def test_tls_rechecked_after_guard_commit_before_ack(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        message = self.exchange(source,1,3)
+        from portal import assignment_inbox as module
+        write = module._write_guard
+        def expire(path,value):
+            write(path,value)
+            if path == self.inbox.guard and value["status"] == "committed":
+                self.tls._now = lambda:self.tls._leaf.not_valid_after_utc.timestamp()
+        with patch.object(module,"_write_guard",side_effect=expire),self.assertRaises(AccessDenied):
+            self.deliver(source,message)
+        self.assertEqual(len(self.snapshot_portal()["d21_inbox"]),3)
+        self.assertFalse(self.inbox.pending.exists())
         with self.assertRaises(AccessDenied):
             self.deliver(source,message)
 
