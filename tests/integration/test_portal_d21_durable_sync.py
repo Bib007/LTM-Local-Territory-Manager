@@ -18,7 +18,8 @@ from uuid import uuid4
 
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
-from distrikt.app.assignment_sync import capture_synthetic_snapshot
+from distrikt.app.assignment_sync import (capture_synthetic_snapshot, read_synthetic_batch,
+                                           prepare_synthetic_exchange, accept_synthetic_ack)
 from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.assignment_inbox import SyntheticInbox, _read_guard
@@ -176,7 +177,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             account,publisher = self.accounts[0]
             fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
                 identity=(*self.binding.identity()[:3],self.dstream),
-                account_mappings={self.publisher:(publisher,account)})
+                account_mappings={self.publisher:(publisher,account)},delivery=True)
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root)
@@ -225,15 +226,20 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             raw.extend(chunk)
         return bytes(raw)
 
-    def deliver(self,source,message,*,drop=False):
+    def deliver(self,source,message,*,drop=False,adopt=False):
         # Actual TLS exchange; send/receive occurs before/after Portal TX.
         raw = _pack(message)
+        attempt = (prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,raw)
+                   if adopt else None)
         self.client.sendall(raw)
         received = self.read_exact(self.server,len(raw))
         result = self.inbox.receive(received,endpoint=message["endpoint"],connection=self.server,source=source)
         if not drop:
             self.server.sendall(result)
             self.assertEqual(self.read_exact(self.client,len(result)),result)
+            if attempt is not None:
+                receipt = self.inbox.committed_receipt(raw,result,connection=self.server)
+                accept_synthetic_ack(attempt,result,receipt)
         return result
 
     @contextmanager
@@ -277,7 +283,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         source = self.witness()
         hello = self.sync_message("/v1/sync/hello",{"state":source.hello_state()})
         self.assertEqual(_load(self.deliver(source,hello))["result"]["outcome"],"ready")
-        result = _load(self.deliver(source,self.exchange(source,1,1)))
+        result = _load(self.deliver(source,self.exchange(source,1,1),adopt=True))
         self.assertEqual(result["result"]["ack"]["contiguous_sequence"],1)
         with self.api(source) as api:
             original = api.mine(AccessPolicy(api._db,api,clock=api._clock),self.session())["assignments"][0]
@@ -288,7 +294,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.store.put("cards",card)
         self.stage(self.physical)
         source = self.witness()
-        result = _load(self.deliver(source,self.exchange(source,2,3)))
+        result = _load(self.deliver(source,self.exchange(source,2,3),adopt=True))
         self.assertEqual(result["result"]["ack"]["contiguous_sequence"],3)
         with self.api(source) as api:
             current = api.mine(AccessPolicy(api._db,api,clock=api._clock),self.session())["assignments"][0]
@@ -298,10 +304,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.stage(self.digital,digital=True)
         source = self.witness()
         for seq in (4,5):
-            self.deliver(source,self.exchange(source,seq,seq))
+            self.deliver(source,self.exchange(source,seq,seq),adopt=True)
             with self.api(source) as api:
                 self.assertEqual(api.available(AccessPolicy(api._db,api,clock=api._clock),self.session()),{"cards":[]})
-        self.deliver(source,self.exchange(source,6,6))
+        self.deliver(source,self.exchange(source,6,6),adopt=True)
+        self.assertIsNone(read_synthetic_batch(self.store,self.desktop,self.client,self.credential))
         self.assertEqual(self.deliver(source,hello),_pack(_load(self.deliver(source,hello))))
         # Frozen D cannot issue the same physical card.
         with self.assertRaises((sqlite3.Error,d20.suite_module.OutboxQuarantined,ValueError)):
@@ -327,16 +334,22 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.stage(self.digital,digital=True)
         source = self.witness()
         message = self.exchange(source,1,3)
-        response = self.deliver(source,message,drop=True)
+        response = self.deliver(source,message,drop=True,adopt=True)
+        self.assertEqual(read_synthetic_batch(self.store,self.desktop,self.client,self.credential)["from_sequence"],1)
         before = self.snapshot_portal()
         self.store.close()
         self.store = d20.suite_module.open_fixture(self.root)
         self.inbox = self.new_inbox()
         source = self.witness()
-        self.assertEqual(self.deliver(source,message),response)
+        self.assertEqual(self.deliver(source,message,adopt=True),response)
         self.assertEqual(self.snapshot_portal(),before)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root)
+        self.assertIsNone(read_synthetic_batch(self.store,self.desktop,self.client,self.credential))
         new_request = self.exchange(source,1,3)
-        second = _load(self.deliver(source,new_request))
+        old = self.store._desktop_outbox.verify()
+        second = _load(self.deliver(source,new_request,adopt=True))
+        self.assertEqual(self.store._desktop_outbox.verify(),old)
         self.assertEqual(second["result"]["ack"],_load(response)["result"]["ack"])
         changed = self.exchange(source,1,3)
         event = changed["body"]["batch"]["events"][1]
@@ -347,6 +360,27 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(AccessDenied):
             self.deliver(source,changed)
         self.assertEqual(self.snapshot_portal(),before)
+
+    def test_sender_rejects_ack_without_exact_committed_witness(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        message = self.exchange(source,1,3)
+        attempt = prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,_pack(message))
+        response = self.deliver(source,message)
+        receipt = self.inbox.committed_receipt(_pack(message),response,connection=self.server)
+        before = self.store._desktop_outbox.verify()
+        for changed in (dict(receipt,credential_id=uid()),dict(receipt,response_sha256="0"*64),
+                        dict(receipt,ack=dict(receipt["ack"],commit_id=uid()))):
+            with self.assertRaises(d20.suite_module.OutboxQuarantined):
+                accept_synthetic_ack(attempt,response,changed)
+            self.assertEqual(self.store._desktop_outbox.verify(),before)
+        forged = _load(response)
+        forged["result"]["ack"]["commit_id"] = uid()
+        with self.assertRaises(d20.suite_module.OutboxQuarantined):
+            accept_synthetic_ack(attempt,_pack(forged),receipt)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        accept_synthetic_ack(attempt,response,receipt)
+        self.assertIsNone(read_synthetic_batch(self.store,self.desktop,self.client,self.credential))
 
     def test_partial_batch_gap_and_stale_grant_rollback(self):
         self.stage(self.digital,digital=True)
@@ -434,7 +468,8 @@ for name in dir(d19.DesktopBindingTests):
 
 class IdentityHistoryTests(unittest.TestCase):
     def test_reversed_history_refused_without_rewrite(self):
-        with closing(sqlite3.connect(":memory:",isolation_level=None)) as db:
+        with tempfile.TemporaryDirectory() as folder, closing(sqlite3.connect(
+                Path(folder)/"portal.sqlite3",isolation_level=None)) as db:
             initialize_fresh(db,generate("small"),target=18)
             local,epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
             remote,stream,event = uid(),uid(),uid()

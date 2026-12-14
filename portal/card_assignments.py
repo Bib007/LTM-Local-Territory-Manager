@@ -19,7 +19,7 @@ from .access_policy import (
     Projection, day, positive, require, uuid,
 )
 from .account_administration import MAX_REVISION
-from .sync_identity import journal_peer
+from .sync_identity import journal_peer, bound_stream
 
 LIMIT = 8 * 1024 * 1024
 # O06 synthetic development maximum, not a production approval.
@@ -215,6 +215,8 @@ class CardAssignments:
                 and event["installation_id"] != event["peer_id"])
         remote = journal_peer(self._db)
         require(remote is None or remote == event["installation_id"])
+        stream = bound_stream(self._db,"desktop")
+        require(stream is None or stream == event["stream_id"])
         _time(event["occurred_at"])
         _revision(event["stream_sequence"])
         payload = event["payload"]

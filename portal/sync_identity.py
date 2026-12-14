@@ -31,6 +31,13 @@ def journal_peer(db):
         remote = outgoing[1]
         uuid(outgoing[3])
         require(source is None or source[1] != outgoing[3])
+    if version >= 19:
+        sync = db.execute("SELECT desktop_id,portal_id,epoch_id,desktop_stream,portal_stream FROM d21_state").fetchone()
+        if sync:
+            require(pair is not None and sync[:3] == (remote,local,epoch)
+                    and uuid(sync[3]) != uuid(sync[4])
+                    and (source is None or source[1] == sync[3])
+                    and (outgoing is None or outgoing[3] == sync[4]))
     inbound = [("events", "c16_receipts")]
     outbound = [("events", "c64_outbox")] if version >= 14 else []
     if version >= 17:
@@ -48,3 +55,12 @@ def journal_peer(db):
                 " r ON r.event_id=e.event_id"):
             require(outgoing is not None and (i,p,e,s) == outgoing and v == "1.0.0")
     return remote
+
+def bound_stream(db, direction):
+    """A provisioned D21 fixture pins both directions before the first event."""
+    if db.execute("PRAGMA user_version").fetchone()[0] < 19:
+        return None
+    row = db.execute("SELECT desktop_stream,portal_stream FROM d21_state").fetchone()
+    if row is None:
+        return None
+    return row[0 if direction == "desktop" else 1]

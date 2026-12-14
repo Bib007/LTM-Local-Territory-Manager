@@ -334,6 +334,50 @@ class SyntheticInbox:
                 self._proof(source,window)
                 return response
 
+    def committed_receipt(self, request_raw, response_raw, *, connection):
+        """Separate local fixture witness of the exact durable response.
+
+        Not returned by the wire listener. A synthetic test may transfer this
+        proof out-of-band; it is not an independent production guard proof.
+        """
+        require(type(request_raw) is bytes and type(response_raw) is bytes)
+        with _slot_lock(self.path.parent):
+            require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
+                                                    binding=self.binding) == self.credential_id)
+            with self._db() as db:
+                require(not os.path.lexists(self.pending))
+                mark = _read_guard(self.guard)
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    require(mark.get("status") == "committed" and mark == _mark(db))
+                    state = mark["state"]
+                    self._identity(db,state)
+                    self._transport(db,connection)
+                    request = parse_request(request_raw,endpoint="/v1/sync/exchange",binding=self.binding,
+                        desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
+                        desktop_committed=state["watermark"],portal_high=0)
+                    response = _load(response_raw)
+                    require(_pack(response) == response_raw and response["status"] == "committed"
+                            and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint")))
+                    require(db.execute("SELECT envelope_sha256,response FROM d21_requests WHERE request_id=?",
+                        (request["request_id"],)).fetchone() == (_digest(request),response_raw))
+                    batch,ack = request["body"]["batch"],response["result"]["ack"]
+                    prior = db.execute("SELECT batch_sha256,commit_id,ack FROM d21_batches WHERE first_sequence=? AND last_sequence=?",
+                        (batch["from_sequence"],batch["to_sequence"])).fetchone()
+                    require(prior == (_digest(batch),ack["commit_id"],_pack(ack)))
+                    for event in batch["events"]:
+                        require(db.execute("SELECT event_id,envelope_sha256,commit_id FROM d21_inbox WHERE sequence=?",
+                            (event["stream_sequence"],)).fetchone() == (event["event_id"],_digest(event),ack["commit_id"]))
+                    self._transport(db,connection)
+                    witness = dict(desktop_id=self.binding.desktop_id,portal_id=self.binding.portal_id,
+                        epoch_id=self.binding.epoch_id,contract_version=self.binding.contract_version,
+                        credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
+                        request_sha256=_digest(request),response_sha256=_digest(response),
+                        batch_sha256=_digest(batch),ack=ack,guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
+                    return witness
+                finally:
+                    db.rollback()
+
     def _apply_batch(self, db, api, batch, state, commit_id, checks):
         first,last = batch["from_sequence"],batch["to_sequence"]
         digest = _digest(batch)

@@ -90,7 +90,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 try:
                     version = probe.execute('PRAGMA user_version').fetchone()[0]
                     tables = probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-                    if any(t[0].startswith('d20_') for t in tables):
+                    if any(t[0].startswith(('d20_','d21_')) for t in tables):
                         raise OutboxQuarantined('Guarded Desktop startup is not enabled')
                     if version != 1 or not any(t[0] == 'records' for t in tables):
                         raise RuntimeError('Ukendt databaseformat: ' + filename + '. Data er ikke ændret.')

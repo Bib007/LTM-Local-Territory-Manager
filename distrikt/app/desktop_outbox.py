@@ -10,6 +10,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,6 +44,8 @@ class Contracts:
                                              for s in (messages, events))
         self.event = Draft202012Validator({"$ref": messages["$id"] + "#/$defs/event"},
                                            registry=registry, format_checker=FormatChecker())
+        self.request = self.event.evolve(schema={"$ref": messages["$id"] + "#/$defs/request"})
+        self.sync_response = self.event.evolve(schema={"$ref": messages["$id"] + "#/$defs/syncResponse"})
         self.direction = frozenset(messages["$defs"]["desktopBatch"]["allOf"][1]
                                    ["properties"]["events"]["items"]["properties"]["event_type"]["enum"])
 
@@ -177,6 +180,75 @@ CREATE TABLE main.d20_commits (watermark INTEGER PRIMARY KEY CHECK(watermark>0),
 """
 
 
+# Additive, explicitly provisioned D21 test fixture; old D20 registries are
+# unchanged and are not automatically upgraded.
+D21_SCHEMA = """
+CREATE TABLE main.d21_delivery (
+    last_sequence INTEGER PRIMARY KEY CHECK(last_sequence>0),
+    first_sequence INTEGER NOT NULL CHECK(first_sequence>0 AND first_sequence<=last_sequence),
+    commit_id TEXT NOT NULL UNIQUE, batch_sha256 TEXT NOT NULL,
+    ack TEXT NOT NULL, witness_sha256 TEXT NOT NULL);
+"""
+
+
+@dataclass(frozen=True)
+class SyntheticDeliveryEvidence:
+    batch: bytes
+    ack: bytes
+    witness_sha256: str
+    wall: float
+    mono: float
+    final_check: object
+
+
+def elapsed():
+    return (time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time,"CLOCK_BOOTTIME")
+            else time.monotonic())
+
+
+def has_delivery(db):
+    return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d21_delivery'").fetchone() is not None
+
+
+def delivery_high(db):
+    require(has_delivery(db))
+    return db.execute("SELECT coalesce(max(last_sequence),0) FROM main.d21_delivery").fetchone()[0]
+
+
+def journal_batch(db,current,first,last):
+    require(type(first) is int and type(last) is int and 1 <= first <= last <= current["stream_sequence"]
+            and last-first < 100)
+    events = [json.loads(row[0]) for row in db.execute(
+        "SELECT body FROM main.d20_events WHERE sequence BETWEEN ? AND ? ORDER BY sequence",(first,last))]
+    require(len(events) == last-first+1 and all(e["stream_sequence"] == seq
+                for seq,e in enumerate(events,first)))
+    batch = {key:current[key] for key in ("contract_version","installation_id","peer_id","security_epoch_id","stream_id")}
+    return dict(batch,from_sequence=first,to_sequence=last,events=events)
+
+
+def _delivery_ack(current,ack,last):
+    require(type(ack) is dict and ack.keys() == {"stream_id","security_epoch_id","contiguous_sequence",
+        "committed_watermark","commit_id"} and ack["stream_id"] == current["stream_id"]
+        and ack["security_epoch_id"] == current["security_epoch_id"]
+        and type(ack["contiguous_sequence"]) is int and type(ack["committed_watermark"]) is int
+        and ack["contiguous_sequence"] == ack["committed_watermark"] == last)
+    checked_uuid(ack["commit_id"])
+
+
+def verify_delivery(db,current):
+    if not has_delivery(db):
+        return
+    high = 0
+    for last,first,commit_id,batch_hash,raw,witness in rows(db,"main.d21_delivery"):
+        require(first == high+1 and type(witness) is str and len(witness) == 64
+                and all(c in "0123456789abcdef" for c in witness))
+        ack = json.loads(raw)
+        require(canonical(ack).decode() == raw and commit_id == ack["commit_id"]
+                and digest(journal_batch(db,current,first,last)) == batch_hash)
+        _delivery_ack(current,ack,last)
+        high = last
+
+
 RECORD_MODULES = ("main", "cards", "publishers", "loans", "completions", "ib",
                   "visits", "maps", "geo", "ignored", "notes")
 OBJECT_MODULES = tuple(module for module in RECORD_MODULES if module not in ("cards", "notes"))
@@ -191,6 +263,10 @@ def verify_schema(db):
         if module == "main":
             expected.update(("d20_state","d20_events","d20_cards","d20_objects",
                              "d20_accounts","d20_commits"))
+            if has_delivery(db):
+                expected.add("d21_delivery")
+                require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d21_delivery)")) ==
+                        ("last_sequence","first_sequence","commit_id","batch_sha256","ack","witness_sha256"))
         elif module == "notes":
             expected.add("task_images")
         actual = set(tuple(row) for row in db.execute(
@@ -220,8 +296,10 @@ def rows(db, table):
 
 
 def registry_hash(db):
-    return digest([rows(db, "main." + name) for name in
-                   ("d20_cards", "d20_objects", "d20_accounts", "d20_commits")])
+    names = ("d20_cards","d20_objects","d20_accounts","d20_commits")
+    if has_delivery(db):
+        names += ("d21_delivery",)
+    return digest([rows(db,"main."+name) for name in names])
 
 
 def domain_hash(db):
@@ -402,7 +480,7 @@ class DesktopOutbox:
                 ticket = self.active
                 if not ticket.denied and self.db.in_transaction:
                     if (ticket.phase == "persisting" and self.internal and database == "main"
-                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits")):
+                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits", "d21_delivery")):
                         return ok
                     if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
                         return ok
@@ -423,6 +501,7 @@ class DesktopOutbox:
         require(current["journal_head_sha256"] == journal_head(self.db, current, self.contracts))
         require(current["domain_sha256"] == domain_hash(self.db))
         verify_bindings(self.db)
+        verify_delivery(self.db,current)
         commits = rows(self.db, "main.d20_commits")
         require(len(commits) == current["commit_watermark"] and
                 all(row[0] == i for i, row in enumerate(commits, 1)))
@@ -503,12 +582,28 @@ class DesktopOutbox:
         try:
             require(ticket is not None and ticket.thread_id == threading.get_ident()
                     and ticket.phase == "domain" and self.db.in_transaction
-                    and not ticket.denied and ticket.assignment is None
+                    and not ticket.denied and ticket.assignment is None and ticket.delivery is None
                     and not ticket.changes and not ticket.retained)
             wall = time.time()
-            mono = time.monotonic()
+            mono = elapsed()
             ticket.assignment = (local_id, expected_revision, paper_removed,
                                  auth_revision, wall, mono)
+            ticket._assignment_deadline()
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
+    def stage_delivery(self, evidence):
+        """Narrow local synthetic ACK adoption; never an ownership transition."""
+        ticket = self.active
+        try:
+            require(type(evidence) is SyntheticDeliveryEvidence and ticket is not None
+                    and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
+                    and self.db.in_transaction and not ticket.denied and ticket.assignment is None
+                    and ticket.delivery is None and not ticket.changes and not ticket.retained
+                    and has_delivery(self.db))
+            ticket.delivery = evidence
             ticket._assignment_deadline()
         except BaseException:
             if ticket is not None:
@@ -520,7 +615,8 @@ class DesktopOutbox:
         try:
             require(ticket is not None and ticket.thread_id == threading.get_ident()
                     and ticket.phase == "domain" and not ticket.denied
-                    and not ticket.attempted and ticket.assignment is None and self.db.in_transaction)
+                    and not ticket.attempted and ticket.assignment is None and ticket.delivery is None
+                    and self.db.in_transaction)
             before = json.loads(old) if old is not None else None
             after = json.loads(new) if new is not None else None
             if before == after:
@@ -593,6 +689,7 @@ class _Ticket:
         self.changes = {}
         self.retained = set()
         self.assignment = None
+        self.delivery = None
         self.global_change = False
         self.denied = self.attempted = self.finished = False
         self.phase = "pending"
@@ -762,10 +859,18 @@ class _Ticket:
             if loan is None:
                 continue
             require(projection > 0)
+            projected = self.db.execute("""SELECT l.payload,l.deleted_at FROM main.d20_objects o
+                JOIN loans.records l ON l.id=o.local_id WHERE o.module='loans' AND o.object_id=?""",(loan,)).fetchone()
+            reason = "card_changed"
+            if projected is None or projected[1] is not None or json.loads(projected[0]).get("returned"):
+                active = self.db.execute("""SELECT 1 FROM loans.records WHERE deleted_at IS NULL
+                    AND json_extract(payload,'$.card_id')=?
+                    AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0)""",(local_id,)).fetchone()
+                reason = "reissued" if active else "physical_return"
             payload = dict(projection_version="1.0.0", card_id=checked_uuid(card),
                            previous_projection_revision=projection, projection_revision=projection+1,
                            scope="own_physical_loan", loan_id=checked_uuid(loan),
-                           account_id=checked_uuid(account), reason="card_changed")
+                           account_id=checked_uuid(account), reason=reason)
             self._append_event(current, "projection.invalidate", payload)
             self.db.execute("""UPDATE main.d20_cards SET projection_revision=?,
                 projected_loan_id=NULL,projected_account_id=NULL WHERE local_id=?""",
@@ -773,7 +878,11 @@ class _Ticket:
         if self.assignment is not None:
             require(not changed and not self.retained)
             self._persist_assignment(current)
-        if not changed and self.assignment is None:
+        delivery_changed = False
+        if self.delivery is not None:
+            require(not changed and not self.retained and self.assignment is None)
+            delivery_changed = self._persist_delivery(current)
+        if not changed and self.assignment is None and not delivery_changed:
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -784,12 +893,39 @@ class _Ticket:
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
         verify_bindings(self.db)
+        verify_delivery(self.db,current)
 
     def _assignment_deadline(self):
         if self.assignment is not None:
             wall, mono = self.assignment[-2:]
             require(wall <= time.time() < wall + 60
-                    and mono <= time.monotonic() < mono + 60)
+                    and mono <= elapsed() < mono + 60)
+        if self.delivery is not None:
+            proof = self.delivery
+            require(proof.wall <= time.time() < proof.wall+60 and proof.mono <= elapsed() < proof.mono+60)
+            # Never run a caller callback while internal registry writes are authorised.
+            require(not self.owner.internal)
+            proof.final_check()
+            require(self.db.in_transaction and not self.denied
+                    and proof.wall <= time.time() < proof.wall+60 and proof.mono <= elapsed() < proof.mono+60)
+
+    def _persist_delivery(self,current):
+        proof = self.delivery
+        batch,ack = json.loads(proof.batch),json.loads(proof.ack)
+        require(canonical(batch) == proof.batch and canonical(ack) == proof.ack)
+        first,last = batch["from_sequence"],batch["to_sequence"]
+        require(batch == journal_batch(self.db,current,first,last))
+        _delivery_ack(current,ack,last)
+        previous = self.db.execute("SELECT first_sequence,commit_id,batch_sha256,ack FROM main.d21_delivery WHERE last_sequence=?",
+                                   (last,)).fetchone()
+        if previous is not None:
+            require(tuple(previous) == (first,ack["commit_id"],digest(batch),proof.ack.decode()))
+            return False
+        require(first == delivery_high(self.db)+1 and len(proof.witness_sha256) == 64
+                and all(c in "0123456789abcdef" for c in proof.witness_sha256))
+        self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
+            (last,first,ack["commit_id"],digest(batch),proof.ack.decode(),proof.witness_sha256))
+        return True
 
     def _persist_assignment(self, current):
         local_id, expected, paper_removed, auth_revision, wall, _ = self.assignment

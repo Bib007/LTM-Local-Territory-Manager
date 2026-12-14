@@ -15,7 +15,7 @@ from unittest.mock import patch
 from contextlib import closing
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from desktop_outbox import (Contracts, OutboxQuarantined, SCHEMA, OBJECT_MODULES, _Ticket, canonical, digest,
+from desktop_outbox import (Contracts, OutboxQuarantined, SCHEMA, D21_SCHEMA, OBJECT_MODULES, _Ticket, canonical, digest,
                             durable_replace, guard_path, initial_state, new_uuid, state)
 from store import Store, MODULES
 
@@ -24,9 +24,11 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
               for name in ("rfc8785", "jsonschema", "referencing", "rfc3339_validator"))
 
 
-def provision(store, cards, projected=(), *, identity=None, account_mappings=None):
+def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=False):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
+    if delivery:
+        store.db.executescript(D21_SCHEMA)
     bindings = {}
     account_mappings = account_mappings or {}
     for module in OBJECT_MODULES:

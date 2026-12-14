@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, require, uuid
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
-from .sync_identity import journal_peer
+from .sync_identity import journal_peer, bound_stream
 from . import content_profile as profile
 
 
@@ -140,6 +140,8 @@ class Reservations(CardAssignments):
     def _append(self, kind, payload, request_id, operation_id, *, desktop_peer=None):
         i, epoch = self._instance()
         pinned = journal_peer(self._db)
+        stream = bound_stream(self._db,"portal")
+        require(stream is None or stream == self._stream_id)
         peer = uuid(desktop_peer) if desktop_peer is not None else pinned
         require(peer is not None and peer != i and (pinned is None or pinned == peer))
         # A05 reverses installation/peer for P -> D.
