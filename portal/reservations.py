@@ -120,6 +120,22 @@ class Reservations(CardAssignments):
             row["auth_revision"], row["issued_date"], row["cycle_start"], row["generation"],
             data["projection_revision"], data["handover_id"], True, False, proof.freshness)
 
+    def _outbox_sources(self):
+        # Even with C65 disabled or not installed as the authority, C64
+        # MUST include its already durable events in the same P stream.
+        sources = (("events","c64_outbox"),)
+        if len(self._event_tables()) == 2:
+            sources += (("c65_events","c65_outbox"),)
+        return sources
+
+    def _stream_high(self, identity):
+        return max(self._db.execute("SELECT COALESCE(MAX(stream_sequence),0) FROM "+table+
+            " WHERE installation_id=? AND peer_id=? AND security_epoch_id=? AND stream_id=?",
+            identity).fetchone()[0] for table in self._event_tables())
+
+    def _outgoing_tables(self, kind):
+        return "events", "c64_outbox"
+
     def _append(self, kind, payload, request_id, operation_id, *, desktop_peer=None):
         i, epoch = self._instance()
         pinned = self._db.execute("SELECT peer_id FROM c16_source").fetchone()
@@ -130,14 +146,12 @@ class Reservations(CardAssignments):
         saved = self._db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchone()
         if saved is None:
             # Do not silently create a second P stream or adopt legacy history.
-            require(not self._db.execute("SELECT 1 FROM events WHERE installation_id=? AND peer_id=?",
-                                         (peer, i)).fetchone())
+            require(not any(self._db.execute("SELECT 1 FROM "+table+" WHERE installation_id=? AND peer_id=?",
+                                           (peer,i)).fetchone() for table in self._event_tables()))
             self._db.execute("INSERT INTO c64_stream VALUES (1,?,?,?,?)", identity)
         else:
             require(saved == identity)
-        sequence = self._db.execute("""SELECT COALESCE(MAX(stream_sequence),0)+1 FROM events
-            WHERE installation_id=? AND peer_id=? AND security_epoch_id=? AND stream_id=?""",
-            identity).fetchone()[0]
+        sequence = self._stream_high(identity)+1
         _revision(sequence)
         event = dict(contract_version="1.0.0", installation_id=peer, peer_id=i,
                      security_epoch_id=epoch, operation_id=uuid(operation_id),
@@ -145,10 +159,12 @@ class Reservations(CardAssignments):
                      event_id=str(uuid4()), stream_id=self._stream_id, stream_sequence=sequence,
                      event_type=kind, payload_sha256=hashlib.sha256(_pack(payload)).hexdigest(),
                      payload=payload)
+        require(not self._event_exists(event["event_id"]))
+        table, outbox = self._outgoing_tables(kind)
         columns = tuple(k for k in ENVELOPE if k != "payload")
-        self._db.execute("INSERT INTO events("+",".join(columns)+") VALUES ("+
+        self._db.execute("INSERT INTO "+table+"("+",".join(columns)+") VALUES ("+
                          ",".join("?" for _ in columns)+")", tuple(event[k] for k in columns))
-        self._db.execute("INSERT INTO c64_outbox VALUES (?,?)", (event["event_id"], _pack(event)))
+        self._db.execute("INSERT INTO "+outbox+" VALUES (?,?)", (event["event_id"], _pack(event)))
         return event
 
     def _require_policy(self, policy):
@@ -441,10 +457,13 @@ class Reservations(CardAssignments):
         uuid(ack["commit_id"])
         # P must actually have a complete durable prefix; an ACK-shaped
         # payload or max(sequence) alone cannot establish D commit.
-        count = self._db.execute("""SELECT count(*) FROM events e JOIN c64_outbox o ON o.event_id=e.event_id
+        sources = self._outbox_sources()
+        parts = ["SELECT e.stream_sequence FROM "+table+" e JOIN "+outbox+""" o ON o.event_id=e.event_id
             WHERE e.installation_id=? AND e.peer_id=? AND e.security_epoch_id=? AND e.stream_id=?
-            AND e.stream_sequence BETWEEN 1 AND ?""", (*saved,w)).fetchone()[0]
-        require(count == w)
+            AND e.stream_sequence BETWEEN 1 AND ?""" for table,outbox in sources]
+        count, distinct = self._db.execute("SELECT count(*),count(DISTINCT stream_sequence) FROM ("+
+            " UNION ALL ".join(parts)+")",(*saved,w)*len(sources)).fetchone()
+        require(count == distinct == w)
         raw = _pack(ack)
         verify = getattr(self._source,"verify_closing_ack",None)
         require(callable(verify))
@@ -459,9 +478,11 @@ class Reservations(CardAssignments):
             FROM c64_closures WHERE card_id=? AND generation=?""",(card,generation)).fetchone()
 
     def _proof_event(self, event_id):
-        row = self._db.execute("SELECT envelope FROM c64_outbox WHERE event_id=?",(uuid(event_id),)).fetchone()
-        require(row is not None)
-        event = _load(row[0])
+        uuid(event_id)
+        rows = [row for _,outbox in self._outbox_sources()
+                if (row := self._db.execute("SELECT envelope FROM "+outbox+" WHERE event_id=?",(event_id,)).fetchone()) is not None]
+        require(len(rows) == 1)
+        event = _load(rows[0][0])
         require(event["event_id"] == event_id)
         return event
 
@@ -483,11 +504,10 @@ class Reservations(CardAssignments):
                 self._fresh(fresh)
                 return result
             require(latest[4] == "digital_return_pending")
-            # This local implementation owns only C64 events. Require the
-            # whole current P prefix to be durably acknowledged before surrender.
+            # Require the complete shared C64/C65 P prefix to be durably
+            # acknowledged. Administrative IB decisions need not be complete.
             saved = self._db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchone()
-            high = self._db.execute("""SELECT MAX(stream_sequence) FROM events
-                WHERE installation_id=? AND peer_id=? AND security_epoch_id=? AND stream_id=?""",saved).fetchone()[0]
+            high = self._stream_high(saved)
             require(high == ack["committed_watermark"])
             require(self._db.execute("SELECT 1 FROM c64_loans WHERE card_id=? AND generation=? AND active=0",
                                      (card,generation)).fetchone() is not None)

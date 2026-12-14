@@ -222,6 +222,33 @@ class CardAssignments:
         self._fresh(evidence.freshness)
         return event, evidence
 
+    def _event_tables(self):
+        # 002 deliberately excludes IB. 017 adds a separate event table
+        # without rewriting any previously accepted journal or its FKs.
+        return ("events", "c65_events") if self._db.execute("PRAGMA user_version").fetchone()[0] >= 17 else ("events",)
+
+    def _event_exists(self, event_id):
+        return any(self._db.execute("SELECT 1 FROM "+table+" WHERE event_id=?",(event_id,)).fetchone()
+                   is not None for table in self._event_tables())
+
+    def _incoming_receipt(self, event_id):
+        tables = ("c16_receipts","c65_inbound_receipts") if len(self._event_tables()) == 2 else ("c16_receipts",)
+        rows = [row for table in tables
+                if (row := self._db.execute("SELECT envelope_sha256 FROM "+table+" WHERE event_id=?",(event_id,)).fetchone()) is not None]
+        require(len(rows) <= 1)
+        return rows[0] if rows else None
+
+    def _incoming_tables(self, event):
+        return "events", "c16_receipts"
+
+    def _record_incoming(self, event, digest):
+        require(not self._event_exists(event["event_id"]))
+        table, receipts = self._incoming_tables(event)
+        columns = tuple(k for k in ENVELOPE if k != "payload")
+        self._db.execute("INSERT INTO "+table+"(" + ",".join(columns) + ") VALUES (" +
+                         ",".join("?" for _ in columns) + ")", tuple(event[k] for k in columns))
+        self._db.execute("INSERT INTO "+receipts+" VALUES (?,?)", (event["event_id"], digest))
+
     def ingest_desktop(self, raw, *, final_checks=None):
         """Apply one verified A05 D event. Caller owns durable commit and ACK.
 
@@ -237,8 +264,7 @@ class CardAssignments:
         with self._atomic():
             event, evidence = self._envelope(raw)
             digest = hashlib.sha256(_pack(event)).hexdigest()
-            previous = self._db.execute("SELECT envelope_sha256 FROM c16_receipts WHERE event_id=?",
-                                        (event["event_id"],)).fetchone()
+            previous = self._incoming_receipt(event["event_id"])
             if previous is not None:
                 require(previous == (digest,))
                 def check_duplicate():
@@ -270,10 +296,7 @@ class CardAssignments:
             proofs = (evidence.freshness, *proofs)
             expiry = _time(payload["expires_at"]) if kind == "physical.loan.project" else None
             self._fresh_all(proofs, expiry=expiry)
-            columns = tuple(k for k in ENVELOPE if k != "payload")
-            self._db.execute("INSERT INTO events(" + ",".join(columns) + ") VALUES (" +
-                             ",".join("?" for _ in columns) + ")", tuple(event[k] for k in columns))
-            self._db.execute("INSERT INTO c16_receipts VALUES (?,?)", (event["event_id"], digest))
+            self._record_incoming(event,digest)
             self._db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)
                 DO UPDATE SET last_sequence=excluded.last_sequence""",
                 (event["peer_id"], event["stream_id"], event["stream_sequence"]))

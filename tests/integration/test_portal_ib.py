@@ -18,11 +18,12 @@ from portal.access_policy import AccessDenied, AccessPolicy
 from portal.account_administration import AccountCommand, EmergencyStopCommand
 from portal.card_assignments import _load, _pack
 from portal.ib import IBChanges, IBResultApproval
+from portal.reservations import ClosingAckEvidence
 from portal.fixtures import generate
 from portal.storage import initialize_fresh, _migrate, _scripts, _validate, MIGRATIONS
 
 NOTE = "TEST-C65-PRIVATE-NOTE"
-TABLES = ("c65_cases","c65_results","c65_projection_ib","events","c64_outbox",
+TABLES = ("c65_cases","c65_results","c65_projection_ib","c65_events","c65_outbox","c65_inbound_receipts","events","c64_outbox",
           "c64_loans","c64_reservations","assignments","c16_source","c16_receipts",
           "c17_material","b62_domain_requests","b62_nonces")
 
@@ -68,6 +69,12 @@ class Setup(c17.Setup):
             minimal["card"] = {"base":payload["card"]["base"]}
             self.db.execute("INSERT OR IGNORE INTO test_c16_proofs VALUES (?)",(_pack(minimal),))
         return raw
+
+    def outgoing(self):
+        return [_load(row[0]) for row in self.db.execute("""SELECT o.envelope,e.stream_sequence
+            FROM c64_outbox o JOIN events e ON e.event_id=o.event_id
+            UNION ALL SELECT o.envelope,e.stream_sequence
+            FROM c65_outbox o JOIN c65_events e ON e.event_id=o.event_id ORDER BY stream_sequence""")]
 
     def apply_event(self, raw):
         with self.tx():
@@ -136,12 +143,12 @@ class IBTests(unittest.TestCase):
         else:
             self.assertEqual((reply.status,reply.body),(400,"DENIED"))
 
-    def read_list(self, session=None):
+    def read_list(self, session=None, binding=None):
         with self.f.tx():
             checks = []
             api = self.f.api
             result = api.list_entries(AccessPolicy(self.f.db,api,clock=self.f.clock),
-                                      session or self.f.session(),self.binding,final_checks=checks)
+                                      session or self.f.session(),binding or self.binding,final_checks=checks)
             self.assertEqual(len(checks),1)
             self.assertLess(self.f.clock(),checks[0]())
             return result
@@ -301,6 +308,69 @@ class IBTests(unittest.TestCase):
         self.assertEqual(self.f.db.execute("SELECT state FROM c64_reservations").fetchall(),[("digital_return_pending",)])
         self.reject("ib.cases",dict(self.binding,case_id=case))
 
+    def test_revoke_reissue_late_delete_and_shared_closing_watermark(self):
+        case = self.client.send("ib.delete.requests",self.target())["case_id"]
+        old_loan = self.binding["loan_id"]
+        self.f.apply_event(self.f.revoke(self.data,old_loan))
+        self.assertEqual([e["event_type"] for e in self.f.outgoing()],
+                         ["digital.claim","ib.delete.request","digital.return","digital.revoke.result"])
+        self.assertEqual([e["stream_sequence"] for e in self.f.outgoing()],[1,2,3,4])
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("pending_admin",)])
+        self.assertEqual(self.fixture.count("c65_projection_ib"),0)
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.reject("ib.address.reports",self.address())
+        approved = set()
+        def verify(raw):
+            return ClosingAckEvidence(self.f.peer,self.f.i,self.f.e,raw,self.f.fresh()) if raw in approved else None
+        self.f.source.verify_closing_ack = verify
+        def ack_for(seq):
+            return dict(stream_id=self.f.pstream,security_epoch_id=self.f.e,contiguous_sequence=seq,
+                        committed_watermark=seq,commit_id=str(uuid4()))
+        short = ack_for(3)
+        approved.add(_pack(short))
+        # Ordinary C17 service, even without the C65 flag/routes, must
+        # still count existing IB events and refuse a partial closing ACK.
+        ordinary = c17.Setup.service(self.f,self.f.db,self.f.source)
+        with self.f.tx(),self.assertRaises(AccessDenied):
+            ordinary.surrender(self.data["card_id"],1,self.data["handover_id"],short)
+        closing = ack_for(4)
+        approved.add(_pack(closing))
+        with self.f.tx():
+            surrender = ordinary.surrender(self.data["card_id"],1,self.data["handover_id"],closing)
+        self.assertEqual(surrender["stream_sequence"],5)
+        ack = ack_for(5)
+        approved.add(_pack(ack))
+        release = dict(card_id=self.data["card_id"],generation=1,handover_id=self.data["handover_id"],
+            target="in_box",proof_kind="surrender",proof_event_id=surrender["event_id"],
+            closing_stream_id=ack["stream_id"],closing_watermark=ack["committed_watermark"],
+            closing_commit_id=ack["commit_id"])
+        self.f.ingest("reservation.release",release)
+        newer = dict(self.data,generation=2,projection_revision=2,handover_id=str(uuid4()))
+        self.f.ingest("card.projection.upsert",newer)
+        self.f.ingest("reservation.grant",{k:newer[k] for k in (
+            "card_id","generation","handover_id","card_revision","projection_revision")})
+        self.fixture.a,self.fixture.pub = self.f.a2,self.f.pub2
+        other = c16.Client(self.fixture).login()
+        claim = other.send("cards.claim",self.f.body(newer))
+        new_binding = self.f.request(newer,claim["loan_id"])
+        self.assertNotEqual(new_binding["loan_id"],old_loan)
+        self.assertEqual(self.read_list(self.f.session(other=True),new_binding)["entries"],[self.entry])
+        self.reject("ib.cases",dict(new_binding,case_id=case),client=other)
+        target = dict(new_binding,idempotency_key=str(uuid4()),ib_id=self.entry["ib_id"],expected_ib_revision=1)
+        self.reject("ib.delete.requests",target,client=other)
+        # A late D approval affects the exact entry revision in the new
+        # projection, not the new borrower's case list or ownership.
+        self.f.apply_event(self.result(case,"approved"))
+        self.assertEqual(self.read_list(self.f.session(other=True),new_binding)["entries"],[])
+        self.reject("ib.cases",dict(new_binding,case_id=case),client=other)
+        self.reject("ib.delete.requests",target,client=other)
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.assertEqual(self.f.db.execute("SELECT generation,state FROM c64_reservations ORDER BY generation").fetchall(),
+                         [(1,"in_box"),(2,"digital_issued")])
+        self.assertEqual(self.f.db.execute("SELECT generation,active FROM c64_loans ORDER BY generation").fetchall(),[(1,0),(2,1)])
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("approved",)])
+        self.assertEqual([e["stream_sequence"] for e in self.f.outgoing()],list(range(1,7)))
+
     def test_invalidation_preserves_pending_and_denies_old_projection(self):
         case = self.client.send("ib.note.requests",self.note())["case_id"]
         self.f.invalidate(self.data,reason="card_changed")
@@ -382,6 +452,63 @@ class IBTests(unittest.TestCase):
             b = pool.submit(submit,"ib.date.requests",self.target(new_date=self.f.today().isoformat()))
             self.assertEqual(sorted([a.result(timeout=10),b.result(timeout=10)]),[False,True])
         self.assertEqual(self.fixture.count("c65_cases"),1)
+
+    def test_local_deny_does_not_discard_pending_case(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        accounts = self.f.api._accounts
+        group = self.f.db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(self.f.pub2,)).fetchone()[0]
+        with self.f.tx():
+            accounts.apply(AccountCommand("snapshot",self.f.a2,self.f.pub2,1,2,
+                                           role="administrator",group_id=group,enabled=True))
+            accounts._verify_local = lambda c,i,e: True
+            accounts.apply(AccountCommand("local_deny",self.f.a,self.f.pub,1,1,
+                                           actor_account_id=self.f.a2,actor_auth_revision=2))
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.reject("ib.address.reports",self.address())
+        with self.assertRaises(AccessDenied):
+            self.read_list()
+        self.f.apply_event(self.result(case,"rejected"))
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("rejected",)])
+        self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
+
+    def test_emergency_blocks_active_loan_and_pending_result(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        accounts = self.f.api._accounts
+        group = self.f.db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(self.f.pub2,)).fetchone()[0]
+        with self.f.tx():
+            accounts.apply(AccountCommand("snapshot",self.f.a2,self.f.pub2,1,2,
+                                           role="administrator",group_id=group,enabled=True))
+            accounts._verify_local_stop = lambda c,i,e: True
+            accounts.activate_emergency_stop(EmergencyStopCommand(str(uuid4()),self.f.a2,2))
+        before = self.snapshot()
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.reject("ib.address.reports",self.address())
+        with self.assertRaises(AccessDenied):
+            self.read_list()
+        with self.assertRaises(AccessDenied):
+            self.f.apply_event(self.result(case,"new_in_desktop",ib_id=str(uuid4())))
+        self.assertEqual(self.snapshot(),before)
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("pending_admin",)])
+        self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
+
+    def test_result_outer_guard_preserves_original_deadline(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        raw = self.result(case,"rejected")
+        original = self.f.source.verify_ib_result
+        expiry = self.fixture.clock()+timedelta(seconds=5)
+        def short(*args):
+            proof = original(*args)
+            return replace(proof,freshness=replace(proof.freshness,expires_at=expiry))
+        before = self.snapshot()
+        with patch.object(self.f.source,"verify_ib_result",side_effect=short):
+            with self.assertRaises(AccessDenied),self.f.tx():
+                checks = []
+                self.assertTrue(self.f.api.ingest_desktop(raw,final_checks=checks))
+                self.fixture.advance(5)
+                for check in checks:
+                    check()
+        self.assertEqual(self.snapshot(),before)
+        self.assertTrue(self.f.apply_event(raw))
 
     def test_stale_auth_disable_and_emergency(self):
         case = self.client.send("ib.note.requests",self.note())["case_id"]

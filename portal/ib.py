@@ -93,6 +93,18 @@ class IBChanges(ProtectedCardDelivery):
             final_checks.append(guard)
             return result
 
+    def _incoming_tables(self, event):
+        if event["event_type"] == "ib.case.result":
+            self._ib_gate()
+            return "c65_events", "c65_inbound_receipts"
+        return super()._incoming_tables(event)
+
+    def _outgoing_tables(self, kind):
+        if kind in {item[0] for item in OPS.values()}:
+            self._ib_gate()
+            return "c65_events", "c65_outbox"
+        return super()._outgoing_tables(kind)
+
     def _projection_extras(self, data, *, digital):
         extras = frozenset(data.keys() & EXTRAS)
         if extras:
@@ -282,7 +294,7 @@ class IBChanges(ProtectedCardDelivery):
         peer, stream, seq = rows[0]
         return self._db.execute("""SELECT c.kind,c.ib_id,c.expected_ib_revision,c.address_id,c.note_sha256
             FROM c65_cases c JOIN c65_results r ON r.case_id=c.case_id AND r.case_revision=c.case_revision
-            JOIN events e ON e.event_id=r.event_id
+            JOIN c65_events e ON e.event_id=r.event_id
             WHERE c.card_id=? AND c.status IN ('approved','new_in_desktop')
             AND e.installation_id=? AND e.security_epoch_id=? AND e.peer_id=? AND e.stream_id=?
             AND e.stream_sequence>?""",(binding["card_id"],i,epoch,peer,stream,seq)).fetchall()

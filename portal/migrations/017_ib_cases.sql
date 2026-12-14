@@ -1,3 +1,26 @@
+CREATE TABLE c65_events (
+    event_id TEXT PRIMARY KEY NOT NULL CHECK(length(event_id)=36 AND event_id=lower(event_id)),
+    contract_version TEXT NOT NULL CHECK(contract_version='1.0.0'),
+    installation_id TEXT NOT NULL,
+    peer_id TEXT NOT NULL,
+    security_epoch_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    stream_id TEXT NOT NULL,
+    stream_sequence INTEGER NOT NULL CHECK(stream_sequence>0),
+    event_type TEXT NOT NULL CHECK(event_type IN ('ib.address.report','ib.note.request','ib.delete.request','ib.date.request','ib.case.result')),
+    payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
+    UNIQUE(installation_id,peer_id,security_epoch_id,stream_id,stream_sequence)
+) STRICT;
+CREATE TABLE c65_outbox (
+    event_id TEXT PRIMARY KEY NOT NULL REFERENCES c65_events(event_id),
+    envelope BLOB NOT NULL CHECK(length(envelope)>0 AND length(envelope)<=8388608)
+) STRICT;
+CREATE TABLE c65_inbound_receipts (
+    event_id TEXT PRIMARY KEY NOT NULL REFERENCES c65_events(event_id),
+    envelope_sha256 TEXT NOT NULL CHECK(length(envelope_sha256)=64 AND envelope_sha256 NOT GLOB '*[^0-9a-f]*')
+) STRICT;
 CREATE TABLE c65_projection_ib (
     card_id TEXT PRIMARY KEY NOT NULL REFERENCES c17_material(card_id) ON DELETE CASCADE,
     projection_revision INTEGER NOT NULL CHECK(projection_revision>0),
@@ -17,7 +40,7 @@ CREATE TABLE c65_cases (
     operation_id TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
     payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64),
-    event_id TEXT NOT NULL UNIQUE REFERENCES events(event_id),
+    event_id TEXT NOT NULL UNIQUE REFERENCES c65_events(event_id),
     kind TEXT NOT NULL CHECK(kind IN ('ib.address.report','ib.note.request','ib.delete.request','ib.date.request')),
     ib_id TEXT,
     address_id TEXT,
@@ -48,7 +71,7 @@ CREATE UNIQUE INDEX c65_pending_target ON c65_cases(card_id,ib_id)
 CREATE TABLE c65_results (
     case_id TEXT NOT NULL REFERENCES c65_cases(case_id),
     case_revision INTEGER NOT NULL CHECK(case_revision>1),
-    event_id TEXT NOT NULL UNIQUE REFERENCES events(event_id) DEFERRABLE INITIALLY DEFERRED,
+    event_id TEXT NOT NULL UNIQUE REFERENCES c65_events(event_id) DEFERRABLE INITIALLY DEFERRED,
     status TEXT NOT NULL CHECK(status IN ('pending_admin','approved','rejected','conflict','new_in_desktop')),
     ib_id TEXT,
     PRIMARY KEY(case_id,case_revision)
