@@ -99,3 +99,94 @@ The Desktop proof helper uses the local OpenSSL CLI for this POSIX synthetic
 ceremony; the packaged Desktop sync adapter otherwise uses Python stdlib only.
 No new release, real data, public hosting, or A05 schema changes.
 Migration 018 is additive; existing 001–017 are unchanged.
+
+
+## D19-R1 — Exact socket binding and original time boundaries
+
+Desktop authorization now accepts only sockets created by that exact local
+DesktopPeerStore. A weak, identity-keyed registry retains immutable handshake
+evidence: the complete LocalBinding (credential UUID, both certificate pins,
+installations, peer, epoch, exact contract and endpoint), local and remote leaf
+validity intervals, original monotonic certificate expiry, and the actual SSL
+context. OpenSSL loads a private temporary directory's **public certificate
+chain snapshot**, the same bytes whose leaf pin and validity were verified;
+the original certificate path is not reopened after fingerprinting. No private
+key is copied. Each authorization re-reads current durable credential state,
+compares the complete binding, checks the live TLS socket and the original
+local/remote validity bounds. A raw/unregistered socket, or an old socket
+presented with the successor credential ID, is denied even when the Portal pin
+is unchanged.
+
+UTC high-water remains durable in the existing schema. Independently, both
+local adapters use bounded process-local monotonic evidence. On Linux the
+default elapsed clock is CLOCK_BOOTTIME; other platform sleep/clock behavior
+remains a physical deployment gate. Clock regression/unavailability denies.
+No short-lived window is reconstructed from a database, copied snapshot,
+received deadline or new process. Losing process proof denies old admin
+commands, pending codes and old overlapping credentials. Current durable
+credentials still provide transport evidence only; G41 continues to deny all
+sync authority. This is not an independent restoreguard.
+
+Local ceremony (no new wire fields or A05 endpoints):
+
+1. Before signing any P or D admin command, call the respective local
+   `prepare_admin()` to generate its nonce and original UTC/monotonic window,
+   at most 120 seconds. Sign that exact nonce/deadline. The command consumes the
+   monotonic evidence as well as journaling its nonce. P's issued pairing code
+   inherits the *same* original window, not a new lifetime at issuance.
+2. Before P authorizes a rotation, D calls `prepare_rotation(old_id, ...)`
+   for the exact proposed pins and identity. The local operator separately signs
+   `rotation_intent_message` using a fresh admin ticket and invokes
+   `arm_rotation`. This durably fences the old D credential at the original
+   D upper bound (at most 300 seconds from preparation); there is no undo.
+   An interrupted authorized preflight can therefore retire the old credential
+   even if the successor was never installed. This is intentional fail-closed
+   behavior, not an automatic recovery or a domain reservation release.
+3. P's signed rotation approval includes the D-generated rotation ID, which is
+   used as the P challenge ID. After successful dual-possession redemption,
+   `rotation_receipt` signs the committed P old-credential overlap deadline,
+   rotation ID, previous and new credential IDs, full peer identity and both
+   pins with P's local service key. Only the public P leaf and signature are
+   transferred through the local ceremony. D verifies the receipt against its
+   independently approved P pin and the exact pre-armed rotation; its own
+   local admin signs the receipt's rotation ID and deadline as part of install.
+4. D installation takes the earlier of the original D monotone/UTC bound and
+   the signed P UTC bound, never installation time plus 300 seconds. A late
+   receipt cannot create a new origin. Missing/expired intent or overlap proof,
+   invalid receipt, or restart before installation denies instead of extending
+   old access. Restart after installation retires only the unprovable old
+   overlapping credential, not the current durable one. P likewise checks its
+   original overlap on every authorization and never restarts it.
+
+All these commands are local control formats, not A05 schema changes.
+Migration 018 and all previous migrations are byte-for-byte unchanged. No
+domain rows, event sequences, tombstones, reservations, or proof deadlines
+are changed by this revision. Tests deliberately use separate injected UTC
+and monotonic clocks to reproduce frozen UTC and backwards clocks without
+mocking TLS. A new DeadlineBook simulates loss of process evidence, with the
+same on-disk database. Real mTLS is still exercised on loopback.
+
+### Separate CI finding for D1 (not changed in R1)
+
+Previous exact-head Python 3.12 job
+[151667348104](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/49293624310/job/151667348104)
+failed only
+`test_history_excel_template_uses_history_import_permissions` (admin=False):
+1174 tests, one failure, one skip. In
+`distrikt/tests/test_profiles_integration.py:421`, the downloaded XLSX is
+compared byte-for-byte to a separately generated `template_xlsx()`.
+`distrikt/app/history_xlsx.py:140-142` calls `ZipFile.writestr(filename, xml)`
+with default current-time ZIP metadata. The log shows header bytes
+`ti\x8e]` versus `ui\x8e]` (DOS time 0x6974 vs 0x6975, exactly one
+two-second tick). A local isolated reproduction with identical XML and
+`zipfile.time.time` advanced by two seconds produces unequal archives but
+equal decompressed entry bytes; the DOS-time field increments by one.
+
+Proposed separate test-only fix for D1 approval: retain all 403/permission,
+content-type, filename checks and compare the exact ZIP entry names and each
+uncompressed entry's bytes instead of incidental ZIP timestamps (also reject
+duplicate entry names). Alternatively, if deterministic XLSX bytes are a
+product requirement, implement fixed ZipInfo timestamps and compression in
+a separate approved change with a reproducibility regression. Neither
+`history_xlsx.py` nor its existing permission test is modified or bypassed
+in D19-R1.

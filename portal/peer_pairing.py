@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from .access_policy import AccessDenied, require, uuid, emergency_stopped
 from .storage import _check_files, _existing_header
 from .peer_tls import presented_client_fingerprint, private_key_path
+from .peer_deadlines import DeadlineError, PROCESS_DEADLINES
 
 VERSION = "1.0.0"
 PAIR_SECONDS = 120
@@ -69,7 +70,7 @@ class Binding:
         return (*self.identity(), self.desktop_pin, self.portal_pin)
 
 
-def admin_message(action, nonce, deadline, binding, credential_id=None):
+def admin_message(action, nonce, deadline, binding, credential_id=None, rotation_id=None):
     """Fixed local signing format; NOT an A05 network message."""
     require(action in ("pair", "rotate", "revoke"))
     uuid(nonce)
@@ -78,8 +79,11 @@ def admin_message(action, nonce, deadline, binding, credential_id=None):
     binding.checked()
     if credential_id is not None:
         uuid(credential_id)
-    return json.dumps(["ltm-d19-local-admin-v1", action, nonce, deadline,
-                       *binding.fields(), credential_id],
+    if rotation_id is not None:
+        require(action == "rotate")
+        uuid(rotation_id)
+    return json.dumps(["ltm-d19-local-admin-v2", action, nonce, deadline,
+                       *binding.fields(), credential_id, rotation_id],
                       ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
@@ -104,6 +108,17 @@ def pairing_message(challenge_id, code, binding):
     binding.checked()
     return json.dumps(["ltm-d19-pair-possession-v1", challenge_id,
                        hashlib.sha256(code.encode("ascii")).hexdigest(), *binding.fields()],
+                      ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def rotation_receipt_message(rotation_id, previous_id, credential_id, binding, overlap_until):
+    """Local receipt of the original committed P overlap, not an A05 message."""
+    for value in (rotation_id, previous_id, credential_id):
+        uuid(value)
+    require(type(binding) is Binding and type(overlap_until) is int)
+    binding.checked()
+    return json.dumps(["ltm-d19-rotation-receipt-v1", rotation_id, previous_id,
+                       credential_id, *binding.fields(), overlap_until],
                       ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
 
@@ -154,11 +169,20 @@ def sign_local_proof(key_file, challenge_id, code, binding):
 
 
 class PairingRegistry:
-    def __init__(self, path, *, admin_public_key, clock=time.time):
+    def __init__(self, path, *, admin_public_key, clock=time.time, deadlines=None):
         require(isinstance(admin_public_key, Ed25519PublicKey))
         self.path = path
         self.admin = admin_public_key
         self.clock = clock
+        self.deadlines = PROCESS_DEADLINES if deadlines is None else deadlines
+        self.scope = str(path)
+
+    def prepare_admin(self):
+        """Generate the one-time monotone window BEFORE the operator signs."""
+        try:
+            return self.deadlines.prepare(self.scope, "admin", self.clock(), PAIR_SECONDS)
+        except (ValueError, OverflowError):
+            raise AccessDenied() from None
 
     def _now(self):
         return int(self.clock())
@@ -176,6 +200,9 @@ class PairingRegistry:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     require(db.execute("PRAGMA user_version").fetchone()[0] >= 18)
+                    # Reject a regressing/unavailable monotonic source even on
+                    # ordinary credential checks; do not make a new time origin.
+                    self.deadlines.observe(self.clock())
                     now = self._now()
                     rows = db.execute("SELECT high_water FROM d19_clock").fetchall()
                     if not rows:
@@ -240,9 +267,12 @@ class PairingRegistry:
                                                                  nonce, deadline, self.admin))
             except (InvalidSignature, ValueError, TypeError):
                 raise AccessDenied() from None
+            window = self.deadlines.take(self.scope, "admin", nonce, self.clock(),
+                                         deadline=deadline)
             db.execute("INSERT INTO d19_admin_root VALUES (1,?,?,?)",
                        (portal_id, epoch_id, _admin_pin(self.admin)))
             db.execute("INSERT INTO d19_admin_commands VALUES (?)", (nonce,))
+            self.deadlines.check(window, self.clock())
 
     @staticmethod
     def _instance(db, binding):
@@ -255,24 +285,31 @@ class PairingRegistry:
     def _peer(db):
         return db.execute("SELECT desktop_id,portal_id,epoch_id,contract_version FROM d19_peer").fetchone()
 
-    @staticmethod
-    def _active(db, now):
-        return db.execute("SELECT credential_id,desktop_pin,portal_pin,overlap_until "
+    def _active(self, db, now):
+        rows = db.execute("SELECT credential_id,desktop_pin,portal_pin,overlap_until "
                           "FROM d19_credentials WHERE revoked_at IS NULL "
                           "AND activated_at<=? AND (overlap_until IS NULL OR overlap_until>?)",
                           (now, now)).fetchall()
+        # Missing process-local overlap evidence (including restart) retires
+        # only the old overlapping credential, never refreshes its deadline.
+        return [row for row in rows if row[3] is None or self.deadlines.find(
+            self.scope, "overlap", row[0], self.clock(), deadline=row[3],
+            context=row[1:3]) is not None]
 
-    def _admin(self, db, action, nonce, deadline, binding, credential_id, signature, now):
+    def _admin(self, db, action, nonce, deadline, binding, credential_id, signature, now,
+               rotation_id=None):
         require(now < deadline <= now + PAIR_SECONDS and type(signature) is bytes)
         try:
             self.admin.verify(signature, admin_message(action, nonce, deadline,
-                                                       binding, credential_id))
+                                                       binding, credential_id, rotation_id))
         except (InvalidSignature, ValueError, TypeError):
             raise AccessDenied() from None
+        window = self.deadlines.take(self.scope, "admin", nonce, self.clock(), deadline=deadline)
         db.execute("INSERT INTO d19_admin_commands VALUES (?)", (nonce,))
+        return window
 
     def issue(self, binding, *, nonce, deadline, signature, desktop_certificate,
-              portal_certificate, previous_id=None):
+              portal_certificate, previous_id=None, rotation_id=None):
         """Explicit local approval of independently compared fingerprints.
 
         No implicit issuance after loss or restart. A rotation must name the
@@ -283,11 +320,13 @@ class PairingRegistry:
             self._instance(db, binding)
             _certificates(binding, desktop_certificate, portal_certificate, now)
             require(not emergency_stopped(db))
-            self._admin(db, "pair" if previous_id is None else "rotate",
-                        nonce, deadline, binding, previous_id, signature, now)
-            require(db.execute("SELECT 1 FROM d19_challenges WHERE consumed=0 "
-                               "AND expires_at>? AND attempts<?",
-                               (now, MAX_ATTEMPTS)).fetchone() is None)
+            window = self._admin(db, "pair" if previous_id is None else "rotate",
+                                 nonce, deadline, binding, previous_id, signature, now, rotation_id)
+            pending = db.execute("SELECT challenge_id,expires_at FROM d19_challenges WHERE consumed=0 "
+                                 "AND expires_at>? AND attempts<?", (now, MAX_ATTEMPTS)).fetchall()
+            require(not any(self.deadlines.find(self.scope, "challenge", cid, self.clock(),
+                                                deadline=expires) is not None
+                            for cid, expires in pending))
             peer = self._peer(db)
             active = self._active(db, now)
             if previous_id is None:
@@ -303,13 +342,16 @@ class PairingRegistry:
                     if old != new:
                         require(db.execute("SELECT 1 FROM d19_credentials WHERE " + column + "=?",
                                            (new,)).fetchone() is None)
-            challenge_id, code = str(uuid4()), secrets.token_urlsafe(32)
+            challenge_id = rotation_id if rotation_id is not None else str(uuid4())
+            code = secrets.token_urlsafe(32)
             digest = hashlib.sha256(code.encode("ascii")).digest()
             db.execute("INSERT INTO d19_challenges(challenge_id,desktop_id,portal_id,epoch_id,"
                        "contract_version,desktop_pin,portal_pin,previous_id,verifier,expires_at) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                       (challenge_id, *binding.fields(), previous_id, digest,
-                        min(deadline, now + PAIR_SECONDS)))
+                       (challenge_id, *binding.fields(), previous_id, digest, deadline))
+            # The pairing code inherits the original ADMIN window. Issuing it
+            # later does not buy a second 120 seconds.
+            self.deadlines.remember(self.scope, "challenge", challenge_id, window, self.clock())
         return challenge_id, code
 
     def redeem(self, challenge_id, code, binding, *, desktop_certificate,
@@ -329,6 +371,9 @@ class PairingRegistry:
                              "desktop_pin,portal_pin,previous_id,verifier,expires_at,attempts,consumed "
                              "FROM d19_challenges WHERE challenge_id=?", (challenge_id,)).fetchone()
             require(row is not None and row[8] > now and row[9] < MAX_ATTEMPTS and not row[10])
+            window = self.deadlines.find(self.scope, "challenge", challenge_id, self.clock(),
+                                         deadline=row[8])
+            require(window is not None)
             db.execute("UPDATE d19_challenges SET attempts=attempts+1 WHERE challenge_id=?",
                        (challenge_id,))
             try:
@@ -346,8 +391,10 @@ class PairingRegistry:
             except (AccessDenied, InvalidSignature, ValueError, TypeError):
                 valid = False
             if valid:
+                self.deadlines.check(window, self.clock())
                 peer = self._peer(db)
                 old = row[6]
+                overlap = None
                 if old is None:
                     require(peer is None and db.execute("SELECT 1 FROM d19_credentials").fetchone() is None)
                     db.execute("INSERT INTO d19_peer VALUES (1,?,?,?,?)", binding.identity())
@@ -355,14 +402,54 @@ class PairingRegistry:
                     active = self._active(db, now)
                     require(peer == binding.identity() and len(active) == 1
                             and active[0][0] == old and active[0][3] is None)
+                    wall = self.clock()
+                    require(int(wall) >= now)
+                    overlap = self.deadlines.capture(wall, now + OVERLAP_SECONDS,
+                                                     context=active[0][1:3])
                     db.execute("UPDATE d19_credentials SET overlap_until=? WHERE credential_id=?",
-                               (now + OVERLAP_SECONDS, old))
+                               (overlap.wall_until, old))
                 result = str(uuid4())
                 db.execute("INSERT INTO d19_credentials VALUES (?,?,?,?,NULL,NULL)",
                            (result, binding.desktop_pin, binding.portal_pin, now))
                 db.execute("UPDATE d19_challenges SET consumed=1 WHERE challenge_id=?", (challenge_id,))
+                self.deadlines.check(window, self.clock())
+                if overlap is not None:
+                    self.deadlines.remember(self.scope, "overlap", old, overlap, self.clock())
         require(result is not None)
         return result
+
+    def rotation_receipt(self, challenge_id, binding, *, key_file):
+        """Sign the committed original overlap for D's pre-rotation nonce.
+
+        D must already possess its own monotonic intent for challenge_id.
+        A receipt issued late cannot extend either clock, and no receipt is
+        produced for an expired/unknown overlap or a revoked new credential.
+        """
+        uuid(challenge_id)
+        with self._transaction() as db:
+            self._instance(db, binding)
+            row = db.execute("SELECT desktop_id,portal_id,epoch_id,contract_version,"
+                             "desktop_pin,portal_pin,previous_id,consumed FROM d19_challenges "
+                             "WHERE challenge_id=?", (challenge_id,)).fetchone()
+            require(row is not None and row[:6] == binding.fields() and row[6] is not None and row[7] == 1
+                    and self._peer(db) == binding.identity() and not emergency_stopped(db))
+            active = self._active(db, self._time(db))
+            old = [r for r in active if r[0] == row[6] and r[3] is not None]
+            new = [r for r in active if r[1:3] == (binding.desktop_pin, binding.portal_pin)
+                   and r[3] is None]
+            require(len(old) == len(new) == 1)
+            previous_id, _, _, overlap_until = old[0]
+            credential_id = new[0][0]
+            message = rotation_receipt_message(challenge_id, previous_id, credential_id,
+                                               binding, overlap_until)
+        # No network or private key transfer; the local P signer operates
+        # outside SQLite. D checks the signature against the pinned P leaf.
+        try:
+            key = serialization.load_pem_private_key(Path(private_key_path(key_file)).read_bytes(), password=None)
+            require(_ec_key(key))
+            return overlap_until, key.sign(message, ec.ECDSA(hashes.SHA256()))
+        except (OSError, ValueError, TypeError):
+            raise AccessDenied() from None
 
     def revoke(self, binding, credential_id, *, nonce, deadline, signature):
         uuid(credential_id)
@@ -370,11 +457,12 @@ class PairingRegistry:
             now = self._time(db)
             self._instance(db, binding)
             require(self._peer(db) == binding.identity())
-            self._admin(db, "revoke", nonce, deadline, binding, credential_id, signature, now)
+            window = self._admin(db, "revoke", nonce, deadline, binding, credential_id, signature, now)
             require(db.execute("UPDATE d19_credentials SET revoked_at=? "
                                "WHERE credential_id=? AND desktop_pin=? AND portal_pin=? "
                                "AND revoked_at IS NULL",
                                (now, credential_id, binding.desktop_pin, binding.portal_pin)).rowcount == 1)
+            self.deadlines.check(window, self.clock())
 
     def transport_binding(self, connection, *, local_pin, binding):
         """Re-read current credential state for EVERY operation.

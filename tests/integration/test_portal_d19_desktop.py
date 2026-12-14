@@ -10,7 +10,9 @@ import unittest
 
 from distrikt.app.peer_binding import (
     DesktopPeerStore, LocalBinding, PeerDenied, PeerQuarantined, admin_message,
+    rotation_intent_message,
 )
+from distrikt.app.peer_deadlines import DeadlineBook as DesktopDeadlineBook
 from test_portal_d19_pairing import PairingTests
 import test_portal_d19_pairing as fixture
 
@@ -26,18 +28,58 @@ class DesktopBindingTests(fixture.PairingTests):
         self.admin_file = self.local_root / "admin.key"
         self.admin_file.touch(mode=0o600)
         self.admin_file.write_bytes(self.admin_secret)
+        self.desktop_ticks = 2000.0
+        self.desktop_deadlines = DesktopDeadlineBook(monotonic=lambda: self.desktop_ticks)
         self.desktop = self.desktop_store()
 
     def desktop_store(self):
         return DesktopPeerStore(self.local_root, admin_key_file=self.admin_file,
-                                clock=lambda: self.now)
+                                clock=lambda: self.now, deadlines=self.desktop_deadlines)
 
-    def signed_local(self, action, binding, previous=None, secret=None):
-        nonce, deadline = fixture.uid(), self.now + 90
+    def restart_desktop(self):
+        self.desktop_deadlines = DesktopDeadlineBook(monotonic=lambda: self.desktop_ticks)
+        self.desktop = self.desktop_store()
+
+    def signed_local(self, action, binding, previous=None, secret=None, rotation=None):
+        nonce, deadline = self.desktop.prepare_admin()
+        rotation = rotation or {}
         signature = hmac.digest(self.admin_secret if secret is None else secret,
-                                admin_message(action, binding, nonce, deadline, previous),
+                                admin_message(action, binding, nonce, deadline, previous,
+                                              rotation.get("rotation_id"), rotation.get("overlap_until")),
                                 "sha256")
         return dict(nonce=nonce, deadline=deadline, signature=signature)
+
+    def arm(self, old_binding, new_peer, *, secret=None):
+        rotation_id, origin_until = self.desktop.prepare_rotation(
+            old_binding.credential_id, desktop_pin=new_peer.desktop_pin,
+            portal_pin=new_peer.portal_pin)
+        nonce, deadline = self.desktop.prepare_admin()
+        message = rotation_intent_message(old_binding, new_peer.desktop_pin, new_peer.portal_pin,
+                                          rotation_id, origin_until, nonce, deadline)
+        args = dict(desktop_pin=new_peer.desktop_pin, portal_pin=new_peer.portal_pin,
+                    rotation_id=rotation_id, origin_until=origin_until, nonce=nonce,
+                    deadline=deadline, signature=hmac.digest(
+                        self.admin_secret if secret is None else secret, message, "sha256"))
+        self.desktop.arm_rotation(old_binding, **args)
+        return rotation_id, origin_until
+
+    def begin_rotation(self, old_binding):
+        new_peer = replace(self.binding, desktop_pin=self.pins["desktop2"])
+        rotation_id, origin_until = self.arm(old_binding, new_peer)
+        challenge, code = self.issue(new_peer, old_binding.credential_id, rotation_id=rotation_id)
+        self.assertEqual(challenge, rotation_id)
+        credential = self.redeem(challenge, code, new_peer)
+        deadline, receipt = self.registry.rotation_receipt(
+            challenge, new_peer, key_file=self.folder / "portal.key")
+        new_binding = self.local_binding(credential, old_binding.port, self.pins["desktop2"])
+        return new_binding, origin_until, dict(rotation_id=rotation_id, overlap_until=deadline,
+                                               portal_certificate=self.certificates(new_peer)["portal_certificate"],
+                                               receipt=receipt)
+
+    def install_rotation(self, old_binding, new_binding, args, *, secret=None):
+        self.desktop.rotate(new_binding, old_binding.credential_id, **args,
+                            **self.signed_local("rotate", new_binding, old_binding.credential_id,
+                                                secret=secret, rotation=args))
 
     def local_binding(self, credential, port, desktop_pin=None):
         return LocalBinding(self.binding.desktop_id, self.binding.portal_id,
@@ -74,30 +116,175 @@ class DesktopBindingTests(fixture.PairingTests):
         port = self.listener()
         binding = self.local_binding(old, port)
         self.desktop.provision(binding, **self.signed_local("pair", binding))
-        new_peer = replace(self.binding, desktop_pin=self.pins["desktop2"])
-        challenge, code = self.issue(new_peer, old)
-        new = self.redeem(challenge, code, new_peer)
-        new_binding = self.local_binding(new, port, self.pins["desktop2"])
-        with self.assertRaises(PeerDenied):
-            self.desktop.rotate(new_binding, old,
-                                **self.signed_local("rotate", new_binding, old, secret=b"x"*32))
-        self.desktop.rotate(new_binding, old, **self.signed_local("rotate", new_binding, old))
-        self.assertEqual(self.desktop_store().binding(new), new_binding)
-        with self.local_connect(new, "desktop2") as secure:
-            self.assertEqual(self.request(secure, self.message())[0], 503)
-        with self.local_connect(old) as secure:
-            self.assertEqual(self.desktop.authorize_transport(secure, old), binding)
-            self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+        with self.local_connect(old) as established:
+            new_binding, _, args = self.begin_rotation(binding)
+            new = new_binding.credential_id
             with self.assertRaises(PeerDenied):
-                self.desktop.authorize_transport(secure, old)
+                self.install_rotation(binding, new_binding, args, secret=b"x"*32)
+            self.install_rotation(binding, new_binding, args)
+            self.assertEqual(self.desktop_store().binding(new), new_binding)
+            self.assertEqual(self.desktop.authorize_transport(established, old), binding)
+            # Same Portal certificate, different actual local certificate.
+            with self.assertRaises(PeerDenied):
+                self.desktop.authorize_transport(established, new)
+            self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+            for credential in (old, new):
+                with self.assertRaises(PeerDenied):
+                    self.desktop.authorize_transport(established, credential)
+        with self.local_connect(new, "desktop2") as secure:
+            self.assertEqual(self.desktop.authorize_transport(secure, new), new_binding)
+            self.assertEqual(self.request(secure, self.message())[0], 503)
         self.desktop = self.desktop_store()
         with self.assertRaises(PeerDenied):
             self.desktop.binding(old)
         with self.assertRaises(PeerDenied):
             self.local_connect(new, "desktop")
-        reused = replace(binding, credential_id=fixture.uid())
         with self.assertRaises(PeerDenied):
-            self.desktop.rotate(reused, new, **self.signed_local("rotate", reused, new))
+            self.desktop.prepare_rotation(new, desktop_pin=binding.desktop_pin,
+                                          portal_pin=binding.portal_pin)
+
+    def test_unknown_or_unbound_tls_socket_is_not_authorized(self):
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        with self.connect(binding.port) as unbound:
+            with self.assertRaises(PeerDenied):
+                self.desktop.authorize_transport(unbound, credential)
+        with self.local_connect(credential) as established:
+            # Even another adapter on the same DB cannot adopt the socket.
+            with self.assertRaises(PeerDenied):
+                self.desktop_store().authorize_transport(established, credential)
+
+    def short_certificate(self):
+        self.binding = replace(self.binding, desktop_pin=self.pins["desktop_short"])
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener(), self.pins["desktop_short"])
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        cert = fixture.x509.load_der_x509_certificate(self.certificates(self.binding)["desktop_certificate"])
+        return credential, binding, int(cert.not_valid_after_utc.timestamp())
+
+    def test_established_socket_rechecks_actual_local_certificate_expiry(self):
+        credential, binding, expiration = self.short_certificate()
+        with self.local_connect(credential, "desktop_short") as established:
+            self.assertEqual(self.desktop.authorize_transport(established, credential), binding)
+            self.now = expiration
+            with self.assertRaises(PeerDenied):
+                self.desktop.authorize_transport(established, credential)
+
+    def test_established_local_certificate_expiry_with_frozen_utc(self):
+        credential, binding, expiration = self.short_certificate()
+        with self.local_connect(credential, "desktop_short") as established:
+            self.assertEqual(self.desktop.authorize_transport(established, credential), binding)
+            self.desktop_ticks += expiration - self.now + 1
+            with self.assertRaises(PeerDenied):
+                self.desktop.authorize_transport(established, credential)
+
+    def test_original_admin_deadline_with_frozen_utc_and_restart(self):
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        signed = self.signed_local("pair", binding)
+        self.desktop_ticks += 121
+        with self.assertRaises(PeerDenied):
+            self.desktop.provision(binding, **signed)
+        self.assertFalse(self.desktop.path.exists())
+        signed = self.signed_local("pair", binding)
+        self.restart_desktop()
+        with self.assertRaises(PeerDenied):
+            self.desktop.provision(binding, **signed)
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        signed = self.signed_local("revoke", binding)
+        self.desktop_ticks += 121
+        with self.assertRaises(PeerDenied):
+            self.desktop.revoke(binding, **signed)
+        self.assertEqual(self.desktop.binding(credential), binding)
+        self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+
+    def test_delayed_installation_preserves_original_monotone_overlap(self):
+        old = self.pair()
+        binding = self.local_binding(old, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        new_binding, origin_until, args = self.begin_rotation(binding)
+        # Wall clock is frozen. Installation happens 240 seconds after the
+        # original D intent; it must not buy another 300 seconds.
+        self.desktop_ticks += 240
+        self.install_rotation(binding, new_binding, args)
+        with fixture.closing(fixture.sqlite3.connect(self.desktop.path)) as db:
+            self.assertLessEqual(db.execute("SELECT overlap_until FROM credentials WHERE credential_id=?",
+                                           (old,)).fetchone()[0], min(origin_until, args["overlap_until"]))
+        with self.local_connect(old) as established:
+            self.assertEqual(self.desktop.authorize_transport(established, old), binding)
+            self.desktop_ticks += 61
+            with self.assertRaises(PeerDenied):
+                self.desktop.authorize_transport(established, old)
+        self.assertEqual(self.desktop.binding(new_binding.credential_id), new_binding)
+
+    def test_expired_delayed_install_and_missing_proof_cannot_reopen_old(self):
+        old = self.pair()
+        binding = self.local_binding(old, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        new_binding, _, args = self.begin_rotation(binding)
+        self.desktop_ticks += 301
+        with self.assertRaises(PeerDenied):
+            self.desktop.binding(old)
+        with self.assertRaises(PeerDenied):
+            self.install_rotation(binding, new_binding, args)
+        self.restart_desktop()
+        with self.assertRaises(PeerDenied):
+            self.desktop.binding(old)
+        with self.assertRaises(PeerDenied):
+            self.install_rotation(binding, new_binding, args)
+
+    def test_restart_during_armed_rotation_retires_old_without_install(self):
+        old = self.pair()
+        binding = self.local_binding(old, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        new_binding, _, args = self.begin_rotation(binding)
+        self.restart_desktop()
+        with self.assertRaises(PeerDenied):
+            self.desktop.binding(old)
+        with self.assertRaises(PeerDenied):
+            self.install_rotation(binding, new_binding, args)
+
+    def test_restart_during_installed_overlap_retires_only_old(self):
+        old = self.pair()
+        binding = self.local_binding(old, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        new_binding, _, args = self.begin_rotation(binding)
+        self.install_rotation(binding, new_binding, args)
+        self.restart_desktop()
+        with self.assertRaises(PeerDenied):
+            self.desktop.binding(old)
+        self.assertEqual(self.desktop.binding(new_binding.credential_id), new_binding)
+
+    def test_unauthorized_preflight_and_forged_rotation_receipt(self):
+        old = self.pair()
+        binding = self.local_binding(old, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        new_peer = replace(self.binding, desktop_pin=self.pins["desktop2"])
+        with self.assertRaises(PeerDenied):
+            self.arm(binding, new_peer, secret=b"x"*32)
+        with fixture.closing(fixture.sqlite3.connect(self.desktop.path)) as db:
+            self.assertEqual(db.execute("SELECT overlap_until FROM credentials").fetchone(), (None,))
+        new_binding, _, args = self.begin_rotation(binding)
+        for tampered in (dict(args, receipt=b"invalid"),
+                         dict(args, overlap_until=args["overlap_until"] + 300),
+                         dict(args, rotation_id=fixture.uid())):
+            with self.assertRaises(PeerDenied):
+                self.install_rotation(binding, new_binding, tampered)
+        self.install_rotation(binding, new_binding, args)
+
+    def test_desktop_monotonic_clock_regression_fails_closed(self):
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        self.desktop_ticks += 10
+        self.desktop.binding(credential)
+        self.desktop_ticks -= 1
+        with self.assertRaises(PeerDenied):
+            self.desktop.binding(credential)
+        self.desktop_ticks += 100
+        with self.assertRaises(PeerDenied):
+            self.desktop.prepare_admin()
 
     def test_desktop_admin_secret_replacement_and_clock_rollback_fail_closed(self):
         credential = self.pair()
