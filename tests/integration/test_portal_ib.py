@@ -156,8 +156,23 @@ class IBTests(unittest.TestCase):
     def case(self, case):
         return self.client.send("ib.cases",dict(self.binding,case_id=case))
 
-    def result(self, case, status, *, revision=2, **kw):
-        return self.f.event("ib.case.result",dict(case_id=case,case_revision=revision,status=status,**kw))
+    def result(self, case, status, *, revision=2, identity=None, **kw):
+        return self.f.event("ib.case.result",dict(case_id=case,case_revision=revision,status=status,**kw),
+                            **(identity or {}))
+
+    def restart(self):
+        self.fixture.restart()
+        self.f.db = self.fixture.db
+        self.f.source = c16.SyntheticAuthority(self.f,self.f.db)
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.bind()
+        self.client = c16.Client(self.fixture).login()
+
+    def reject_result(self, raw):
+        before = self.snapshot()
+        with self.assertRaises(AccessDenied):
+            self.f.apply_event(raw)
+        self.assertEqual(self.snapshot(),before)
 
     def test_flag_default_off_and_stale_routes_block_all_operations(self):
         default = IBChanges(self.f.db,self.f.accounts(self.f.db),authority=self.f.source,
@@ -206,7 +221,9 @@ class IBTests(unittest.TestCase):
         self.assertEqual(self.case(case)["status"],"new_in_desktop")
         self.assertEqual(self.f.db.execute("SELECT case_revision,status FROM c65_results").fetchall(),
                          [(2,"new_in_desktop")])
-        self.assertTrue(self.read_list()["requires_refresh"])
+        self.assertEqual(self.read_list(),{"entries":[],"requires_refresh":True})
+        self.reject("ib.note.requests",self.note())
+        self.reject("ib.delete.requests",self.target())
         self.assertEqual(self.client.send("ib.address.reports",body,request_id=msg["request_id"],
                                          operation_id=msg["operation_id"]),receipt)
         for op, payload in (("cards.detail",self.binding),("cards.mine",{}),("cards.available",{}),
@@ -251,7 +268,10 @@ class IBTests(unittest.TestCase):
         self.f.result_admin = True
         self.f.apply_event(raw)
         self.assertEqual(self.case(n)["status"],"new_in_desktop")
-        self.assertNotIn(NOTE,str(self.read_list()))
+        self.assertEqual(self.read_list(),{"entries":[],"requires_refresh":True})
+        self.reject("ib.delete.requests",self.target())
+
+    def test_delete_approval_rejection_and_no_reopen(self):
         d = self.client.send("ib.delete.requests",self.target())["case_id"]
         self.assertEqual(self.case(d)["status"],"pending_admin")
         self.reject("ib.delete.requests",self.target())
@@ -271,14 +291,141 @@ class IBTests(unittest.TestCase):
     def test_date_expected_revision_future_and_refresh(self):
         self.reject("ib.date.requests",self.target(new_date=self.entry["ib_date"]))
         self.reject("ib.date.requests",self.target(new_date=(self.f.today()+timedelta(days=1)).isoformat()))
-        receipt = self.client.send("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+        body = self.target(new_date=self.f.today().isoformat())
+        msg = self.client.prepare("ib.date.requests",body)
+        receipt = self.client.open(self.client.wire(msg),msg)
         event = self.f.outgoing()[-1]
         self.assertEqual(event["event_type"],"ib.date.request")
         self.assertEqual(event["payload"]["new_date"],self.f.today().isoformat())
         self.assertEqual(event["payload"]["expected_ib_revision"],1)
         self.f.apply_event(self.result(receipt["case_id"],"approved"))
-        self.assertEqual(self.read_list(),{"entries":[self.entry],"requires_refresh":True})
+        self.assertEqual(self.read_list(),{"entries":[],"requires_refresh":True})
         self.reject("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+        self.reject("ib.delete.requests",self.target())
+        self.reject("ib.address.reports",self.address())
+        self.reject("ib.note.requests",self.note())
+        self.assertEqual(self.case(receipt["case_id"])["status"],"approved")
+        self.assertEqual(self.client.send("ib.date.requests",body,request_id=msg["request_id"],
+                                         operation_id=msg["operation_id"]),receipt)
+        self.assertTrue(self.client.send("loans.return",self.body(complete=False))["closed"])
+
+    def test_r1_note_converted_to_unknown_address_blocks_all_new_writes(self):
+        # The A05 result cannot say whether D converted the approved note
+        # to a previously unreported list address or retained free text.
+        body = self.note()
+        msg = self.client.prepare("ib.note.requests",body)
+        receipt = self.client.open(self.client.wire(msg),msg)
+        case = receipt["case_id"]
+        self.f.apply_event(self.result(case,"new_in_desktop",ib_id=str(uuid4())))
+        self.assertEqual(self.read_list(),{"entries":[],"requires_refresh":True})
+        before = self.snapshot()
+        for op, payload in (("ib.address.reports",self.address()),
+                            ("ib.note.requests",self.note(note="TEST-C65-SECOND-NOTE")),
+                            ("ib.delete.requests",self.target()),
+                            ("ib.date.requests",self.target(new_date=self.f.today().isoformat()))):
+            self.reject(op,payload)
+        self.assertEqual(self.snapshot(),before)
+        self.restart()
+        self.assertEqual(self.read_list(),{"entries":[],"requires_refresh":True})
+        self.reject("ib.address.reports",self.address())
+        self.assertEqual(self.case(case)["status"],"new_in_desktop")
+        self.assertEqual(self.client.send("ib.note.requests",body,request_id=msg["request_id"],
+                                         operation_id=msg["operation_id"]),receipt)
+        self.assertTrue(self.client.send("loans.return",self.body(complete=False))["closed"])
+
+    def test_r1_approved_note_existing_id_is_not_refresh(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        self.f.apply_event(self.result(case,"approved",ib_id=self.entry["ib_id"]))
+        # An existing ID is not a proof of current note/address/date/revision.
+        self.assertEqual(self.read_list(),{"entries":[],"requires_refresh":True})
+        self.reject("ib.address.reports",self.address())
+        self.reject("ib.delete.requests",self.target())
+
+    def test_r1_result_identity_retry_correlation_and_later_revision(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        original = self.f.outgoing()[-1]
+        echo = {k:original[k] for k in ("request_id","operation_id")}
+        raw = self.result(case,"pending_admin",identity=echo)
+        self.assertTrue(self.f.apply_event(raw))
+        before = self.snapshot()
+        self.assertFalse(self.f.apply_event(raw))
+        self.assertEqual(self.snapshot(),before)
+        # Re-enveloping a result with the same logical IDs is not an exact retry.
+        self.reject_result(self.result(case,"pending_admin",identity=echo))
+        self.reject_result(self.result(case,"rejected",revision=3,identity=echo))
+        self.reject_result(self.result(case,"rejected",revision=3,
+                           identity={"request_id":echo["request_id"]}))
+        self.reject_result(self.result(case,"rejected",revision=3,
+                           identity={"operation_id":echo["operation_id"]}))
+        self.restart()
+        before = self.snapshot()
+        self.assertFalse(self.f.apply_event(raw))
+        self.assertEqual(self.snapshot(),before)
+        self.reject_result(self.result(case,"rejected",revision=3,identity=echo))
+        # A distinct D decision with new stable IDs is a legitimate later revision.
+        final = self.result(case,"rejected",revision=3)
+        self.assertTrue(self.f.apply_event(final))
+        self.assertFalse(self.f.apply_event(final))
+        self.assertEqual(self.case(case),dict(case_id=case,case_revision=3,status="rejected"))
+        self.assertEqual(self.f.db.execute("SELECT case_revision,status FROM c65_results ORDER BY case_revision").fetchall(),
+                         [(2,"pending_admin"),(3,"rejected")])
+
+    def test_r1_result_identity_conflicts_across_cases_and_streams(self):
+        a = self.client.send("ib.note.requests",self.note())["case_id"]
+        first = self.f.outgoing()[-1]
+        b = self.client.send("ib.delete.requests",self.target())["case_id"]
+        second = self.f.outgoing()[-1]
+        # Even before any result is applied, the wrong P request/operation
+        # cannot be correlated to another case by a permissive D fixture.
+        for identity in ({k:first[k] for k in ("request_id","operation_id")},
+                         {"request_id":first["request_id"]},
+                         {"operation_id":first["operation_id"]}):
+            self.reject_result(self.result(b,"rejected",identity=identity))
+        # A D operation may independently correlate its first result to P's
+        # original request ID, provided the exact originating case is proven.
+        raw = self.result(a,"pending_admin",identity={"request_id":first["request_id"]})
+        result = _load(raw)
+        self.assertTrue(self.f.apply_event(raw))
+        for identity in ({"request_id":result["request_id"]},
+                         {"operation_id":result["operation_id"]},
+                         {"request_id":result["request_id"],"operation_id":result["operation_id"]},
+                         {"request_id":result["request_id"],"stream_id":str(uuid4())},
+                         {"event_id":result["event_id"]},
+                         {"request_id":second["request_id"],"operation_id":first["operation_id"]}):
+            self.reject_result(self.result(b,"rejected",identity=identity))
+        # Same request ID but a changed payload cannot reuse a committed
+        # event ID either; neither the case nor high-water may change.
+        self.reject_result(self.result(a,"rejected",revision=3,
+            identity={k:result[k] for k in ("event_id","request_id","operation_id")}))
+        self.assertTrue(self.f.apply_event(self.result(b,"rejected",
+            identity={k:second[k] for k in ("request_id","operation_id")})))
+        self.assertEqual(self.case(a)["status"],"pending_admin")
+        self.assertEqual(self.case(b)["status"],"rejected")
+
+    def test_r1_result_identity_rollback_and_restart(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        raw = self.result(case,"pending_admin")
+        ident = _load(raw)
+        before = self.snapshot()
+        # Failure AFTER writing the result, inbound event and receipt.
+        original = self.f.api._record_incoming
+        def fail(*args):
+            original(*args)
+            raise RuntimeError("synthetic rollback")
+        with patch.object(self.f.api,"_record_incoming",side_effect=fail):
+            with self.assertRaises(RuntimeError):
+                self.f.apply_event(raw)
+        self.assertEqual(self.snapshot(),before)
+        self.restart()
+        self.assertTrue(self.f.apply_event(raw))
+        before = self.snapshot()
+        self.assertFalse(self.f.apply_event(raw))
+        self.assertEqual(self.snapshot(),before)
+        self.reject_result(self.result(case,"approved",revision=3,
+                           identity={"request_id":ident["request_id"]}))
+        self.reject_result(self.result(case,"approved",revision=3,
+                           identity={"operation_id":ident["operation_id"]}))
+        self.assertTrue(self.f.apply_event(self.result(case,"rejected",revision=3)))
 
     def test_pending_return_restart_and_late_result(self):
         body = self.note()

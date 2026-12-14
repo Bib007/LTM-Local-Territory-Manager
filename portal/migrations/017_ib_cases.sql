@@ -13,6 +13,13 @@ CREATE TABLE c65_events (
     payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
     UNIQUE(installation_id,peer_id,security_epoch_id,stream_id,stream_sequence)
 ) STRICT;
+-- A05 §1: D result identities are unique within the inbound peer/epoch.
+-- P requests may legitimately be correlated by the same identifiers in the
+-- reverse direction; do not make these indexes global across directions.
+CREATE UNIQUE INDEX c65_result_request ON c65_events
+    (installation_id,peer_id,security_epoch_id,request_id) WHERE event_type='ib.case.result';
+CREATE UNIQUE INDEX c65_result_operation ON c65_events
+    (installation_id,peer_id,security_epoch_id,operation_id) WHERE event_type='ib.case.result';
 CREATE TABLE c65_outbox (
     event_id TEXT PRIMARY KEY NOT NULL REFERENCES c65_events(event_id),
     envelope BLOB NOT NULL CHECK(length(envelope)>0 AND length(envelope)<=8388608)

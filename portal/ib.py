@@ -299,25 +299,37 @@ class IBChanges(ProtectedCardDelivery):
             AND e.installation_id=? AND e.security_epoch_id=? AND e.peer_id=? AND e.stream_id=?
             AND e.stream_sequence>?""",(binding["card_id"],i,epoch,peer,stream,seq)).fetchall()
 
-    def _overlay(self, binding, entries):
-        deleted, refresh = set(), False
-        ids = {e["ib_id"] for e in entries}
-        revisions = {(e["ib_id"],e["ib_revision"]) for e in entries}
-        for kind, iid, revision, _, _ in self._later_approvals(binding):
-            if kind == "ib.delete.request":
+    def _overlay(self, binding, entries, *, later=None):
+        """Return only provably current entries, or an unavailable list.
+
+        A05 result does not carry authoritative entry content/revision. Even
+        an existing ib_id is not proof that the approved content is already
+        present. In particular a free note may become ANY list address.
+        Do not present a partial/old list as current or use it for new writes.
+        Only an exact, proven deletion can be safely hidden without refresh.
+        """
+        deleted = set()
+        by_id = {entry["ib_id"]:entry["ib_revision"] for entry in entries}
+        if later is None:
+            later = self._later_approvals(binding)
+        for kind, iid, revision, _, _ in later:
+            if kind != "ib.delete.request":
+                return [], True
+            if iid in by_id:
+                if by_id[iid] != revision:
+                    # An approval against another revision cannot prove what
+                    # the current authoritative entry contains.
+                    return [], True
                 deleted.add((iid,revision))
-            elif kind == "ib.date.request":
-                refresh |= (iid,revision) in revisions
-            else:
-                # A05 result omits the new authoritative IB revision/content.
-                refresh |= iid not in ids
-        return [e for e in entries if (e["ib_id"],e["ib_revision"]) not in deleted], refresh
+        return [e for e in entries if (e["ib_id"],e["ib_revision"]) not in deleted], False
 
     def list_entries(self, policy, session, binding, *, final_checks):
         """Trusted internal read seam. A05 has no standalone list operation.
 
         The caller must retain final_checks until its authorized encrypted
         response/outer commit. Do not expose this as an unsealed HTTP API.
+        requires_refresh=True means the list is unavailable, NOT an
+        authoritative empty list. D66 must provide the authoritative refresh.
         """
         require(type(final_checks) is list and type(binding) is dict and binding.keys() == REQUEST_KEYS)
         binding = self._binding(binding)
@@ -361,8 +373,13 @@ class IBChanges(ProtectedCardDelivery):
             if existing is not None:
                 return self._finish(policy,session,binding,before,proofs,self._accepted(existing),evidence)
             require(not retry_only)
+            # Exact authorized retries above must still return the original
+            # receipt. A new request must never use incomplete IB knowledge
+            # for address/note deduplication or an expected IB revision.
             kind = OPS[evidence.operation][0]
             later = self._later_approvals(binding)
+            _, refresh = self._overlay(binding,entries,later=later)
+            require(not refresh)
             case = str(uuid4())
             card, loan = binding["card_id"],binding["loan_id"]
             payload = {"case_id":case,"case_revision":1}
@@ -432,6 +449,41 @@ class IBChanges(ProtectedCardDelivery):
                     result["ib_id"] = row[2]
             return self._finish(policy,session,binding,before,proofs,result,evidence)
 
+    def _result_identity(self, event, original):
+        """A05 §1: one immutable inbound result per logical identity.
+
+        C16 handles exact envelope retries BEFORE this path. A new event ID
+        or sequence cannot recycle a committed request/operation identity,
+        even with the same payload. A later case revision is a distinct D
+        decision and must have fresh inbound identifiers.
+
+        Request correlation to P is allowed in the reverse direction, but
+        only to the exact originating event proven by the D adapter. If D
+        echoes P's operation ID, it must echo its request ID as well. A fresh
+        D operation may echo the originating request ID for its first result.
+        """
+        installation, peer, epoch = (event[k] for k in
+            ("installation_id","peer_id","security_epoch_id"))
+        request, operation = event["request_id"], event["operation_id"]
+        for table in self._event_tables():
+            # Scope by direction/peer/epoch, not stream or case revision.
+            # Also reject collisions with existing D-originated C16/C64
+            # events. D66 will own the common inbox's complete dedup policy.
+            require(not self._db.execute("SELECT 1 FROM "+table+"""
+                WHERE installation_id=? AND peer_id=? AND security_epoch_id=?
+                AND (request_id=? OR operation_id=?)""",
+                (installation,peer,epoch,request,operation)).fetchone())
+            # Reversed direction: an echo is not an inbound identity reuse.
+            # But it must not refer to another case or an unrelated P event,
+            # including ambiguities across different browser accounts.
+            rows = self._db.execute("SELECT event_id FROM "+table+"""
+                WHERE installation_id=? AND peer_id=? AND security_epoch_id=?
+                AND (request_id=? OR operation_id=?)""",
+                (peer,installation,epoch,request,operation)).fetchall()
+            require(all(row[0] == original["event_id"] for row in rows))
+        if operation == original["operation_id"]:
+            require(request == original["request_id"])
+
     def _extra_event(self, event, evidence):
         if event["event_type"] != "ib.case.result":
             return super()._extra_event(event,evidence)
@@ -458,7 +510,10 @@ class IBChanges(ProtectedCardDelivery):
         # No client-controlled administrator route. D proof correlates the
         # exact historical submission even after return/revoke/deactivation.
         original = self._proof_event(row[4])
-        require(original["event_type"] == kind and original["payload"]["case_id"] == case)
+        require(original["event_type"] == kind and original["payload"]["case_id"] == case
+                and (original["peer_id"],original["installation_id"],original["security_epoch_id"]) ==
+                    (event["installation_id"],event["peer_id"],event["security_epoch_id"]))
+        self._result_identity(event,original)
         verify = getattr(self._source,"verify_ib_result",None)
         require(callable(verify))
         proof = verify(_pack(event),_pack(original))
@@ -469,6 +524,7 @@ class IBChanges(ProtectedCardDelivery):
         if kind != "ib.address.report" and status in ("approved","rejected","new_in_desktop"):
             require(proof.admin_authorized is True)
         fresh = self._fresh(proof.freshness)
+        self._result_identity(event,original)
         require(self._db.execute("SELECT kind,ib_id,case_revision,status,event_id FROM c65_cases WHERE case_id=?",(case,)).fetchone() == row)
         require(self._db.execute("""UPDATE c65_cases SET case_revision=?,status=?,ib_id=?
             WHERE case_id=? AND case_revision=? AND status=?""",
