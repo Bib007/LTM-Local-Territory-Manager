@@ -1,7 +1,7 @@
 # D22 — Portal outbox (partial synthetic candidate)
 
 Base: `d1bf93390795320e89803edd0b82df4a17cd9ce6`. D21 push-CI #49403604980 verified successful.
-No migration or wire contract change. No production listener activation.
+Migration 020 adds only action receipts; no wire contract change. No production listener activation.
 
 The first increment reads the existing C64/C65 journal in shared P stream order.
 It verifies complete sequence coverage, exact stored JCS envelopes, event-row
@@ -13,7 +13,11 @@ verified commit evidence, only receive_after=0 is supported. With a nonempty
 P journal, combined D intake is still denied; pure D-initiated exchange
 can read at most 100 events and a bounded response.
 
-This is NOT completion of D22. Offline retain/return dispatch, physical
-retain requests, complete fault-injection coverage and full candidate CI
-remain required. Existing production quarantine and G41 remain unchanged.
+Digital retain now writes the completion event, increments the loan and
+cycle revisions and preserves the loan/generation in the same transaction.
+Return reuses C18. Physical retain journals a pending request, does not
+mutate the physical assignment, and cannot close it. Stable receipts are
+bound to request, operation, actor, epoch, payload and expected revisions.
+The private D21 dispatcher exposes these operations in the synthetic scope.
+Offline dispatch and complete fault-injection coverage remain required. Existing production quarantine and G41 remain unchanged.
 No changes to D23, D24, D66, real data or release.

@@ -308,7 +308,6 @@ class SyntheticInbox:
                             and message["body"]["receive_after"]["sequence"] == 0)
                     # Keep D21 intake separate until D23/D24 implement
                     # commit reconciliation; pure P polls remain available.
-                    require(not portal_high or "batch" not in message["body"])
                 else:
                     require(message["body"]["state"]["inbound"]["sequence"] == 0)
                 digest = _digest(message)
@@ -327,6 +326,8 @@ class SyntheticInbox:
                         raise
                     self._publish_check(db,old,connection,source,window,deadline)
                     return previous[1]
+                if endpoint.endswith("/exchange"):
+                    require(not portal_high or "batch" not in message["body"])
                 require(db.execute("""SELECT 1 FROM d21_requests
                     WHERE operation_id=? OR idempotency_key=?""",
                     (message["operation_id"],message["idempotency_key"])).fetchone() is None)
@@ -394,11 +395,11 @@ class SyntheticInbox:
         permitted. Material must already have C17 authority; R1 placeholders
         do not confer it. No browser route or D24/D66 command is installed.
         """
-        require(operation in ("available","mine","claim","detail","s12"))
+        require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain"))
         start = self.registry.clock()
         window = self.registry.deadlines.capture(start,int(start)+5)
         original = self._proof(source,window)
-        write = operation == "claim"
+        write = operation in ("claim","retain","return","physical_retain")
         with _slot_lock(self.path.parent):
             self._live_transport(connection)
             with self._db() as db:
@@ -415,7 +416,7 @@ class SyntheticInbox:
                     db.execute("BEGIN IMMEDIATE")
                     with _verified_scope(db,self,connection,source,window,original,old,commit_id):
                         accounts = AccountAdministration(db,freshness_for=source.account_freshness)
-                        cls = ProtectedCardDelivery if operation in ("detail","s12") else Reservations
+                        cls = ProtectedCardDelivery if operation in ("detail","s12","retain","return","physical_retain") else Reservations
                         api = cls(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
                         policy = AccessPolicy(db,api,clock=self.clock)
                         checks = []
@@ -423,8 +424,13 @@ class SyntheticInbox:
                             result = api.available(policy,session,final_checks=checks)
                         elif operation == "mine":
                             result = api.mine(policy,session,final_checks=checks)
-                        elif write:
+                        elif operation == "claim":
                             result = api.claim(policy,session,evidence,final_checks=checks)
+                        elif operation == "return":
+                            result = api.return_loan(policy,session,evidence,final_checks=checks)
+                        elif operation in ("retain","physical_retain"):
+                            result = api.retain_loan(policy,session,evidence,
+                                physical=operation=="physical_retain",final_checks=checks)
                         else:
                             require(evidence is not None and evidence.operation == "cards."+operation)
                             protected = api.deliver(policy,session,evidence)

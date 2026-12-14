@@ -413,6 +413,69 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.registry.authorize_sync(self.server,local_pin=self.binding.portal_pin,binding=self.binding)
 
 
+
+    def d22_action_evidence(self, source, data, operation, *, complete=None):
+        evidence = self.material_evidence(source,data)
+        body = _load(evidence.body)
+        body["idempotency_key"] = uid()
+        if complete is not None:
+            body["complete"] = complete
+        return replace(evidence,operation=operation,body=_pack(body),payload_sha256=digest(body))
+
+    def test_d22_retain_return_and_physical_request_are_distinct(self):
+        self.stage(self.physical)
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,4))
+        physical = source.snapshot["events"][0]["payload"]
+        digital = source.snapshot["events"][2]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        retain = self.d22_action_evidence(source,digital,"loans.retain")
+        result = self.domain(source,"retain",evidence=retain)
+        self.assertTrue(result["retained"])
+        self.assertEqual((result["loan_revision"],result["cycle_revision"]),(2,2))
+        self.assertEqual(self.domain(source,"retain",evidence=retain),result)
+        changed = dict(_load(retain.body),completion_date="2000-01-01")
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"retain",evidence=replace(retain,body=_pack(changed),
+                                                            payload_sha256=digest(changed)))
+        # Retain changes the cycle, so an old return binding cannot close it.
+        old = self.d22_action_evidence(source,digital,"loans.return",complete=False)
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"return",evidence=old)
+        body = dict(_load(old.body),loan_revision=2,cycle_revision=2)
+        returned = replace(old,body=_pack(body),payload_sha256=digest(body))
+        closed = self.domain(source,"return",evidence=returned)
+        self.assertTrue(closed["closed"])
+        self.assertEqual(self.domain(source,"return",evidence=returned),closed)
+        physical_data = dict(physical,generation=None)
+        request = self.d22_action_evidence(source,physical_data,"loans.physical.retain")
+        pending = self.domain(source,"physical_retain",evidence=request)
+        self.assertEqual(pending["status"],"pending")
+        self.assertEqual(self.domain(source,"physical_retain",evidence=request),pending)
+        forbidden = self.d22_action_evidence(source,physical_data,"loans.return",complete=False)
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"return",evidence=forbidden)
+        with closing(sqlite3.connect(self.path)) as db:
+            events = sorted((_load(r[0]) for r in db.execute("SELECT envelope FROM c64_outbox")),
+                            key=lambda e:e["stream_sequence"])
+            self.assertEqual([e["event_type"] for e in events],
+                ["digital.claim","digital.retain","digital.return","physical.retain.request"])
+            self.assertEqual([e["stream_sequence"] for e in events],[1,2,3,4])
+            self.assertIn("completion_id",events[1]["payload"])
+            self.assertFalse(events[2]["payload"]["complete"])
+            self.assertNotIn("completion_id",events[2]["payload"])
+            self.assertNotIn("completion_id",events[3]["payload"])
+            self.assertEqual(db.execute("SELECT loan_revision,cycle_revision,closed_at FROM assignments WHERE loan_id=?",
+                (physical["loan_id"],)).fetchone(),(physical["loan_revision"],physical["cycle_revision"],None))
+        self.inbox = self.new_inbox()
+        response = self.deliver(source,self.sync_message("/v1/sync/exchange",
+            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=2)))
+        result = _load(response)["result"]
+        self.assertEqual(result["batch"]["events"],events[:2])
+        self.assertTrue(result["more_available"])
+        self.assertNotIn("ack",result)
+
     def test_d22_read_exact_durable_portal_prefix_without_ack(self):
         self.stage(self.digital,digital=True)
         source = self.witness()

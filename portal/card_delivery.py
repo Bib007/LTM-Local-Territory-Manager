@@ -522,12 +522,8 @@ class ProtectedCardDelivery(Reservations):
             if complete:
                 # Same synthetic UTC calendar policy as C64 claim. No
                 # production calendar adapter or S-13 calculation is installed.
-                today = self._clock().date()
-                completion = day(data["completion_date"]) if "completion_date" in data else today
-                previous = projection["card"]["base"]["last_completed_date"]
-                require(day(row["cycle_start"]) <= completion <= today
-                        and (previous is None or day(previous) < completion))
-                payload.update(completion_id=str(uuid4()),completion_date=completion.isoformat())
+                completion = self._completion_date(binding,projection,row["cycle_start"],data)
+                payload.update(completion_id=str(uuid4()),completion_date=completion)
             event, _ = self._close_loan(row,payload,evidence.request_id,evidence.operation_id)
             self._db.execute("DELETE FROM c17_material WHERE card_id=?", (row["card_id"],))
             self._db.execute("INSERT INTO c18_return_receipts VALUES (?,?,?,?,?,?,?,?)",
@@ -539,6 +535,146 @@ class ProtectedCardDelivery(Reservations):
             require(receipt is not None)
             return self._return_guard(session,evidence,binding,data,receipt,
                                       (*proofs,final.freshness),final_checks=final_checks)
+
+
+    def _retain_request(self, session, evidence, *, physical):
+        operation = "loans.physical.retain" if physical else "loans.retain"
+        require(type(evidence) is VerifiedEnvelope and evidence.operation == operation
+                and _digest(evidence.body) == evidence.payload_sha256
+                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
+                    == (session.installation_id,session.epoch_id,session.auth_revision)
+                and self._clock().timestamp() < evidence.expires_at)
+        uuid(evidence.request_id)
+        uuid(evidence.operation_id)
+        data = profile.loads(evidence.body)
+        require(type(data) is dict and REQUEST_KEYS | {"idempotency_key"} <= data.keys()
+                and data.keys() <= REQUEST_KEYS | {"idempotency_key","completion_date"})
+        binding = self._body(profile.canonical({k:data[k] for k in REQUEST_KEYS}))
+        profile.uuid(data["idempotency_key"],random=True)
+        require(binding["auth_revision"] == session.auth_revision
+                and (binding["generation"] is None) == physical)
+        if "completion_date" in data:
+            day(data["completion_date"])
+        return binding,data
+
+    def _retain_receipt(self, session, evidence, data, kind):
+        rows = self._db.execute("""SELECT request_id,operation_id,account_id,epoch_id,
+            idempotency_key,payload_sha256,loan_id,kind,event_id,loan_revision,cycle_revision
+            FROM d22_action_receipts WHERE request_id=? OR operation_id=?
+            OR (account_id=? AND epoch_id=? AND idempotency_key=?)""",
+            (evidence.request_id,evidence.operation_id,session.account_id,session.epoch_id,
+             data["idempotency_key"])).fetchall()
+        if not rows:
+            return None
+        require(len(rows) == 1 and rows[0][:8] == (evidence.request_id,evidence.operation_id,
+                session.account_id,session.epoch_id,data["idempotency_key"],
+                evidence.payload_sha256,data["loan_id"],kind)
+                and rows[0][9:] == (data["loan_revision"],data["cycle_revision"]))
+        return rows[0]
+
+    def _completion_date(self, binding, projection, cycle_start, data):
+        today = self._clock().date()
+        completion = day(data["completion_date"]) if "completion_date" in data else today
+        previous = projection["card"]["base"]["last_completed_date"]
+        require(day(cycle_start) <= completion <= today
+                and (previous is None or day(previous) < completion)
+                and (binding["cycle_revision"] == 1 or day(cycle_start) < completion))
+        return completion.isoformat()
+
+    def _retain_result(self, policy, session, evidence, binding, data, receipt, *,
+                       physical, proofs=(), expiry=None, final_checks=None):
+        kind = "physical.retain.request" if physical else "digital.retain"
+        event = self._proof_event(receipt[8])
+        payload = event["payload"]
+        require(event["event_type"] == kind
+                and (event["request_id"],event["operation_id"]) == receipt[:2]
+                and (payload["card_id"],payload["loan_id"],payload["expected_loan_revision"],
+                     payload["expected_cycle_revision"]) ==
+                    (binding["card_id"],binding["loan_id"],binding["loan_revision"],binding["cycle_revision"])
+                and ("completion_date" not in data or payload["completion_date"] == data["completion_date"]))
+        current = dict(binding)
+        if physical:
+            require((payload["account_id"],payload["publisher_id"],payload["actor_account_id"],
+                     payload["auth_revision"],payload["expected_card_revision"]) ==
+                    (session.account_id,session.publisher_id,session.account_id,
+                     session.auth_revision,binding["card_revision"]))
+        else:
+            require(payload["generation"] == binding["generation"]
+                    and payload["next_cycle_revision"] == binding["cycle_revision"]+1)
+            current.update(loan_revision=_revision(binding["loan_revision"]+1),
+                           cycle_revision=_revision(binding["cycle_revision"]+1))
+        before = self._snapshot(session,current,material=False)
+        row,_,current_proofs,current_expiry = self._authorize(policy,session,current,before)
+        require(row["scope"] == (PHYSICAL if physical else DIGITAL))
+        if physical:
+            result = dict(loan_id=row["loan_id"],status="pending",event_id=event["event_id"])
+        else:
+            require(row["cycle_start"] == payload["completion_date"])
+            ledger = self._loan_row(row["loan_id"])
+            require(ledger is not None and ledger["active"] == 1)
+            result = dict(self._result(ledger),retained=True,event_id=event["event_id"])
+        expiry = min(x for x in (_time_from_evidence(evidence),expiry,current_expiry) if x is not None)
+        def check():
+            require(self._db.in_transaction and self._snapshot(session,current,material=False) == before
+                    and self._retain_receipt(session,evidence,data,kind) == receipt
+                    and self._proof_event(receipt[8]) == event)
+            return self._fresh_all((*proofs,*current_proofs),expiry=expiry)
+        check()
+        if final_checks is not None:
+            final_checks.append(check)
+        return result
+
+    def retain_loan(self, policy, session, evidence, *, physical=False, final_checks=None):
+        """One completion with retained digital loan, or a pending physical request.
+
+        Physical retain is never a local completion or a change to the loan.
+        The only authoritative completion evidence is the existing P event.
+        """
+        self._require_policy(policy)
+        require(type(physical) is bool)
+        kind = "physical.retain.request" if physical else "digital.retain"
+        with self._atomic():
+            binding,data = self._retain_request(session,evidence,physical=physical)
+            receipt = self._retain_receipt(session,evidence,data,kind)
+            if receipt is not None:
+                return self._retain_result(policy,session,evidence,binding,data,receipt,
+                                           physical=physical,final_checks=final_checks)
+            before = self._snapshot(session,binding,material=False)
+            row,projection,proofs,expiry = self._authorize(policy,session,binding,before)
+            require(row["scope"] == (PHYSICAL if physical else DIGITAL)
+                    and self._snapshot(session,binding,material=False) == before)
+            completion = self._completion_date(binding,projection,row["cycle_start"],data)
+            payload = dict(card_id=row["card_id"],loan_id=row["loan_id"],
+                           expected_loan_revision=row["loan_revision"],
+                           expected_cycle_revision=row["cycle_revision"],completion_date=completion)
+            if physical:
+                payload.update(account_id=row["account_id"],publisher_id=row["publisher_id"],
+                               actor_account_id=session.account_id,auth_revision=row["auth_revision"],
+                               expected_card_revision=row["card_revision"])
+            else:
+                next_loan,next_cycle = (_revision(row["loan_revision"]+1),
+                                        _revision(row["cycle_revision"]+1))
+                payload.update(generation=row["generation"],next_cycle_revision=next_cycle,
+                               completion_id=str(uuid4()))
+            event = self._append(kind,payload,evidence.request_id,evidence.operation_id)
+            if not physical:
+                args = (next_loan,next_cycle,completion,row["loan_id"],row["card_id"],row["generation"],
+                        row["loan_revision"],row["cycle_revision"],row["account_id"],row["auth_revision"])
+                require(self._db.execute("""UPDATE c64_loans SET loan_revision=?,cycle_revision=?,cycle_start=?
+                    WHERE loan_id=? AND card_id=? AND generation=? AND loan_revision=? AND cycle_revision=?
+                    AND account_id=? AND auth_revision=? AND active=1""",args).rowcount == 1)
+                require(self._db.execute("""UPDATE assignments SET loan_revision=?,cycle_revision=?,cycle_start=?
+                    WHERE loan_id=? AND card_id=? AND generation=? AND loan_revision=? AND cycle_revision=?
+                    AND account_id=? AND auth_revision=? AND closed_at IS NULL
+                    AND scope='digital_reservation'""",args).rowcount == 1)
+            self._db.execute("INSERT INTO d22_action_receipts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (evidence.request_id,evidence.operation_id,session.account_id,session.epoch_id,
+                 data["idempotency_key"],evidence.payload_sha256,row["loan_id"],kind,event["event_id"],
+                 row["loan_revision"],row["cycle_revision"]))
+            receipt = self._retain_receipt(session,evidence,data,kind)
+            require(receipt is not None)
+            return self._retain_result(policy,session,evidence,binding,data,receipt,
+                physical=physical,proofs=proofs,expiry=expiry,final_checks=final_checks)
 
     def routes(self):
         def validate(body):

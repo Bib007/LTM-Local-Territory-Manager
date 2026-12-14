@@ -159,6 +159,13 @@ class Reservations(CardAssignments):
             self._db.execute("INSERT INTO c64_stream VALUES (1,?,?,?,?)", identity)
         else:
             require(saved == identity)
+        if desktop_peer is None:
+            # Browser-originated logical operations must not reuse another
+            # P operation/request, even across C64/C65 event types.
+            require(not any(self._db.execute("SELECT 1 FROM "+table+
+                " WHERE installation_id=? AND peer_id=? AND security_epoch_id=?"
+                " AND (request_id=? OR operation_id=?)",(*identity[:3],request_id,operation_id)).fetchone()
+                for table in self._event_tables()))
         sequence = self._stream_high(identity)+1
         _revision(sequence)
         event = dict(contract_version="1.0.0", installation_id=i, peer_id=peer,
