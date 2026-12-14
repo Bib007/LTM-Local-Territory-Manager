@@ -428,6 +428,19 @@ class DesktopOutboxTests(unittest.TestCase):
                 self.store._desktop_outbox.verify(), self.events(),
                 guard_path(self.root).read_bytes())
 
+    def test_r2_preserves_unguarded_store_begin_failure_boundary(self):
+        # A failed legacy BEGIN was never permission to roll back an outer
+        # transaction. Verify normal paper-mode behavior remains unchanged.
+        self.assertIsNone(self.store._desktop_outbox)
+        with self.store.transaction():
+            self.change(self.cards[0])
+            with self.assertRaises(sqlite3.OperationalError):
+                with self.store.transaction():
+                    self.fail("nested SQLite BEGIN must not succeed")
+            self.assertTrue(self.store.db.in_transaction)
+        self.assertEqual(self.store.require("cards",self.cards[0])["last_completed"],
+                         date.today().isoformat())
+
     def test_r2_direct_rollback_then_begin_cannot_reuse_retain_ticket(self):
         self.fixture(self.cards)
         loan = self.store.active_loan(self.cards[0])["id"]

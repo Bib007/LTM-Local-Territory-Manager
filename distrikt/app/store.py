@@ -225,10 +225,12 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             # Every other SQL write is checked against the known rowcount below.
             self._geo_card_before={}
             self._known_record_changes=0
+            # Preserve the existing unguarded BEGIN boundary. Only guarded
+            # startup needs the ticket's rollback proof if BEGIN itself fails.
+            if outbox is None:
+                self.db.execute('BEGIN IMMEDIATE')
             try:
-                if outbox is None:
-                    self.db.execute('BEGIN IMMEDIATE')
-                else:
+                if outbox is not None:
                     outbox._begin()
                 yield
                 if outbox is None:
