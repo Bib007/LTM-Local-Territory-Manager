@@ -1,0 +1,372 @@
+"""D19 real TLS, local signed admin and durable pairing integration."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, redirect_stderr, redirect_stdout
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import hashlib
+import http.client
+import io
+import ipaddress
+import json
+from pathlib import Path
+import shutil
+import socket
+import sqlite3
+import ssl
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from distrikt.app.peer_tls import connect_local_peer
+from portal.access_policy import AccessDenied
+from portal.app import create_app
+from portal.peer_listener import LocalListenerConfig, local_listener
+from portal.peer_pairing import Binding, PairingRegistry, admin_message
+from portal.storage import development_store
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def uid():
+    return str(uuid4())
+
+
+def material(folder):
+    now = datetime.now(timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TEST CA")])
+    ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+          .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+          .not_valid_before(now - timedelta(days=2)).not_valid_after(now + timedelta(days=2))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+          .sign(ca_key, hashes.SHA256()))
+    (folder / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    pins = {}
+    for label in ("portal", "desktop", "desktop2", "unknown", "expired"):
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TEST " + label)])
+        server = label == "portal"
+        san = x509.IPAddress(ipaddress.ip_address("127.0.0.1")) if server else x509.DNSName(label + ".test")
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(days=2))
+                .not_valid_after(now - timedelta(days=1) if label == "expired" else now + timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.SubjectAlternativeName([san]), critical=False)
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH if server
+                                                       else ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+                .sign(ca_key, hashes.SHA256()))
+        private = folder / (label + ".key")
+        private.touch(mode=0o600)
+        private.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                            serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        (folder / (label + ".pem")).write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        pins[label] = cert.fingerprint(hashes.SHA256()).hex()
+    return pins
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class PairingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = Path(temp.name).resolve()
+        cls.pins = material(cls.folder)
+        cls.hello = json.loads((ROOT / "shared/contracts/v1/examples.json").read_text())["positive_sync"][0]
+
+    def setUp(self):
+        self.path = self.enterContext(development_store("small"))
+        with closing(sqlite3.connect(self.path)) as db:
+            portal_id, epoch_id = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
+        self.binding = Binding(uid(), portal_id, epoch_id, self.pins["desktop"], self.pins["portal"])
+        self.key = ed25519.Ed25519PrivateKey.generate()
+        self.now = int(time.time())
+        self.registry = self.fresh_registry()
+
+    def fresh_registry(self):
+        return PairingRegistry(self.path, admin_public_key=self.key.public_key(),
+                               clock=lambda: self.now)
+
+    def signed(self, action, binding=None, credential=None, signer=None):
+        binding = binding or self.binding
+        nonce, deadline = uid(), self.now + 90
+        signature = (signer or self.key).sign(admin_message(action, nonce, deadline, binding, credential))
+        return dict(nonce=nonce, deadline=deadline, signature=signature)
+
+    def issue(self, binding=None, old=None):
+        binding = binding or self.binding
+        return self.registry.issue(binding, previous_id=old,
+                                   **self.signed("pair" if old is None else "rotate", binding, old))
+
+    def pair(self):
+        challenge, code = self.issue()
+        credential = self.registry.redeem(challenge, code, self.binding)
+        self.assertNotIn(code.encode(), self.path.read_bytes())
+        return credential
+
+    def revoke(self, credential, binding=None):
+        binding = binding or self.binding
+        self.registry.revoke(binding, credential, **self.signed("revoke", binding, credential))
+
+    def listener(self):
+        port = free_port()
+        config = LocalListenerConfig(port, self.folder / "ca.pem", self.folder / "portal.pem",
+                                     self.folder / "portal.key", self.key.public_key())
+        server = self.enterContext(local_listener(self.path, config, browser_port=8790))
+        return server.server_address[1]
+
+    def connect(self, port, name="desktop"):
+        return connect_local_peer(port=port, endpoint="127.0.0.1",
+                                  expected_fingerprint=self.pins["portal"],
+                                  ca_file=self.folder / "ca.pem",
+                                  cert_file=self.folder / (name + ".pem"),
+                                  key_file=self.folder / (name + ".key"))
+
+    def message(self, **overrides):
+        result = dict(self.hello, installation_id=self.binding.desktop_id,
+                      peer_id=self.binding.portal_id, security_epoch_id=self.binding.epoch_id)
+        result.update(overrides)
+        return result
+
+    def request(self, secure, message=None, *, target="/v1/sync/hello", method="POST", extra=""):
+        raw = json.dumps(message).encode() if message is not None else b""
+        secure.sendall((method + " " + target + " HTTP/1.1\r\nHost: localhost\r\n"
+                        "Content-Type: application/json\r\nContent-Length: " + str(len(raw))
+                        + "\r\n" + extra + "\r\n").encode("ascii") + raw)
+        with http.client.HTTPResponse(secure) as response:
+            response.begin()
+            body = response.read()
+            return response.status, json.loads(body) if body else None
+
+    def test_real_paired_tls_is_quarantined_without_independent_guard(self):
+        self.pair()
+        with self.connect(self.listener()) as secure:
+            self.assertEqual(secure.version(), "TLSv1.3")
+            status, body = self.request(secure, self.message())
+            self.assertEqual(status, 503)
+            self.assertEqual(body["error"]["code"], "QUARANTINED")
+            self.assertEqual(body["request_id"], self.hello["request_id"])
+            self.assertEqual(body["operation_id"], self.hello["operation_id"])
+            self.assertNotIn("committed_at", body)
+            self.assertEqual(self.request(secure, target="/v1/sync/status", method="GET")[0], 503)
+
+    def test_unknown_same_ca_and_unpaired_certificates(self):
+        port = self.listener()
+        with self.connect(port) as secure:
+            self.assertEqual(self.request(secure, self.message())[0], 403)
+        self.pair()
+        with self.connect(port, "unknown") as secure:
+            status, body = self.request(secure, self.message(),
+                                        extra="X-Client-Cert: " + self.pins["desktop"] + "\r\n")
+            self.assertEqual(status, 403)
+            self.assertEqual(body["error"]["code"], "FORBIDDEN")
+
+    def test_expired_client_certificate(self):
+        self.pair()
+        port = self.listener()
+        with self.assertRaises((ssl.SSLError, OSError, http.client.RemoteDisconnected)):
+            with self.connect(port, "expired") as secure:
+                self.request(secure, self.message())
+
+    def test_wrong_installation_peer_epoch_version_schema_and_hash(self):
+        self.pair()
+        with self.connect(self.listener()) as secure:
+            for field in ("installation_id", "peer_id", "security_epoch_id"):
+                with self.subTest(field=field):
+                    self.assertEqual(self.request(secure, self.message(**{field: uid()}))[0], 403)
+            for updates in ({"contract_version": "1.0.1"}, {"unexpected": True},
+                            {"payload_sha256": "0"*64}, {"body": {}}):
+                self.assertEqual(self.request(secure, self.message(**updates))[0], 400)
+
+    def test_expired_reused_and_key_bound_code(self):
+        challenge, code = self.issue()
+        with self.assertRaises(AccessDenied):
+            self.registry.redeem(challenge, code, replace(self.binding, desktop_pin=self.pins["desktop2"]))
+        self.now += 91
+        with self.assertRaises(AccessDenied):
+            self.registry.redeem(challenge, code, self.binding)
+        challenge, code = self.issue()
+        self.registry.redeem(challenge, code, self.binding)
+        with self.assertRaises(AccessDenied):
+            self.registry.redeem(challenge, code, self.binding)
+
+    def test_rate_limit_survives_registry_restart(self):
+        challenge, code = self.issue()
+        for _ in range(5):
+            with self.assertRaises(AccessDenied):
+                self.fresh_registry().redeem(challenge, "invalid", self.binding)
+        with self.assertRaises(AccessDenied):
+            self.fresh_registry().redeem(challenge, code, self.binding)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT attempts,consumed FROM d19_challenges").fetchone(), (5, 0))
+
+    def test_simultaneous_redemption_exactly_one_durable_success(self):
+        challenge, code = self.issue()
+        barrier = threading.Barrier(2)
+        def redeem():
+            barrier.wait(timeout=5)
+            try:
+                return self.fresh_registry().redeem(challenge, code, self.binding)
+            except AccessDenied:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: redeem(), range(2)))
+        self.assertEqual(sum(value is not None for value in outcomes), 1)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM d19_credentials").fetchone()[0], 1)
+
+    def test_unauthorized_bootstrap_rotation_and_replayed_signature(self):
+        unauthorized = ed25519.Ed25519PrivateKey.generate()
+        with self.assertRaises(AccessDenied):
+            self.registry.issue(self.binding, **self.signed("pair", signer=unauthorized))
+        signed = self.signed("pair")
+        challenge, code = self.registry.issue(self.binding, **signed)
+        self.now += 91
+        with self.assertRaises(AccessDenied):
+            self.registry.issue(self.binding, **signed)
+        credential = self.pair()
+        new = replace(self.binding, desktop_pin=self.pins["desktop2"])
+        with self.assertRaises(AccessDenied):
+            self.registry.issue(new, previous_id=credential,
+                                **self.signed("rotate", new, credential, signer=unauthorized))
+        with self.assertRaises(AccessDenied):
+            self.registry.revoke(self.binding, credential,
+                                 **self.signed("revoke", self.binding, credential, signer=unauthorized))
+
+    def test_rotation_and_revocation_on_established_tls_connection(self):
+        old = self.pair()
+        new = replace(self.binding, desktop_pin=self.pins["desktop2"])
+        challenge, code = self.issue(new, old)
+        new_credential = self.registry.redeem(challenge, code, new)
+        port = self.listener()
+        with self.connect(port, "desktop2") as secure:
+            self.assertEqual(self.request(secure, self.message())[0], 503)
+        with self.connect(port) as established:
+            self.assertEqual(self.request(established, self.message())[0], 503)
+            self.revoke(old)
+            self.assertEqual(self.request(established, self.message())[0], 403)
+        with self.connect(port, "desktop2") as secure:
+            self.assertEqual(self.request(secure, self.message())[0], 503)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT revoked_at FROM d19_credentials WHERE credential_id=?",
+                                        (old,)).fetchone()[0], self.now)
+        self.assertNotEqual(old, new_credential)
+
+    def test_rotation_overlap_is_bounded_and_old_pin_cannot_be_reused(self):
+        old = self.pair()
+        new = replace(self.binding, desktop_pin=self.pins["desktop2"])
+        challenge, code = self.issue(new, old)
+        current = self.registry.redeem(challenge, code, new)
+        self.now += 301
+        # The listener uses real time; registry checks the synthetic deadline
+        # directly for deterministic overlap coverage.
+        with self.registry._transaction() as db:
+            self.assertEqual([row[0] for row in self.registry._active(db, self.now)], [current])
+        with self.assertRaises(AccessDenied):
+            self.issue(self.binding, current)
+
+    def test_revoke_persists_and_no_repair_or_reservation_change(self):
+        credential = self.pair()
+        self.revoke(credential)
+        self.registry = self.fresh_registry()
+        with self.assertRaises(AccessDenied):
+            self.issue()
+        with self.connect(self.listener()) as secure:
+            self.assertEqual(self.request(secure, self.message())[0], 403)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM d19_peer").fetchone()[0], 1)
+
+    def test_failed_rotation_rolls_back_old_binding_and_challenge(self):
+        old = self.pair()
+        new = replace(self.binding, desktop_pin=self.pins["desktop2"])
+        challenge, code = self.issue(new, old)
+        with patch("portal.peer_pairing.uuid4", return_value=UUID(old)):
+            with self.assertRaises(AccessDenied):
+                self.registry.redeem(challenge, code, new)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT overlap_until FROM d19_credentials").fetchone(), (None,))
+            self.assertEqual(db.execute("SELECT consumed FROM d19_challenges WHERE challenge_id=?",
+                                        (challenge,)).fetchone(), (0,))
+        self.registry.redeem(challenge, code, new)
+
+    def test_stale_restore_never_reopens_application_authority(self):
+        credential = self.pair()
+        snapshot = self.path.read_bytes()
+        self.revoke(credential)
+        self.path.write_bytes(snapshot)
+        self.registry = self.fresh_registry()
+        with self.connect(self.listener()) as secure:
+            status, body = self.request(secure, self.message())
+            self.assertEqual(status, 503)
+            self.assertEqual(body["error"]["code"], "QUARANTINED")
+        with self.assertRaises(AccessDenied):
+            self.issue()
+
+    def test_local_listener_does_not_mount_browser_or_pairing_routes(self):
+        self.pair()
+        port = self.listener()
+        for route in ("/", "/health", "/v1/pairing/redeem", "/v1/sync/hello?x=1"):
+            with self.connect(port) as secure:
+                self.assertEqual(self.request(secure, self.message(), target=route)[0], 404)
+
+    def test_no_secret_logging_and_private_key_permissions(self):
+        self.pair()
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            with self.connect(self.listener()) as secure:
+                self.assertEqual(self.request(secure, self.message(payload_sha256="0"*64))[0], 400)
+        self.assertEqual(output.getvalue(), "")
+        path = self.folder / "desktop.key"
+        path.chmod(0o644)
+        try:
+            with self.assertRaises(ValueError):
+                self.connect(free_port())
+        finally:
+            path.chmod(0o600)
+
+
+class BrowserIsolation(unittest.IsolatedAsyncioTestCase):
+    async def test_browser_never_mounts_sync_or_pairing_with_spoofed_headers(self):
+        app = create_app(mode="test")
+        async with app.router.lifespan_context(app):
+            for path in ("/v1/sync/hello", "/v1/sync/status", "/v1/pairing/redeem"):
+                sent = []
+                first = True
+                async def receive():
+                    nonlocal first
+                    if first:
+                        first = False
+                        return {"type": "http.request", "body": b"{}", "more_body": False}
+                    await asyncio.Event().wait()
+                async def send(message):
+                    sent.append(message)
+                await asyncio.wait_for(app({
+                    "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                    "http_version": "1.1", "method": "POST", "scheme": "http",
+                    "path": path, "raw_path": path.encode(), "query_string": b"",
+                    "root_path": "", "headers": [(b"host", b"127.0.0.1"),
+                                                  (b"x-client-cert", b"trusted"),
+                                                  (b"x-forwarded-proto", b"https")],
+                    "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 8790),
+                }, receive, send), timeout=5)
+                self.assertEqual(sent[0]["status"], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
