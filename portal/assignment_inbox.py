@@ -20,7 +20,7 @@ import rfc8785
 
 from .access_policy import AccessDenied, require, uuid
 from .account_administration import AccountAdministration
-from .assignment_sync import parse_request
+from .assignment_sync import parse_request, portal_outbox_high, read_portal_prefix
 from .card_assignments import DesktopEvidence, _pack, _load
 from .peer_listener import _validator
 from .peer_pairing import Binding, PairingRegistry
@@ -114,11 +114,11 @@ def _mark(db):
     return {"status":"committed","state":_state(db),"db_sha256":_db_hash(db)}
 
 
-def _wire_state(state):
+def _wire_state(state, portal_high=0):
     return dict(guard=dict(state="intact",guard_revision=state["revision"],
                            commit_watermark=state["revision"]-1,
                            journal_head_sha256=state["journal_head"]),
-                outbound=dict(stream_id=state["portal_stream"],sequence=0),
+                outbound=dict(stream_id=state["portal_stream"],sequence=portal_high),
                 inbound=dict(stream_id=state["desktop_stream"],sequence=state["watermark"]))
 
 
@@ -189,11 +189,8 @@ class SyntheticInbox:
                 == (state["watermark"],state["watermark"]))
         require(db.execute("SELECT count(*) FROM c16_receipts").fetchone()[0] == state["watermark"]
                 and db.execute("SELECT count(*) FROM c65_inbound_receipts").fetchone()[0] == 0)
-        # No P->D application or output adoption in D21.
-        require(db.execute("SELECT 1 FROM c65_outbox").fetchone() is None)
-        if not domain:
-            require(db.execute("SELECT 1 FROM c64_stream").fetchone() is None
-                    and db.execute("SELECT 1 FROM c64_outbox").fetchone() is None)
+        # D22 reads the common C64/C65 journal without adopting an ACK.
+        return portal_outbox_high(db,self.binding,self.portal_stream)
 
     def provision(self):
         """Explicit one-time empty-history fixture ceremony; never recover."""
@@ -300,14 +297,20 @@ class SyntheticInbox:
                 old = _read_guard(self.guard)
                 require(old.get("status") == "committed" and old == _mark(db))
                 state = old["state"]
-                self._identity(db,state)
+                portal_high = self._identity(db,state)
                 message = parse_request(raw,endpoint=endpoint,binding=self.binding,
                     desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
-                    desktop_committed=0 if endpoint.endswith("/hello") else state["watermark"],portal_high=0)
+                    desktop_committed=0 if endpoint.endswith("/hello") else state["watermark"],portal_high=portal_high)
                 # A P->D ACK cannot be proved by this D->P-only adapter.
                 require(endpoint in ("/v1/sync/hello","/v1/sync/exchange"))
                 if endpoint.endswith("/exchange"):
-                    require("ack" not in message["body"])
+                    require("ack" not in message["body"]
+                            and message["body"]["receive_after"]["sequence"] == 0)
+                    # Keep D21 intake separate until D23/D24 implement
+                    # commit reconciliation; pure P polls remain available.
+                    require(not portal_high or "batch" not in message["body"])
+                else:
+                    require(message["body"]["state"]["inbound"]["sequence"] == 0)
                 digest = _digest(message)
                 previous = db.execute("""SELECT envelope_sha256,response FROM d21_requests
                     WHERE request_id=?""",(message["request_id"],)).fetchone()
@@ -351,11 +354,15 @@ class SyntheticInbox:
                             batch = message["body"].get("batch")
                             if batch is not None:
                                 result["ack"] = self._apply_batch(db,api,batch,state,commit_id,checks)
-                            result["more_available"] = False
+                            outgoing,more = read_portal_prefix(db,self.binding,self.portal_stream,
+                                maximum=message["body"]["max_events"])
+                            if outgoing is not None:
+                                result["batch"] = outgoing
+                            result["more_available"] = more
                         state = _state(db)
                         db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
                         state = _state(db)
-                        result["state"] = _wire_state(state)
+                        result["state"] = _wire_state(state,portal_high)
                         response = _response(message,result,self.clock)
                         db.execute("INSERT INTO d21_requests VALUES(?,?,?,?,?)",
                             (message["request_id"],message["operation_id"],message["idempotency_key"],digest,response))

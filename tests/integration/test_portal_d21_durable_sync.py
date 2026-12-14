@@ -412,6 +412,42 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(Quarantined):
             self.registry.authorize_sync(self.server,local_pin=self.binding.portal_pin,binding=self.binding)
 
+
+    def test_d22_read_exact_durable_portal_prefix_without_ack(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        data = source.snapshot["events"][1]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,data))
+        with closing(sqlite3.connect(self.path)) as db:
+            original = db.execute("SELECT envelope FROM c64_outbox").fetchone()[0]
+        self.inbox = self.new_inbox()
+        body = dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=1)
+        message = self.sync_message("/v1/sync/exchange",body)
+        raw = self.deliver(source,message)
+        result = _load(raw)["result"]
+        self.assertEqual(result["state"]["outbound"],dict(stream_id=self.pstream,sequence=1))
+        self.assertEqual(result["batch"]["from_sequence"],1)
+        self.assertEqual(result["batch"]["to_sequence"],1)
+        self.assertEqual(_pack(result["batch"]["events"][0]),original)
+        self.assertNotIn("ack",result)
+        self.assertFalse(result["more_available"])
+        self.assertEqual(self.deliver(source,message),raw)
+        # A claimed cursor or syntactically valid ACK is not commit evidence.
+        bad = dict(body,receive_after=dict(stream_id=self.pstream,sequence=1))
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,self.sync_message("/v1/sync/exchange",bad))
+        ack = dict(stream_id=self.pstream,security_epoch_id=self.binding.epoch_id,
+                   contiguous_sequence=1,committed_watermark=1,commit_id=uid())
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,self.sync_message("/v1/sync/exchange",dict(body,ack=ack)))
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,self.sync_message("/v1/sync/ack",dict(ack=ack)))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT envelope FROM c64_outbox").fetchall(),[(original,)])
+        with self.assertRaises(Quarantined):
+            self.registry.authorize_sync(self.server,local_pin=self.binding.portal_pin,binding=self.binding)
+
     def test_lost_ack_restart_exact_retry_and_changed_payload(self):
         self.stage(self.digital,digital=True)
         source = self.witness()

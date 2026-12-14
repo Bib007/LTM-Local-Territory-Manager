@@ -13,6 +13,8 @@ import rfc8785
 from .access_policy import AccessDenied, require, uuid
 from .peer_listener import MAX_BODY, _invalid_constant, _unique_pairs, _validator
 from .peer_pairing import Binding
+from .domain_guard import marked, require_domain
+from .sync_identity import P_EVENTS
 
 ENDPOINTS = frozenset(("/v1/sync/hello", "/v1/sync/exchange", "/v1/sync/ack"))
 EVENT_TYPES = frozenset(("reservation.freeze", "card.projection.upsert",
@@ -120,4 +122,94 @@ def parse_request(raw, *, endpoint, binding, desktop_stream, portal_stream,
         return message
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError,
             OverflowError, rfc8785.CanonicalizationError):
+        raise AccessDenied() from None
+
+
+# D22 reads C64/C65's exact immutable envelopes, not a second journal.
+_P_COLUMNS = ("event_id","contract_version","installation_id","peer_id",
+              "security_epoch_id","operation_id","request_id","occurred_at",
+              "stream_id","stream_sequence","event_type","payload_sha256")
+_P_SOURCES = (("events","c64_outbox"),("c65_events","c65_outbox"))
+_P_ROWS = " UNION ALL ".join(
+    "SELECT "+",".join("e."+key for key in _P_COLUMNS)+
+    ",o.envelope FROM "+table+" e LEFT JOIN "+outbox+
+    " o ON o.event_id=e.event_id WHERE e.installation_id=?"
+    for table,outbox in _P_SOURCES)
+
+
+def portal_outbox_high(db, binding, stream):
+    """Check complete journal coverage without writing delivery state.
+
+    The caller checks D21's durable guard and journal_peer under its slot
+    lock. This internal metadata check never authorizes envelope disclosure.
+    """
+    require(type(binding) is Binding and uuid(stream) == stream)
+    binding.checked()
+    identity = (binding.portal_id,binding.desktop_id,binding.epoch_id,stream)
+    saved = db.execute("SELECT installation_id,peer_id,epoch_id,stream_id FROM c64_stream").fetchall()
+    count,ids,seqs,low,high,covered = db.execute(
+        "SELECT count(*),count(DISTINCT event_id),count(DISTINCT stream_sequence),"
+        "coalesce(min(stream_sequence),0),coalesce(max(stream_sequence),0),"
+        "count(envelope) FROM ("+_P_ROWS+")",
+        (binding.portal_id,)*2).fetchone()
+    outboxes = sum(db.execute("SELECT count(*) FROM "+outbox).fetchone()[0]
+                   for _,outbox in _P_SOURCES)
+    require(count == ids == seqs == high == covered == outboxes
+            and low == (1 if high else 0)
+            and (saved == [identity] if high else saved in ([],[identity])))
+    return _sequence(high)
+
+
+def read_portal_prefix(db, binding, stream, *, maximum):
+    """Read the first unacknowledged prefix inside a D21 verified scope.
+
+    D23 has no durable commit witness yet, so receive_after=0 remains the
+    only supported cursor. Never delete rows or advance a cursor.
+    """
+    require(marked(db))
+    require_domain(db)
+    require(db.in_transaction)
+    maximum = _sequence(maximum,minimum=1)
+    require(maximum <= 100)
+    high = portal_outbox_high(db,binding,stream)
+    if not high:
+        return None,False
+    batch = dict(contract_version=binding.contract_version,
+                 installation_id=binding.portal_id,peer_id=binding.desktop_id,
+                 security_epoch_id=binding.epoch_id,stream_id=stream,
+                 from_sequence=1,to_sequence=0,events=[])
+    rows = db.execute("SELECT * FROM ("+_P_ROWS+") ORDER BY stream_sequence LIMIT ?",
+                      (binding.portal_id,binding.portal_id,maximum))
+    try:
+        for seq,row in enumerate(rows,1):
+            raw = row[-1]
+            require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
+            event = json.loads(raw.decode("utf-8"),object_pairs_hook=_unique_pairs,
+                               parse_constant=_invalid_constant)
+            require(type(event) is dict and rfc8785.dumps(event) == raw
+                    and tuple(event[k] for k in _P_COLUMNS) == row[:-1]
+                    and event["event_type"] in P_EVENTS
+                    and tuple(event[key] for key in IDENTITY) ==
+                        (binding.portal_id,binding.desktop_id,binding.epoch_id,binding.contract_version)
+                    and event["stream_id"] == stream
+                    and _sequence(event["stream_sequence"],minimum=1) == seq
+                    and _hash(event["payload"]) == event["payload_sha256"])
+            for key in REVISIONS:
+                if key in event:
+                    require(_sequence(event[key],minimum=1) ==
+                            _sequence(event["payload"].get(key),minimum=1))
+            batch["events"].append(event)
+            batch["to_sequence"] = seq
+            # Reserve space for the response envelope and sync state.
+            if len(rfc8785.dumps(batch)) > MAX_BODY-16384:
+                batch["events"].pop()
+                batch["to_sequence"] = seq-1
+                require(bool(batch["events"]))
+                break
+        validator = _validator().evolve(schema={"$ref":
+            "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/portalBatch"})
+        require(bool(batch["events"]) and validator.is_valid(batch))
+        return batch,batch["to_sequence"] < high
+    except (ValueError,TypeError,KeyError,UnicodeError,RecursionError,
+            OverflowError,rfc8785.CanonicalizationError):
         raise AccessDenied() from None
