@@ -43,3 +43,30 @@ def read_synthetic_prefix(store, peer_store, connection, credential_id, *, limit
     # This is outside the Store lock and never opens a new connection.
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return batch
+
+def capture_synthetic_snapshot(store, peer_store, connection, credential_id):
+    """Out-of-band evidence for a synthetic integration fixture only.
+
+    The caller receives a copy of the exact committed prefix and current
+    ownership, never a production restore proof. No Portal imports or I/O.
+    """
+    require(type(peer_store) is DesktopPeerStore)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    binding = peer_store.authorize_transport(connection, credential_id)
+    with outbox.lock:
+        require(outbox.active is None and not outbox.db.in_transaction)
+        current = outbox.verify()
+        require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
+                 current["contract_version"]) ==
+                (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
+        # Deliberately bounded synthetic harness, not a bulk export API.
+        require(current["stream_sequence"] <= 100)
+        events = [json.loads(row[0]) for row in outbox.db.execute(
+            "SELECT body FROM main.d20_events ORDER BY sequence")]
+        cards = [list(row) for row in outbox.db.execute(
+            "SELECT card_id,ownership,card_revision,projection_revision FROM main.d20_cards ORDER BY card_id")]
+        require(len(events) == current["stream_sequence"] and outbox.verify() == current)
+    require(peer_store.authorize_transport(connection, credential_id) == binding)
+    return dict(state=current, events=events, cards=cards, credential_id=credential_id,
+                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin)

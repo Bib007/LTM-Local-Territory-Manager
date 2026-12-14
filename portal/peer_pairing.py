@@ -476,12 +476,28 @@ class PairingRegistry:
         require(pin(local_pin) == binding.portal_pin
                 and presented_client_fingerprint(connection) == binding.desktop_pin)
         with self._transaction() as db:
-            self._instance(db, binding)
-            require(not emergency_stopped(db) and self._peer(db) == binding.identity())
-            matches = [r[0] for r in self._active(db, self._time(db))
-                       if r[1:3] == (binding.desktop_pin, binding.portal_pin)]
-            require(len(matches) == 1)
-            return matches[0]
+            return self._transport_binding_locked(db, connection, local_pin=local_pin, binding=binding)
+
+    def _transport_binding_locked(self, db, connection, *, local_pin, binding):
+        """Transport recheck on an already writer-locked local database.
+
+        No socket reads/writes; TLS metadata only. This never grants sync
+        authority. D21 synthetic intake uses it immediately before commit.
+        """
+        require(db.in_transaction and type(binding) is Binding and connection.fileno() >= 0)
+        binding.checked()
+        require(pin(local_pin) == binding.portal_pin
+                and presented_client_fingerprint(connection) == binding.desktop_pin)
+        self._require_root(db)
+        self._instance(db, binding)
+        self.deadlines.observe(self.clock())
+        now = self._now()
+        require(now >= self._time(db) and not emergency_stopped(db)
+                and self._peer(db) == binding.identity())
+        matches = [r[0] for r in self._active(db, now)
+                   if r[1:3] == (binding.desktop_pin, binding.portal_pin)]
+        require(len(matches) == 1)
+        return matches[0]
 
     def authorize_status(self, connection, *, local_pin):
         # No claimed identity on a GET. Resolve only the authenticated socket

@@ -1,0 +1,395 @@
+"""D21 bounded synthetic D->P receiver.
+
+Not mounted by the browser or D19 listener. Only a separately provisioned,
+private B08 development fixture may open this adapter. Its out-of-band
+Desktop witness is a test seam, not independent G41 evidence. No recovery,
+production activation, release, P->D application or arbitrary mutation API.
+"""
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+from uuid import uuid4
+
+import rfc8785
+
+from .access_policy import AccessDenied, require, uuid
+from .account_administration import AccountAdministration
+from .assignment_sync import parse_request
+from .card_assignments import DesktopEvidence, _pack, _load
+from .peer_listener import _validator
+from .peer_pairing import Binding, PairingRegistry
+from .reservations import Reservations
+from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock
+from .sync_identity import journal_peer
+
+_ZERO = "0"*64
+_STATE = ("desktop_id","portal_id","epoch_id","desktop_stream","portal_stream",
+          "watermark","revision","commit_id","journal_head")
+
+
+def _digest(obj):
+    return hashlib.sha256(rfc8785.dumps(obj)).hexdigest()
+
+
+def _cell(value):
+    if type(value) is bytes:
+        return ["blob",len(value),hashlib.sha256(value).hexdigest()]
+    if type(value) is int:
+        return ["int",str(value)]
+    if type(value) is float:
+        return ["real",value.hex()]
+    return value
+
+
+def _db_hash(db):
+    # Include every domain/journal/identity table and its schema. D19's
+    # independently updated clock high-water is checked by D19, not frozen
+    # by this sidecar. This is deliberately small-fixture-only hashing.
+    schema = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").fetchall()
+    data = []
+    for kind,name,_,_ in schema:
+        if kind == "table" and not name.startswith("sqlite_") and name != "d19_clock":
+            quoted = '"' + name.replace('"','""') + '"'
+            rows = [[_cell(v) for v in row] for row in db.execute("SELECT * FROM "+quoted)]
+            data.append([name,sorted(rows,key=rfc8785.dumps)])
+    return _digest([schema,data])
+
+
+def _state(db):
+    row = db.execute("SELECT "+",".join(_STATE)+" FROM d21_state WHERE singleton=1").fetchone()
+    require(row is not None)
+    return dict(zip(_STATE,row))
+
+
+def _write_guard(path, value):
+    require(not path.is_symlink())
+    fd,name = tempfile.mkstemp(prefix=".d21-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write(rfc8785.dumps(value))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(name,path)
+        directory = os.open(path.parent,os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def _read_guard(path):
+    _private(path)
+    fd = os.open(path,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as file:
+        raw = file.read(16385)
+    require(len(raw) <= 16384)
+    value = json.loads(raw)
+    require(type(value) is dict and rfc8785.dumps(value) == raw)
+    return value
+
+
+def _mark(db):
+    return {"status":"committed","state":_state(db),"db_sha256":_db_hash(db)}
+
+
+def _wire_state(state):
+    return dict(guard=dict(state="intact",guard_revision=state["revision"],
+                           commit_watermark=state["revision"]-1,
+                           journal_head_sha256=state["journal_head"]),
+                outbound=dict(stream_id=state["portal_stream"],sequence=0),
+                inbound=dict(stream_id=state["desktop_stream"],sequence=state["watermark"]))
+
+
+def _ack(state, commit_id, sequence):
+    return dict(stream_id=state["desktop_stream"],security_epoch_id=state["epoch_id"],
+                contiguous_sequence=sequence,committed_watermark=sequence,commit_id=commit_id)
+
+
+def _response(message, result, clock):
+    response = {key:message[key] for key in ("contract_version","request_id","operation_id","endpoint")}
+    response.update(status="committed",committed_at=clock().isoformat().replace("+00:00","Z"),result=result)
+    validator = _validator().evolve(schema={"$ref":
+        "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/syncResponse"})
+    require(validator.is_valid(response))
+    return _pack(response)
+
+
+class SyntheticInbox:
+    """Exclusive B08 temporary fixture, not a configurable listener service.
+
+    source is an explicitly trusted LOCAL synthetic evidence adapter. Its
+    callbacks are read-only, contain no network I/O, and must retain the
+    original proof window. No source or proof is deserialized from a request.
+    """
+    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream):
+        self.path = Path(path)
+        # persistent_store and any normal product profile cannot opt in.
+        require(os.name == "posix" and self.path.name == DB_NAME
+                and self.path.parent.parent == Path("/tmp").resolve()
+                and self.path.parent.name.startswith("ltm-portal-b08-")
+                and type(registry) is PairingRegistry and registry.path == self.path
+                and type(binding) is Binding)
+        self.registry, self.binding = registry,binding.checked()
+        self.credential_id = uuid(credential_id)
+        self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
+        require(self.desktop_stream != self.portal_stream)
+        self.guard = self.path.with_name(".d21-guard.json")
+        self.clock = lambda: datetime.fromtimestamp(self.registry.clock(),timezone.utc)
+
+    @contextmanager
+    def _db(self):
+        _check_files(self.path,startup=True)
+        _existing_header(self.path)
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True,
+                                     isolation_level=None,timeout=5)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA synchronous=FULL")
+            require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+                    and db.execute("PRAGMA user_version").fetchone()[0] >= 19)
+            yield db
+
+    def _identity(self, db, state):
+        require((state["desktop_id"],state["portal_id"],state["epoch_id"]) ==
+                self.binding.identity()[:3]
+                and (state["desktop_stream"],state["portal_stream"]) ==
+                (self.desktop_stream,self.portal_stream)
+                and journal_peer(db) == self.binding.desktop_id)
+        source = db.execute("SELECT peer_id,stream_id,last_sequence FROM c16_source").fetchone()
+        require(source == ((self.binding.desktop_id,self.desktop_stream,state["watermark"])
+                           if state["watermark"] else None))
+        require(db.execute("SELECT count(*),coalesce(max(sequence),0) FROM d21_inbox").fetchone()
+                == (state["watermark"],state["watermark"]))
+        # No P->D application or output adoption in D21.
+        require(db.execute("SELECT 1 FROM c64_stream").fetchone() is None
+                and db.execute("SELECT 1 FROM c64_outbox").fetchone() is None
+                and db.execute("SELECT 1 FROM c65_outbox").fetchone() is None)
+
+    def provision(self):
+        """Explicit one-time empty-history fixture ceremony; never recover."""
+        with _slot_lock(self.path.parent), self._db() as db:
+            require(not os.path.lexists(self.guard))
+            self.registry._require_root(db)
+            require(journal_peer(db) == self.binding.desktop_id
+                    and self.registry._peer(db) == self.binding.identity())
+            require(any(row[:3] == (self.credential_id,self.binding.desktop_pin,self.binding.portal_pin)
+                        for row in self.registry._active(db,self.registry._now())))
+            for table in ("d21_state","d21_inbox","d21_requests","d21_freezes","d21_batches",
+                          "d21_operations","events","c65_events","assignments","c16_source",
+                          "c16_projections","c64_reservations","c64_stream","c64_loans"):
+                require(db.execute("SELECT 1 FROM "+table).fetchone() is None)
+            commit_id = str(uuid4())
+            before = _db_hash(db)
+            _write_guard(self.guard,{"status":"pending","next_commit_id":commit_id})
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                require(_db_hash(db) == before)
+                db.execute("INSERT INTO d21_state VALUES(1,?,?,?,?,?,0,1,?,?)",
+                           (*self.binding.identity()[:3],self.desktop_stream,self.portal_stream,commit_id,_ZERO))
+                mark = _mark(db)
+                self._identity(db,mark["state"])
+                db.commit()
+            except BaseException:
+                if db.in_transaction:
+                    db.rollback()
+                raise
+            _write_guard(self.guard,mark)
+            require(_mark(db) == mark)
+
+    def _transport(self, db, connection):
+        require(self.registry._transport_binding_locked(db,connection,
+            local_pin=self.binding.portal_pin,binding=self.binding) == self.credential_id)
+
+    def _proof(self, source, window):
+        self.registry.deadlines.check(window,self.registry.clock())
+        require(source.binding == self.binding and source.credential_id == self.credential_id
+                and source.desktop_stream == self.desktop_stream and source.portal_stream == self.portal_stream)
+        original = source.check()
+        require(type(original) is datetime and original.tzinfo is timezone.utc and self.clock() < original)
+        return original
+
+    def _final(self, db, source, window, connection, checks, original):
+        deadlines = [original]
+        for check in checks:
+            deadlines.append(check())
+        deadlines.append(self._proof(source,window))
+        self._transport(db,connection)
+        self.registry.deadlines.check(window,self.registry.clock())
+        require(all(type(d) is datetime and d.tzinfo is timezone.utc for d in deadlines)
+                and self.clock() < min(deadlines))
+
+    def receive(self, raw, *, endpoint, connection, source):
+        """Return response bytes only after DB and committed guard are durable."""
+        start = self.registry.clock()
+        window = self.registry.deadlines.capture(start,int(start)+5)
+        original = self._proof(source,window)
+        with _slot_lock(self.path.parent):
+            require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
+                                                    binding=self.binding) == self.credential_id)
+            with self._db() as db:
+                old = _read_guard(self.guard)
+                require(old.get("status") == "committed" and old == _mark(db))
+                state = old["state"]
+                self._identity(db,state)
+                message = parse_request(raw,endpoint=endpoint,binding=self.binding,
+                    desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
+                    desktop_committed=state["watermark"],portal_high=0)
+                # A P->D ACK cannot be proved by this D->P-only adapter.
+                require(endpoint in ("/v1/sync/hello","/v1/sync/exchange"))
+                if endpoint.endswith("/exchange"):
+                    require("ack" not in message["body"])
+                digest = _digest(message)
+                previous = db.execute("""SELECT envelope_sha256,response FROM d21_requests
+                    WHERE request_id=?""",(message["request_id"],)).fetchone()
+                if previous:
+                    require(previous[0] == digest)
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        require(_mark(db) == old)
+                        self._final(db,source,window,connection,(),original)
+                        db.rollback()
+                    except BaseException:
+                        if db.in_transaction:
+                            db.rollback()
+                        raise
+                    return previous[1]
+                require(db.execute("""SELECT 1 FROM d21_requests
+                    WHERE operation_id=? OR idempotency_key=?""",
+                    (message["operation_id"],message["idempotency_key"])).fetchone() is None)
+                commit_id = str(uuid4())
+                _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})
+                attempted = False
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    require(_mark(db) == old)
+                    self._transport(db,connection)
+                    self._proof(source,window)
+                    checks = []
+                    accounts = AccountAdministration(db,freshness_for=source.account_freshness)
+                    api = Reservations(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
+                    result = {}
+                    if endpoint.endswith("/hello"):
+                        require(source.verify_state(message["body"]["state"]) is True)
+                        result["outcome"] = "ready"
+                    else:
+                        batch = message["body"].get("batch")
+                        if batch is not None:
+                            result["ack"] = self._apply_batch(db,api,batch,state,commit_id,checks)
+                        result["more_available"] = False
+                    state = _state(db)
+                    db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
+                    state = _state(db)
+                    result["state"] = _wire_state(state)
+                    response = _response(message,result,self.clock)
+                    db.execute("INSERT INTO d21_requests VALUES(?,?,?,?,?)",
+                        (message["request_id"],message["operation_id"],message["idempotency_key"],digest,response))
+                    self._identity(db,state)
+                    mark = _mark(db)
+                    self._final(db,source,window,connection,checks,original)
+                    # No potentially delaying callback after the final check.
+                    attempted = True
+                    db.commit()
+                except BaseException:
+                    if db.in_transaction:
+                        db.rollback()
+                    if not attempted and _mark(db) == old:
+                        _write_guard(self.guard,old)
+                    raise
+                # A failed/uncertain guard commit leaves no usable ACK.
+                _write_guard(self.guard,mark)
+                require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                self._proof(source,window)
+                require(self.registry.transport_binding(connection,local_pin=self.binding.portal_pin,
+                                                        binding=self.binding) == self.credential_id)
+                self._proof(source,window)
+                return response
+
+    def _apply_batch(self, db, api, batch, state, commit_id, checks):
+        first,last = batch["from_sequence"],batch["to_sequence"]
+        digest = _digest(batch)
+        if last <= state["watermark"]:
+            prior = db.execute("""SELECT batch_sha256,ack FROM d21_batches
+                WHERE first_sequence=? AND last_sequence=?""",(first,last)).fetchone()
+            require(prior is not None and prior[0] == digest)
+            for event in batch["events"]:
+                require(db.execute("SELECT event_id,envelope_sha256 FROM d21_inbox WHERE sequence=?",
+                    (event["stream_sequence"],)).fetchone() == (event["event_id"],_digest(event)))
+            return _load(prior[1])
+        require(first == state["watermark"]+1)
+        ack = _ack(state,commit_id,last)
+        db.execute("INSERT INTO d21_batches VALUES(?,?,?,?,?)",(first,last,digest,commit_id,_pack(ack)))
+        head = state["journal_head"]
+        for event in batch["events"]:
+            self._operation(db,event)
+            self._apply_event(db,api,event,checks)
+            envelope_hash = _digest(event)
+            db.execute("INSERT INTO d21_inbox VALUES(?,?,?,?)",
+                (event["stream_sequence"],event["event_id"],envelope_hash,commit_id))
+            head = _digest([head,envelope_hash,commit_id])
+        db.execute("UPDATE d21_state SET watermark=?,journal_head=? WHERE singleton=1",(last,head))
+        return ack
+
+    @staticmethod
+    def _operation(db,event):
+        operation,request,seq = (event[k] for k in ("operation_id","request_id","stream_sequence"))
+        previous = db.execute("SELECT request_id,last_sequence FROM d21_operations WHERE operation_id=?",
+                              (operation,)).fetchone()
+        if previous is None:
+            require(db.execute("SELECT 1 FROM d21_operations WHERE request_id=?",(request,)).fetchone() is None)
+            db.execute("INSERT INTO d21_operations VALUES(?,?,?)",(operation,request,seq))
+        else:
+            require(previous == (request,seq-1))
+            db.execute("UPDATE d21_operations SET last_sequence=? WHERE operation_id=?",(seq,operation))
+
+    @staticmethod
+    def _apply_event(db,api,event,checks):
+        payload,kind = event["payload"],event["event_type"]
+        card = payload["card_id"]
+        raw = _pack(event)
+        freeze = db.execute("""SELECT generation,handover_id,card_revision,operation_id,request_id,
+            projection_event_id,projection_revision,grant_event_id FROM d21_freezes WHERE card_id=?""",
+            (card,)).fetchone()
+        if kind == "reservation.freeze":
+            # The trusted local witness proves the D20 ownership/commit, not
+            # merely the wire event's paper_removed bit.
+            evidence = api._source.verify_desktop(raw)
+            require(type(evidence) is DesktopEvidence and evidence.handover_confirmed is True)
+            fresh = api._fresh(evidence.freshness)
+            require(freeze is None and payload["generation"] == 1 and payload["paper_removed"] is True
+                    and api._latest(card) is None)
+            api._no_active(card)
+            old = api._record(card)
+            require(old is None or (old[1] == "own_physical_loan" and old[2] == 0))
+            api._record_incoming(event,_digest(event))
+            db.execute("""INSERT INTO d21_freezes(card_id,generation,handover_id,card_revision,
+                event_id,operation_id,request_id) VALUES(?,?,?,?,?,?,?)""",
+                (card,payload["generation"],payload["handover_id"],payload["card_revision"],
+                 event["event_id"],event["operation_id"],event["request_id"]))
+            db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)
+                DO UPDATE SET last_sequence=excluded.last_sequence""",
+                (event["installation_id"],event["stream_id"],event["stream_sequence"]))
+            checks.append(lambda: api._fresh_all((fresh,)))
+            return
+        if kind in ("card.projection.upsert","reservation.grant"):
+            require(freeze is not None and freeze[:5] ==
+                (payload["generation"],payload["handover_id"],payload["card_revision"],
+                 event["operation_id"],event["request_id"]) and freeze[7] is None)
+            if kind == "card.projection.upsert":
+                require(freeze[5] is None)
+            else:
+                require(freeze[5] is not None and freeze[6] == payload["projection_revision"])
+        else:
+            require(freeze is None and payload["scope"] == "own_physical_loan")
+        require(api.ingest_desktop(raw,final_checks=checks) is True)
+        if kind == "card.projection.upsert":
+            db.execute("UPDATE d21_freezes SET projection_event_id=?,projection_revision=? WHERE card_id=?",
+                       (event["event_id"],payload["projection_revision"],card))
+        elif kind == "reservation.grant":
+            db.execute("UPDATE d21_freezes SET grant_event_id=? WHERE card_id=?",(event["event_id"],card))
