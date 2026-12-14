@@ -1,5 +1,7 @@
 """D20 transaction participant. Synthetic-only startup; no transport or activation."""
 import hashlib
+import base64
+import time
 import json
 import os
 import sqlite3
@@ -488,12 +490,37 @@ class DesktopOutbox:
             finally:
                 os.close(fd)
 
+    def stage_assignment(self, local_id, *, expected_revision, paper_removed=False,
+                         auth_revision=None):
+        """One synthetic fixture operation; the Store still owns commit.
+
+        The exact local card, loan and account mappings are checked inside the
+        existing guarded transaction. No arbitrary event or material input.
+        Digital freeze is one-way pending D24. No production Store is opened
+        with this participant.
+        """
+        ticket = self.active
+        try:
+            require(ticket is not None and ticket.thread_id == threading.get_ident()
+                    and ticket.phase == "domain" and self.db.in_transaction
+                    and not ticket.denied and ticket.assignment is None
+                    and not ticket.changes and not ticket.retained)
+            wall = time.time()
+            mono = time.monotonic()
+            ticket.assignment = (local_id, expected_revision, paper_removed,
+                                 auth_revision, wall, mono)
+            ticket._assignment_deadline()
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def _record_write(self, module, old, new):
         ticket = self.active
         try:
             require(ticket is not None and ticket.thread_id == threading.get_ident()
                     and ticket.phase == "domain" and not ticket.denied
-                    and not ticket.attempted and self.db.in_transaction)
+                    and not ticket.attempted and ticket.assignment is None and self.db.in_transaction)
             before = json.loads(old) if old is not None else None
             after = json.loads(new) if new is not None else None
             if before == after:
@@ -565,6 +592,7 @@ class _Ticket:
         self.cards = set()
         self.changes = {}
         self.retained = set()
+        self.assignment = None
         self.global_change = False
         self.denied = self.attempted = self.finished = False
         self.phase = "pending"
@@ -591,6 +619,7 @@ class _Ticket:
     def _commit(self):
         require(self.phase == "prepared" and self.attempted and not self.denied
                 and self.db.in_transaction)
+        self._assignment_deadline()
         self._control("COMMIT", "committing", self.db.commit)
         require(not self.db.in_transaction)
         self.phase = "db_committed"
@@ -647,6 +676,7 @@ class _Ticket:
 
     def before_commit(self):
         try:
+            self._assignment_deadline()
             domain = self._validate_changes()
             current = dict(self.previous)
             self.phase = "persisting"
@@ -655,6 +685,7 @@ class _Ticket:
                 self._persist(current)
             finally:
                 self.owner.internal = False
+            self._assignment_deadline()
             require(self.db.in_transaction and not self.denied
                     and domain_hash(self.db) == domain == current["domain_sha256"])
         except BaseException:
@@ -739,7 +770,10 @@ class _Ticket:
             self.db.execute("""UPDATE main.d20_cards SET projection_revision=?,
                 projected_loan_id=NULL,projected_account_id=NULL WHERE local_id=?""",
                 (projection+1, local_id))
-        if not changed:
+        if self.assignment is not None:
+            require(not changed and not self.retained)
+            self._persist_assignment(current)
+        if not changed and self.assignment is None:
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -750,6 +784,74 @@ class _Ticket:
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
         verify_bindings(self.db)
+
+    def _assignment_deadline(self):
+        if self.assignment is not None:
+            wall, mono = self.assignment[-2:]
+            require(wall <= time.time() < wall + 60
+                    and mono <= time.monotonic() < mono + 60)
+
+    def _persist_assignment(self, current):
+        local_id, expected, paper_removed, auth_revision, wall, _ = self.assignment
+        self._assignment_deadline()
+        row = self.db.execute("""SELECT card_id,ownership,card_revision,projection_revision,
+            projected_loan_id,projected_account_id FROM main.d20_cards WHERE local_id=?""",
+            (local_id,)).fetchone()
+        require(row is not None)
+        card, owner, revision, projection, old_loan, old_account = row
+        require(owner == "desktop" and type(expected) is int and revision == expected)
+        raw = self.db.execute("SELECT payload,deleted_at FROM cards.records WHERE id=?", (local_id,)).fetchone()
+        require(raw is not None and raw[1] is None)
+        record = json.loads(raw[0])
+        require(record["name"].startswith("TEST-D21-") and not record.get("archived")
+                and not record.get("planned") and not record.get("addresses")
+                and not record.get("area_id") and not record.get("in_folder"))
+        # Explicit fixture-only material. No real geometry, S-12 or addresses.
+        asset_bytes = b"%PDF-fixture"
+        detail = dict(base=dict(number=record["number"],name=record["name"],area="",
+            boundary_simplified=[[[0,0],[0,1],[1,1],[0,0]]],visit_count=0,
+            last_completed_date=record.get("last_completed")),addresses=[],street_lines=[],
+            s12_front=dict(asset_id=new_uuid(),asset_revision=1,media_type="application/pdf",
+                content_sha256=hashlib.sha256(asset_bytes).hexdigest(),
+                content_b64=base64.b64encode(asset_bytes).decode(),byte_length=len(asset_bytes)))
+        loans = self.db.execute("""SELECT id,payload FROM loans.records
+            WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=?
+            AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0)""", (local_id,)).fetchall()
+        common = dict(projection_version="1.0.0",card_id=card,card_revision=revision,
+                      projection_revision=projection+1,card=detail)
+        if auth_revision is None:
+            require(paper_removed is True and not loans
+                    and old_loan is None and old_account is None)
+            # No release or generation reuse before D24.
+            require(not any(json.loads(r[0])["event_type"] == "reservation.freeze"
+                    and json.loads(r[0])["payload"]["card_id"] == card
+                    for r in self.db.execute("SELECT body FROM main.d20_events")))
+            freeze = dict(card_id=card,generation=1,card_revision=revision,
+                          handover_id=new_uuid(),paper_removed=True)
+            self.db.execute("""UPDATE main.d20_cards SET ownership='reserved',
+                projection_revision=? WHERE local_id=?""",(projection+1,local_id))
+            self._append_event(current,"reservation.freeze",freeze)
+            binding = {k:v for k,v in freeze.items() if k != "paper_removed"}
+            self._append_event(current,"card.projection.upsert",
+                dict(common,scope="digital_reservation",generation=1,handover_id=freeze["handover_id"]))
+            self._append_event(current,"reservation.grant",dict(binding,projection_revision=projection+1))
+        else:
+            require(type(auth_revision) is int and auth_revision > 0 and paper_removed is False
+                    and len(loans) == 1 and old_loan is None and old_account is None)
+            local_loan, raw_loan = loans[0]
+            loan = json.loads(raw_loan)
+            bound = self.db.execute("""SELECT object_id,revision,cycle_revision FROM main.d20_objects
+                WHERE module='loans' AND local_id=?""",(local_loan,)).fetchone()
+            account = self.db.execute("""SELECT publisher_id,account_id FROM main.d20_accounts
+                WHERE local_publisher_id=?""",(loan["publisher_id"],)).fetchone()
+            require(bound is not None and account is not None)
+            expires = datetime.fromtimestamp(wall+60,timezone.utc).isoformat().replace("+00:00","Z")
+            self._append_event(current,"physical.loan.project",dict(common,scope="own_physical_loan",
+                loan_id=bound[0],loan_revision=bound[1],cycle_revision=bound[2],
+                publisher_id=account[0],account_id=account[1],auth_revision=auth_revision,
+                issued_date=loan["assigned"],cycle_start=loan["cycle_start"],expires_at=expires))
+            self.db.execute("""UPDATE main.d20_cards SET projection_revision=?,projected_loan_id=?,
+                projected_account_id=? WHERE local_id=?""",(projection+1,bound[0],account[1],local_id))
 
     def _append_event(self, current, event_type, payload):
         # Private transaction primitive: future D21/D24/D66 adapters must first
