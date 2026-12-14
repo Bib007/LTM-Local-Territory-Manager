@@ -5,6 +5,7 @@ import os
 import sqlite3
 import stat
 import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -96,11 +97,18 @@ def durable_replace(path, value):
 
 def read_guard(path):
     path = Path(path)
-    require(path.is_file() and not path.is_symlink())
-    raw = path.read_bytes()
-    value = json.loads(raw)
-    require(canonical(value) == raw)
-    return value
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and info.st_size <= 16384 and info.st_mode & 0o077 == 0)
+            raw = stream.read(16385)
+        value = json.loads(raw)
+        require(type(value) is dict and canonical(value) == raw)
+        return value
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise OutboxQuarantined("Invalid or missing Desktop guard") from exc
 
 
 def local_mount(path):
@@ -206,6 +214,10 @@ def verify_bindings(db):
     local = {row[0] for row in db.execute("SELECT id FROM cards.records")}
     registered = {row[0] for row in db.execute("SELECT local_id FROM main.d20_cards")}
     require(local <= registered)
+    loan_ids = {row[0] for row in db.execute("SELECT id FROM loans.records")}
+    mapped_loans = {row[0] for row in db.execute(
+        "SELECT local_id FROM main.d20_objects WHERE module='loans' AND cycle_revision>0")}
+    require(loan_ids <= mapped_loans)
     for local_id, card, ownership, revision, projection, loan, account in rows(db, "main.d20_cards"):
         checked_uuid(card)
         require(ownership in ("desktop", "reserved", "unresolved") and revision > 0)
@@ -213,6 +225,10 @@ def verify_bindings(db):
             require(account is None)
             continue
         require(ownership == "desktop" and projection > 0)
+        card_row = db.execute("SELECT payload,deleted_at FROM cards.records WHERE id=?", (local_id,)).fetchone()
+        require(card_row is not None and card_row[1] is None)
+        card_record = json.loads(card_row[0])
+        require(not card_record.get("archived") and not card_record.get("planned"))
         checked_uuid(loan); checked_uuid(account)
         bound = db.execute("""SELECT l.payload,l.deleted_at,a.account_id
             FROM main.d20_objects o JOIN loans.records l ON l.id=o.local_id
@@ -235,7 +251,13 @@ def state(db):
     rows = db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchall()
     require(len(rows) == 1)
     result = json.loads(rows[0][0])
-    require(canonical(result).decode() == rows[0][0])
+    require(type(result) is dict and canonical(result).decode() == rows[0][0])
+    require(set(result) == {"contract_version","installation_id","peer_id","security_epoch_id",
+                            "stream_id","guard_revision","commit_watermark","commit_id",
+                            "stream_sequence","journal_head_sha256","registry_sha256","domain_sha256"})
+    for key in ("guard_revision", "commit_watermark", "stream_sequence"):
+        require(type(result[key]) is int and result[key] >= 0)
+    require(result["guard_revision"] > 0)
     return result
 
 
@@ -250,12 +272,14 @@ def initial_state(db, installation_id, peer_id, security_epoch_id, stream_id):
 def journal_head(db, current, contracts):
     head = "0"*64
     sequence = 0
+    operations = set(tuple(row) for row in db.execute("SELECT operation_id,request_id FROM main.d20_commits"))
     for number, ident, raw in db.execute("SELECT sequence,event_id,body FROM main.d20_events ORDER BY sequence"):
         event = json.loads(raw)
         sequence += 1
         require(number == sequence == event["stream_sequence"] and ident == event["event_id"])
         require(canonical(event).decode() == raw)
         contracts.validate(event)
+        require((event["operation_id"], event["request_id"]) in operations)
         for key in ("contract_version", "installation_id", "peer_id", "security_epoch_id", "stream_id"):
             require(event[key] == current[key])
         head = digest([head, event])
@@ -278,6 +302,7 @@ class DesktopOutbox:
         self.active = None
         self.poisoned = False
         self.internal = False
+        self.last_verified = None
         # A connection-local authorizer plus triggers covers raw record SQL,
         # including old and new identity, soft deletion and undo. Unknown tables,
         # DDL, direct commit and registry writes are not application entrypoints.
@@ -302,6 +327,12 @@ class DesktopOutbox:
         ok = sqlite3.SQLITE_OK
         if self.poisoned:
             return deny
+        if action == sqlite3.SQLITE_FUNCTION and arg2 == "d20_record_write":
+            if source not in {f"d20_{module}_{op}" for module in RECORD_MODULES
+                              for op in ("insert","update","delete")}:
+                if self.active is not None:
+                    self.active.denied = True
+                return deny
         if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
                       sqlite3.SQLITE_RECURSIVE):
             return ok
@@ -309,14 +340,13 @@ class DesktopOutbox:
             return ok if arg2 is None and arg1 in ("database_list", "journal_mode", "synchronous",
                                                   "page_size", "freelist_count", "user_version") else deny
         if action == sqlite3.SQLITE_TRANSACTION:
-            if arg1 == "ROLLBACK":
-                return ok
-            if self.active is not None and (arg1 == "BEGIN" or
-                                            arg1 == "COMMIT" and self.active.attempted):
-                return ok
+            if self.active is not None and self.active.thread_id == threading.get_ident():
+                if arg1 in ("BEGIN", "ROLLBACK") or arg1 == "COMMIT" and self.active.attempted:
+                    return ok
+                self.active.denied = True
             return deny
         if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
-            if self.active is not None:
+            if self.active is not None and self.active.thread_id == threading.get_ident():
                 if self.internal and database == "main" and arg1 in (
                         "d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits"):
                     return ok
@@ -346,7 +376,16 @@ class DesktopOutbox:
         for key in ("installation_id","peer_id","security_epoch_id","stream_id","commit_id"):
             checked_uuid(current[key])
         require(current["contract_version"] == "1.0.0")
+        self.last_verified = current
         return current
+
+    def assert_readable(self):
+        require(not self.poisoned)
+        if self.active is not None:
+            require(self.active.thread_id == threading.get_ident())
+        else:
+            require(self.last_verified is not None and read_guard(self.path) ==
+                    {"status":"committed","state":self.last_verified})
 
     @contextmanager
     def writer(self):
@@ -390,7 +429,8 @@ class DesktopOutbox:
     def _record_write(self, module, old, new):
         ticket = self.active
         try:
-            require(ticket is not None and not ticket.attempted and self.db.in_transaction)
+            require(ticket is not None and ticket.thread_id == threading.get_ident()
+                    and not ticket.attempted and self.db.in_transaction)
             before = json.loads(old) if old is not None else None
             after = json.loads(new) if new is not None else None
             if before == after:
@@ -402,9 +442,23 @@ class DesktopOutbox:
             key = (module, ident)
             original = ticket.changes.get(key, (before, None))[0]
             ticket.changes[key] = (original, after)
-            if module == "notes" and all(record.get("entity") == "activity" for record in records):
+            if module == "notes" and all(record.get("entity") == "activity"
+                                        and not record.get("card_id") and not record.get("loan_id")
+                                        for record in records):
                 # Generated local audit metadata has no authority over cards.
                 return 1
+            if module == "cards":
+                # A geometry/identity edit on one card may affect another without
+                # directly writing the other row. Only ordinary paper placement
+                # and completion date are classified as purely local.
+                if before is None or after is None or before[2:] != after[2:]:
+                    ticket.global_change = True
+                else:
+                    old_record, new_record = records
+                    keys = set(old_record) | set(new_record)
+                    if any(old_record.get(key) != new_record.get(key)
+                           for key in keys - {"in_folder", "last_completed"}):
+                        ticket.global_change = True
             if module in DIRECT:
                 for record in records:
                     card = record["id"] if module == "cards" else record.get("card_id")
@@ -440,6 +494,7 @@ class _Ticket:
         self.owner = owner
         self.db = owner.db
         self.previous = previous
+        self.thread_id = threading.get_ident()
         self.commit_id = new_uuid()
         self.operation_id = new_uuid()
         self.request_id = new_uuid()
@@ -476,22 +531,21 @@ class _Ticket:
                 continue
             old = json.loads(before[1]) if before else {}
             new = json.loads(after[1]) if after else {}
-            cycle = module == "loans" and before is not None and after is not None and (
-                old.get("cycle_start") != new.get("cycle_start") or
-                ident in completed and not new.get("returned"))
+            cycle = (module == "loans" and ident not in completed and before is not None
+                     and after is not None and old.get("cycle_start") != new.get("cycle_start"))
             self.db.execute("""INSERT INTO main.d20_objects VALUES(?,?,?,?,?)
                 ON CONFLICT(module,local_id) DO UPDATE SET revision=revision+1,
                 cycle_revision=cycle_revision+?""",
                 (module, ident, new_uuid(), 1, int(module == "loans"), int(cycle)))
-        # Retain can be a no-op loan row update if the same date was used.
+        # Apply the explicit retain cycle exactly once, independently of
+        # whether the serialized loan row itself changed.
         for ident in completed:
-            if ("loans", ident) in changed:
-                continue
             row = self.db.execute("SELECT payload,deleted_at FROM loans.records WHERE id=?", (ident,)).fetchone()
-            if row and row[1] is None and not json.loads(row[0]).get("returned"):
-                updated = self.db.execute("""UPDATE main.d20_objects SET revision=revision+1,
-                    cycle_revision=cycle_revision+1 WHERE module='loans' AND local_id=?""", (ident,))
-                require(updated.rowcount == 1)
+            require(row is not None and row[1] is None and not json.loads(row[0]).get("returned"))
+            updated = self.db.execute("""UPDATE main.d20_objects SET revision=revision+?,
+                cycle_revision=cycle_revision+1 WHERE module='loans' AND local_id=?""",
+                (int(("loans", ident) not in changed), ident))
+            require(updated.rowcount == 1)
         for local_id in sorted(self.cards if changed else ()):
             row = self.db.execute("""SELECT card_id,card_revision,projection_revision,
                 projected_loan_id,projected_account_id FROM main.d20_cards WHERE local_id=?""",
@@ -546,4 +600,5 @@ class _Ticket:
         require(journal_head(self.db, self.next, self.owner.contracts) == self.next["journal_head_sha256"])
         require(domain_hash(self.db) == self.next["domain_sha256"])
         durable_replace(self.owner.path, {"status": "committed", "state": self.next})
+        self.owner.last_verified = self.next
         self.finished = True

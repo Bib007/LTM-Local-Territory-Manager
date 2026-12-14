@@ -9,9 +9,10 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from contextlib import closing
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from desktop_outbox import (Contracts, OutboxQuarantined, SCHEMA, _Ticket, canonical, digest,
@@ -106,7 +107,7 @@ class DesktopOutboxTests(unittest.TestCase):
 
     def change(self, ident):
         card = self.store.require("cards", ident)
-        card["name"] = "Fiktiv ændring"
+        card["last_completed"] = date.today().isoformat()
         self.store.put("cards", card)
 
     def events(self):
@@ -114,7 +115,7 @@ class DesktopOutboxTests(unittest.TestCase):
             "SELECT body FROM main.d20_events ORDER BY sequence")]
 
     def read_events(self):
-        with sqlite3.connect(self.root / "indstillinger.sqlite3") as db:
+        with closing(sqlite3.connect(self.root / "indstillinger.sqlite3")) as db:
             return db.execute("SELECT event_id,body FROM d20_events ORDER BY sequence").fetchall()
 
     def test_domain_event_commit_rollback_and_restart(self):
@@ -172,7 +173,9 @@ class DesktopOutboxTests(unittest.TestCase):
                 self.store.db.execute("DELETE FROM notes.task_images")
         with self.assertRaises(OutboxQuarantined):
             with self.store.transaction():
-                self.change(self.cards[0])
+                card = self.store.require('cards', self.cards[0])
+                card['in_folder'] = False
+                self.store.put('cards', card)
                 try:
                     self.change(self.cards[1])
                 except sqlite3.DatabaseError:
@@ -212,8 +215,7 @@ class DesktopOutboxTests(unittest.TestCase):
         self.assertEqual(len({e["event_id"] for e in self.events()}), 3)
         guard_path(self.root).unlink()
         with self.assertRaises(OutboxQuarantined):
-            with self.store.transaction():
-                self.change(self.cards[0])
+            self.store.get("cards", self.cards[0])
         with self.assertRaises(OutboxQuarantined):
             self.store.get("cards", self.cards[0])
 
@@ -263,15 +265,16 @@ class DesktopOutboxTests(unittest.TestCase):
     def test_selective_restore_and_wal_rejected(self):
         self.fixture(self.cards)
         self.store.close(); self.store = None
-        with sqlite3.connect(self.root / "kort.sqlite3") as db:
+        with closing(sqlite3.connect(self.root / "kort.sqlite3")) as db:
             db.execute("UPDATE records SET payload=json_set(payload,'$.name','Fiktiv restore')")
+            db.commit()
         with self.assertRaises(OutboxQuarantined):
             open_fixture(self.root)
 
     def test_attach_wal_rejected_before_application_writes(self):
         self.fixture(self.cards)
         self.store.close(); self.store = None
-        with sqlite3.connect(self.root / "kort.sqlite3") as db:
+        with closing(sqlite3.connect(self.root / "kort.sqlite3")) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
         with self.assertRaises(OutboxQuarantined):
             open_fixture(self.root)
@@ -299,6 +302,14 @@ class DesktopOutboxTests(unittest.TestCase):
         event = self.events()[0]
         validator = Contracts(CONTRACTS)
         validator.validate(event)
+        examples = json.loads((CONTRACTS/"examples.json").read_text())
+        projection = next(e for e in examples["positive_event_payloads"]
+                          if e["event_type"] == "card.projection.upsert")
+        projection["payload"]["card"]["base"]["boundary_simplified"][0][0] = [9.12345,55.12345]
+        projection["payload"]["card"]["base"]["boundary_simplified"][0][-1] = [9.12345,55.12345]
+        projected_event = {**event, **projection, "event_id":new_uuid(),
+                           "payload_sha256":digest(projection["payload"])}
+        validator.validate(projected_event)
         invalid = copy.deepcopy(event)
         invalid["payload"]["extra"] = True
         invalid["payload_sha256"] = digest(invalid["payload"])
@@ -313,6 +324,87 @@ class DesktopOutboxTests(unittest.TestCase):
         with self.assertRaises(OutboxQuarantined):
             validator.validate(invalid)
 
+    def test_real_history_import_geo_and_undo_paths(self):
+        from history_import import csv_text
+        day = (date.today()-timedelta(days=30)).isoformat()
+        address = dict(id="fictional-a", entity="address", road="Fiktiv vej",
+                       number="1", postcode="9999", floor="", door="", lng=9.1, lat=55.2)
+        self.store.mutate("geo.import", {"records":[address],"source":"Test","label":"Fiktiv adresse"})
+        self.fixture(ownership=("desktop","reserved","unresolved"))
+        before = self.store._desktop_outbox.verify()
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.mutate("history.grid.add", {"revision":self.store.revision,
+                "card_id":self.cards[1],"publisher_id":self.publisher,"assigned":day,
+                "returned":None,"completed":False})
+        preview = self.store.mutate("setup.history-import.preview", {
+            "name":"fictional.csv","content":csv_text([["101",day],["102",day]])})
+        self.assertEqual(preview["errors"], 0)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.mutate("setup.history-import.apply", {"token":preview["token"],
+                                                              "confirm":"IMPORTÉR HISTORIK"})
+        self.assertFalse(self.store.all("completions"))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.mutate("geo.assign", {"card_id":self.cards[0],"address_ids":["fictional-a"]})
+        for action, data in (("publisher.save",{"id":self.publisher,"name":"Fiktiv ændring"}),
+                             ("settings.save",{"congregation":"Fiktiv ændring"})):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.store.mutate(action,data)
+        self.assertEqual(self.store._desktop_outbox.verify(), before)
+        # Ordinary physical flow remains available on the independently verified
+        # D-owned card even though another card is reserved.
+        loan = self.issue(self.cards[0])
+        self.assertEqual(self.store.active_loan(self.cards[0])["id"], loan)
+        # Undo uses DELETE/INSERT for the card row. Conservatively denied while
+        # another card is reserved; it must not partially remove the loan.
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.mutate("workflow.undo",{"expected_revision":self.store.revision})
+        self.assertEqual(self.store.active_loan(self.cards[0])["id"], loan)
+
+    def test_sqlite_event_insert_failure_rolls_back_both_files(self):
+        self.fixture(self.cards)
+        with self.store.transaction():
+            self.change(self.cards[0])
+        events = self.events()
+        original = self.store.require("cards", self.cards[1])
+        previous = self.store._desktop_outbox.verify()
+        with patch("desktop_outbox.new_uuid", return_value=events[0]["event_id"]):
+            with self.assertRaises(sqlite3.IntegrityError):
+                with self.store.transaction():
+                    self.change(self.cards[1])
+        self.assertEqual(self.store.require("cards", self.cards[1]), original)
+        self.assertEqual(self.events(), events)
+        self.assertEqual(self.store._desktop_outbox.verify(), previous)
+
+    def test_actual_sqlite_full_rollback_journal_attach(self):
+        # SQLite-level fault injection; not a simulated physical disk/power loss.
+        with tempfile.TemporaryDirectory() as root, closing(sqlite3.connect(Path(root)/"main.db")) as db:
+            db.execute("ATTACH DATABASE ? AS attached", (str(Path(root)/"second.db"),))
+            for alias in ("main","attached"):
+                db.execute("PRAGMA "+alias+".journal_mode=DELETE")
+                db.execute("PRAGMA "+alias+".synchronous=FULL")
+                db.execute("CREATE TABLE "+alias+".items (body BLOB)")
+            db.commit()
+            pages = db.execute("PRAGMA attached.page_count").fetchone()[0]
+            db.execute("PRAGMA attached.max_page_count="+str(pages))
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO main.items VALUES(?)", (b"fictional",))
+            with self.assertRaises(sqlite3.OperationalError) as error:
+                db.execute("INSERT INTO attached.items VALUES(zeroblob(1048576))")
+            self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+            db.rollback()
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM main.items").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM attached.items").fetchone()[0],0)
+
+    def test_unknown_direct_commit_registry_and_function_denied(self):
+        self.fixture()
+        for sql in ("UPDATE main.d20_state SET body=body",
+                    "SELECT d20_record_write('cards',NULL,NULL)",
+                    "COMMIT"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                with self.store.transaction():
+                    self.store.db.execute(sql)
+        self.assertEqual(self.events(), [])
+
     def test_process_crash_windows_and_stable_event_identity(self):
         for phase in ("before", "after", "committed"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
@@ -326,9 +418,9 @@ class DesktopOutboxTests(unittest.TestCase):
                 run = subprocess.run([sys.executable, __file__, "--crash", str(root), phase],
                                      timeout=20, capture_output=True)
                 self.assertEqual(run.returncode, 73, run.stderr.decode())
-                with sqlite3.connect(root / "indstillinger.sqlite3") as db:
+                with closing(sqlite3.connect(root / "indstillinger.sqlite3")) as db:
                     events = db.execute("SELECT event_id,body FROM d20_events").fetchall()
-                with sqlite3.connect(root / "kort.sqlite3") as db:
+                with closing(sqlite3.connect(root / "kort.sqlite3")) as db:
                     row = json.loads(db.execute("SELECT payload FROM records WHERE id=?", (card,)).fetchone()[0])
                 guard = json.loads(guard_path(root).read_bytes())
                 self.assertEqual(guard["status"], "committed" if phase == "committed" else "pending")

@@ -10,7 +10,7 @@ class MainBoundaryStore:
     def main_boundary(self):return self.get('geo','main-boundary')
     def boundary_report(self):
         """Report mapped visits and IB, plus all active IB records including manual lines."""
-        if getattr(self, '_d20_failed', False):
+        if getattr(self, '_desktop_outbox', None) or getattr(self, '_d20_failed', False):
             self._assert_access()
         if self._boundary_report_cache is not None:
             return self._boundary_report_cache

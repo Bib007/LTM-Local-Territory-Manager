@@ -183,8 +183,15 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             raise
 
     def _assert_access(self):
-        if self._d20_failed or (self._desktop_outbox and self._desktop_outbox.poisoned):
+        if self._d20_failed:
             raise OutboxQuarantined('Desktop outbox quarantined')
+        if self._desktop_outbox:
+            with self.lock:
+                try:
+                    self._desktop_outbox.assert_readable()
+                except BaseException:
+                    self._quarantine_d20()
+                    raise
 
     def _quarantine_d20(self):
         self._d20_failed = True
@@ -330,17 +337,19 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                                 (json.dumps(item,ensure_ascii=False),row['id']))
 
     def all(self, module, deleted=False):
-        self._assert_access()
-        sql = 'SELECT * FROM ' + self.alias(module) + '.records WHERE deleted_at IS ' + ('NOT NULL' if deleted else 'NULL')
-        rows = self.db.execute(sql).fetchall()
-        return [dict(json.loads(r['payload']), **({'_deleted_at': r['deleted_at'], '_batch': r['batch']} if deleted else {})) for r in rows]
+        with self.lock:
+            self._assert_access()
+            sql = 'SELECT * FROM ' + self.alias(module) + '.records WHERE deleted_at IS ' + ('NOT NULL' if deleted else 'NULL')
+            rows = self.db.execute(sql).fetchall()
+            return [dict(json.loads(r['payload']), **({'_deleted_at': r['deleted_at'], '_batch': r['batch']} if deleted else {})) for r in rows]
 
     def get(self, module, ident, deleted=False):
-        self._assert_access()
-        row = self.db.execute('SELECT * FROM ' + self.record_table(module) + ' WHERE id=?', (ident,)).fetchone()
-        if row and (deleted or not row['deleted_at']):
-            return json.loads(row['payload'])
-        return None
+        with self.lock:
+            self._assert_access()
+            row = self.db.execute('SELECT * FROM ' + self.record_table(module) + ' WHERE id=?', (ident,)).fetchone()
+            if row and (deleted or not row['deleted_at']):
+                return json.loads(row['payload'])
+            return None
 
     def put(self, module, item):
         self._assert_access()
@@ -362,15 +371,16 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         return item
 
     def active_loan(self, card_id):
-        self._assert_access()
-        if self._sqlite_json:
-            row=self.db.execute(
-                'SELECT payload FROM '+self.record_table('loans')+
-                " WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=?"
-                " AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0) LIMIT 1",
-                (card_id,)).fetchone()
-            return json.loads(row['payload']) if row else None
-        return next((l for l in self.all('loans') if l['card_id'] == card_id and not l.get('returned')), None)
+        with self.lock:
+            self._assert_access()
+            if self._sqlite_json:
+                row=self.db.execute(
+                    'SELECT payload FROM '+self.record_table('loans')+
+                    " WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=?"
+                    " AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0) LIMIT 1",
+                    (card_id,)).fetchone()
+                return json.loads(row['payload']) if row else None
+            return next((l for l in self.all('loans') if l['card_id'] == card_id and not l.get('returned')), None)
 
     def overlapping_loans(self, loan):
         from history_loans import overlaps
