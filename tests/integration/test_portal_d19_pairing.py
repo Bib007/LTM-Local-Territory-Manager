@@ -54,10 +54,10 @@ def material(folder):
           .sign(ca_key, hashes.SHA256()))
     (folder / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     pins = {}
-    for label in ("portal", "desktop", "desktop2", "unknown", "expired"):
+    for label in ("portal", "portal2", "desktop", "desktop2", "unknown", "expired"):
         key = ec.generate_private_key(ec.SECP256R1())
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TEST " + label)])
-        server = label == "portal"
+        server = label.startswith("portal")
         san = x509.IPAddress(ipaddress.ip_address("127.0.0.1")) if server else x509.DNSName(label + ".test")
         cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(name)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
@@ -156,16 +156,17 @@ class PairingTests(unittest.TestCase):
         binding = binding or self.binding
         self.registry.revoke(binding, credential, **self.signed("revoke", binding, credential))
 
-    def listener(self):
+    def listener(self, name="portal"):
         port = free_port()
-        config = LocalListenerConfig(port, self.folder / "ca.pem", self.folder / "portal.pem",
-                                     self.folder / "portal.key", self.key.public_key())
-        server = self.enterContext(local_listener(self.path, config, browser_port=8790))
+        config = LocalListenerConfig(port, self.folder / "ca.pem", self.folder / (name + ".pem"),
+                                     self.folder / (name + ".key"), self.key.public_key())
+        server = self.enterContext(local_listener(self.path, config, browser_port=8790,
+                                                  clock=lambda: self.now))
         return server.server_address[1]
 
-    def connect(self, port, name="desktop"):
+    def connect(self, port, name="desktop", portal_name="portal"):
         return connect_local_peer(port=port, endpoint="127.0.0.1",
-                                  expected_fingerprint=self.pins["portal"],
+                                  expected_fingerprint=self.pins[portal_name],
                                   ca_file=self.folder / "ca.pem",
                                   cert_file=self.folder / (name + ".pem"),
                                   key_file=self.folder / (name + ".key"))
@@ -354,6 +355,23 @@ class PairingTests(unittest.TestCase):
                                         (old,)).fetchone()[0], self.now)
         self.assertNotEqual(old, new_credential)
 
+    def test_portal_key_rotation_requires_new_independently_approved_pin(self):
+        old = self.pair()
+        new = replace(self.binding, portal_pin=self.pins["portal2"])
+        challenge, code = self.issue(new, old)
+        current = self.redeem(challenge, code, new)
+        port = self.listener("portal2")
+        with self.assertRaises(ValueError):
+            self.connect(port)
+        with self.connect(port, portal_name="portal2") as secure:
+            self.assertEqual(self.request(secure, self.message())[0], 503)
+        self.revoke(old)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT revoked_at FROM d19_credentials WHERE credential_id=?",
+                                        (old,)).fetchone(), (self.now,))
+            self.assertEqual(db.execute("SELECT revoked_at FROM d19_credentials WHERE credential_id=?",
+                                        (current,)).fetchone(), (None,))
+
     def test_rotation_overlap_is_bounded_and_old_pin_cannot_be_reused(self):
         old = self.pair()
         new = replace(self.binding, desktop_pin=self.pins["desktop2"])
@@ -368,6 +386,24 @@ class PairingTests(unittest.TestCase):
             self.issue(self.binding, current)
 
     def test_revoke_persists_and_no_repair_or_reservation_change(self):
+        # Seed existing closed/fenced generation, journal and deny state.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            card = db.execute("SELECT card_id FROM cards LIMIT 1").fetchone()[0]
+            publisher = db.execute("SELECT publisher_id FROM publishers LIMIT 1").fetchone()[0]
+            event = uid()
+            db.execute("INSERT INTO accounts VALUES (?,?,7,0)", (uid(), publisher))
+            db.execute("INSERT INTO c16_projections VALUES (?,7,'digital_reservation',0,7,?,NULL)",
+                       (card, b"synthetic closed projection"))
+            db.execute("INSERT INTO c64_reservations VALUES (?,7,?,NULL,NULL,'in_box')", (card, uid()))
+            db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (event, "1.0.0", self.binding.portal_id, self.binding.desktop_id,
+                        self.binding.epoch_id, uid(), uid(), "2026-12-11T12:00:00Z",
+                        uid(), 1, "reservation.fence.result", "a"*64))
+            db.execute("INSERT INTO c64_closures VALUES (?,7,?,'unused_fence',NULL,NULL)", (card, event))
+            db.commit()
+            before = {name: db.execute("SELECT * FROM " + name).fetchall()
+                      for name in ("accounts", "c16_projections", "c64_reservations", "c64_closures", "events")}
         credential = self.pair()
         self.revoke(credential)
         self.registry = self.fresh_registry()
@@ -376,7 +412,7 @@ class PairingTests(unittest.TestCase):
         with self.connect(self.listener()) as secure:
             self.assertEqual(self.request(secure, self.message())[0], 403)
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0], 0)
+            self.assertEqual({name: db.execute("SELECT * FROM " + name).fetchall() for name in before}, before)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM d19_peer").fetchone()[0], 1)
 
     def test_failed_rotation_rolls_back_old_binding_and_challenge(self):
@@ -432,7 +468,8 @@ class BrowserIsolation(unittest.IsolatedAsyncioTestCase):
     async def test_browser_never_mounts_sync_or_pairing_with_spoofed_headers(self):
         app = create_app(mode="test")
         async with app.router.lifespan_context(app):
-            for path in ("/v1/sync/hello", "/v1/sync/status", "/v1/pairing/redeem"):
+            for method, path in (("POST", "/v1/sync/hello"), ("GET", "/v1/sync/status"),
+                                 ("POST", "/v1/pairing/redeem")):
                 sent = []
                 first = True
                 async def receive():
@@ -445,10 +482,12 @@ class BrowserIsolation(unittest.IsolatedAsyncioTestCase):
                     sent.append(message)
                 await asyncio.wait_for(app({
                     "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-                    "http_version": "1.1", "method": "POST", "scheme": "http",
+                    "http_version": "1.1", "method": method, "scheme": "http",
                     "path": path, "raw_path": path.encode(), "query_string": b"",
                     "root_path": "", "headers": [(b"host", b"127.0.0.1"),
                                                   (b"x-client-cert", b"trusted"),
+                                                  (b"x-forwarded-client-cert", b"trusted"),
+                                                  (b"x-ssl-client-verify", b"SUCCESS"),
                                                   (b"x-forwarded-proto", b"https")],
                     "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 8790),
                 }, receive, send), timeout=5)

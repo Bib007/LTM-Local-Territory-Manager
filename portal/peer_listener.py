@@ -207,7 +207,7 @@ class _Server(socketserver.TCPServer):
 
 
 @contextmanager
-def local_listener(path, config, *, browser_port):
+def local_listener(path, config, *, browser_port, clock=time.time):
     if (type(config) is not LocalListenerConfig or type(config.port) is not int
             or not 1024 <= config.port <= 65535
             or config.port in DESKTOP_PORTS or config.port == browser_port):
@@ -219,7 +219,7 @@ def local_listener(path, config, *, browser_port):
     with _Server((LOOPBACK, config.port), _Handler) as server:
         server.context = context
         server.leaf = leaf
-        server.registry = PairingRegistry(path, admin_public_key=config.admin_public_key)
+        server.registry = PairingRegistry(path, admin_public_key=config.admin_public_key, clock=clock)
         server.validator = _validator()
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1},
                                   name="ltm-d19-local-listener", daemon=True)

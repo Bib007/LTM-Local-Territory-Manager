@@ -14,15 +14,24 @@ def private_key_path(key_file):
     path = Path(key_file)
     if os.name != "posix" or not path.is_absolute():
         raise ValueError("Peer key storage unavailable")
-    info = path.lstat()
-    parent = path.parent.lstat()
-    if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1 or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) & 0o077
-            or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
-            or stat.S_IMODE(parent.st_mode) & 0o077):
-        raise ValueError("Peer key storage unavailable")
-    return str(path)
+    try:
+        info = path.lstat()
+        parent = path.parent.lstat()
+        if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & 0o077
+                or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+                or stat.S_IMODE(parent.st_mode) & 0o077):
+            raise ValueError("Peer key storage unavailable")
+        for ancestor in path.parents:
+            info = ancestor.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or
+                    (info.st_mode & 0o022 and not
+                     (info.st_mode & stat.S_ISVTX and info.st_uid == 0))):
+                raise ValueError("Peer key storage unavailable")
+        return str(path)
+    except OSError:
+        raise ValueError("Peer key storage unavailable") from None
 
 
 
@@ -43,7 +52,7 @@ def connect_local_peer(*, port, endpoint, expected_fingerprint,
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.load_verify_locations(cafile=str(ca_file))
-    context.load_cert_chain(certfile=str(cert_file), keyfile=private_key_path(key_file))
+    context.load_cert_chain(certfile=str(cert_file), keyfile=private_key_path(key_file), password=lambda: "")
     raw = None
     secure = None
     try:

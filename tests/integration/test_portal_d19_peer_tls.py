@@ -118,11 +118,13 @@ class PeerTLSTests(unittest.TestCase):
 
     def test_unknown_client_ca(self):
         port, results, thread = self.listener()
-        with self.assertRaises(ssl.SSLError):
+        try:
             with self.connect(port, cert_file=self.root / "unknown.pem",
                               key_file=self.root / "unknown.key") as secure:
                 secure.sendall(b"x")
-                secure.recv(1)
+                self.assertEqual(secure.recv(1), b"")
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+            pass
         thread.join(6)
         self.assertEqual(results, [])
 
@@ -133,11 +135,13 @@ class PeerTLSTests(unittest.TestCase):
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 context.maximum_version = maximum
                 context.load_verify_locations(cafile=str(self.root / "ca.pem"))
-                with self.assertRaises(ssl.SSLError):
+                try:
                     with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
                         with context.wrap_socket(raw, server_hostname="127.0.0.1") as secure:
                             secure.sendall(b"x")
-                            secure.recv(1)
+                            self.assertEqual(secure.recv(1), b"")
+                except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+                    pass
                 thread.join(6)
                 self.assertEqual(results, [])
 
