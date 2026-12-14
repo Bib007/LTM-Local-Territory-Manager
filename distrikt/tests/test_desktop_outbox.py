@@ -530,19 +530,35 @@ class DesktopOutboxTests(unittest.TestCase):
     def test_r2_statement_abort_stale_trigger_delta_cannot_commit(self):
         self.fixture(self.cards)
         before = self.transaction_snapshot()
-        first, second = sorted(self.cards)[:2]
-        with self.assertRaises(OutboxQuarantined):
-            with self.store.transaction():
-                # SQLite ABORT undoes this statement, but not earlier Python
-                # AFTER-trigger callbacks. The transaction itself remains open.
-                with self.assertRaises(sqlite3.IntegrityError):
-                    self.store.db.execute("UPDATE OR ABORT cards.records SET payload=CASE "
-                        "WHEN id=? THEN json_set(payload,'$.last_completed','2000-01-01') "
-                        "ELSE NULL END WHERE id IN (?,?)", (first,first,second))
-                self.assertTrue(self.store.db.in_transaction)
-                self.assertIn(("cards",first), self.store._desktop_outbox.active.changes)
-                self.assertFalse(self.store._desktop_outbox.active.denied)
-        self.assertEqual(self.transaction_snapshot(), before)
+        seen = []
+        def fail_second_row(raw):
+            record = json.loads(raw)
+            seen.append(record["id"])
+            if len(seen) == 2:
+                # A scalar SQL evaluation failure before the second row's
+                # update, not a denial by the D20 record trigger.
+                raise ValueError("fictional statement failure")
+            record["last_completed"] = "2000-01-01"
+            return json.dumps(record, ensure_ascii=False)
+
+        self.store.db.create_function("r2_fail_second_row", 1, fail_second_row)
+        try:
+            with self.assertRaises(OutboxQuarantined):
+                with self.store.transaction():
+                    # SQLite rolls back this statement, but not earlier Python
+                    # AFTER-trigger callbacks. The transaction stays open.
+                    with self.assertRaises(sqlite3.OperationalError):
+                        self.store.db.execute("UPDATE cards.records SET payload=r2_fail_second_row(payload)")
+                    self.assertEqual(len(seen), 2)
+                    self.assertTrue(self.store.db.in_transaction)
+                    ticket = self.store._desktop_outbox.active
+                    self.assertIn(("cards",seen[0]), ticket.changes)
+                    self.assertFalse(ticket.denied)
+                    self.assertEqual(self.store.require("cards",seen[0]).get("last_completed"),
+                                     json.loads(ticket.changes[("cards",seen[0])][0][1]).get("last_completed"))
+            self.assertEqual(self.transaction_snapshot(), before)
+        finally:
+            self.store.db.create_function("r2_fail_second_row", 1, None)
 
     def test_r2_untracked_actual_delta_rejected_before_outbox_persistence(self):
         self.fixture(self.cards)
