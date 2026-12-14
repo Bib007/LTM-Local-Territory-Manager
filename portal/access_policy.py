@@ -22,6 +22,8 @@ PHYSICAL = "own_physical_loan"
 DESKTOP_CALENDAR_RULE = "desktop_four_calendar_months_v1"
 
 
+from .domain_guard import require_domain
+
 class AccessDenied(PermissionError):
     def __init__(self):
         super().__init__("Access denied")
@@ -237,6 +239,7 @@ class AccessPolicy:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _rows(self, sql, args=()):
+        require_domain(self._db)
         require(self._db.in_transaction)
         cursor = self._db.execute(sql, args)
         names = [item[0] for item in cursor.description]
@@ -256,6 +259,7 @@ class AccessPolicy:
                 and proof.issued_at <= now < proof.expires_at)
 
     def _actor(self, session):
+        require_domain(self._db)
         require(type(session) is Session and session.kind == "authenticated"
                 and not emergency_stopped(self._db))
         uuid(session.account_id)

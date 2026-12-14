@@ -8,6 +8,8 @@ import hashlib
 from dataclasses import dataclass
 from uuid import uuid4
 
+from .domain_guard import require_domain
+
 from . import content_profile as profile
 from .access_policy import (
     AccessDenied, AccessPolicy, DIGITAL, PHYSICAL, DigitalLoanStatus, Freshness, require,
@@ -142,6 +144,7 @@ class ProtectedCardDelivery(Reservations):
         return data
 
     def _material_receipt(self, digest, scope):
+        require_domain(self._db)
         if digest is None or scope not in (DIGITAL, PHYSICAL):
             return None
         kind = "card.projection.upsert" if scope == DIGITAL else "physical.loan.project"
@@ -169,6 +172,7 @@ class ProtectedCardDelivery(Reservations):
         )
 
     def _material(self, data, material):
+        require_domain(self._db)
         require(material is not None and material[:2] ==
                 (data["projection_revision"], data["card_revision"]))
         full = dict(data, card=_load(material[3]))
@@ -368,6 +372,7 @@ class ProtectedCardDelivery(Reservations):
             return {"assignments": result}
 
     def deliver(self, policy, session, evidence):
+        require_domain(self._db)
         require(type(policy) is AccessPolicy and policy._db is self._db and policy._authority is self
                 and type(evidence) is VerifiedEnvelope
                 and evidence.operation in ("cards.detail", "cards.s12"))

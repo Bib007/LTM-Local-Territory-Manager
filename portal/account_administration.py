@@ -8,6 +8,8 @@ Call inside the inbox/domain transaction; the caller owns commit and ACK.
 import sqlite3
 from dataclasses import dataclass
 
+from .domain_guard import require_domain
+
 from .access_policy import (
     AccessDenied, Authorization, Freshness, ROLES, emergency_stopped, positive, require, uuid,
 )
@@ -75,6 +77,7 @@ class AccountAdministration:
         self._freshness_for = freshness_for
 
     def _instance(self):
+        require_domain(self._db)
         require(self._db.in_transaction)
         rows = self._db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
         require(len(rows) == 1 and rows[0][2] == 0)
@@ -163,6 +166,7 @@ class AccountAdministration:
         is sufficient by itself. A current enabled domain admin is mandatory.
         Never mutate a loan, reservation, grant or synchronization watermark.
         """
+        require_domain(self._db)
         require(self._db.in_transaction and type(command) is EmergencyStopCommand
                 and self._db.execute("PRAGMA user_version").fetchone()[0] >= 16
                 and self._db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
@@ -201,6 +205,7 @@ class AccountAdministration:
         busy/stale read transaction fails; the caller must retry the whole
         transaction, never reuse verified evidence from an old transaction.
         """
+        require_domain(self._db)
         require(self._db.in_transaction and type(command) is AccountCommand)
         require(self._db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
         self._db.execute("SAVEPOINT b10_account")

@@ -14,6 +14,8 @@ from typing import Protocol
 
 import rfc8785
 
+from .domain_guard import require_domain
+
 from .access_policy import (
     AccessDenied, AccessPolicy, DIGITAL, PHYSICAL, DigitalLoanStatus, Freshness,
     Projection, day, positive, require, uuid,
@@ -106,6 +108,7 @@ class CardAssignments:
     @contextmanager
     def _atomic(self):
         db = self._db
+        require_domain(db)
         require(db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
         db.execute("SAVEPOINT c16_operation")
         try:
@@ -165,6 +168,7 @@ class CardAssignments:
         return replace(auth, freshness=self._fresh(auth.freshness))
 
     def _record(self, card_id):
+        require_domain(self._db)
         require(self._db.in_transaction)
         return self._db.execute("""SELECT projection_revision,scope,active,
             generation_high_water,payload,grant_payload FROM c16_projections
@@ -183,6 +187,7 @@ class CardAssignments:
                           None if row[5] is None else _load(row[5]))
 
     def digital_loan_status(self, loan_id):
+        require_domain(self._db)
         require(self._db.in_transaction and self._source is not None)
         status = self._source.digital_loan_status(uuid(loan_id))
         if status is None:
@@ -250,6 +255,7 @@ class CardAssignments:
         return "events", "c16_receipts"
 
     def _record_incoming(self, event, digest):
+        require_domain(self._db)
         require(not self._event_exists(event["event_id"]))
         table, receipts = self._incoming_tables(event)
         columns = tuple(k for k in ENVELOPE if k != "payload")
@@ -328,6 +334,7 @@ class CardAssignments:
         return frozenset()
 
     def _project(self, data, old, *, digital):
+        require_domain(self._db)
         expected = PROJECTION | ({"generation", "handover_id"} if digital else PHYSICAL_KEYS)
         extras = self._projection_extras(data, digital=digital)
         require(data.keys() == expected | extras and data["projection_version"] == "1.0.0"
@@ -388,6 +395,7 @@ class CardAssignments:
         return ()
 
     def _grant(self, data, old, evidence):
+        require_domain(self._db)
         require(data.keys() == GRANT_KEYS and old is not None and old[2] == 1
                 and old[1] == DIGITAL and old[5] is None
                 and evidence.handover_confirmed is True)
@@ -401,6 +409,7 @@ class CardAssignments:
         return (original,)
 
     def _invalidate(self, data, old):
+        require_domain(self._db)
         require(old is not None and (old[2] == 1 or self._allow_inactive_invalidation(old, data)))
         keys = {"projection_version", "card_id", "previous_projection_revision",
                 "projection_revision", "scope", "reason"}
@@ -423,6 +432,7 @@ class CardAssignments:
         # Digital invalidation never releases/closes/reassigns an authoritative loan.
 
     def _assignment(self, data, *, generation):
+        require_domain(self._db)
         keys = ("loan_id", "card_id", "publisher_id", "account_id", "card_revision",
                 "loan_revision", "cycle_revision", "auth_revision", "issued_date", "cycle_start")
         for key in keys[:4]:

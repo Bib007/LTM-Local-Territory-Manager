@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from dataclasses import dataclass
 
+from .domain_guard import require_domain
+
 from .access_policy import AccessPolicy, DigitalLoanStatus, DIGITAL, Freshness, require, uuid
 from .card_assignments import CardAssignments, GRANT_KEYS, ENVELOPE, TYPES, _load, _pack, _revision
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
@@ -51,6 +53,7 @@ class Reservations(CardAssignments):
         self._stream_id = uuid(stream_id)
 
     def _latest(self, card):
+        require_domain(self._db)
         return self._db.execute("""SELECT generation,handover_id,card_revision,
             projection_revision,state FROM c64_reservations
             WHERE card_id=? ORDER BY generation DESC LIMIT 1""", (uuid(card),)).fetchone()
@@ -101,6 +104,7 @@ class Reservations(CardAssignments):
         return proof
 
     def _loan_row(self, loan):
+        require_domain(self._db)
         cursor = self._db.execute("SELECT * FROM c64_loans WHERE loan_id=?", (uuid(loan),))
         row = cursor.fetchone()
         return None if row is None else dict(zip((x[0] for x in cursor.description), row))
@@ -138,6 +142,7 @@ class Reservations(CardAssignments):
         return "events", "c64_outbox"
 
     def _append(self, kind, payload, request_id, operation_id, *, desktop_peer=None):
+        require_domain(self._db)
         i, epoch = self._instance()
         pinned = journal_peer(self._db)
         stream = bound_stream(self._db,"portal")
@@ -345,6 +350,7 @@ class Reservations(CardAssignments):
             return self._result(self._loan_row(loan))
 
     def _close_loan(self, row, payload, request_id, operation_id, *, desktop_peer=None):
+        require_domain(self._db)
         """One authoritative P closure; never surrender or release ownership."""
         card, generation, loan = row["card_id"], row["generation"], row["loan_id"]
         latest = self._latest(card)
@@ -369,6 +375,7 @@ class Reservations(CardAssignments):
         return returned, revision
 
     def _extra_event(self, event, evidence):
+        require_domain(self._db)
         # C16 has already handled byte-exact event duplicates. A different
         # event reusing a request or operation identity is a conflict, not a
         # second command; the receipt shares the incoming event transaction.

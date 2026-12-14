@@ -4,6 +4,10 @@ import ssl
 import os
 import stat
 import time
+import tempfile
+import threading
+import weakref
+from cryptography import x509
 from pathlib import Path
 
 
@@ -67,3 +71,67 @@ def presented_client_fingerprint(connection):
             or not ssl.cert_time_to_seconds(info["notBefore"]) <= now < ssl.cert_time_to_seconds(info["notAfter"])):
         raise ValueError("Peer transport rejected")
     return hashlib.sha256(certificate).hexdigest()
+
+class BoundPortalTLS:
+    """Synthetic acceptor; never adopt arbitrary established sockets.
+
+    The leaf bytes loaded by OpenSSL are exactly those fingerprinted here.
+    Each handshake gets a fresh context. Trusted local Python/OS process
+    is the boundary, not a remote request.
+    """
+    def __init__(self, *, ca_file, cert_file, key_file):
+        self._ca = Path(ca_file)
+        self._key = Path(key_file)
+        self._pem = Path(cert_file).read_bytes()
+        if self._pem.count(b"-----BEGIN CERTIFICATE-----") != 1:
+            raise ValueError("Peer transport rejected")
+        self._leaf = x509.load_pem_x509_certificate(self._pem)
+        self._pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(self._pem.decode("ascii"))).hexdigest()
+        self._connections = weakref.WeakKeyDictionary()
+        self._lock = threading.RLock()
+
+    def wrap(self, raw, *, binding, credential_id):
+        binding.checked()
+        if binding.portal_pin != self._pin:
+            raw.close()
+            raise ValueError("Peer transport rejected")
+        try:
+            with tempfile.TemporaryDirectory(prefix="ltm-d21-tls-") as directory:
+                cert = Path(directory)/"leaf.pem"
+                cert.write_bytes(self._pem)
+                context = server_context(ca_file=self._ca,cert_file=cert,key_file=self._key)
+            secure = context.wrap_socket(raw,server_side=True)
+        except BaseException:
+            raw.close()
+            raise
+        try:
+            if presented_client_fingerprint(secure) != binding.desktop_pin:
+                raise ValueError("Peer transport rejected")
+            with self._lock:
+                self._connections[secure] = (context,secure._sslobj,secure.fileno(),binding,credential_id)
+            self.local_pin(secure,binding=binding,credential_id=credential_id)
+            return secure
+        except BaseException:
+            secure.close()
+            raise
+
+    def _now(self):
+        return time.time()
+
+    def local_pin(self, connection, *, binding, credential_id):
+        if not isinstance(connection,ssl.SSLSocket):
+            raise ValueError("Peer transport rejected")
+        with self._lock:
+            record = self._connections.get(connection)
+            if (record is None or connection.fileno() < 0 or connection.context is not record[0]
+                    or connection._sslobj is not record[1] or connection.fileno() != record[2]
+                    or record[3:] != (binding,credential_id) or binding.portal_pin != self._pin
+                    or connection.session_reused):
+                raise ValueError("Peer transport rejected")
+            now = self._now()
+            peer = connection.getpeercert()
+            if (not self._leaf.not_valid_before_utc.timestamp() <= now < self._leaf.not_valid_after_utc.timestamp()
+                    or not peer or not ssl.cert_time_to_seconds(peer["notBefore"]) <= now < ssl.cert_time_to_seconds(peer["notAfter"])
+                    or presented_client_fingerprint(connection) != binding.desktop_pin):
+                raise ValueError("Peer transport rejected")
+            return self._pin

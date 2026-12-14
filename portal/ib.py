@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 from uuid import uuid4
 
+from .domain_guard import require_domain
+
 from . import content_profile as profile
 from .access_policy import DIGITAL, day, emergency_stopped, require, sequence, string, uuid
 from .card_assignments import _load, _pack, _revision
@@ -62,6 +64,7 @@ class IBChanges(ProtectedCardDelivery):
         self._ib_routes["ib.cases"] = Route(self._validator("ib.cases"), self.case_status, self.case_status)
 
     def _ib_gate(self):
+        require_domain(self._db)
         require(self._db.in_transaction and self._synthetic_ib_enabled is True
                 and not emergency_stopped(self._db))
 
@@ -150,6 +153,7 @@ class IBChanges(ProtectedCardDelivery):
         return proofs
 
     def _ib_projection(self, card):
+        require_domain(self._db)
         return self._db.execute("SELECT projection_revision,generation,extras FROM c65_projection_ib WHERE card_id=?",
                                 (card,)).fetchone()
 
@@ -255,6 +259,7 @@ class IBChanges(ProtectedCardDelivery):
         return before, (actor.freshness, *proofs), entries, addresses
 
     def _cases(self, card):
+        require_domain(self._db)
         return (
             self._db.execute("SELECT * FROM c65_cases WHERE card_id=? ORDER BY case_id", (card,)).fetchall(),
             self._db.execute("""SELECT r.* FROM c65_results r JOIN c65_cases c ON r.case_id=c.case_id
