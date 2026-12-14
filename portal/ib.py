@@ -317,7 +317,7 @@ class IBChanges(ProtectedCardDelivery):
             final_checks.append(result.final_check)
             return result.result
 
-    def _receipt(self, session, evidence, data):
+    def _ib_receipt(self, session, evidence, data):
         rows = self._db.execute("""SELECT case_id,request_id,operation_id,idempotency_key,payload_sha256
             FROM c65_cases WHERE account_id=? AND epoch_id=? AND
             (request_id=? OR operation_id=? OR idempotency_key=?)""",
@@ -345,7 +345,7 @@ class IBChanges(ProtectedCardDelivery):
             require(evidence.operation in OPS)
             binding = self._binding(data)
             before, proofs, entries, addresses = self._authorized(policy,session,binding)
-            existing = self._receipt(session,evidence,data)
+            existing = self._ib_receipt(session,evidence,data)
             if existing is not None:
                 return self._finish(policy,session,binding,before,proofs,self._accepted(existing),evidence)
             require(not retry_only)

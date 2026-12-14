@@ -92,6 +92,8 @@ class IBTests(unittest.TestCase):
         self.data,_,_ = self.f.digital(claimed=False)
         self.client = c16.Client(self.fixture).login()
         claim = self.client.send("cards.claim",self.f.body(self.data))
+        self.assertIsInstance(claim,dict,"C64 claim must still work with C65 installed")
+        self.assertIn("loan_id",claim)
         self.binding = self.f.request(self.data,claim["loan_id"])
         self.entry = self.data["ib_entries"][0]
 
