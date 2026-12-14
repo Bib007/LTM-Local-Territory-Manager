@@ -15,7 +15,7 @@ from unittest.mock import patch
 from contextlib import closing
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from desktop_outbox import (Contracts, OutboxQuarantined, SCHEMA, _Ticket, canonical, digest,
+from desktop_outbox import (Contracts, OutboxQuarantined, SCHEMA, OBJECT_MODULES, _Ticket, canonical, digest,
                             durable_replace, guard_path, initial_state, new_uuid, state)
 from store import Store, MODULES
 
@@ -28,11 +28,13 @@ def provision(store, cards, projected=()):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     bindings = {}
-    for loan in store.all("loans", deleted=True) + store.all("loans"):
-        ident = new_uuid()
-        store.db.execute("INSERT INTO main.d20_objects VALUES(?,?,?,?,?)",
-                         ("loans", loan["id"], ident, 1, 1))
-        bindings[loan["id"]] = ident
+    for module in OBJECT_MODULES:
+        legacy = "settings" if module == "main" else module
+        for record in store.all(legacy, deleted=True) + store.all(legacy):
+            ident = new_uuid()
+            store.db.execute("INSERT INTO main.d20_objects VALUES(?,?,?,?,?)",
+                             (module, record["id"], ident, 1, int(module == "loans")))
+            bindings[(module, record["id"])] = ident
     accounts = {}
     for card, ownership in cards:
         loan = store.active_loan(card) if card in projected else None
@@ -42,10 +44,10 @@ def provision(store, cards, projected=()):
             if publisher not in accounts:
                 accounts[publisher] = new_uuid()
                 store.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",
-                                 (publisher, new_uuid(), accounts[publisher]))
+                                 (publisher, bindings[("publishers",publisher)], accounts[publisher]))
         store.db.execute("INSERT INTO main.d20_cards VALUES(?,?,?,?,?,?,?)",
                          (card, new_uuid(), ownership, 1, int(loan is not None),
-                          bindings[loan["id"]] if loan else None,
+                          bindings[("loans",loan["id"])] if loan else None,
                           accounts[loan["publisher_id"]] if loan else None))
     first = initial_state(store.db, *(new_uuid() for _ in range(4)))
     store.db.execute("INSERT INTO main.d20_state VALUES(1,?)", (canonical(first).decode(),))
@@ -135,6 +137,10 @@ class DesktopOutboxTests(unittest.TestCase):
                 raise RuntimeError("fictional failure")
         self.assertEqual(self.store.require("cards", self.cards[1]), before)
         self.assertEqual(self.events(), events)
+        self.assertEqual(self.store._desktop_outbox.verify(), committed)
+        # Repeated no-op UPSERT must not create another revision or event.
+        with self.store.transaction():
+            self.change(self.cards[0])
         self.assertEqual(self.store._desktop_outbox.verify(), committed)
         self.store.close()
         self.store = open_fixture(self.root)
@@ -261,6 +267,16 @@ class DesktopOutboxTests(unittest.TestCase):
         for opener in (Store, open_fixture):
             with self.assertRaises(OutboxQuarantined):
                 opener(self.root)
+
+    def test_live_external_write_quarantines_before_ordinary_read(self):
+        self.fixture(self.cards)
+        with closing(sqlite3.connect(self.root / "kort.sqlite3")) as db:
+            db.execute("UPDATE records SET payload=json_set(payload,'$.name','Fiktiv external')")
+            db.commit()
+        with self.assertRaises(OutboxQuarantined):
+            self.store.get("cards",self.cards[0])
+        with self.assertRaises(OutboxQuarantined):
+            self.store.geo_state()
 
     def test_selective_restore_and_wal_rejected(self):
         self.fixture(self.cards)

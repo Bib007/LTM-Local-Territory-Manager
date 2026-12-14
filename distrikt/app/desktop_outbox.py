@@ -177,8 +177,40 @@ CREATE TABLE main.d20_commits (watermark INTEGER PRIMARY KEY CHECK(watermark>0),
 
 RECORD_MODULES = ("main", "cards", "publishers", "loans", "completions", "ib",
                   "visits", "maps", "geo", "ignored", "notes")
+OBJECT_MODULES = tuple(module for module in RECORD_MODULES if module not in ("cards", "notes"))
 DIRECT = frozenset(("cards", "loans", "completions", "ib", "maps", "notes"))
 GLOBAL = frozenset(("main", "publishers", "visits", "geo", "ignored"))
+
+
+def verify_schema(db):
+    """Refuse unexpected persistent triggers, tables or views before access."""
+    for module in RECORD_MODULES:
+        expected = {"records"}
+        if module == "main":
+            expected.update(("d20_state","d20_events","d20_cards","d20_objects",
+                             "d20_accounts","d20_commits"))
+        elif module == "notes":
+            expected.add("task_images")
+        actual = set(tuple(row) for row in db.execute(
+            "SELECT type,name FROM "+module+".sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
+        require(actual == {("table", name) for name in expected})
+        require(tuple(row[1] for row in db.execute("PRAGMA "+module+".table_info(records)"))
+                == ("id","payload","deleted_at","batch"))
+        require([row[0] for row in db.execute("PRAGMA "+module+".quick_check")] == ["ok"])
+
+
+def external_snapshot(db):
+    """Detect ordinary out-of-band commits/replacements; not host fencing."""
+    result = {}
+    for _, alias, filename in db.execute("PRAGMA database_list"):
+        if alias == "temp":
+            continue
+        path = Path(filename)
+        require(not path.is_symlink())
+        info = path.stat()
+        result[alias] = (info.st_dev, info.st_ino,
+                         db.execute("PRAGMA "+alias+".data_version").fetchone()[0])
+    return result
 
 
 def rows(db, table):
@@ -214,10 +246,11 @@ def verify_bindings(db):
     local = {row[0] for row in db.execute("SELECT id FROM cards.records")}
     registered = {row[0] for row in db.execute("SELECT local_id FROM main.d20_cards")}
     require(local <= registered)
-    loan_ids = {row[0] for row in db.execute("SELECT id FROM loans.records")}
-    mapped_loans = {row[0] for row in db.execute(
-        "SELECT local_id FROM main.d20_objects WHERE module='loans' AND cycle_revision>0")}
-    require(loan_ids <= mapped_loans)
+    for module in OBJECT_MODULES:
+        local_ids = {row[0] for row in db.execute("SELECT id FROM "+module+".records")}
+        mapped_ids = {row[0] for row in db.execute(
+            "SELECT local_id FROM main.d20_objects WHERE module=?", (module,))}
+        require(local_ids <= mapped_ids)
     for local_id, card, ownership, revision, projection, loan, account in rows(db, "main.d20_cards"):
         checked_uuid(card)
         require(ownership in ("desktop", "reserved", "unresolved") and revision > 0)
@@ -240,11 +273,15 @@ def verify_bindings(db):
         record = json.loads(payload)
         require(deleted is None and not record.get("returned") and record["card_id"] == local_id
                 and mapped == account)
-    for _, _, ident, revision, cycle in rows(db, "main.d20_objects"):
+    for module, local_id, ident, revision, cycle in rows(db, "main.d20_objects"):
         checked_uuid(ident)
-        require(revision > 0 and cycle >= 0)
-    for _, publisher, account in rows(db, "main.d20_accounts"):
+        require(module in OBJECT_MODULES and type(local_id) is str and bool(local_id)
+                and revision > 0 and (cycle > 0 if module == "loans" else cycle == 0))
+    for local_id, publisher, account in rows(db, "main.d20_accounts"):
         checked_uuid(publisher); checked_uuid(account)
+        bound = db.execute("SELECT object_id FROM main.d20_objects WHERE module='publishers' AND local_id=?",
+                           (local_id,)).fetchone()
+        require(bound is not None and bound[0] == publisher)
 
 
 def state(db):
@@ -303,8 +340,12 @@ class DesktopOutbox:
         self.poisoned = False
         self.internal = False
         self.last_verified = None
-        # A connection-local authorizer plus triggers covers raw record SQL,
-        # including old and new identity, soft deletion and undo. Unknown tables,
+        self.external = None
+        verify_schema(self.db)
+        # AFTER row triggers see the actual INSERT/UPDATE/DELETE (SQLite
+        # BEFORE INSERT fires even for UPSERT's UPDATE branch). A trigger
+        # denial rolls back the statement; ticket.denied prevents any commit.
+        # The authorizer and triggers cover raw record SQL, including undo. Unknown tables,
         # DDL, direct commit and registry writes are not application entrypoints.
         self.db.execute("PRAGMA recursive_triggers=ON")
         self.db.create_function("d20_record_write", 3, self._record_write)
@@ -318,14 +359,14 @@ class DesktopOutbox:
                                                      ("id","payload","deleted_at","batch")) + ")")
                 self.db.execute(
                     "CREATE TEMP TRIGGER d20_" + module + "_" + operation.lower() +
-                    " BEFORE " + operation + " ON " + module + ".records BEGIN SELECT "
+                    " AFTER " + operation + " ON " + module + ".records BEGIN SELECT "
                     "d20_record_write('" + module + "'," + image(old) + "," + image(new) + "); END")
         self.db.set_authorizer(self._authorize)
 
     def _authorize(self, action, arg1, arg2, database, source):
         deny = sqlite3.SQLITE_DENY
         ok = sqlite3.SQLITE_OK
-        if self.poisoned:
+        if self.poisoned or (self.active is not None and self.active.thread_id != threading.get_ident()):
             return deny
         if action == sqlite3.SQLITE_FUNCTION and arg2 == "d20_record_write":
             if source not in {f"d20_{module}_{op}" for module in RECORD_MODULES
@@ -338,7 +379,7 @@ class DesktopOutbox:
             return ok
         if action == sqlite3.SQLITE_PRAGMA:
             return ok if arg2 is None and arg1 in ("database_list", "journal_mode", "synchronous",
-                                                  "page_size", "freelist_count", "user_version") else deny
+                                                  "page_size", "freelist_count", "user_version", "data_version") else deny
         if action == sqlite3.SQLITE_TRANSACTION:
             if self.active is not None and self.active.thread_id == threading.get_ident():
                 if arg1 in ("BEGIN", "ROLLBACK") or arg1 == "COMMIT" and self.active.attempted:
@@ -361,6 +402,8 @@ class DesktopOutbox:
     def verify(self):
         require(not self.poisoned and not self.db.in_transaction)
         verify_sqlite(self.db, self.root)
+        observed = external_snapshot(self.db)
+        require(self.external is None or self.external == observed)
         current = state(self.db)
         require(read_guard(self.path) == {"status": "committed", "state": current})
         require(current["registry_sha256"] == registry_hash(self.db))
@@ -376,6 +419,8 @@ class DesktopOutbox:
         for key in ("installation_id","peer_id","security_epoch_id","stream_id","commit_id"):
             checked_uuid(current[key])
         require(current["contract_version"] == "1.0.0")
+        require(external_snapshot(self.db) == observed)
+        self.external = observed
         self.last_verified = current
         return current
 
@@ -386,6 +431,7 @@ class DesktopOutbox:
         else:
             require(self.last_verified is not None and read_guard(self.path) ==
                     {"status":"committed","state":self.last_verified})
+            require(external_snapshot(self.db) == self.external)
 
     @contextmanager
     def writer(self):
@@ -546,14 +592,44 @@ class _Ticket:
                 cycle_revision=cycle_revision+1 WHERE module='loans' AND local_id=?""",
                 (int(("loans", ident) not in changed), ident))
             require(updated.rowcount == 1)
-        for local_id in sorted(self.cards if changed else ()):
+        affected = set()
+        card_versions = set()
+        for (module, ident), (before, after) in changed.items():
+            records = [json.loads(row[1]) for row in (before, after) if row is not None]
+            if module == "cards":
+                affected.add(ident)
+                card_versions.add(ident)
+                # Cross-card geometry/identity effects are not proven narrow.
+                if before is None or after is None or before[2:] != after[2:]:
+                    affected.update(self.ownership)
+                else:
+                    old, new = records
+                    if any(old.get(key) != new.get(key)
+                           for key in (set(old)|set(new)) - {"in_folder","last_completed"}):
+                        affected.update(self.ownership)
+            elif module in GLOBAL:
+                affected.update(self.ownership)
+                if module in ("main","geo","ignored"):
+                    card_versions.update(self.ownership)
+            elif module in ("loans","completions","ib","maps","notes"):
+                for record in records:
+                    card = record.get("card_id")
+                    if card:
+                        affected.add(card)
+                        if module in ("ib","maps"):
+                            card_versions.add(card)
+                    elif module in ("ib","maps"):
+                        affected.update(self.ownership)
+                        card_versions.update(self.ownership)
+        for local_id in sorted(affected):
             row = self.db.execute("""SELECT card_id,card_revision,projection_revision,
                 projected_loan_id,projected_account_id FROM main.d20_cards WHERE local_id=?""",
                 (local_id,)).fetchone()
             require(row is not None)
             card, revision, projection, loan, account = row
-            self.db.execute("UPDATE main.d20_cards SET card_revision=? WHERE local_id=?",
-                            (revision+1, local_id))
+            if local_id in card_versions:
+                self.db.execute("UPDATE main.d20_cards SET card_revision=? WHERE local_id=?",
+                                (revision+1, local_id))
             if loan is None:
                 continue
             require(projection > 0)
@@ -600,5 +676,6 @@ class _Ticket:
         require(journal_head(self.db, self.next, self.owner.contracts) == self.next["journal_head_sha256"])
         require(domain_hash(self.db) == self.next["domain_sha256"])
         durable_replace(self.owner.path, {"status": "committed", "state": self.next})
+        require(external_snapshot(self.db) == self.owner.external)
         self.owner.last_verified = self.next
         self.finished = True
