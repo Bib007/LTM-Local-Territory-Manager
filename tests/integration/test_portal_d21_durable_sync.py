@@ -14,6 +14,8 @@ from pathlib import Path
 import socket
 import ssl
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -122,6 +124,11 @@ class CommittedSource:
     def verify_state(self,state):
         self.check()
         return state == self.hello_state()
+
+    def verify_applied_prefix(self, receipts):
+        self.check()
+        return receipts == tuple((event["stream_sequence"],event["event_id"],digest(event))
+                                 for event in self.snapshot["events"])
 
     def hello_state(self):
         s = self.snapshot["state"]
@@ -304,7 +311,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             return {table:db.execute("SELECT * FROM "+table+" ORDER BY 1").fetchall()
                     for table in ("d21_state","d21_inbox","d21_batches","d21_requests","d21_freezes",
                                   "d21_operations","events","c16_source","c16_receipts","c16_projections",
-                                  "cards","assignments","c64_reservations","c64_loans")}
+                                  "cards","assignments","c64_reservations","c64_loans","c64_stream",
+                                  "c64_outbox","c18_return_receipts","d22_action_receipts")}
 
     def claim_evidence(self,source,data):
         body = {k:data[k] for k in ("card_id","generation","card_revision","projection_revision")}
@@ -475,6 +483,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.assertNotIn("completion_id",events[3]["payload"])
             self.assertEqual(db.execute("SELECT loan_revision,cycle_revision,closed_at FROM assignments WHERE loan_id=?",
                 (physical["loan_id"],)).fetchone(),(physical["loan_revision"],physical["cycle_revision"],None))
+        # A fresh OS process opens the same durable synthetic journal while
+        # Desktop TLS is closed; compare immutable bytes, not reconstructed IDs.
+        process = subprocess.run([sys.executable,"-c",
+            "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); "
+            "print('\\n'.join(sorted(r[0].hex() for r in db.execute('SELECT envelope FROM c64_outbox'))))",
+            str(self.path)],check=True,capture_output=True,text=True)
+        self.assertEqual(process.stdout.splitlines(),sorted(_pack(e).hex() for e in events))
         self.inbox = self.new_inbox()
         with self.assertRaises(AccessDenied):
             self.inbox.offline_domain("retain",session=self.session(),evidence=retain)
@@ -487,6 +502,110 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(result["batch"]["events"],events[:2])
         self.assertTrue(result["more_available"])
         self.assertNotIn("ack",result)
+
+
+    def d22_ready_window(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        data = source.snapshot["events"][1]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,data))
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        self.assertIsNotNone(self.inbox._local_window)
+        return source,data
+
+    def test_d22_offline_crash_before_commit_and_quarantine_after_commit(self):
+        source,data = self.d22_ready_window()
+        retain = self.d22_action_evidence(source,data,"loans.retain")
+        self.client.close()
+        self.server.close()
+        before,guard = self.snapshot_portal(),self.inbox.guard.read_bytes()
+        original = ProtectedCardDelivery.retain_loan
+        def crash(api,*args,**kwargs):
+            original(api,*args,**kwargs)
+            raise sqlite3.OperationalError("injected crash before outer commit")
+        with patch.object(ProtectedCardDelivery,"retain_loan",crash),self.assertRaises(sqlite3.OperationalError):
+            self.inbox.offline_domain("retain",session=self.session(),evidence=retain)
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertEqual(self.inbox.guard.read_bytes(),guard)
+        self.assertFalse(self.inbox.pending.exists())
+        from portal import assignment_inbox as module
+        write = module._write_guard
+        def failed_guard(path,value):
+            if path == self.inbox.guard and value["status"] == "committed":
+                raise OSError("injected fsync failure after SQLite commit")
+            write(path,value)
+        with patch.object(module,"_write_guard",side_effect=failed_guard),self.assertRaises(OSError):
+            self.inbox.offline_domain("retain",session=self.session(),evidence=retain)
+        self.assertTrue(self.inbox.pending.exists())
+        self.assertEqual(_read_guard(self.inbox.guard)["status"],"pending")
+        committed = self.snapshot_portal()
+        self.assertEqual(len(committed["c64_outbox"]),2)
+        self.assertEqual(len(committed["d22_action_receipts"]),1)
+        with self.assertRaises(AccessDenied):
+            self.inbox.offline_domain("retain",session=self.session(),evidence=retain)
+        self.inbox = self.new_inbox()
+        server = self.extra_socket(acceptor=self.tls)
+        message = self.sync_message("/v1/sync/exchange",
+            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=100))
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive(_pack(message),endpoint=message["endpoint"],connection=server,source=source)
+        self.assertEqual(self.snapshot_portal(),committed)
+
+    def test_d22_mismatched_guard_and_wrong_poll_bindings_deny(self):
+        source,data = self.d22_ready_window()
+        body = dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=100)
+        message = self.sync_message("/v1/sync/exchange",body)
+        before = self.snapshot_portal()
+        for field in ("peer_id","installation_id","security_epoch_id"):
+            bad = dict(message,**{field:uid()})
+            with self.assertRaises(AccessDenied):
+                self.deliver(source,bad)
+        bad = self.sync_message("/v1/sync/exchange",
+            dict(body,receive_after=dict(stream_id=uid(),sequence=0)))
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,bad)
+        wrong = self.new_inbox(credential=uid())
+        with self.assertRaises(AccessDenied):
+            wrong.receive(_pack(message),endpoint=message["endpoint"],connection=self.server,source=source)
+        unknown = self.extra_socket(context=self.server.context)
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive(_pack(message),endpoint=message["endpoint"],connection=unknown,source=source)
+        from portal.assignment_sync import read_portal_prefix
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(AccessDenied):
+                read_portal_prefix(db,self.binding,self.pstream,maximum=100)
+            db.rollback()
+        self.assertEqual(self.snapshot_portal(),before)
+        from portal.assignment_inbox import _write_guard
+        bad_guard = dict(_read_guard(self.inbox.guard),db_sha256="0"*64)
+        _write_guard(self.inbox.guard,bad_guard)
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,message)
+        with self.assertRaises(AccessDenied):
+            self.inbox.offline_domain("retain",session=self.session(),
+                evidence=self.d22_action_evidence(source,data,"loans.retain"))
+        self.assertEqual(self.snapshot_portal(),before)
+
+    def test_d22_no_renewal_from_wrong_prefix_or_old_hello(self):
+        source,data = self.d22_ready_window()
+        hello = self.sync_message("/v1/sync/hello",{"state":source.hello_state()})
+        with patch.object(source,"verify_applied_prefix",return_value=False):
+            self.deliver(source,hello)
+        self.assertIsNone(self.inbox._local_window)
+        self.deliver(source,hello)
+        self.assertIsNone(self.inbox._local_window)
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        self.assertIsNotNone(self.inbox._local_window)
+        self.client.close()
+        self.server.close()
+        self.ticks += 61
+        before = self.snapshot_portal()
+        with self.assertRaises((AccessDenied,ValueError)):
+            self.inbox.offline_domain("retain",session=self.session(),
+                evidence=self.d22_action_evidence(source,data,"loans.retain"))
+        self.assertEqual(self.snapshot_portal(),before)
 
     def test_d22_read_exact_durable_portal_prefix_without_ack(self):
         self.stage(self.digital,digital=True)

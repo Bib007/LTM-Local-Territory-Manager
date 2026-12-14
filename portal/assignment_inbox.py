@@ -391,6 +391,10 @@ class SyntheticInbox:
                     self._publish_check(db,old,connection,source,window,deadline)
                     return previous[1]
                 if endpoint.endswith("/exchange"):
+                    # A newly observed inbound batch cannot refresh the old
+                    # local source window, even if intake is still blocked.
+                    if "batch" in message["body"]:
+                        self._local_window = None
                     require(not portal_high or "batch" not in message["body"])
                 require(db.execute("""SELECT 1 FROM d21_requests
                     WHERE operation_id=? OR idempotency_key=?""",
@@ -411,9 +415,19 @@ class SyntheticInbox:
                         accounts = AccountAdministration(db,freshness_for=source.account_freshness)
                         api = Reservations(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
                         result = {}
+                        local_ready = False
                         if endpoint.endswith("/hello"):
                             require(message["body"]["state"]["outbound"]["sequence"] >= state["watermark"]
                                     and source.verify_state(message["body"]["state"]) is True)
+                            self._local_window = None
+                            # A matching sequence count alone proves nothing:
+                            # require an exact source witness of every already
+                            # committed D21 envelope identity and hash.
+                            if message["body"]["state"]["outbound"]["sequence"] == state["watermark"]:
+                                verify = getattr(source,"verify_applied_prefix",None)
+                                receipts = tuple(db.execute("SELECT sequence,event_id,envelope_sha256 "
+                                                            "FROM d21_inbox ORDER BY sequence"))
+                                local_ready = callable(verify) and verify(receipts) is True
                             result["outcome"] = "ready"
                         else:
                             batch = message["body"].get("batch")
@@ -450,7 +464,7 @@ class SyntheticInbox:
                 require(_mark(db) == mark and _read_guard(self.guard) == mark)
                 _clear_pending(self.pending)
                 self._publish_check(db,mark,connection,source,window,deadline)
-                if endpoint.endswith("/hello"):
+                if local_ready:
                     self._capture_local_window(db,message,mark,connection,source,window,deadline)
                 return response
 
