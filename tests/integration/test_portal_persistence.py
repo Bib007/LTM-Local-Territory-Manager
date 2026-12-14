@@ -240,7 +240,8 @@ class PersistentStorage(unittest.TestCase):
                 conn.execute("UPDATE assignments SET closed_at='2026-01-02' WHERE loan_id=?",(loan,))
                 physical = (str(uuid4()),*row[1:4],"own_physical_loan",None,*row[6:])
                 conn.execute(sql,physical)
-                event = (str(uuid4()),"1.0.0",*[str(uuid4()) for _ in range(5)],
+                local,epoch = conn.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
+                event = (str(uuid4()),"1.0.0",local,str(uuid4()),epoch,str(uuid4()),str(uuid4()),
                          "2026-01-01T00:00:00Z",str(uuid4()),1,"digital.claim","a"*64)
                 event_sql = "INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
                 conn.execute(event_sql,event)

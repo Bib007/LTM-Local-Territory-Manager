@@ -90,11 +90,11 @@ def _validate(connection, scripts, version, *, full=False):
     for value in rows[0][:2]:
         if not isinstance(value, str) or str(UUID(value)) != value:
             raise ValueError("Invalid portal identity")
+    try:
+        journal_peer(connection)
+    except AccessDenied:
+        raise ValueError("Inconsistent sync identity history; manual review required") from None
     if full:
-        try:
-            journal_peer(connection)
-        except AccessDenied:
-            raise ValueError("Inconsistent sync identity history; manual review required") from None
         if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Portal database integrity check failed")
         if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:

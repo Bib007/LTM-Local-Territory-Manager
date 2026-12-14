@@ -1,6 +1,14 @@
 """A05 directional identity checks; never rewrite persisted envelopes."""
 from .access_policy import require, uuid
 
+D_EVENTS = frozenset(("reservation.freeze","reservation.grant","reservation.fence","reservation.release",
+    "digital.revoke","physical.retain.result","authorization.snapshot","authorization.revoke","account.invite",
+    "account.disable","ib.case.result","card.projection.upsert","physical.loan.project","projection.invalidate",
+    "group.status.project","congregation.statistics.project","account.recovery.authorize"))
+P_EVENTS = frozenset(("reservation.surrender","digital.claim","digital.retain","digital.return",
+    "physical.retain.request","ib.address.report","ib.note.request","ib.delete.request","ib.date.request",
+    "group.proposal","digital.revoke.result","reservation.fence.result"))
+
 
 def journal_peer(db):
     """Check all classified C16/C64/C65 journal rows against local identity.
@@ -31,6 +39,7 @@ def journal_peer(db):
         remote = outgoing[1]
         uuid(outgoing[3])
         require(source is None or source[1] != outgoing[3])
+    sync = None
     if version >= 19:
         sync = db.execute("SELECT desktop_id,portal_id,epoch_id,desktop_stream,portal_stream FROM d21_state").fetchone()
         if sync:
@@ -54,6 +63,28 @@ def journal_peer(db):
                 "e.contract_version,e.stream_id FROM "+table+" e JOIN "+receipt+
                 " r ON r.event_id=e.event_id"):
             require(outgoing is not None and (i,p,e,s) == outgoing and v == "1.0.0")
+    # Even rows without receipts must have the right wire orientation.
+    # An unpaired bare row does not establish a new authoritative peer.
+    observed_peer = remote
+    streams = {}
+    if source:
+        streams["desktop"] = source[1]
+    if outgoing:
+        streams["portal"] = outgoing[3]
+    if sync:
+        streams.update(desktop=sync[3],portal=sync[4])
+    for table in (("events","c65_events") if version >= 17 else ("events",)):
+        for i,p,e,v,s,event in db.execute("SELECT installation_id,peer_id,security_epoch_id,"
+                "contract_version,stream_id,event_type FROM "+table):
+            require(event in D_EVENTS or event in P_EVENTS)
+            direction = "desktop" if event in D_EVENTS else "portal"
+            other = i if direction == "desktop" else p
+            require((p if direction == "desktop" else i) == local and e == epoch
+                    and v == "1.0.0" and uuid(other) != local
+                    and (observed_peer is None or observed_peer == other))
+            observed_peer = other
+            require(streams.setdefault(direction,uuid(s)) == s)
+    require(len(set(streams.values())) == len(streams))
     return remote
 
 def bound_stream(db, direction):

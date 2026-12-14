@@ -3,7 +3,7 @@
 The expected binding, stream IDs and watermarks must come from local trusted
 state. Parsing a valid message does NOT prove a guard, a freeze, an ACK, or
 an event commit. This module is deliberately not mounted in D19 or the
-browser service; G41 and the transactional receiver are still required.
+browser service; the separate synthetic receiver does not satisfy G41.
 """
 import hashlib
 import json
