@@ -28,11 +28,21 @@ CREATE TABLE c65_cases (
     UNIQUE(account_id,epoch_id,request_id),
     UNIQUE(account_id,epoch_id,operation_id),
     UNIQUE(account_id,epoch_id,idempotency_key),
+    CHECK((kind='ib.address.report' AND ib_id IS NOT NULL AND address_id IS NOT NULL
+           AND expected_ib_revision IS NULL AND note_sha256 IS NULL
+           AND status IN ('pending_desktop','rejected','conflict','new_in_desktop'))
+       OR (kind='ib.note.request' AND address_id IS NULL AND expected_ib_revision IS NULL
+           AND note_sha256 IS NOT NULL AND status<>'pending_desktop')
+       OR (kind IN ('ib.delete.request','ib.date.request') AND ib_id IS NOT NULL
+           AND address_id IS NULL AND expected_ib_revision IS NOT NULL AND note_sha256 IS NULL
+           AND status IN ('pending_admin','approved','rejected','conflict'))),
     FOREIGN KEY(card_id,generation) REFERENCES c64_reservations(card_id,generation)
 ) STRICT;
 CREATE INDEX c65_cases_card ON c65_cases(card_id,generation,projection_revision);
 CREATE UNIQUE INDEX c65_pending_address ON c65_cases(card_id,address_id)
     WHERE kind='ib.address.report' AND status='pending_desktop';
+CREATE UNIQUE INDEX c65_pending_note ON c65_cases(card_id,note_sha256)
+    WHERE kind='ib.note.request' AND status='pending_admin';
 CREATE UNIQUE INDEX c65_pending_target ON c65_cases(card_id,ib_id)
     WHERE kind IN ('ib.delete.request','ib.date.request') AND status='pending_admin';
 CREATE TABLE c65_results (

@@ -8,9 +8,9 @@ from zoneinfo import ZoneInfo
 from uuid import uuid4
 
 from . import content_profile as profile
-from .access_policy import DIGITAL, day, emergency_stopped, require, sequence, uuid
+from .access_policy import DIGITAL, day, emergency_stopped, require, sequence, string, uuid
 from .card_assignments import _load, _pack, _revision
-from .card_delivery import ProtectedCardDelivery, REQUEST_KEYS, REVISION_KEYS, _details, _digest, _text
+from .card_delivery import ProtectedCardDelivery, REQUEST_KEYS, REVISION_KEYS, _details, _digest
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
 from .reservations import _time_from_evidence
 
@@ -23,6 +23,12 @@ OPS = {
 }
 OPEN = frozenset(("pending_desktop", "pending_admin"))
 TERMINAL = frozenset(("approved", "rejected", "conflict", "new_in_desktop"))
+
+
+def _note(value):
+    value = string(value, 2000)
+    require(bool(value.strip()) and not any((ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in value))
+    return value
 
 
 @dataclass(frozen=True, repr=False)
@@ -67,17 +73,18 @@ class IBChanges(ProtectedCardDelivery):
 
     def ingest_desktop(self, raw, *, final_checks=None):
         # Before even the exact duplicate path, disable all IB intake.
-        obj = _load(raw)
-        data = obj["payload"]
-        ib = obj["event_type"] == "ib.case.result" or bool(
-            data.keys() & (EXTRAS | {"s12_ib_back"}))
-        if not ib:
-            return super().ingest_desktop(raw, final_checks=final_checks)
-        self._ib_gate()
-        # D66 must retain these guards through its OUTER durable commit.
-        require(type(final_checks) is list)
-        checks = []
         with self._atomic():
+            obj = _load(raw)
+            require(type(obj) is dict and type(obj.get("payload")) is dict)
+            data = obj["payload"]
+            ib = obj.get("event_type") == "ib.case.result" or bool(
+                data.keys() & (EXTRAS | {"s12_ib_back"}))
+            if not ib:
+                return super().ingest_desktop(raw, final_checks=final_checks)
+            self._ib_gate()
+            # D66 must retain these guards through its OUTER durable commit.
+            require(type(final_checks) is list)
+            checks = []
             result = super().ingest_desktop(raw, final_checks=checks)
             def guard():
                 self._ib_gate()
@@ -111,7 +118,7 @@ class IBChanges(ProtectedCardDelivery):
                 require(aid in addresses and aid not in seen_addresses)
                 seen_addresses.add(aid)
             else:
-                _text(entry["approved_note"], 2000)
+                _note(entry["approved_note"])
             entries.append(entry)
         if "ib_count" in data:
             require(type(data["ib_count"]) is int and data["ib_count"] == len(entries))
@@ -188,7 +195,7 @@ class IBChanges(ProtectedCardDelivery):
             if key in data:
                 day(data[key])
         if "note" in data:
-            _text(data["note"], 2000)
+            _note(data["note"])
         return data
 
     @classmethod
@@ -204,15 +211,20 @@ class IBChanges(ProtectedCardDelivery):
                 and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision) ==
                     (session.installation_id,session.epoch_id,session.auth_revision)
                 and _digest(evidence.body) == evidence.payload_sha256
-                and self._clock().timestamp() < evidence.expires_at)
+                and type(evidence.issued_at) is int and type(evidence.expires_at) is int
+                and 0 < evidence.expires_at-evidence.issued_at <= profile.TTL
+                and evidence.issued_at <= self._clock().timestamp() < evidence.expires_at)
         uuid(evidence.request_id)
         uuid(evidence.operation_id)
-        return self._request_body(evidence.operation, evidence.body)
+        body = self._request_body(evidence.operation, evidence.body)
+        require(profile.canonical(body) == evidence.body)
+        return body
 
     def _authorized(self, policy, session, binding):
         self._ib_gate()
         self._require_policy(policy)
         require(binding["auth_revision"] == session.auth_revision)
+        actor, _ = policy._actor(session)
         # Foreign scope must fail BEFORE reading any IB or material BLOB.
         require(self._db.execute("""SELECT 1 FROM assignments WHERE loan_id=? AND card_id=?
             AND account_id=? AND publisher_id=? AND auth_revision=? AND closed_at IS NULL
@@ -228,10 +240,14 @@ class IBChanges(ProtectedCardDelivery):
         require("ib_entries" in full)
         entries = self._validate_entries(full)
         addresses = _details(full)[1]
-        return before, proofs, entries, addresses
+        return before, (actor.freshness, *proofs), entries, addresses
 
     def _cases(self, card):
-        return self._db.execute("SELECT * FROM c65_cases WHERE card_id=? ORDER BY case_id", (card,)).fetchall()
+        return (
+            self._db.execute("SELECT * FROM c65_cases WHERE card_id=? ORDER BY case_id", (card,)).fetchall(),
+            self._db.execute("""SELECT r.* FROM c65_results r JOIN c65_cases c ON r.case_id=c.case_id
+                WHERE c.card_id=? ORDER BY r.case_id,r.case_revision""", (card,)).fetchall(),
+        )
 
     def _finish(self, policy, session, binding, before, proofs, result, evidence=None):
         saved_cases = self._cases(binding["card_id"])
@@ -250,17 +266,39 @@ class IBChanges(ProtectedCardDelivery):
         guard()
         return ProtectedResult(result, guard)
 
+    def _later_approvals(self, binding):
+        # Compare actual verified D stream order, not wall-clock timestamps or
+        # the originating borrower's generation. A decision after a new
+        # projection may affect that new loan; an older decision is already
+        # covered by the newer authoritative projection.
+        i, epoch = self._instance()
+        rows = self._db.execute("""SELECT e.peer_id,e.stream_id,e.stream_sequence
+            FROM c17_material m JOIN events e ON e.payload_sha256=m.payload_sha256
+            JOIN c16_receipts r ON r.event_id=e.event_id
+            WHERE m.card_id=? AND m.projection_revision=? AND e.installation_id=?
+            AND e.security_epoch_id=? AND e.event_type='card.projection.upsert'""",
+            (binding["card_id"],binding["projection_revision"],i,epoch)).fetchall()
+        require(len(rows) == 1)
+        peer, stream, seq = rows[0]
+        return self._db.execute("""SELECT c.kind,c.ib_id,c.expected_ib_revision,c.address_id,c.note_sha256
+            FROM c65_cases c JOIN c65_results r ON r.case_id=c.case_id AND r.case_revision=c.case_revision
+            JOIN events e ON e.event_id=r.event_id
+            WHERE c.card_id=? AND c.status IN ('approved','new_in_desktop')
+            AND e.installation_id=? AND e.security_epoch_id=? AND e.peer_id=? AND e.stream_id=?
+            AND e.stream_sequence>?""",(binding["card_id"],i,epoch,peer,stream,seq)).fetchall()
+
     def _overlay(self, binding, entries):
         deleted, refresh = set(), False
-        for kind, iid, revision, status in self._db.execute("""SELECT kind,ib_id,expected_ib_revision,status
-            FROM c65_cases WHERE card_id=? AND generation=? AND projection_revision=?
-            AND status IN ('approved','new_in_desktop')""",
-            (binding["card_id"],binding["generation"],binding["projection_revision"])):
-            if kind == "ib.delete.request" and status == "approved":
+        ids = {e["ib_id"] for e in entries}
+        revisions = {(e["ib_id"],e["ib_revision"]) for e in entries}
+        for kind, iid, revision, _, _ in self._later_approvals(binding):
+            if kind == "ib.delete.request":
                 deleted.add((iid,revision))
+            elif kind == "ib.date.request":
+                refresh |= (iid,revision) in revisions
             else:
                 # A05 result omits the new authoritative IB revision/content.
-                refresh = True
+                refresh |= iid not in ids
         return [e for e in entries if (e["ib_id"],e["ib_revision"]) not in deleted], refresh
 
     def list_entries(self, policy, session, binding, *, final_checks):
@@ -312,6 +350,7 @@ class IBChanges(ProtectedCardDelivery):
                 return self._finish(policy,session,binding,before,proofs,self._accepted(existing),evidence)
             require(not retry_only)
             kind = OPS[evidence.operation][0]
+            later = self._later_approvals(binding)
             case = str(uuid4())
             card, loan = binding["card_id"],binding["loan_id"]
             payload = {"case_id":case,"case_revision":1}
@@ -322,9 +361,9 @@ class IBChanges(ProtectedCardDelivery):
                 require(any((a["address_id"],a["address_revision"]) ==
                             (aid,data["address_revision"]) for a in addresses))
                 require(not any(e.get("address_id") == aid for e in entries))
+                require(not any(k == kind and a == aid for k,_,_,a,_ in later))
                 require(not self._db.execute("""SELECT 1 FROM c65_cases WHERE card_id=? AND address_id=?
-                    AND (status='pending_desktop' OR (status='new_in_desktop' AND generation=? AND projection_revision=?))""",
-                    (card,aid,binding["generation"],binding["projection_revision"])).fetchone())
+                    AND status='pending_desktop'""",(card,aid)).fetchone())
                 iid = str(uuid4())
                 payload.update(card_id=card,loan_id=loan,address_id=aid,address_revision=data["address_revision"],
                                ib_id=iid,ib_date=self._date(data["ib_date"]))
@@ -333,21 +372,21 @@ class IBChanges(ProtectedCardDelivery):
                 note = data["note"]
                 require(not any(e.get("approved_note") == note for e in entries))
                 notehash = _digest(note.encode("utf-8"))
+                require(not any(k == kind and n == notehash for k,_,_,_,n in later))
                 require(not self._db.execute("""SELECT 1 FROM c65_cases WHERE card_id=? AND note_sha256=?
-                    AND (status='pending_admin' OR (status IN ('approved','new_in_desktop')
-                         AND generation=? AND projection_revision=?))""",
-                    (card,notehash,binding["generation"],binding["projection_revision"])).fetchone())
+                    AND status='pending_admin'""",(card,notehash)).fetchone())
                 payload.update(card_id=card,loan_id=loan,note=note,ib_date=self._date(data["ib_date"]))
             else:
                 iid, expected = data["ib_id"],data["expected_ib_revision"]
                 require(any((e["ib_id"],e["ib_revision"]) == (iid,expected) for e in entries))
+                require(not any(k in ("ib.delete.request","ib.date.request") and (j,r) == (iid,expected)
+                                for k,j,r,_,_ in later))
                 require(not self._db.execute("""SELECT 1 FROM c65_cases WHERE card_id=? AND ib_id=?
-                    AND kind IN ('ib.delete.request','ib.date.request') AND
-                    (status='pending_admin' OR (status='approved' AND generation=? AND projection_revision=?))""",
-                    (card,iid,binding["generation"],binding["projection_revision"])).fetchone())
+                    AND kind IN ('ib.delete.request','ib.date.request') AND status='pending_admin'""",(card,iid)).fetchone())
                 payload.update(ib_id=iid,expected_ib_revision=expected)
                 if kind == "ib.date.request":
                     payload["new_date"] = self._date(data["new_date"])
+                    require(any(e["ib_id"] == iid and e["ib_date"] != payload["new_date"] for e in entries))
             event = self._append(kind,payload,evidence.request_id,evidence.operation_id)
             self._db.execute("""INSERT INTO c65_cases
                 (case_id,card_id,loan_id,generation,projection_revision,account_id,epoch_id,auth_revision,

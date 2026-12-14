@@ -1,0 +1,433 @@
+"""C65 synthetic fixtures only. D proof callbacks are NOT production sync."""
+import hashlib
+import sqlite3
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import test_portal_card_assignments as c16
+import test_portal_card_delivery as c17
+from portal.access_policy import AccessDenied, AccessPolicy
+from portal.account_administration import AccountCommand, EmergencyStopCommand
+from portal.card_assignments import _load, _pack
+from portal.ib import IBChanges, IBResultApproval
+from portal.fixtures import generate
+from portal.storage import initialize_fresh, _migrate, _scripts, _validate, MIGRATIONS
+
+NOTE = "TEST-C65-PRIVATE-NOTE"
+TABLES = ("c65_cases","c65_results","c65_projection_ib","events","c64_outbox",
+          "c64_loans","c64_reservations","assignments","c16_source","c16_receipts",
+          "c17_material","b62_domain_requests","b62_nonces")
+
+
+class Setup(c17.Setup):
+    def __init__(self, db, clock=None):
+        self.result_admin = True
+        self.result_verified = True
+        self.enabled = True
+        super().__init__(db,clock)
+
+    def service(self, db, source):
+        super().service(db,source)  # install exact C17 front verification fixture
+        def verify(raw, original):
+            assert db.in_transaction
+            if not self.result_verified:
+                return None
+            event = _load(original)
+            return IBResultApproval(hashlib.sha256(raw).hexdigest(),
+                                    event["event_id"],event["payload_sha256"],
+                                    self.result_admin,self.fresh())
+        source.verify_ib_result = verify
+        return IBChanges(db,self.accounts(db),authority=source,stream_id=self.pstream,
+                         clock=self.clock,synthetic_ib_enabled=self.enabled)
+
+    def today(self):
+        return self.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date()
+
+    def projection(self, physical=False, index=1):
+        data = super().projection(physical=physical,index=index)
+        if not physical:
+            second = {"address_id":str(uuid4()),"address_revision":1,"label":"TEST-C65-SECOND-ADDRESS"}
+            data["card"]["addresses"].append(second)
+            data["ib_entries"] = [dict(ib_id=str(uuid4()),ib_revision=1,
+                address_id=second["address_id"],ib_date=(self.today()-timedelta(days=2)).isoformat())]
+            data["ib_count"] = 1
+        return data
+
+    def event(self, kind, payload, **kw):
+        raw = super().event(kind,payload,**kw)
+        if "ib_entries" in payload and kw.get("register",True):
+            minimal = {k:v for k,v in payload.items() if k not in ("card","ib_entries","ib_count")}
+            minimal["card"] = {"base":payload["card"]["base"]}
+            self.db.execute("INSERT OR IGNORE INTO test_c16_proofs VALUES (?)",(_pack(minimal),))
+        return raw
+
+    def apply_event(self, raw):
+        with self.tx():
+            checks = []
+            applied = self.api.ingest_desktop(raw,final_checks=checks)
+            for check in checks:
+                assert self.clock() < check()
+            return applied
+
+    def ingest(self, kind, payload, **kw):
+        raw = self.event(kind,payload,**kw)
+        self.apply_event(raw)
+        return raw
+
+
+class IBTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = c16.Fixture()
+        self.addCleanup(self.fixture.close)
+        self.f = Setup(self.fixture.db,clock=self.fixture.clock)
+        self.bind()
+        self.data,_,_ = self.f.digital(claimed=False)
+        self.client = c16.Client(self.fixture).login()
+        claim = self.client.send("cards.claim",self.f.body(self.data))
+        self.binding = self.f.request(self.data,claim["loan_id"])
+        self.entry = self.data["ib_entries"][0]
+
+    def bind(self):
+        self.fixture.transport._b11._authority = self.f.api
+        self.fixture.transport._routes = self.f.api.routes()
+
+    def body(self, **kw):
+        return dict(self.binding,idempotency_key=str(uuid4()),**kw)
+
+    def address(self, **kw):
+        a = self.data["card"]["addresses"][0]
+        args = dict(address_id=a["address_id"],address_revision=a["address_revision"],ib_date=self.f.today().isoformat())
+        args.update(kw)
+        return self.body(**args)
+
+    def note(self, **kw):
+        args = dict(note=NOTE,ib_date=self.f.today().isoformat())
+        args.update(kw)
+        return self.body(**args)
+
+    def target(self, **kw):
+        args = dict(ib_id=self.entry["ib_id"],expected_ib_revision=self.entry["ib_revision"])
+        args.update(kw)
+        return self.body(**args)
+
+    def snapshot(self):
+        return {t:self.f.db.execute("SELECT * FROM "+t+" ORDER BY rowid").fetchall() for t in TABLES}
+
+    def reject(self, op, body, client=None, **kw):
+        client = client or self.client
+        msg = client.prepare(op,body,**kw)
+        reply = client.wire(msg)
+        self.assertNotIn(NOTE,reply.body)
+        self.assertNotIn(c17.ADDRESS,reply.body)
+        if reply.encrypted:
+            result = client.open(reply,msg)
+            self.assertEqual(result["status"],"rejected")
+            self.assertEqual(result["error"]["message"],"Denied")
+        else:
+            self.assertEqual((reply.status,reply.body),(400,"DENIED"))
+
+    def read_list(self, session=None):
+        with self.f.tx():
+            checks = []
+            api = self.f.api
+            result = api.list_entries(AccessPolicy(self.f.db,api,clock=self.f.clock),
+                                      session or self.f.session(),self.binding,final_checks=checks)
+            self.assertEqual(len(checks),1)
+            self.assertLess(self.f.clock(),checks[0]())
+            return result
+
+    def case(self, case):
+        return self.client.send("ib.cases",dict(self.binding,case_id=case))
+
+    def result(self, case, status, *, revision=2, **kw):
+        return self.f.event("ib.case.result",dict(case_id=case,case_revision=revision,status=status,**kw))
+
+    def test_flag_default_off_and_stale_routes_block_all_operations(self):
+        default = IBChanges(self.f.db,self.f.accounts(self.f.db),authority=self.f.source,
+                            stream_id=self.f.pstream,clock=self.f.clock)
+        self.assertFalse(any(op.startswith("ib.") for op in default.routes()))
+        self.f.api._synthetic_ib_enabled = False
+        before = self.snapshot()
+        for op, body in (("ib.address.reports",self.address()),("ib.note.requests",self.note()),
+                         ("ib.delete.requests",self.target()),
+                         ("ib.date.requests",self.target(new_date=self.f.today().isoformat())),
+                         ("ib.cases",dict(self.binding,case_id=str(uuid4())))):
+            self.reject(op,body)
+        with self.assertRaises(AccessDenied):
+            self.read_list()
+        raw = self.result(str(uuid4()),"rejected")
+        with self.assertRaises(AccessDenied):
+            self.f.apply_event(raw)
+        self.assertEqual(self.snapshot(),before)
+        self.assertIn("addresses",self.client.send("cards.detail",self.binding))
+        self.assertTrue(self.client.send("loans.return",self.body(complete=False))["closed"])
+
+    def test_list_address_auto_path_durable_notification_exact_retry(self):
+        self.assertEqual(self.read_list(),{"entries":[self.entry],"requires_refresh":False})
+        body = self.address()
+        msg = self.client.prepare("ib.address.reports",body)
+        reply = self.client.wire(msg)
+        self.assertTrue(reply.encrypted)
+        self.assertNotIn(body["address_id"],reply.body)
+        receipt = self.client.open(reply,msg)
+        self.assertTrue(receipt["accepted"])
+        case = receipt["case_id"]
+        event = self.f.outgoing()[-1]
+        self.assertEqual(event["event_type"],"ib.address.report")
+        self.assertEqual(event["payload"]["case_id"],case)
+        self.assertEqual(event["payload"]["address_revision"],body["address_revision"])
+        self.assertEqual(self.case(case),dict(case_id=case,case_revision=1,pending_desktop=True))
+        self.assertEqual(self.client.send("ib.address.reports",body,request_id=msg["request_id"],
+                                         operation_id=msg["operation_id"]),receipt)
+        self.reject("ib.address.reports",self.address())
+        self.reject("ib.address.reports",dict(body,ib_date=(self.f.today()-timedelta(days=1)).isoformat()),
+                    request_id=msg["request_id"],operation_id=msg["operation_id"])
+        self.f.result_admin = False  # O03 requires NO manual review for list address.
+        raw = self.result(case,"new_in_desktop",ib_id=event["payload"]["ib_id"])
+        self.assertTrue(self.f.apply_event(raw))
+        self.assertFalse(self.f.apply_event(raw))
+        self.assertEqual(self.case(case)["status"],"new_in_desktop")
+        self.assertEqual(self.f.db.execute("SELECT case_revision,status FROM c65_results").fetchall(),
+                         [(2,"new_in_desktop")])
+        self.assertTrue(self.read_list()["requires_refresh"])
+        self.assertEqual(self.client.send("ib.address.reports",body,request_id=msg["request_id"],
+                                         operation_id=msg["operation_id"]),receipt)
+        for op, payload in (("cards.detail",self.binding),("cards.mine",{}),("cards.available",{}),
+                            ("cards.s12",self.binding)):
+            self.assertNotIn("ib_entries",str(self.client.send(op,payload)))
+            self.assertNotIn(self.entry["ib_id"],str(self.client.send(op,payload)))
+
+    def test_manipulated_binding_foreign_and_dates(self):
+        before = self.snapshot()
+        for body in (self.address(address_revision=2),self.address(address_id=str(uuid4())),
+                     self.address(address_id=self.entry["address_id"]),
+                     self.address(ib_date="2026-02-30"),
+                     self.address(ib_date=(self.f.today()+timedelta(days=1)).isoformat()),
+                     dict(self.address(),generation=2),dict(self.address(),loan_revision=2),
+                     dict(self.address(),projection_revision=2),dict(self.address(),auth_revision=2),
+                     dict(self.address(),account_id=self.f.a),
+                     dict(self.address(),generation=None)):
+            self.reject("ib.address.reports",body)
+        self.reject("ib.note.requests",self.note(ib_date="bad"))
+        self.reject("ib.date.requests",self.target(expected_ib_revision=2,new_date=self.f.today().isoformat()))
+        self.assertEqual(self.snapshot(),before)
+        self.fixture.a,self.fixture.pub = self.f.a2,self.f.pub2
+        other = c16.Client(self.fixture).login()
+        before = self.snapshot()
+        self.reject("ib.address.reports",self.address(),client=other)
+        self.reject("ib.delete.requests",self.target(),client=other)
+        with self.assertRaises(AccessDenied):
+            self.read_list(self.f.session(other=True))
+        self.assertEqual(self.snapshot(),before)
+
+    def test_admin_note_and_delete_approval_rejection_and_no_reopen(self):
+        n = self.client.send("ib.note.requests",self.note())["case_id"]
+        self.assertEqual(self.case(n)["status"],"pending_admin")
+        self.reject("ib.note.requests",self.note())
+        self.reject("ib.approve",dict(case_id=n,admin=True))
+        self.f.result_admin = False
+        raw = self.result(n,"new_in_desktop",ib_id=str(uuid4()))
+        before = self.snapshot()
+        with self.assertRaises(AccessDenied):
+            self.f.apply_event(raw)
+        self.assertEqual(self.snapshot(),before)
+        self.f.result_admin = True
+        self.f.apply_event(raw)
+        self.assertEqual(self.case(n)["status"],"new_in_desktop")
+        self.assertNotIn(NOTE,str(self.read_list()))
+        d = self.client.send("ib.delete.requests",self.target())["case_id"]
+        self.assertEqual(self.case(d)["status"],"pending_admin")
+        self.reject("ib.delete.requests",self.target())
+        self.reject("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+        self.f.apply_event(self.result(d,"rejected"))
+        self.assertEqual(self.read_list()["entries"],[self.entry])
+        new = self.client.send("ib.delete.requests",self.target())["case_id"]
+        raw = self.result(new,"approved",ib_id=self.entry["ib_id"])
+        self.f.apply_event(raw)
+        self.assertEqual(self.case(new)["status"],"approved")
+        self.assertEqual(self.read_list()["entries"],[])
+        with self.assertRaises(AccessDenied):
+            self.f.apply_event(self.result(new,"pending_admin",revision=3))
+        self.reject("ib.delete.requests",self.target())
+        self.reject("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+
+    def test_date_expected_revision_future_and_refresh(self):
+        self.reject("ib.date.requests",self.target(new_date=self.entry["ib_date"]))
+        self.reject("ib.date.requests",self.target(new_date=(self.f.today()+timedelta(days=1)).isoformat()))
+        receipt = self.client.send("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+        event = self.f.outgoing()[-1]
+        self.assertEqual(event["event_type"],"ib.date.request")
+        self.assertEqual(event["payload"]["new_date"],self.f.today().isoformat())
+        self.assertEqual(event["payload"]["expected_ib_revision"],1)
+        self.f.apply_event(self.result(receipt["case_id"],"approved"))
+        self.assertEqual(self.read_list(),{"entries":[self.entry],"requires_refresh":True})
+        self.reject("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+
+    def test_pending_return_restart_and_late_result(self):
+        body = self.note()
+        msg = self.client.prepare("ib.note.requests",body)
+        receipt = self.client.open(self.client.wire(msg),msg)
+        case = receipt["case_id"]
+        self.fixture.restart()
+        self.f.db = self.fixture.db
+        self.f.source = c16.SyntheticAuthority(self.f,self.f.db)
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.bind()
+        self.client = c16.Client(self.fixture).login()
+        self.assertEqual(self.client.send("ib.note.requests",body,request_id=msg["request_id"],
+                                         operation_id=msg["operation_id"]),receipt)
+        self.assertEqual(self.case(case)["status"],"pending_admin")
+        result = self.client.send("loans.return",self.body(complete=False))
+        self.assertTrue(result["closed"])
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c65_projection_ib").fetchone(),(0,))
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("pending_admin",)])
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.reject("ib.note.requests",self.note())
+        with self.assertRaises(AccessDenied):
+            self.read_list()
+        self.f.apply_event(self.result(case,"new_in_desktop",ib_id=str(uuid4())))
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("new_in_desktop",)])
+        self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(0,)])
+        self.assertEqual(self.f.db.execute("SELECT state FROM c64_reservations").fetchall(),[("digital_return_pending",)])
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+
+    def test_invalidation_preserves_pending_and_denies_old_projection(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        self.f.invalidate(self.data,reason="card_changed")
+        self.assertEqual(self.f.db.execute("SELECT count(*) FROM c65_projection_ib").fetchone(),(0,))
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("pending_admin",)])
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        with self.assertRaises(AccessDenied):
+            self.read_list()
+        self.f.apply_event(self.result(case,"rejected"))
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("rejected",)])
+        self.assertEqual(self.f.db.execute("SELECT active FROM c64_loans").fetchall(),[(1,)])
+
+    def test_original_deadline_after_callbacks_and_sealing(self):
+        original = self.f.source.projection_freshness
+        response = self.fixture.transport._response
+        for during_seal in (False,True):
+            calls, sealed = [], []
+            expiry = self.fixture.clock()+timedelta(seconds=5)
+            def short(raw):
+                proof = original(raw)
+                calls.append(raw)
+                if len(calls) == 1:
+                    return replace(proof,expires_at=expiry)
+                if len(calls) == 2 and not during_seal:
+                    self.fixture.advance(5)
+                return proof
+            def slow(*args,**kw):
+                reply = response(*args,**kw)
+                if during_seal and not sealed:
+                    sealed.append(True)
+                    self.assertEqual(self.fixture.count("c65_cases"),1)
+                    self.fixture.advance(5)
+                return reply
+            before = self.snapshot()
+            with patch.object(self.f.source,"projection_freshness",side_effect=short), \
+                 patch.object(self.fixture.transport,"_response",side_effect=slow):
+                self.reject("ib.address.reports",self.address())
+            self.assertEqual(self.snapshot(),before)
+            self.assertGreaterEqual(len(calls),2)
+            if during_seal:
+                self.assertEqual(sealed,[True])
+        self.assertTrue(self.client.send("ib.address.reports",self.address())["accepted"])
+
+    def test_rollback_after_outbox_append(self):
+        before = self.snapshot()
+        original = self.f.api._append
+        def fail(*args,**kw):
+            original(*args,**kw)
+            raise RuntimeError("synthetic rollback")
+        with patch.object(self.f.api,"_append",side_effect=fail):
+            msg = self.client.prepare("ib.note.requests",self.note())
+            reply = self.client.wire(msg)
+            self.assertEqual((reply.status,reply.body),(503,"UNAVAILABLE"))
+        self.assertEqual(self.snapshot(),before)
+        self.assertTrue(self.client.send("ib.note.requests",self.note())["accepted"])
+
+    def test_concurrent_expected_revision_only_one_request(self):
+        barrier = threading.Barrier(2)
+        def submit(op, body):
+            db = sqlite3.connect(self.fixture.path,isolation_level=None,timeout=5)
+            db.execute("PRAGMA foreign_keys=ON")
+            try:
+                api = self.f.service(db,c16.SyntheticAuthority(self.f,db))
+                evidence = replace(self.f.evidence(body),operation=op)
+                barrier.wait(timeout=5)
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    result = api.submit(AccessPolicy(db,api,clock=self.f.clock),self.f.session(),evidence)
+                    self.assertLess(self.f.clock(),result.final_check())
+                    db.execute("COMMIT")
+                    return True
+                except AccessDenied:
+                    db.execute("ROLLBACK")
+                    return False
+            finally:
+                db.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(submit,"ib.delete.requests",self.target())
+            b = pool.submit(submit,"ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+            self.assertEqual(sorted([a.result(timeout=10),b.result(timeout=10)]),[False,True])
+        self.assertEqual(self.fixture.count("c65_cases"),1)
+
+    def test_stale_auth_disable_and_emergency(self):
+        case = self.client.send("ib.note.requests",self.note())["case_id"]
+        self.f.valid_freshness = False
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.reject("ib.address.reports",self.address())
+        self.f.valid_freshness = True
+        with self.f.tx():
+            self.f.api._accounts.apply(AccountCommand("disable",self.f.a,self.f.pub,1,2))
+        self.reject("ib.cases",dict(self.binding,case_id=case))
+        self.reject("ib.address.reports",self.address())
+        self.f.apply_event(self.result(case,"rejected"))
+        self.assertEqual(self.f.db.execute("SELECT status FROM c65_cases").fetchall(),[("rejected",)])
+        # Actual C18 emergency-stop authorization, not a browser-supplied role.
+        accounts = self.f.api._accounts
+        group = self.f.db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(self.f.pub2,)).fetchone()[0]
+        with self.f.tx():
+            accounts.apply(AccountCommand("snapshot",self.f.a2,self.f.pub2,1,2,
+                                           role="administrator",group_id=group,enabled=True))
+            accounts._verify_local_stop = lambda c,i,e: True
+            accounts.activate_emergency_stop(EmergencyStopCommand(str(uuid4()),self.f.a2,2))
+        with self.assertRaises(AccessDenied):
+            self.read_list()
+        with self.assertRaises(AccessDenied):
+            self.f.apply_event(self.result(case,"pending_admin",revision=3))
+
+
+class IBMigrationTests(unittest.TestCase):
+    def test_016_017_additive_rollback_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = sqlite3.connect(Path(tmp)/"synthetic.sqlite3",isolation_level=None)
+            try:
+                initialize_fresh(db,generate("small"),target=16)
+                before = db.execute("SELECT * FROM cards ORDER BY card_id").fetchall()
+                bad = Path(tmp)/"bad017.sql"
+                bad.write_bytes(MIGRATIONS[16].read_bytes()+b"CREATE TABLE accounts(id INTEGER);\n")
+                with patch("portal.storage.MIGRATIONS",(*MIGRATIONS[:16],bad)):
+                    with self.assertRaises(sqlite3.Error):
+                        _migrate(db,fresh=False,target=17)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(),(16,))
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='c65_cases'").fetchone())
+                _migrate(db,fresh=False,target=17)
+                _validate(db,_scripts(),17,full=True)
+                self.assertEqual(db.execute("SELECT * FROM cards ORDER BY card_id").fetchall(),before)
+                self.assertEqual(db.execute("SELECT count(*) FROM c65_cases").fetchone(),(0,))
+            finally:
+                db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
