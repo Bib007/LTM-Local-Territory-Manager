@@ -13,7 +13,7 @@ import rfc8785
 from .access_policy import AccessDenied, require, uuid
 from .peer_listener import MAX_BODY, _invalid_constant, _unique_pairs, _validator
 from .peer_pairing import Binding
-from .domain_guard import marked, require_domain
+from .domain_guard import require_sync_domain
 from .sync_identity import P_EVENTS
 
 ENDPOINTS = frozenset(("/v1/sync/hello", "/v1/sync/exchange", "/v1/sync/ack"))
@@ -166,8 +166,7 @@ def read_portal_prefix(db, binding, stream, *, maximum):
     D23 has no durable commit witness yet, so receive_after=0 remains the
     only supported cursor. Never delete rows or advance a cursor.
     """
-    require(marked(db))
-    require_domain(db)
+    require_sync_domain(db)
     require(db.in_transaction)
     maximum = _sequence(maximum,minimum=1)
     require(maximum <= 100)

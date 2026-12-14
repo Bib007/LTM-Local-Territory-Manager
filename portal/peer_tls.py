@@ -163,3 +163,30 @@ class BoundPortalTLS:
                 # a wall-clock correction. A new handshake is required.
                 self._connections.pop(connection,None)
                 raise ValueError("Peer transport rejected") from None
+
+
+    def _local_domain_witness(self, connection, *, binding, credential_id, registry_now):
+        """Detach only original certificate bounds from an exact live socket.
+
+        This process-local witness can NEVER authenticate a sync request.
+        The local domain dispatcher separately checks the original applied
+        Desktop witness, guard, pairing, revocation and operation scope.
+        """
+        with self._lock:
+            self.local_pin(connection,binding=binding,credential_id=credential_id,
+                           registry_now=registry_now)
+            record = self._connections[connection]
+            return (self,binding,credential_id,*record[5:8])
+
+    def _check_local_domain_witness(self, witness, *, binding, credential_id, registry_now):
+        with self._lock:
+            if (type(witness) is not tuple or len(witness) != 6
+                    or witness[:3] != (self,binding,credential_id)
+                    or binding.portal_pin != self._pin):
+                raise ValueError("Peer transport rejected")
+            now = self._now()
+            self._deadlines.check(witness[3],now)
+            for sample in (now,registry_now):
+                if (not self._leaf.not_valid_before_utc.timestamp() <= sample < self._leaf.not_valid_after_utc.timestamp()
+                        or not witness[4] <= sample < witness[5]):
+                    raise ValueError("Peer transport rejected")

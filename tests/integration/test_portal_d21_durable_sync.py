@@ -430,32 +430,39 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         physical = source.snapshot["events"][0]["payload"]
         digital = source.snapshot["events"][2]["payload"]
         self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        hello = self.sync_message("/v1/sync/hello",{"state":source.hello_state()})
+        self.deliver(source,hello)
+        self.client.close()
+        self.server.close()
+        # D's live connection is gone. The local authorization is the exact
+        # previously verified window, not a new caller-provided D witness.
+        def offline(operation, evidence):
+            return self.inbox.offline_domain(operation,session=self.session(),evidence=evidence)
         retain = self.d22_action_evidence(source,digital,"loans.retain")
-        result = self.domain(source,"retain",evidence=retain)
+        result = offline("retain",retain)
         self.assertTrue(result["retained"])
         self.assertEqual((result["loan_revision"],result["cycle_revision"]),(2,2))
-        self.assertEqual(self.domain(source,"retain",evidence=retain),result)
+        self.assertEqual(offline("retain",retain),result)
         changed = dict(_load(retain.body),completion_date="2000-01-01")
         with self.assertRaises(AccessDenied):
-            self.domain(source,"retain",evidence=replace(retain,body=_pack(changed),
-                                                            payload_sha256=digest(changed)))
+            offline("retain",replace(retain,body=_pack(changed),payload_sha256=digest(changed)))
         # Retain changes the cycle, so an old return binding cannot close it.
         old = self.d22_action_evidence(source,digital,"loans.return",complete=False)
         with self.assertRaises(AccessDenied):
-            self.domain(source,"return",evidence=old)
+            offline("return",old)
         body = dict(_load(old.body),loan_revision=2,cycle_revision=2)
         returned = replace(old,body=_pack(body),payload_sha256=digest(body))
-        closed = self.domain(source,"return",evidence=returned)
+        closed = offline("return",returned)
         self.assertTrue(closed["closed"])
-        self.assertEqual(self.domain(source,"return",evidence=returned),closed)
+        self.assertEqual(offline("return",returned),closed)
         physical_data = dict(physical,generation=None)
         request = self.d22_action_evidence(source,physical_data,"loans.physical.retain")
-        pending = self.domain(source,"physical_retain",evidence=request)
+        pending = offline("physical_retain",request)
         self.assertEqual(pending["status"],"pending")
-        self.assertEqual(self.domain(source,"physical_retain",evidence=request),pending)
+        self.assertEqual(offline("physical_retain",request),pending)
         forbidden = self.d22_action_evidence(source,physical_data,"loans.return",complete=False)
         with self.assertRaises(AccessDenied):
-            self.domain(source,"return",evidence=forbidden)
+            offline("return",forbidden)
         with closing(sqlite3.connect(self.path)) as db:
             events = sorted((_load(r[0]) for r in db.execute("SELECT envelope FROM c64_outbox")),
                             key=lambda e:e["stream_sequence"])
@@ -469,8 +476,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.assertEqual(db.execute("SELECT loan_revision,cycle_revision,closed_at FROM assignments WHERE loan_id=?",
                 (physical["loan_id"],)).fetchone(),(physical["loan_revision"],physical["cycle_revision"],None))
         self.inbox = self.new_inbox()
-        response = self.deliver(source,self.sync_message("/v1/sync/exchange",
-            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=2)))
+        with self.assertRaises(AccessDenied):
+            self.inbox.offline_domain("retain",session=self.session(),evidence=retain)
+        server = self.extra_socket(acceptor=self.tls)
+        message = self.sync_message("/v1/sync/exchange",
+            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=2))
+        response = self.inbox.receive(_pack(message),endpoint=message["endpoint"],
+                                      connection=server,source=source)
         result = _load(response)["result"]
         self.assertEqual(result["batch"]["events"],events[:2])
         self.assertTrue(result["more_available"])

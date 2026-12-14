@@ -25,6 +25,13 @@ def require_domain(db):
                 and _slot_owned(scope[1]))
 
 
+def require_sync_domain(db):
+    from .access_policy import require
+    require(marked(db))
+    require_domain(db)
+    require(getattr(_local,"scope",None)[2] is True)
+
+
 @contextmanager
 def _verified_scope(db, inbox, connection, source, window, original, old, commit_id=None):
     """Private dispatcher seam; no caller-provided capability or callback.
@@ -50,10 +57,10 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
             require(_read_guard(pending) == {"status":"pending","next_commit_id":commit_id}
                     and _read_guard(guard) == {"status":"pending","previous":old,"next_commit_id":commit_id})
     guard_check()
-    inbox._transport(db,connection)
+    inbox._domain_transport(db,connection,source)
     inbox._proof(source,window)
     require(inbox.clock() < original and old == _mark(db))
-    _local.scope = (db,inbox.path.parent)
+    _local.scope = (db,inbox.path.parent,connection is not None)
     try:
         yield
         guard_check()

@@ -7,6 +7,7 @@ production activation, release, P->D application or arbitrary mutation API.
 """
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from dataclasses import dataclass
 import hashlib
 import hmac
 import json
@@ -18,7 +19,7 @@ from uuid import uuid4
 
 import rfc8785
 
-from .access_policy import AccessDenied, require, uuid
+from .access_policy import AccessDenied, require, uuid, emergency_stopped
 from .account_administration import AccountAdministration
 from .assignment_sync import parse_request, portal_outbox_high, read_portal_prefix
 from .card_assignments import DesktopEvidence, _pack, _load
@@ -136,6 +137,16 @@ def _response(message, result, clock):
     return _pack(response)
 
 
+@dataclass(frozen=True)
+class _LocalDomainWindow:
+    source: object
+    deadline: datetime
+    window: object
+    tls_witness: tuple
+    watermark: int
+    journal_head: str
+
+
 class SyntheticInbox:
     """Exclusive B08 temporary fixture, not a configurable listener service.
 
@@ -159,6 +170,7 @@ class SyntheticInbox:
         require(type(tls) is BoundPortalTLS)
         self._tls = tls
         self._witness_key = witness_key
+        self._local_window = None
         self.guard = self.path.with_name(".d21-guard.json")
         self.pending = self.path.with_name(".d21-pending.json")
         self.clock = lambda: datetime.fromtimestamp(self.registry.clock(),timezone.utc)
@@ -240,6 +252,58 @@ class SyntheticInbox:
         require(self.registry._transport_binding_locked(db,connection,
             local_pin=self._local_pin(connection),binding=self.binding) == self.credential_id)
 
+    def _capture_local_window(self, db, message, mark, connection, source, window, deadline):
+        """Only a NEW, verified, complete hello may enable offline actions.
+
+        No deadline is issued from a retry, restored DB or browser assertion.
+        D21's synthetic witness remains the trusted local proof provider.
+        """
+        state = mark["state"]
+        if message["body"]["state"]["outbound"]["sequence"] != state["watermark"]:
+            self._local_window = None
+            return
+        now = self.registry.clock()
+        self.registry.deadlines.check(window,now)
+        require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark == _mark(db))
+        if int(deadline.timestamp()) <= now:
+            self._local_window = None
+            return
+        try:
+            tls_witness = self._tls._local_domain_witness(connection,binding=self.binding,
+                credential_id=self.credential_id,registry_now=now)
+            local_window = self.registry.deadlines.capture(now,int(deadline.timestamp()))
+            self.registry.deadlines.check(window,self.registry.clock())
+        except (ValueError,OSError):
+            self._local_window = None
+            raise AccessDenied() from None
+        self._local_window = _LocalDomainWindow(source,deadline,local_window,tls_witness,
+                                                state["watermark"],state["journal_head"])
+
+    def _domain_transport(self, db, connection, source):
+        if connection is not None:
+            self._transport(db,connection)
+            return
+        permit = self._local_window
+        require(type(permit) is _LocalDomainWindow and permit.source is source and db.in_transaction)
+        now = self.registry.clock()
+        self.registry.deadlines.check(permit.window,now)
+        require(self.clock() < permit.deadline)
+        state = _state(db)
+        require((state["watermark"],state["journal_head"]) == (permit.watermark,permit.journal_head))
+        self.registry._require_root(db)
+        self.registry._instance(db,self.binding)
+        require(self.registry._now() >= self.registry._time(db) and not emergency_stopped(db)
+                and self.registry._peer(db) == self.binding.identity())
+        matches = [r[0] for r in self.registry._active(db,self.registry._now())
+                   if r[1:3] == (self.binding.desktop_pin,self.binding.portal_pin)]
+        require(matches == [self.credential_id])
+        try:
+            self._tls._check_local_domain_witness(permit.tls_witness,binding=self.binding,
+                credential_id=self.credential_id,registry_now=now)
+        except (ValueError,OSError):
+            self._local_window = None
+            raise AccessDenied() from None
+
     def _proof(self, source, window):
         self.registry.deadlines.check(window,self.registry.clock())
         require(source.binding == self.binding and source.credential_id == self.credential_id
@@ -254,18 +318,18 @@ class SyntheticInbox:
         for check in checks:
             deadlines.append(check())
         deadlines.append(self._proof(source,window))
-        self._transport(db,connection)
+        self._domain_transport(db,connection,source)
         self.registry.deadlines.check(window,self.registry.clock())
         require(db.in_transaction and db.total_changes == changes)
         require(all(type(d) is datetime and d.tzinfo is timezone.utc for d in deadlines)
                 and self.clock() < min(deadlines))
         return min(deadlines)
 
-    def _commit_gate(self, db, connection, window, deadline):
+    def _commit_gate(self, db, connection, window, deadline, *, source=None):
         # The scope exit re-reads both guard files. Preserve the aggregate
         # original deadline even if those filesystem checks took time.
         require(db.in_transaction)
-        self._transport(db,connection)
+        self._domain_transport(db,connection,source)
         self.registry.deadlines.check(window,self.registry.clock())
         require(self.clock() < deadline)
 
@@ -277,9 +341,9 @@ class SyntheticInbox:
         try:
             require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark == _mark(db))
             self._identity(db,mark["state"],domain=domain)
-            self._transport(db,connection)
+            self._domain_transport(db,connection,source)
             self._proof(source,window)
-            self._transport(db,connection)
+            self._domain_transport(db,connection,source)
             self.registry.deadlines.check(window,self.registry.clock())
             require(self.clock() < deadline)
         finally:
@@ -386,22 +450,47 @@ class SyntheticInbox:
                 require(_mark(db) == mark and _read_guard(self.guard) == mark)
                 _clear_pending(self.pending)
                 self._publish_check(db,mark,connection,source,window,deadline)
+                if endpoint.endswith("/hello"):
+                    self._capture_local_window(db,message,mark,connection,source,window,deadline)
                 return response
 
     def domain(self, operation, *, connection, source, session, evidence=None):
-        """Narrow local synthetic domain dispatcher. No caller SQL/callback.
+        """Existing live-TLS synthetic domain dispatcher."""
+        require(connection is not None)
+        return self._domain(operation,connection=connection,source=source,
+                            session=session,evidence=evidence)
 
-        Only summaries, existing C64 claim and existing C17 delivery are
-        permitted. Material must already have C17 authority; R1 placeholders
-        do not confer it. No browser route or D24/D66 command is installed.
+    def offline_domain(self, operation, *, session, evidence):
+        """Local synthetic actions under a previously verified original window.
+
+        No socket or Desktop callback may be provided by the caller. A new
+        process has no local window and must contact D before new mutations.
+        No sync reply, browser endpoint, restore recovery or D24/D66 action.
         """
+        require(operation in ("retain","return","physical_retain"))
+        permit = self._local_window
+        require(type(permit) is _LocalDomainWindow)
+        return self._domain(operation,connection=None,source=permit.source,
+                            session=session,evidence=evidence)
+
+    def _domain(self, operation, *, connection, source, session, evidence=None):
+        """Shared D21 transaction/guard path; no caller SQL or callback."""
         require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain"))
         start = self.registry.clock()
         window = self.registry.deadlines.capture(start,int(start)+5)
         original = self._proof(source,window)
         write = operation in ("claim","retain","return","physical_retain")
         with _slot_lock(self.path.parent):
-            self._live_transport(connection)
+            if connection is None:
+                permit = self._local_window
+                require(type(permit) is _LocalDomainWindow and permit.source is source)
+                original = min(original,permit.deadline)
+                # Independently persist D19's clock high-water, exactly as
+                # live transport does. No access to the Desktop database.
+                with self.registry._transaction() as db:
+                    self._domain_transport(db,None,source)
+            else:
+                self._live_transport(connection)
             with self._db() as db:
                 require(not os.path.lexists(self.pending))
                 old = _read_guard(self.guard)
@@ -446,7 +535,7 @@ class SyntheticInbox:
                             require(_mark(db) == old)
                             mark = old
                         deadline = self._final(db,source,window,connection,checks,original)
-                    self._commit_gate(db,connection,window,deadline)
+                    self._commit_gate(db,connection,window,deadline,source=source)
                     if write:
                         attempted = True
                         db.commit()

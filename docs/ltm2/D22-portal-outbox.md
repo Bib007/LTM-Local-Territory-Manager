@@ -19,5 +19,11 @@ Return reuses C18. Physical retain journals a pending request, does not
 mutate the physical assignment, and cannot close it. Stable receipts are
 bound to request, operation, actor, epoch, payload and expected revisions.
 The private D21 dispatcher exposes these operations in the synthetic scope.
-Offline dispatch and complete fault-injection coverage remain required. Existing production quarantine and G41 remain unchanged.
+A fresh, authenticated hello with a complete D prefix can retain the original
+source witness and detached certificate bounds for local offline operations.
+The witness stays process-local, can never authorize sync, and is bounded by
+the original witness deadline, original TLS monotonic validity and live
+local D19 revocation/clock state. It is not reconstructed from restored DBs
+or retries. A restart preserves all events but requires fresh D contact
+before new actions. Complete fault-injection coverage remains required. Existing production quarantine and G41 remain unchanged.
 No changes to D23, D24, D66, real data or release.
