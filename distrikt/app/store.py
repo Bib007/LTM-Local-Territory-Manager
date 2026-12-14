@@ -190,7 +190,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 try:
                     self._desktop_outbox.assert_readable()
                 except BaseException:
-                    self._quarantine_d20()
+                    # An invalid live ticket must unwind via Store rollback;
+                    # closing its connection here would discard that proof.
+                    if self._desktop_outbox.active is None or self._desktop_outbox.poisoned:
+                        self._quarantine_d20()
                     raise
 
     def _quarantine_d20(self):
@@ -222,13 +225,17 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             # Every other SQL write is checked against the known rowcount below.
             self._geo_card_before={}
             self._known_record_changes=0
-            self.db.execute('BEGIN IMMEDIATE')
             try:
+                if outbox is None:
+                    self.db.execute('BEGIN IMMEDIATE')
+                else:
+                    outbox._begin()
                 yield
-                if outbox is not None:
+                if outbox is None:
+                    self.db.commit()
+                else:
                     outbox.before_commit()
-                self.db.commit()
-                if outbox is not None:
+                    outbox._commit()
                     outbox.after_commit()
                 if self.db.total_changes!=before:
                     self.revision=uuid.uuid4().hex
@@ -251,7 +258,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                             or ('cards' in self._dirty_modules and not self._boundary_cards_unchanged())):
                         self._boundary_report_cache=None
             except BaseException:
-                self.db.rollback()
+                if outbox is None:
+                    self.db.rollback()
+                elif not outbox.finished:
+                    outbox._rollback()
                 raise
             finally:
                 self._geo_card_before=None

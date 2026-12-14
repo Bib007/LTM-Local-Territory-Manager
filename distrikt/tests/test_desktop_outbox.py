@@ -421,6 +421,140 @@ class DesktopOutboxTests(unittest.TestCase):
                     self.store.db.execute(sql)
         self.assertEqual(self.events(), [])
 
+    def transaction_snapshot(self):
+        """Compare every durable domain, revision, event and commit watermark."""
+        from desktop_outbox import domain_hash, registry_hash
+        return (domain_hash(self.store.db), registry_hash(self.store.db),
+                self.store._desktop_outbox.verify(), self.events(),
+                guard_path(self.root).read_bytes())
+
+    def test_r2_direct_rollback_then_begin_cannot_reuse_retain_ticket(self):
+        self.fixture(self.cards)
+        loan = self.store.active_loan(self.cards[0])["id"]
+        before = self.transaction_snapshot()
+        with self.assertRaises(OutboxQuarantined):
+            with self.store.transaction():
+                self.store._mutate("loan.finish", {"id":loan, "date":date.today().isoformat(),
+                                                    "complete":True, "retain":True})
+                ticket = self.store._desktop_outbox.active
+                self.assertIn(loan, ticket.retained)
+                self.assertTrue(ticket.changes)
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.store.db.execute("ROLLBACK")
+                self.assertTrue(self.store.db.in_transaction)
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.store.db.execute("BEGIN IMMEDIATE")
+                self.assertTrue(ticket.denied)
+        self.assertEqual(self.transaction_snapshot(), before)
+        self.assertFalse(self.store.all("completions"))
+        self.store.close()
+        self.store = open_fixture(self.root)
+        self.assertEqual(self.transaction_snapshot(), before)
+        # A new Store-owned ticket may still commit a valid retain exactly once.
+        self.store.mutate("loan.finish", {"id":loan, "date":date.today().isoformat(),
+                                           "complete":True, "retain":True})
+        row = self.store.db.execute("SELECT revision,cycle_revision FROM main.d20_objects "
+                                    "WHERE module='loans' AND local_id=?", (loan,)).fetchone()
+        self.assertEqual(tuple(row), (2,2))
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(self.store._desktop_outbox.verify()["commit_watermark"], 1)
+
+    def test_r2_caught_sql_and_connection_transaction_commands_poison_ticket(self):
+        self.fixture(self.cards)
+        before = self.transaction_snapshot()
+        commands = (
+            ("begin", lambda: self.store.db.execute("BEGIN")),
+            ("rollback", self.store.db.rollback),
+            ("commit", self.store.db.commit),
+            ("end", lambda: self.store.db.execute("END")),
+            ("script", lambda: self.store.db.executescript("ROLLBACK; BEGIN IMMEDIATE;")),
+        )
+        for name, command in commands:
+            with self.subTest(command=name):
+                with self.assertRaises(OutboxQuarantined):
+                    with self.store.transaction():
+                        self.change(self.cards[0])
+                        with self.assertRaises(sqlite3.DatabaseError):
+                            command()
+                        self.assertTrue(self.store._desktop_outbox.active.denied)
+                self.assertEqual(self.transaction_snapshot(), before)
+        # Ordinary exception rollback and subsequent commit still work.
+        with self.assertRaisesRegex(RuntimeError, "fictional"):
+            with self.store.transaction():
+                self.change(self.cards[0])
+                raise RuntimeError("fictional")
+        self.assertEqual(self.transaction_snapshot(), before)
+        with self.store.transaction():
+            self.change(self.cards[0])
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(self.store._desktop_outbox.verify()["commit_watermark"], 1)
+
+    def test_r2_implicit_sqlite_rollback_cannot_restart_or_write(self):
+        self.fixture(self.cards)
+        before = self.transaction_snapshot()
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                with self.assertRaises(OutboxQuarantined):
+                    with self.store.transaction():
+                        self.change(self.cards[0])
+                        self.assertTrue(self.store._desktop_outbox.active.changes)
+                        # A real SQLite conflict with ROLLBACK resolution ends
+                        # the transaction without an explicit SQL ROLLBACK.
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            self.store.db.execute("INSERT OR ROLLBACK INTO cards.records(id,payload) "
+                                "SELECT id,payload FROM cards.records WHERE id=?", (self.cards[1],))
+                        self.assertFalse(self.store.db.in_transaction)
+                        if retry:
+                            with self.assertRaises(sqlite3.DatabaseError):
+                                self.store.db.execute("BEGIN IMMEDIATE")
+                            with self.assertRaises(sqlite3.DatabaseError):
+                                self.store.db.execute("UPDATE cards.records SET payload=payload")
+                            self.assertFalse(self.store.db.in_transaction)
+                self.assertEqual(self.transaction_snapshot(), before)
+        self.store.close()
+        self.store = open_fixture(self.root)
+        self.assertEqual(self.transaction_snapshot(), before)
+
+    def test_r2_savepoints_denied_even_if_caught(self):
+        self.fixture(self.cards)
+        before = self.transaction_snapshot()
+        for command in ("SAVEPOINT forbidden", "ROLLBACK TO forbidden", "RELEASE forbidden"):
+            with self.subTest(command=command), self.assertRaises(OutboxQuarantined):
+                with self.store.transaction():
+                    self.change(self.cards[0])
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        self.store.db.execute(command)
+                    self.assertTrue(self.store._desktop_outbox.active.denied)
+            self.assertEqual(self.transaction_snapshot(), before)
+
+    def test_r2_statement_abort_stale_trigger_delta_cannot_commit(self):
+        self.fixture(self.cards)
+        before = self.transaction_snapshot()
+        first, second = sorted(self.cards)[:2]
+        with self.assertRaises(OutboxQuarantined):
+            with self.store.transaction():
+                # SQLite ABORT undoes this statement, but not earlier Python
+                # AFTER-trigger callbacks. The transaction itself remains open.
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.store.db.execute("UPDATE OR ABORT cards.records SET payload=CASE "
+                        "WHEN id=? THEN json_set(payload,'$.last_completed','2000-01-01') "
+                        "ELSE NULL END WHERE id IN (?,?)", (first,first,second))
+                self.assertTrue(self.store.db.in_transaction)
+                self.assertIn(("cards",first), self.store._desktop_outbox.active.changes)
+                self.assertFalse(self.store._desktop_outbox.active.denied)
+        self.assertEqual(self.transaction_snapshot(), before)
+
+    def test_r2_untracked_actual_delta_rejected_before_outbox_persistence(self):
+        self.fixture(self.cards)
+        before = self.transaction_snapshot()
+        with self.assertRaises(OutboxQuarantined):
+            with self.store.transaction():
+                self.change(self.cards[0])
+                # Simulate lost callback evidence, without bypassing the actual
+                # SQLite write or changing production authorizer configuration.
+                self.store._desktop_outbox.active.changes.clear()
+        self.assertEqual(self.transaction_snapshot(), before)
+
     def test_process_crash_windows_and_stable_event_identity(self):
         for phase in ("before", "after", "committed"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:

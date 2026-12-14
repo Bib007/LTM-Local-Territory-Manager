@@ -380,19 +380,30 @@ class DesktopOutbox:
         if action == sqlite3.SQLITE_PRAGMA:
             return ok if arg2 is None and arg1 in ("database_list", "journal_mode", "synchronous",
                                                   "page_size", "freelist_count", "user_version", "data_version") else deny
-        if action == sqlite3.SQLITE_TRANSACTION:
-            if self.active is not None and self.active.thread_id == threading.get_ident():
-                if arg1 in ("BEGIN", "ROLLBACK") or arg1 == "COMMIT" and self.active.attempted:
-                    return ok
-                self.active.denied = True
+        if action in (sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT):
+            ticket = self.active
+            # Only the Store's phase-specific, one-shot control operation may
+            # prepare a transaction command. SAVEPOINT/RELEASE/ROLLBACK TO
+            # are never authorised. The connection disables statement caching.
+            if (action == sqlite3.SQLITE_TRANSACTION and ticket is not None
+                    and ticket.thread_id == threading.get_ident()
+                    and ticket.control == arg1
+                    and {"BEGIN": "beginning", "COMMIT": "committing",
+                         "ROLLBACK": "rolling_back"}.get(arg1) == ticket.phase):
+                ticket.control = None
+                return ok
+            if ticket is not None:
+                ticket.denied = True
             return deny
         if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
             if self.active is not None and self.active.thread_id == threading.get_ident():
-                if self.internal and database == "main" and arg1 in (
-                        "d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits"):
-                    return ok
-                if database in RECORD_MODULES and arg1 == "records" and not self.active.attempted:
-                    return ok
+                ticket = self.active
+                if not ticket.denied and self.db.in_transaction:
+                    if (ticket.phase == "persisting" and self.internal and database == "main"
+                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits")):
+                        return ok
+                    if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
+                        return ok
                 self.active.denied = True
             return deny
         if self.active is not None:
@@ -427,7 +438,11 @@ class DesktopOutbox:
     def assert_readable(self):
         require(not self.poisoned)
         if self.active is not None:
-            require(self.active.thread_id == threading.get_ident())
+            ticket = self.active
+            if (ticket.thread_id != threading.get_ident() or ticket.phase != "domain"
+                    or ticket.denied or not self.db.in_transaction):
+                ticket.denied = True
+                raise OutboxQuarantined("Invalid Desktop transaction")
         else:
             require(self.last_verified is not None and read_guard(self.path) ==
                     {"status":"committed","state":self.last_verified})
@@ -459,7 +474,8 @@ class DesktopOutbox:
                     if not ticket.finished:
                         if not ticket.attempted:
                             try:
-                                require(not self.db.in_transaction and state(self.db) == previous)
+                                require(ticket.phase == "rolled_back" and not self.db.in_transaction
+                                        and state(self.db) == previous)
                                 require(registry_hash(self.db) == previous["registry_sha256"])
                                 require(domain_hash(self.db) == previous["domain_sha256"])
                                 require(journal_head(self.db, previous, self.contracts) == previous["journal_head_sha256"])
@@ -476,6 +492,7 @@ class DesktopOutbox:
         ticket = self.active
         try:
             require(ticket is not None and ticket.thread_id == threading.get_ident()
+                    and ticket.phase == "domain" and not ticket.denied
                     and not ticket.attempted and self.db.in_transaction)
             before = json.loads(old) if old is not None else None
             after = json.loads(new) if new is not None else None
@@ -550,21 +567,102 @@ class _Ticket:
         self.retained = set()
         self.global_change = False
         self.denied = self.attempted = self.finished = False
+        self.phase = "pending"
+        self.control = None
+
+    def _control(self, command, phase, execute):
+        """One SQL authorisation, only while the Store controls this ticket."""
+        require(self.owner.active is self and self.thread_id == threading.get_ident()
+                and self.control is None)
+        self.phase = phase
+        self.control = command
+        try:
+            execute()
+            require(self.control is None)
+        finally:
+            self.control = None
+
+    def _begin(self):
+        require(self.phase == "pending" and not self.denied and not self.db.in_transaction)
+        self._control("BEGIN", "beginning", lambda: self.db.execute("BEGIN IMMEDIATE"))
+        require(self.db.in_transaction)
+        self.phase = "domain"
+
+    def _commit(self):
+        require(self.phase == "prepared" and self.attempted and not self.denied
+                and self.db.in_transaction)
+        self._control("COMMIT", "committing", self.db.commit)
+        require(not self.db.in_transaction)
+        self.phase = "db_committed"
+
+    def _rollback(self):
+        # SQLite may already have rolled back (OR ROLLBACK, FULL, IOERR).
+        # Never try to BEGIN again or reuse this ticket.
+        require(self.owner.active is self and self.thread_id == threading.get_ident())
+        self.denied = True
+        if self.db.in_transaction:
+            self._control("ROLLBACK", "rolling_back", self.db.rollback)
+        require(not self.db.in_transaction)
+        self.phase = "rolled_back"
+
+    def _validate_changes(self):
+        """Prove the actual SQL delta against the previously committed hash.
+
+        AFTER triggers are not a transactional Python journal: SQLite can undo
+        a statement without undoing callbacks. Compare every tracked final row,
+        then reconstruct the prior domain image. This detects both ghost and
+        missing deltas, including direct SQL and same-day retain completions.
+        """
+        require(self.phase == "domain" and self.db.in_transaction and not self.denied)
+        actual = [rows(self.db, module + ".records") for module in RECORD_MODULES]
+        images = [rows(self.db, "notes.task_images")]
+        indexes = {module: {row[0]: row for row in table}
+                   for module, table in zip(RECORD_MODULES, actual)}
+        for (module, ident), (before, after) in self.changes.items():
+            require(module in indexes and indexes[module].get(ident) == after)
+            if before is None:
+                indexes[module].pop(ident, None)
+            else:
+                require(before[0] == ident)
+                indexes[module][ident] = before
+        prior = [[table[key] for key in sorted(table)] for table in indexes.values()] + images
+        require(digest(prior) == self.previous["domain_sha256"])
+        require(state(self.db) == self.previous
+                and registry_hash(self.db) == self.previous["registry_sha256"]
+                and journal_head(self.db, self.previous, self.owner.contracts)
+                    == self.previous["journal_head_sha256"])
+        for ident in self.retained:
+            loan_row = self.db.execute("SELECT payload,deleted_at FROM loans.records WHERE id=?",
+                                       (ident,)).fetchone()
+            require(loan_row is not None and loan_row[1] is None)
+            loan = json.loads(loan_row[0])
+            require(not loan.get("returned"))
+            require(any(module == "completions" and before is None and after is not None
+                        and after[2] is None
+                        and json.loads(after[1]).get("loan_id") == ident
+                        and json.loads(after[1]).get("card_id") == loan["card_id"]
+                        and json.loads(after[1]).get("date") == loan["cycle_start"]
+                        for (module, _), (before, after) in self.changes.items()))
+        return digest(actual + images)
 
     def before_commit(self):
-        require(self.db.in_transaction and not self.denied and not self.attempted)
-        for ident in self.retained:
-            require(any(module == "completions" and before is None and after is not None
-                        and json.loads(after[1]).get("loan_id") == ident
-                        for (module, _), (before, after) in self.changes.items()))
-        current = dict(self.previous)
-        self.owner.internal = True
         try:
-            self._persist(current)
-        finally:
-            self.owner.internal = False
+            domain = self._validate_changes()
+            current = dict(self.previous)
+            self.phase = "persisting"
+            self.owner.internal = True
+            try:
+                self._persist(current)
+            finally:
+                self.owner.internal = False
+            require(self.db.in_transaction and not self.denied
+                    and domain_hash(self.db) == domain == current["domain_sha256"])
+        except BaseException:
+            self.denied = True
+            raise
         self.next = current
-        # From here on even a commit exception is an unknown outcome.
+        self.phase = "prepared"
+        # Preserve R1's conservative quarantine after an attempted commit.
         self.attempted = True
 
     def _persist(self, current):
@@ -656,7 +754,8 @@ class _Ticket:
     def _append_event(self, current, event_type, payload):
         # Private transaction primitive: future D21/D24/D66 adapters must first
         # implement exact domain authorisation/binding, never expose arbitrary enqueue.
-        require(self.owner.internal and self.db.in_transaction and not self.attempted)
+        require(self.phase == "persisting" and self.owner.internal and self.db.in_transaction
+                and not self.denied and not self.attempted)
         sequence = current["stream_sequence"] + 1
         event = {key: current[key] for key in ("contract_version", "installation_id",
                  "peer_id", "security_epoch_id", "stream_id")}
@@ -671,7 +770,8 @@ class _Ticket:
         current["journal_head_sha256"] = digest([current["journal_head_sha256"], event])
 
     def after_commit(self):
-        require(self.attempted and not self.db.in_transaction and state(self.db) == self.next)
+        require(self.phase == "db_committed" and self.attempted and not self.denied
+                and not self.db.in_transaction and state(self.db) == self.next)
         require(registry_hash(self.db) == self.next["registry_sha256"])
         require(journal_head(self.db, self.next, self.owner.contracts) == self.next["journal_head_sha256"])
         require(domain_hash(self.db) == self.next["domain_sha256"])
@@ -679,3 +779,4 @@ class _Ticket:
         require(external_snapshot(self.db) == self.owner.external)
         self.owner.last_verified = self.next
         self.finished = True
+        self.phase = "finished"
