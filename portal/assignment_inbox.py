@@ -230,7 +230,8 @@ class SyntheticInbox:
 
     def _local_pin(self, connection):
         try:
-            return self._tls.local_pin(connection,binding=self.binding,credential_id=self.credential_id)
+            return self._tls.local_pin(connection,binding=self.binding,credential_id=self.credential_id,
+                                       registry_now=self.registry.clock())
         except (ValueError,OSError):
             raise AccessDenied() from None
 
@@ -262,6 +263,14 @@ class SyntheticInbox:
         require(all(type(d) is datetime and d.tzinfo is timezone.utc for d in deadlines)
                 and self.clock() < min(deadlines))
         return min(deadlines)
+
+    def _commit_gate(self, db, connection, window, deadline):
+        # The scope exit re-reads both guard files. Preserve the aggregate
+        # original deadline even if those filesystem checks took time.
+        require(db.in_transaction)
+        self._transport(db,connection)
+        self.registry.deadlines.check(window,self.registry.clock())
+        require(self.clock() < deadline)
 
     def _publish_check(self, db, mark, connection, source, window, deadline, *, domain=False):
         # Revalidate committed guard and live credential at the response
@@ -353,7 +362,8 @@ class SyntheticInbox:
                         self._identity(db,state)
                         mark = _mark(db)
                         deadline = self._final(db,source,window,connection,checks,original)
-                        # No potentially delaying callback after the final check.
+                        # No authority callback after aggregate final_checks.
+                    self._commit_gate(db,connection,window,deadline)
                     attempted = True
                     db.commit()
                 except BaseException:
@@ -423,6 +433,7 @@ class SyntheticInbox:
                             require(_mark(db) == old)
                             mark = old
                         deadline = self._final(db,source,window,connection,checks,original)
+                    self._commit_gate(db,connection,window,deadline)
                     if write:
                         attempted = True
                         db.commit()

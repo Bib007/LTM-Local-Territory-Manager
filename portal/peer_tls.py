@@ -8,6 +8,8 @@ import tempfile
 import threading
 import weakref
 from cryptography import x509
+
+from .peer_deadlines import DeadlineBook
 from pathlib import Path
 
 
@@ -87,6 +89,7 @@ class BoundPortalTLS:
             raise ValueError("Peer transport rejected")
         self._leaf = x509.load_pem_x509_certificate(self._pem)
         self._pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(self._pem.decode("ascii"))).hexdigest()
+        self._deadlines = DeadlineBook()
         self._connections = weakref.WeakKeyDictionary()
         self._lock = threading.RLock()
 
@@ -96,6 +99,12 @@ class BoundPortalTLS:
             raw.close()
             raise ValueError("Peer transport rejected")
         try:
+            now = self._now()
+            local_before = self._leaf.not_valid_before_utc.timestamp()
+            local_after = int(self._leaf.not_valid_after_utc.timestamp())
+            if not local_before <= now < local_after:
+                raise ValueError("Peer transport rejected")
+            validity = self._deadlines.capture(now,local_after)
             with tempfile.TemporaryDirectory(prefix="ltm-d21-tls-") as directory:
                 cert = Path(directory)/"leaf.pem"
                 cert.write_bytes(self._pem)
@@ -107,8 +116,16 @@ class BoundPortalTLS:
         try:
             if presented_client_fingerprint(secure) != binding.desktop_pin:
                 raise ValueError("Peer transport rejected")
+            peer = secure.getpeercert()
+            remote_before = int(ssl.cert_time_to_seconds(peer["notBefore"]))
+            remote_after = int(ssl.cert_time_to_seconds(peer["notAfter"]))
+            now = self._now()
+            if not remote_before <= now < remote_after:
+                raise ValueError("Peer transport rejected")
+            validity = self._deadlines.narrow(validity,now,remote_after)
             with self._lock:
-                self._connections[secure] = (context,secure._sslobj,secure.fileno(),binding,credential_id)
+                self._connections[secure] = (context,secure._sslobj,secure.fileno(),binding,
+                                              credential_id,validity,remote_before,remote_after)
             self.local_pin(secure,binding=binding,credential_id=credential_id)
             return secure
         except BaseException:
@@ -118,20 +135,31 @@ class BoundPortalTLS:
     def _now(self):
         return time.time()
 
-    def local_pin(self, connection, *, binding, credential_id):
+    def local_pin(self, connection, *, binding, credential_id, registry_now=None):
         if not isinstance(connection,ssl.SSLSocket):
             raise ValueError("Peer transport rejected")
         with self._lock:
             record = self._connections.get(connection)
             if (record is None or connection.fileno() < 0 or connection.context is not record[0]
                     or connection._sslobj is not record[1] or connection.fileno() != record[2]
-                    or record[3:] != (binding,credential_id) or binding.portal_pin != self._pin
+                    or record[3:5] != (binding,credential_id) or binding.portal_pin != self._pin
                     or connection.session_reused):
                 raise ValueError("Peer transport rejected")
-            now = self._now()
-            peer = connection.getpeercert()
-            if (not self._leaf.not_valid_before_utc.timestamp() <= now < self._leaf.not_valid_after_utc.timestamp()
-                    or not peer or not ssl.cert_time_to_seconds(peer["notBefore"]) <= now < ssl.cert_time_to_seconds(peer["notAfter"])
-                    or presented_client_fingerprint(connection) != binding.desktop_pin):
-                raise ValueError("Peer transport rejected")
-            return self._pin
+            try:
+                now = self._now()
+                self._deadlines.check(record[5],now)
+                peer = connection.getpeercert()
+                if (not peer or (int(ssl.cert_time_to_seconds(peer["notBefore"])),
+                                 int(ssl.cert_time_to_seconds(peer["notAfter"]))) != record[6:8]
+                        or presented_client_fingerprint(connection) != binding.desktop_pin):
+                    raise ValueError("Peer transport rejected")
+                for sample in (now, now if registry_now is None else registry_now):
+                    if (not self._leaf.not_valid_before_utc.timestamp() <= sample < self._leaf.not_valid_after_utc.timestamp()
+                            or not record[6] <= sample < record[7]):
+                        raise ValueError("Peer transport rejected")
+                return self._pin
+            except (ValueError,OSError,KeyError):
+                # An observed expired/invalid socket may never revive after
+                # a wall-clock correction. A new handshake is required.
+                self._connections.pop(connection,None)
+                raise ValueError("Peer transport rejected") from None

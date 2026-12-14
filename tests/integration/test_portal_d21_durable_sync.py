@@ -24,7 +24,7 @@ import test_portal_d20_desktop as d20
 from distrikt.app.assignment_sync import (capture_synthetic_snapshot, read_synthetic_batch,
                                            prepare_synthetic_exchange, accept_synthetic_ack)
 from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
-from portal.account_administration import AccountAdministration, AccountCommand
+from portal.account_administration import AccountAdministration, AccountCommand, EmergencyStopCommand
 from portal.assignment_inbox import SyntheticInbox, _read_guard
 from portal.card_assignments import CardAssignments, DesktopEvidence, _load, _pack
 from portal.card_delivery import ProtectedCardDelivery
@@ -318,7 +318,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
     def material_evidence(self,source,data):
         body = {k:data[k] for k in ("card_id","generation","card_revision","projection_revision")}
-        body.update(loan_id=uid(),loan_revision=1,cycle_revision=1,auth_revision=1)
+        with closing(sqlite3.connect(self.path)) as db:
+            loan = db.execute("SELECT loan_id FROM assignments WHERE card_id=? AND closed_at IS NULL",
+                              (data["card_id"],)).fetchone()
+        body.update(loan_id=loan[0] if loan else uid(),loan_revision=1,cycle_revision=1,auth_revision=1)
         return replace(self.claim_evidence(source,data),operation="cards.detail",body=_pack(body),
                        payload_sha256=digest(body))
 
@@ -335,13 +338,20 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                               lambda:api.ingest_desktop(_pack(source.snapshot["events"][0])),
                               lambda:api._accounts.state(self.session().account_id),
                               lambda:api._accounts.apply(AccountCommand("disable",self.session().account_id,
-                                  self.session().publisher_id,1,2))]
+                                  self.session().publisher_id,1,2)),
+                              lambda:api._accounts.activate_emergency_stop(EmergencyStopCommand(
+                                  uid(),self.session().account_id,1))]
                 if isinstance(api,Reservations):
                     operations += [lambda:api.available(policy,self.session()),
                                    lambda:api.claim(policy,self.session(),evidence)]
                 if isinstance(api,ProtectedCardDelivery):
-                    operations += [lambda:api.deliver(policy,self.session(),material),
-                                   lambda:api.deliver(policy,self.session(),replace(material,operation="cards.s12"))]
+                    # Prove denial before even decoding the protected-material
+                    # binding; missing placeholder PDF is not the reason.
+                    with patch.object(api,"_body",wraps=api._body) as parse:
+                        for op in ("cards.detail","cards.s12"):
+                            with self.assertRaises(AccessDenied):
+                                api.deliver(policy,self.session(),replace(material,operation=op))
+                        parse.assert_not_called()
                 if isinstance(api,IBChanges):
                     operations += [lambda:api.submit(policy,self.session(),material),
                                    lambda:api.case_status(policy,self.session(),material)]
@@ -391,7 +401,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(self.domain(source,"claim",evidence=evidence),first)
         with self.assertRaises(AccessDenied):
             self.domain(source,"claim",index=1,evidence=self.claim_evidence(source,data))
-        self.assertEqual(self.domain(source,"mine")["assignments"][-1]["loan_type"] in ("digital","physical"),True)
+        self.assertIn(first["loan_id"],{item["loan_id"] for item in self.domain(source,"mine")["assignments"]})
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM c64_loans WHERE active=1").fetchone(),(1,))
             event = _load(db.execute("SELECT envelope FROM c64_outbox").fetchone()[0])
@@ -553,6 +563,48 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(self.snapshot_portal(),before)
         self.assertFalse(self.inbox.pending.exists())
         self.assertEqual(len(self.domain(source,"available")["cards"]),1)
+
+    def test_original_deadline_after_outer_final_checks(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        data = source.snapshot["events"][1]["payload"]
+        evidence = replace(self.claim_evidence(source,data),expires_at=self.now+2)
+        original = self.inbox._final
+        before = self.snapshot_portal()
+        def slow(*args,**kwargs):
+            deadline = original(*args,**kwargs)
+            self.now += 3
+            self.ticks += 3
+            return deadline
+        with patch.object(self.inbox,"_final",side_effect=slow),self.assertRaises(AccessDenied):
+            self.domain(source,"claim",evidence=evidence)
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertFalse(self.inbox.pending.exists())
+
+    def test_certificate_original_monotone_window_never_revives(self):
+        evidence = self.tls._connections[self.server]
+        window = evidence[5]
+        self.inbox._live_transport(self.server)
+        with patch.object(self.tls._deadlines,"_monotonic",return_value=window.mono_until),self.assertRaises(AccessDenied):
+            self.inbox._live_transport(self.server)
+        with self.assertRaises(AccessDenied):
+            self.inbox._live_transport(self.server)
+
+    def test_tls_rechecked_after_final_checks_before_commit(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        message = self.exchange(source,1,3)
+        original = self.inbox._final
+        before = self.snapshot_portal()
+        def expire(*args,**kwargs):
+            deadline = original(*args,**kwargs)
+            self.tls._now = lambda:self.tls._leaf.not_valid_after_utc.timestamp()
+            return deadline
+        with patch.object(self.inbox,"_final",side_effect=expire),self.assertRaises(AccessDenied):
+            self.deliver(source,message)
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertFalse(self.inbox.pending.exists())
 
     def test_wrong_local_certificate_and_unregistered_socket(self):
         self.stage(self.digital,digital=True)

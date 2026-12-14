@@ -89,3 +89,11 @@ D21 claim can leave a P-outbox record; D→P intake still refuses any nonempty
 P stream. No P→D transport/ingestion, D24/D66 or browser expansion. No
 production activation, and no G41 substitute. Direct C adapter denial after
 pending guard and before/after normal authorized claim is regression-tested.
+
+The TLS acceptor also captures the original local certificate deadline before
+the handshake and narrows it to the external leaf's deadline. A monotonic
+expiry or observed invalid certificate retires the socket; no wall-clock
+correction can revive it. The outer aggregate deadline and socket are checked
+again after guard-scope exit immediately before COMMIT, without new authority
+callbacks. Material denial tests assert the binding decoder is never entered
+outside a verified scope, including a committed-but-quarantined claim.
