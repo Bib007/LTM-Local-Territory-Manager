@@ -317,6 +317,54 @@ class DesktopBindingTests(fixture.PairingTests):
         self.assertFalse(self.desktop.path.exists())
 
 
+
+    def test_d21_reads_committed_synthetic_prefix_without_opening_sync(self):
+        from datetime import date
+        from uuid import uuid4
+        import test_portal_d20_desktop as d20
+        from distrikt.app.assignment_sync import read_synthetic_prefix
+
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="d21-fixture-"))) / "data"
+        fixture = d20.suite_module
+        stream = str(uuid4())
+        store = fixture.Store(folder)
+        try:
+            card = store.mutate("card.save", {"number": "101", "temporary": True, "kind": "By"})["id"]
+            publisher = store.mutate("publisher.save", {"name": "Fiktiv Person"})["id"]
+            store.mutate("loan.issue", {"card_id": card, "publisher_id": publisher,
+                                      "date": date.today().isoformat(), "initial": True})
+            fixture.provision(store, [(card, "desktop")], (card,),
+                              identity=(binding.desktop_id, binding.portal_id, binding.epoch_id, stream))
+        finally:
+            store.close()
+        with self.local_connect(credential) as secure:
+            store = fixture.open_fixture(folder)
+            try:
+                self.assertIsNone(read_synthetic_prefix(store, self.desktop, secure, credential))
+                with store.transaction():
+                    record = store.require("cards", card)
+                    record["name"] = "D21 fictional update"
+                    store.put("cards", record)
+                batch = read_synthetic_prefix(store, self.desktop, secure, credential)
+                self.assertEqual((batch["from_sequence"], batch["to_sequence"]), (1, 1))
+                self.assertEqual(batch["stream_id"], stream)
+                self.assertEqual(batch["events"][0]["event_type"], "projection.invalidate")
+                with self.assertRaises(PeerDenied):
+                    read_synthetic_prefix(store, self.desktop, secure, str(uuid4()))
+            finally:
+                store.close()
+            store = fixture.open_fixture(folder)
+            try:
+                self.assertEqual(read_synthetic_prefix(store, self.desktop, secure, credential), batch)
+            finally:
+                store.close()
+            with self.assertRaises(PeerQuarantined):
+                self.desktop.authorize_sync(secure, credential)
+            self.assertEqual(self.request(secure, self.message())[0], 503)
+
 # Do not discover the imported base or rerun its Portal tests in this module.
 del PairingTests
 for name in list(fixture.PairingTests.__dict__):

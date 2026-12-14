@@ -24,7 +24,7 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
               for name in ("rfc8785", "jsonschema", "referencing", "rfc3339_validator"))
 
 
-def provision(store, cards, projected=()):
+def provision(store, cards, projected=(), *, identity=None):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     bindings = {}
@@ -49,7 +49,8 @@ def provision(store, cards, projected=()):
                          (card, new_uuid(), ownership, 1, int(loan is not None),
                           bindings[("loans",loan["id"])] if loan else None,
                           accounts[loan["publisher_id"]] if loan else None))
-    first = initial_state(store.db, *(new_uuid() for _ in range(4)))
+    first = initial_state(store.db, *(identity if identity is not None else
+                                      (new_uuid() for _ in range(4))))
     store.db.execute("INSERT INTO main.d20_state VALUES(1,?)", (canonical(first).decode(),))
     store.db.commit()
     durable_replace(guard_path(store.root), {"status": "committed", "state": first})
