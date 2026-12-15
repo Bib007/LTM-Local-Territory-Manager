@@ -488,6 +488,14 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if review:review.finish(self,dict(touched))
                 changed=any(before!=tuple(after) if after else before is not None for (m,i),before in touched.items() for after in [self.db.execute('SELECT id,payload,deleted_at,batch FROM '+self.record_table(m)+' WHERE id=?',(i,)).fetchone()])
                 private_task_change=note_action and (bool((previous_note or {}).get('private_creator_id')) or data.get('private_task') is True)
+                # Composite recovery/undo operations may touch a private task
+                # even though their action is not note.*. Do not write a public
+                # audit event for those transactions.
+                private_task_change = private_task_change or any(
+                    module == 'notes' and (
+                        (json.loads(before[1]).get('private_creator_id') if before else False)
+                        or (self.get('notes', ident, deleted=True) or {}).get('private_creator_id'))
+                    for (module, ident), before in touched.items())
                 if changed and not private_task_change and not action.startswith(('geo.import','geo.postcode','geo.main.download')):
                     self._tracking=None
                     targets=set();fields=set();assignments=[];changes=[]

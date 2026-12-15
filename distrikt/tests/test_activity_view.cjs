@@ -41,6 +41,7 @@ console.log('Activity presentation contracts passed');
 
 assert.equal(A.actionLabel({action:'card.save',details:[{module:'cards',operation:'created'}]},'da'),'Distriktskort oprettet');
 assert.equal(A.destination(event.details[0],{archived_cards:[{id:'card-id'}],loans:current.loans},all).kind,'archived-history');
-assert.equal(A.destination(event.details[0],{archived_cards:[{id:'card-id'}],loans:current.loans},(...rights)=>!rights.includes('history.view')),null);
+assert.equal(A.destination(event.details[0],{archived_cards:[{id:'card-id'}],loans:current.loans},(...rights)=>!rights.includes('loans.view')),null);
+assert.equal(A.destination(event.details[0],current,(...rights)=>!rights.includes('history.view')).kind,'history-read');
 assert.equal(A.destination({module:'ib',id:'ib-id',card_id:'card-id',operation:'updated'},{...current,ib:[{id:'ib-id',card_id:'card-id'}]},(...rights)=>!rights.includes('ib.edit')).kind,'ib-read');
 assert.equal(A.destination({module:'publishers',id:'p-id',operation:'updated'},{publishers:[{id:'p-id'}]},()=>false),null);

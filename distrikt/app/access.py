@@ -10,6 +10,7 @@ import time
 from http.cookies import SimpleCookie
 from pathlib import Path
 from remembered_sessions import RememberedSessions, REMEMBER_LIFETIME
+from login_window import InstallationVisits, restore_window
 
 PRIVATE=[ipaddress.ip_network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','127.0.0.0/8','fc00::/7','::1/128')]
 
@@ -38,7 +39,10 @@ class Access:
     def __init__(self,root,password=None):
         self.cookie_name='distrikt_beta_session' if os.environ.get('LTM_CHANNEL')=='beta' else 'distrikt_session'
         self.path=Path(root)/'access.json';self.sessions={};self.attempts={};self.lock=threading.RLock()
-        self.remembered=RememberedSessions(root,'access-beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'access')
+        channel='access-beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'access'
+        self.remembered=RememberedSessions(root,channel)
+        self.visits=InstallationVisits(root,channel)
+        self.login_windows={}
         self.secret=json.loads(self.path.read_text()) if self.path.exists() else None
         if password is not None:
             if len(password)<12:raise ValueError('Vælg en adgangskode med mindst 12 tegn i HA-konfigurationen.')
@@ -60,11 +64,19 @@ class Access:
             attempts.append(now);self.attempts[ip]=attempts
             if not self.verify(password):raise ValueError('Forkert adgangskode.')
             self.attempts.pop(ip,None)
+            window=self.visits.prepare(time.time())
+            token=secrets.token_urlsafe(40)
+            if remember:self.remembered.issue(token,'shared',self._credential_id(),login_window=window)
+            try:
+                self.visits.commit(window)
+            except OSError:
+                if remember:self.remembered.revoke(token)
+                raise
             self.sessions={k:v for k,v in self.sessions.items() if v>now}
             if len(self.sessions)>=100:self.sessions.pop(next(iter(self.sessions)))
-            token=secrets.token_urlsafe(40)
-            if remember:self.remembered.issue(token,'shared',self._credential_id())
+            self.login_windows={k:v for k,v in self.login_windows.items() if k in self.sessions}
             self.sessions[token]=now+(REMEMBER_LIFETIME if remember else 12*3600)
+            self.login_windows[token]=window
             return token
     def valid(self,cookie):
         token=self.cookie(cookie)
@@ -72,17 +84,24 @@ class Access:
             now=time.monotonic()
             if self.sessions.get(token,0)>now:return True
             self.sessions.pop(token,None)
+            self.login_windows.pop(token,None)
             record=self.remembered.get(token)
             if not record or record['user']!='shared' or not hmac.compare_digest(record['credential'],self._credential_id()):return False
             remaining=record['until']-time.time()
             if remaining<=0:return False
             self.sessions[token]=now+remaining
+            self.login_windows[token]=restore_window(record.get('login_window'))
             return True
+    def login_window(self,cookie):
+        with self.lock:
+            if not self.valid(cookie):raise PermissionError('Sign in again')
+            return restore_window(self.login_windows.get(self.cookie(cookie)))
     def logout(self,cookie):
         with self.lock:
             token=self.cookie(cookie)
             self.remembered.revoke(token)
             self.sessions.pop(token,None)
+            self.login_windows.pop(token,None)
     def cookie(self,value):
         try:
             cookies=SimpleCookie();cookies.load(value or '');return cookies[self.cookie_name].value if self.cookie_name in cookies else ''

@@ -166,7 +166,7 @@ const ActivityView=(()=>{
    if(changed.length)legacy.push(tr(['Ændrede felter','Changed fields'],lang)+': '+changed.join(', '));
   }
   return {title,icon:own(actions,event.action)?actions[event.action][2]:'·',cardNumbers,rows,legacy,
-    actor:event.actor_name||tr(event.actor_id?['Tidligere bruger','Former user']:['Fælles login / system','Shared login / system'],lang),
+    actor:event.actor_hidden?'':event.actor_name||tr(event.actor_id?['Tidligere bruger','Former user']:['Fælles login / system','Shared login / system'],lang),
     at:dateText(event.at,lang),day:typeof event.at==='string'&&Number.isFinite(new Date(event.at).getTime())?new Date(event.at).toLocaleDateString(locale(lang)):'',
     omitted:event.details_omitted||0,count:Number.isInteger(event.count)?event.count:null};
  }
@@ -182,10 +182,10 @@ const ActivityView=(()=>{
   if(!find('cards',row.card_id)){
    if(!find('archived_cards',row.card_id))return null;
    if(row.module==='cards'&&row.id===row.card_id)return {kind:'archived-card',id:row.card_id};
-   if(['loans','completions'].includes(row.module)&&has('loans.view','history.view','publishers.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:'archived-history',id:row.id,cardId:row.card_id,module:row.module};
+   if(['loans','completions'].includes(row.module)&&has(row.module==='loans'?'loans.view':'history.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:'archived-history',id:row.id,cardId:row.card_id,module:row.module};
    return null;
   }
-  if(['loans','completions'].includes(row.module)&&has('loans.view','history.view','publishers.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:'history',id:row.id,cardId:row.card_id,module:row.module};
+  if(['loans','completions'].includes(row.module)&&has(row.module==='loans'?'loans.view':'history.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:has('loans.view','history.view','publishers.view')?'history':'history-read',id:row.id,cardId:row.card_id,module:row.module};
   if(row.module==='cards'&&row.changes?.some(c=>['geo_polygon','addresses','address_ids','geo_addresses'].includes(c.field))&&has('cards.view','geo.view','cards.edit','geo.edit'))return {kind:'geo',id:row.card_id};
   if(row.module==='ib'&&has('ib.view')&&find('ib',row.id)?.card_id===row.card_id)return {kind:'ib-read',id:row.id,cardId:row.card_id};
   if(row.module==='cards'&&row.id===row.card_id)return {kind:'card',id:row.card_id};
@@ -206,7 +206,7 @@ const ActivityView=(()=>{
    const extra=model.omitted?'<p class="hint">'+safe(model.omitted+' '+tr(['yderligere poster ikke vist','additional records not shown'],lang))+'</p>':'';
    const details=body?(model.rows.length>3?'<details><summary>'+safe(tr(['Vis ændringer','Show changes'],lang))+' ('+model.rows.length+')</summary>'+body+extra+'</details>':body+extra):extra;
    return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
-    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+safe(model.actor)+' · <time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</small>'+
+    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+(model.actor?safe(model.actor)+' · ':'')+'<time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</small>'+
     model.legacy.map(c=>'<div>'+safe(c)+'</div>').join('')+details+'</div></article>';
   }).join('');
  }
@@ -226,13 +226,13 @@ const ActivityView=(()=>{
    button?.closest('.line')?.scrollIntoView({block:'center'});
   }
   if(dest.kind==='card')detail(dest.id);
-  if(dest.kind==='archived-card'||dest.kind==='archived-history'){
-   const lang=I18n.language(),c=state.archived_cards.find(x=>x.id===(dest.cardId||dest.id));if(!c)return;
-   const lines=[tr(['Nuværende status: Arkiveret','Current status: Archived'],lang)];
-   if(dest.kind==='archived-history'){
+  if(dest.kind==='archived-card'||dest.kind==='archived-history'||dest.kind==='history-read'){
+   const lang=I18n.language(),c=(dest.kind==='history-read'?state.cards:state.archived_cards).find(x=>x.id===(dest.cardId||dest.id));if(!c)return;
+   const lines=[dest.kind==='history-read'?tr(['Nuværende post (skrivebeskyttet)','Current record (read only)'],lang):tr(['Nuværende status: Arkiveret','Current status: Archived'],lang)];
+   if(dest.kind!=='archived-card'){
     const record=state[dest.module].find(x=>x.id===dest.id&&x.card_id===c.id);if(!record)return;
     if(dest.module==='loans'){
-     lines.push(tr(['Forkynder','Publisher'],lang)+': '+publisherName(record.publisher_id,tr(['Ukendt','Unknown'],lang)));
+     if(ProfilesUI.has('publishers.view'))lines.push(tr(['Forkynder','Publisher'],lang)+': '+publisherName(record.publisher_id,tr(['Ukendt','Unknown'],lang)));
      lines.push(tr(['Udleveringsdato','Assignment date'],lang)+': '+(dateText(record.assigned,lang)||'—'));
      lines.push(tr(['Indleveringsdato','Return date'],lang)+': '+(dateText(record.returned,lang)||'—'));
     }else lines.push(tr(['Gennemgangsdato','Completion date'],lang)+': '+(dateText(record.date,lang)||'—'));

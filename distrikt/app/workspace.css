@@ -559,3 +559,9 @@ html[data-theme=light] .recap{--recap-in:#216346}
 
 /* Compact activity timeline, using existing theme tokens. */
 .activityEvent{padding:10px 0;gap:10px;overflow-wrap:anywhere;align-items:flex-start}.activityEvent[hidden],.activityDay[hidden]{display:none}.activityBody{flex:1;min-width:0}.activityBody>small{display:block;margin:3px 0 6px}.activityDay{font-size:.9rem;margin:16px 0 2px;color:var(--muted)}.activityRecord{margin:5px 0;padding:5px 8px;border-left:2px solid var(--line);font-size:.9rem}.activityRecord>small{display:inline}.activityRecord .link{min-height:32px;padding:2px 0;text-align:left}.activityBody details{margin-top:5px}.activityBody details summary{cursor:pointer}.activityDot{background:var(--line);color:inherit;flex-basis:26px;height:26px}.activityBody time{white-space:normal}@media(max-width:600px){.activityEvent{gap:7px}.activityRecord{padding-left:6px}}
+
+/* Recap uses the same timeline component as activity history. */
+.sinceLogin{margin-bottom:16px;min-width:0;overflow-wrap:anywhere}
+.sinceLogin h2{margin-top:0}.recapTimeline{margin-top:8px}.recapTimeline>summary{cursor:pointer;font-weight:600}
+.recapNews{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.recapNews p{margin:6px 0 10px}.recapNews button{max-width:100%;white-space:normal}

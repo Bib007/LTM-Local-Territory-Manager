@@ -176,4 +176,91 @@ def project(item, rights=None):
         # A partial reader should not get a count of hidden record types.
         if not set().union(*RIGHTS.values()) <= rights:
             result.pop('details_omitted', None)
+    if not set().union(*RIGHTS.values()) <= rights:
+        result.pop('count', None)
+        result.pop('batches', None)
+        if 'details' in result:
+            result['cards'] = sorted({str(row['card_number']) for row in result['details']
+                                      if row.get('card_number')} |
+                                     {str(row['card']) for row in result.get('assignments', [])
+                                      if row.get('card') and 'cards.view' in rights})
+            if not any(row['module'] == 'cards' for row in result['details']):
+                result.pop('fields', None)
+                result.pop('changes', None)
     return result
+
+
+# Event-level read domains. A change to a derived card field does not confer
+# access to the underlying IB, task, geography or administrative action.
+_RECAP_DOMAINS = {
+    'loan': {'cards.view', 'loans.view'},
+    'folder': {'cards.view', 'loans.view'},
+    'card': {'cards.view'},
+    'history': {'cards.view', 'history.view', 'loans.view'},
+    'completion': {'cards.view', 'history.view'},
+    'visit': {'history.view'},
+    'publisher': {'publishers.view'},
+    'note': {'notes.view'},
+    'ib': {'cards.view', 'ib.view'},
+    'geo': {'cards.view', 'geo.view'},
+    'map': {'cards.view', 'geo.view'},
+    'ignore': {'geo.view'},
+    'address': {'cards.view', 'geo.view'},
+    'followup': {'cards.view', 'geo.view'},
+    'revision': {'cards.view'},
+    'settings': {'settings.manage'},
+    'print': {'settings.manage'},
+    'area': {'settings.manage'},
+    'filter': {'settings.manage'},
+    'backup': {'backup.export'},
+    'split': {'cards.view', 'geo.view'},
+}
+_RECAP_SPECIAL = {
+    'card.restructure.apply': {'cards.view', 'geo.view'},
+    'geo.token': {'connections.manage'},
+    'publisher.phone.add': {'publishers.view', 'publishers.phone_view'},
+    'setup.ib.apply': {'cards.view', 'ib.view'},
+    'setup.publisher-import.apply': {'publishers.view'},
+    'setup.history-import.apply': {'cards.view', 'loans.view', 'history.view'},
+    'setup.card-import.apply': {'cards.view'},
+    'setup.apply': {'cards.view'},
+    'setup.defaults': {'settings.manage'},
+    'setup.onboarding.save': {'settings.manage'},
+    'setup.onboarding.task': {'settings.manage'},
+    'setup.territory-helper.apply': {'cards.view', 'geo.view', 'history.view',
+                                    'ib.view', 'notes.view', 'publishers.view', 'loans.view'},
+    'setup.territory-helper.review': {'settings.manage'},
+    'setup.territory-helper.repair': {'settings.manage'},
+}
+_GENERIC = {'delete', 'restore', 'workflow.undo', 'recovery.purge'}
+
+
+def recap_event(item, rights):
+    """Project one event; exclude actions outside the reader's domain entirely.
+
+    Reuse the history projection, not raw records/current-state counters.
+    Generic legacy actions have no trustworthy target class; do not guess it.
+    """
+    rights = set(rights)
+    action = item.get('action', '')
+    if not isinstance(action, str):
+        return None
+    needed = _RECAP_SPECIAL.get(action, _RECAP_DOMAINS.get(action.split('.')[0]))
+    result = project(item, rights)
+    if action in _GENERIC:
+        required_operation = {'delete': 'deleted', 'restore': 'restored'}.get(action)
+        if not any(not required_operation or row.get('operation') == required_operation
+                   for row in result.get('details', [])):
+            return None
+    elif needed is None or not needed <= rights:
+        return None
+    if 'activity.view' not in rights:
+        result.pop('actor_id', None)
+        result.pop('actor_name', None)
+        result['actor_hidden'] = True
+    # Return only the shared presentation contract; no recovery batches,
+    # unrelated/private metadata or internal note linkage.
+    keys = ('id', 'at', 'action', 'count', 'cards', 'fields', 'changes',
+            'assignments', 'details_version', 'details', 'details_omitted',
+            'actor_id', 'actor_name', 'actor_hidden')
+    return {key: result[key] for key in keys if key in result}

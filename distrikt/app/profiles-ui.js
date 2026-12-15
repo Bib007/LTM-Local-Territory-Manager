@@ -118,7 +118,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-prof
  try{
   await confirmedWrite('/api/profiles/since-login/reset',{user_id:id});
   toast(I18n.text('Sket siden sidst er klar til at blive vist igen.'));
-  if(id===state.profile.user.id){showSinceLogin.checked=false;await showSinceLogin();}
+  if(id===state.profile.user.id){await SinceLogin.load(true);}
  }finally{b.disabled=false;}
  break;
 }case 'print-summary':ProfilesUI.printSummary();break;case 'welcome-done':await confirmedWrite('/api/profiles/intro/complete',{});state.profile.user.onboarded=true;closeDialog();break;case 'activate':ProfilesUI.activate();break;case 'admin':await ProfilesUI.openAdmin();break;case 'conflicts':await ProfilesUI.conflicts();break;case 'acknowledge':case 'resolve':await ProfilesUI.reviewAction(b);break;}}catch(error){toast(error);}});
