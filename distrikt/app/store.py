@@ -637,17 +637,16 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
 
     def _mutate(self, action, data, *, geographic=False, ib_address_only=False, portal_return=None, portal_calendar=False):
         if portal_return is not None and action != 'loan.finish':
-            raise ValueError('Portal-afleveringsdato kræver loan.finish.')
+            raise OutboxQuarantined('Portal return requires loan.finish')
         if portal_calendar and action not in ('loan.issue','loan.finish'):
-            raise ValueError('Ugyldig Portal-kalenderhandling.')
+            raise OutboxQuarantined('Invalid Portal calendar operation')
         def loan_day(value):
             if not portal_calendar:
                 return valid_day(value)
-            from datetime import datetime
             from zoneinfo import ZoneInfo
             result = valid_day(value,future=True)
             if result != value or result > datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat():
-                raise ValueError('Ugyldig Portal-dato.')
+                raise OutboxQuarantined('Invalid Portal business date')
             return result
         # Domain boundary also applies in shared-login mode and to direct Store calls.
         # Never allow generic note actions to change a system IB review.
@@ -932,19 +931,18 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 day = loan_day(data.get('date'))
                 completion_day = day
             else:
-                from datetime import datetime
-                from zoneinfo import ZoneInfo
-                today = datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat()
+                    from zoneinfo import ZoneInfo
+                service_today = datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat()
                 day = valid_day(portal_return[0], future=True)
                 completion_day = (valid_day(portal_return[1], future=True)
                                   if portal_return[1] is not None else None)
-                if (day != portal_return[0] or day != data.get('date') or day > today
+                if (day != portal_return[0] or day != data.get('date') or day > service_today
                         or data.get('retain') is not False
                         or type(data.get('complete')) is not bool
                         or data['complete'] != (completion_day is not None)
                         or (completion_day is not None and not
                             loan['cycle_start'] <= completion_day <= day)):
-                    raise ValueError('Ugyldige autoritative Portal-datoer.')
+                    raise OutboxQuarantined('Invalid authoritative Portal return dates')
             if day < loan['cycle_start']:
                 raise ValueError('Datoen skal være efter udlevering / seneste gennemgang.')
             note=clean_text(data.get('note'),1000)
