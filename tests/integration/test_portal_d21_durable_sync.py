@@ -1255,11 +1255,54 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual([a["completed"] for a in allocations(year)],[august])
         self.assertEqual(allocations(year+1),[])
 
+    def test_d23_v2_complete_same_day_and_invalid_dates(self):
+        source,digital = self.d23_claim()
+        today = self.d23_v2_day()
+        before = self.snapshot_portal()
+        for fields in ({"complete":True,"completion_date":"2000-01-01"},
+                       {"complete":True,"completion_date":"2099-01-01"},
+                       {"complete":False,"completion_date":today},
+                       {"complete":False,"return_date":today}):
+            with self.assertRaises((AccessDenied,ValueError)):
+                self.domain(source,"return",evidence=self.d22_action_evidence(
+                    source,digital,"loans.return",**fields))
+            self.assertEqual(self.snapshot_portal(),before)
+        evidence = self.d22_action_evidence(source,digital,"loans.return",
+                                            complete=True,completion_date=today)
+        self.domain(source,"return",evidence=evidence)
+        closed = self.snapshot_portal()
+        changed_body = dict(_load(evidence.body),complete=False)
+        changed_body.pop("completion_date")
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"return",evidence=replace(evidence,body=_pack(changed_body),
+                payload_sha256=digest(changed_body)))
+        self.assertEqual(self.snapshot_portal(),closed)
+        poll,raw,receipt = self.d23_poll(source)
+        before_d = self.store._desktop_outbox.verify()
+        for changes in ({"return_date":"2000-01-01"},{"return_date":"2099-01-01"}):
+            response = _load(raw)
+            batch = response["result"]["batch"]
+            event = batch["events"][-1]
+            event["payload"].update(changes)
+            event["payload_sha256"] = digest(event["payload"])
+            proof = dict(receipt["proof"],response_sha256=digest(response),batch_sha256=digest(batch))
+            signed = dict(proof=proof,signature=hmac.digest(self.witness_key,_pack(proof),"sha256").hex())
+            with self.assertRaises(OutboxQuarantined):
+                adopt_portal_poll(poll,_pack(response),signed)
+            self.assertEqual(self.store._desktop_outbox.verify(),before_d)
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt)["contiguous_sequence"],2)
+        local = self.store.db.execute("SELECT local_loan_id FROM main.d23_inbox WHERE sequence=2").fetchone()[0]
+        record = self.store.require("loans",local)
+        self.assertEqual(record["returned"],today)
+        self.assertEqual(self.store.require("completions",record["return_completion_id"])["date"],today)
+
     def test_d23_v2_wrong_version_and_return_rollback_lost_response(self):
         source,digital = self.d23_claim()
         adopt_portal_poll(*self.d23_poll(source,1))
         evidence = self.d22_action_evidence(source,digital,"loans.return",complete=False)
         before_p = self.snapshot_portal()
+        with self.assertRaises(AccessDenied):
+            self.issue(replace(self.binding,contract_version="1.0.0"))
         with self.assertRaises(AccessDenied):
             self.domain(source,"return",evidence=replace(evidence,contract_version="1.0.0"))
         message = self.sync_message("/v1/sync/exchange",
@@ -1285,8 +1328,17 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,
             "loans.return",complete=False))
         before = self.store._desktop_outbox.verify()
+        original = self.snapshot_portal()
+        with self.assertRaises(AccessDenied):
+            self.issue(replace(self.binding,contract_version="2.0.0"))
+        with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
+            with self.assertRaises(ValueError):
+                _migrate(db,fresh=False,contract_version="2.0.0",service_timezone="Europe/Copenhagen")
+        self.assertEqual(self.snapshot_portal(),original)
         with self.assertRaises(OutboxQuarantined):
             adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(self.snapshot_portal()["c64_outbox"],original["c64_outbox"])
+        self.assertEqual(self.snapshot_portal()["events"],original["events"])
         self.assertEqual(self.store._desktop_outbox.verify(),before)
         self.assertIsNotNone(self.store.active_loan(self.digital))
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM main.d23_inbox").fetchone()[0],1)
