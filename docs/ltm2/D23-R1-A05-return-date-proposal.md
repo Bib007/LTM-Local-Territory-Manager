@@ -1,6 +1,6 @@
 # D23-R1 — A05 return-date correction (proposal only)
 
-**Decision requested from D2. Not an approved contract or runtime change.**
+**Historical R1 proposal. D2 approved the scoped contract correction in D23-R2.** See the [normative A05 v2 amendment](A05-contracts.md#d23-r2--normativt-tillæg-for-a05-200-syntetisk). Operational transition remains unapproved.
 D23-R1 deliberately keeps all A05 1.0.0 schemas, pairing, existing journal
 bytes, event IDs and wire validators unchanged.
 
