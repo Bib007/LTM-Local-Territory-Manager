@@ -1264,6 +1264,78 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             guard.write_bytes(before)
 
 
+
+    def d23_physical_request(self):
+        self.stage(self.physical)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,1))
+        physical = source.snapshot["events"][0]["payload"]
+        self.domain(source,"physical_retain",evidence=self.d22_action_evidence(source,
+            dict(physical,generation=None),"loans.physical.retain",
+            completion_date=date.today().isoformat(),loan_revision=physical["loan_revision"],
+            cycle_revision=physical["cycle_revision"]))
+        return source
+
+    def d23_assert_physical_rejected(self,source,reason):
+        poll,raw,receipt = self.d23_poll(source)
+        event = _load(raw)["result"]["batch"]["events"][0]
+        before_domain = d20_guard.domain_hash(self.store.db)
+        before_events = self.store._desktop_outbox.verify()["stream_sequence"]
+        ack = adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(ack["contiguous_sequence"],1)
+        self.assertEqual(d20_guard.domain_hash(self.store.db),before_domain)
+        self.assertEqual(self.store.db.execute("SELECT completion_id FROM main.d23_inbox").fetchone()[0],None)
+        state = self.store._desktop_outbox.verify()
+        self.assertEqual(state["stream_sequence"],before_events+1)
+        result = _load(self.store.db.execute("SELECT body FROM main.d20_events WHERE sequence=?",
+                       (before_events+1,)).fetchone()[0].encode())
+        self.assertEqual(result["event_type"],"physical.retain.result")
+        self.assertEqual(result["payload"],dict(source_request_id=event["request_id"],
+            source_payload_sha256=event["payload_sha256"],card_id=event["payload"]["card_id"],
+            loan_id=event["payload"]["loan_id"],status="rejected",reason_code=reason))
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
+        self.assertEqual(self.store._desktop_outbox.verify(),state)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root)
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(source)),ack)
+        self.assertEqual(self.store._desktop_outbox.verify(),state)
+
+    def test_d23_physical_rejection_after_local_return(self):
+        source = self.d23_physical_request()
+        loan = self.store.active_loan(self.physical)
+        self.store.mutate("loan.finish",dict(id=loan["id"],date=date.today().isoformat(),
+                                           complete=False,retain=False))
+        self.d23_assert_physical_rejected(source,"loan_closed")
+
+    def test_d23_physical_rejection_after_local_retain(self):
+        source = self.d23_physical_request()
+        loan = self.store.active_loan(self.physical)
+        self.store.mutate("loan.finish",dict(id=loan["id"],date=date.today().isoformat(),
+                                           complete=True,retain=True))
+        self.d23_assert_physical_rejected(source,"loan_changed")
+
+    def test_d23_physical_rejection_after_scope_invalidation(self):
+        source = self.d23_physical_request()
+        # A local publisher edit invalidates the D20 physical projection;
+        # no new projection/auth scope has been established.
+        self.store.mutate("publisher.save",dict(id=self.publisher,name="TEST-D21-CHANGED"))
+        self.d23_assert_physical_rejected(source,"scope_revoked")
+
+    def test_d23_physical_rejection_commit_failure_is_not_acknowledged(self):
+        source = self.d23_physical_request()
+        loan = self.store.active_loan(self.physical)
+        self.store.mutate("loan.finish",dict(id=loan["id"],date=date.today().isoformat(),
+                                           complete=False,retain=False))
+        poll,raw,receipt = self.d23_poll(source)
+        before = self.store._desktop_outbox.verify()
+        with patch.object(d20_guard._Ticket,"before_commit",side_effect=RuntimeError("reject commit")):
+            with self.assertRaises(RuntimeError):
+                adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM main.d23_inbox").fetchone()[0],0)
+        self.d23_assert_physical_rejected(source,"loan_closed")
+
+
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.
 for name in dir(d19.DesktopBindingTests):
     if name.startswith("test_") and name not in DurableAssignmentTests.__dict__:
