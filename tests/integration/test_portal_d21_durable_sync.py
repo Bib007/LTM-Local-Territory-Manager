@@ -9,6 +9,7 @@ from dataclasses import replace
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import hmac
 import secrets
 from pathlib import Path
 import socket
@@ -23,6 +24,8 @@ from uuid import uuid4
 
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
+from desktop_inbox import prepare_portal_poll, adopt_portal_poll, OutboxQuarantined
+import desktop_outbox as d20_guard
 from distrikt.app.assignment_sync import (capture_synthetic_snapshot, read_synthetic_batch,
                                            prepare_synthetic_exchange, accept_synthetic_ack)
 from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
@@ -189,7 +192,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             account,publisher = self.accounts[0]
             fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
                 identity=(*self.binding.identity()[:3],self.dstream),
-                account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()))
+                account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
+                inbound=self._testMethodName.startswith('test_d23_'))
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root)
@@ -1084,6 +1088,134 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.inbox.receive(_pack(self.exchange(source,1,3)),endpoint="/v1/sync/exchange",
                                connection=self.client,source=source)
         self.assertEqual(self.snapshot_portal(),before)
+
+
+
+    def d23_poll(self, source, maximum=100, *, drop=False):
+        message = self.sync_message("/v1/sync/exchange",
+            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=maximum))
+        request = _pack(message)
+        poll = prepare_portal_poll(self.store,self.desktop,self.client,self.credential,
+                                   request,witness_key=self.witness_key)
+        raw = self.deliver(source,message,drop=drop)
+        receipt = self.inbox.committed_poll_receipt(request,raw,connection=self.server)
+        return poll,raw,receipt
+
+    def d23_claim(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        digital = source.snapshot["events"][1]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        return source,digital
+
+    def test_d23_same_day_digital_and_physical_commit_retry(self):
+        self.stage(self.physical)
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,4))
+        physical = source.snapshot["events"][0]["payload"]
+        digital = source.snapshot["events"][2]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        today = date.today().isoformat()
+        for revision in (1,2):
+            self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,
+                "loans.retain",loan_revision=revision,cycle_revision=revision,completion_date=today))
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,
+            "loans.return",complete=True,loan_revision=3,cycle_revision=3,completion_date=today))
+        self.domain(source,"physical_retain",evidence=self.d22_action_evidence(source,
+            dict(physical,generation=None),"loans.physical.retain",completion_date=today,
+            loan_revision=physical["loan_revision"],cycle_revision=physical["cycle_revision"]))
+        poll,raw,receipt = self.d23_poll(source)
+        events = _load(raw)["result"]["batch"]["events"]
+        ack = adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(ack["contiguous_sequence"],5)
+        db = self.store.db
+        rows = db.execute("SELECT event_id,local_loan_id,completion_id FROM main.d23_inbox ORDER BY sequence").fetchall()
+        self.assertEqual([row[0] for row in rows],[e["event_id"] for e in events])
+        self.assertEqual(len({row[1] for row in rows[:4]}),1)
+        self.assertEqual([row[2] for row in rows[1:4]],
+                         [e["payload"]["completion_id"] for e in events[1:4]])
+        self.assertEqual(len({row[2] for row in rows[1:]}),4)
+        self.assertEqual(self.store.require("loans",rows[0][1])["returned"],today)
+        self.assertIsNone(self.store.active_loan(self.digital))
+        self.assertEqual(self.store.active_loan(self.physical)["id"],rows[4][1])
+        self.assertEqual(tuple(db.execute("SELECT revision,cycle_revision FROM main.d20_objects "
+            "WHERE module='loans' AND local_id=?",(rows[0][1],)).fetchone()),(4,3))
+        self.assertEqual(db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
+            (self.digital,)).fetchone()[0],"reserved")
+        before = self.store._desktop_outbox.verify()
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        # Reconstruct a fresh D-initiated poll after reopening the Store.
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(source)),ack)
+
+    def test_d23_missing_return_date_blocks_without_ack_or_completion(self):
+        source,digital = self.d23_claim()
+        adopt_portal_poll(*self.d23_poll(source,1))
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,
+            "loans.return",complete=False))
+        before = self.store._desktop_outbox.verify()
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.assertIsNotNone(self.store.active_loan(self.digital))
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM main.d23_inbox").fetchone()[0],1)
+
+    def test_d23_wrong_binding_and_changed_committed_event(self):
+        source,digital = self.d23_claim()
+        poll,raw,receipt = self.d23_poll(source)
+        ack = adopt_portal_poll(poll,raw,receipt)
+        before = self.store._desktop_outbox.verify()
+        def signed_changed(edit):
+            response = _load(raw)
+            batch = response["result"]["batch"]
+            edit(batch,batch["events"][0])
+            proof = dict(receipt["proof"],response_sha256=digest(response),batch_sha256=digest(batch))
+            return _pack(response),dict(proof=proof,signature=hmac.digest(self.witness_key,_pack(proof),"sha256").hex())
+        for key in ("peer_id","security_epoch_id","stream_id"):
+            changed,proof = signed_changed(lambda batch,event: event.update({key:uid()}))
+            with self.assertRaises(OutboxQuarantined):
+                adopt_portal_poll(poll,changed,proof)
+        def changed_payload(batch,event):
+            event["payload"]["account_id"] = uid()
+            event["payload_sha256"] = digest(event["payload"])
+        changed,proof = signed_changed(changed_payload)
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(poll,changed,proof)
+        changed,proof = signed_changed(lambda batch,event:event.update(stream_sequence=2))
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(poll,changed,proof)
+        with self.assertRaises((ValueError,OutboxQuarantined,d19.PeerDenied)):
+            adopt_portal_poll(replace(poll,socket=self.server),raw,receipt)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
+
+    def test_d23_rollback_before_commit_and_lost_response(self):
+        source,_ = self.d23_claim()
+        # The first response is not received/adopted by D.
+        self.d23_poll(source,drop=True)
+        poll,raw,receipt = self.d23_poll(source)
+        before = self.store._desktop_outbox.verify()
+        with patch.object(d20_guard._Ticket,"before_commit",side_effect=RuntimeError("before commit")):
+            with self.assertRaises(RuntimeError):
+                adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.assertIsNone(self.store.active_loan(self.digital))
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt)["contiguous_sequence"],1)
+
+    def test_d23_failure_after_commit_is_quarantined(self):
+        source,_ = self.d23_claim()
+        poll,raw,receipt = self.d23_poll(source)
+        with patch.object(d20_guard._Ticket,"after_commit",side_effect=OSError("after commit")):
+            with self.assertRaises((OSError,OutboxQuarantined)):
+                adopt_portal_poll(poll,raw,receipt)
+        self.store.close()
+        with self.assertRaises(OutboxQuarantined):
+            d20.suite_module.open_fixture(self.root)
 
 
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.
