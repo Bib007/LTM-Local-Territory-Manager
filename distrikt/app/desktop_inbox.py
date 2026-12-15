@@ -15,9 +15,9 @@ from desktop_outbox import (DesktopOutbox, OutboxQuarantined, canonical, digest,
                             delivery_config, delivery_high, elapsed, new_uuid,
                             require, checked_uuid)
 
-if __package__:
-    from .peer_binding import DesktopPeerStore
-else:
+try:
+    from distrikt.app.peer_binding import DesktopPeerStore
+except ModuleNotFoundError:
     from peer_binding import DesktopPeerStore
 
 MAX_BODY = 8 * 1024 * 1024
@@ -89,6 +89,7 @@ def verify_inbox(db, current, contracts):
     stream,_ = delivery_config(db)
     require(stream != current["stream_id"])
     prior_watermark = 0
+    sequence = 0
     for sequence,row in enumerate(db.execute("SELECT * FROM main.d23_inbox ORDER BY sequence"),1):
         (number,event_id,request_id,operation_id,raw,sha,commit_id,watermark,
          local_loan,completion) = tuple(row)
@@ -112,7 +113,7 @@ def verify_inbox(db, current, contracts):
             mapped = db.execute("SELECT local_id FROM main.d20_objects WHERE module='completions' AND object_id=?",
                                 (completion,)).fetchone()
             require(mapped is not None)
-    require(high(db) == (sequence if prior_watermark else 0))
+    require(high(db) == sequence)
 
 
 def _decode(raw):
@@ -380,7 +381,7 @@ def stage_inbound(owner,evidence,sequence):
             local_loan,revision,cycle = mapping
             loan = store.require("loans",local_loan)
             require(loan["card_id"] == local_card and not loan.get("returned")
-                    and store.active_loan(local_card)["id"] == local_loan
+                    and (store.active_loan(local_card) or {}).get("id") == local_loan
                     and (revision,cycle) == (p["expected_loan_revision"],p["expected_cycle_revision"]))
             if physical:
                 require(loan["publisher_id"] == _account(db,p["publisher_id"],p["account_id"]))
