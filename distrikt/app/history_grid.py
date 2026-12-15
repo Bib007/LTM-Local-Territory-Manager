@@ -115,7 +115,14 @@ def mutate_grid(store, action, data):
             if events and events[0].get('assigned') == previous:
                 store.put('completions', dict(events[0], assigned=stamp))
         else:
-            linked = [e for e in events if e['date'] == previous] if previous else []
+            if 'return_completion_id' in loan:
+                linked = [e for e in events if e['id'] == loan['return_completion_id']] if previous else []
+                if previous and loan['return_completion_id'] and not linked:
+                    raise ValueError('Den afsluttende gennemgang mangler. Gendan eller ret historikken særskilt.')
+                if not stamp:
+                    changed.pop('return_completion_id',None)
+            else:
+                linked = [e for e in events if e['date'] == previous] if previous else []
             if len(linked) > 1:
                 raise ValueError('Flere sammenknyttede gennemgange. Ret historikken særskilt.')
             if linked:
