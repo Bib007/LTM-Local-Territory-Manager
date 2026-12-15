@@ -1257,6 +1257,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
     def test_d23_v2_complete_same_day_and_invalid_dates(self):
         source,digital = self.d23_claim()
+        adopt_portal_poll(*self.d23_poll(source,1))
         today = self.d23_v2_day()
         before = self.snapshot_portal()
         for fields in ({"complete":True,"completion_date":"2000-01-01"},
