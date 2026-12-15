@@ -612,6 +612,67 @@ class SyntheticInbox:
                 finally:
                     db.rollback()
 
+    def committed_poll_receipt(self, request_raw, response_raw, *, connection):
+        """D23 out-of-band witness of an exact already committed pure poll.
+
+        The shared key belongs only to the explicitly provisioned synthetic
+        fixture. No wire field, P ACK, cursor advancement, G41 or authority
+        to release any reservation is provided.
+        """
+        require(type(request_raw) is bytes and type(response_raw) is bytes
+                and 0 < len(request_raw) <= 8*1024*1024 and 0 < len(response_raw) <= 8*1024*1024)
+        with _slot_lock(self.path.parent):
+            self._live_transport(connection)
+            with self._db() as db:
+                require(not os.path.lexists(self.pending))
+                mark = _read_guard(self.guard)
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    require(mark.get("status") == "committed" and mark == _mark(db))
+                    state = mark["state"]
+                    portal_high = self._identity(db,state)
+                    self._transport(db,connection)
+                    request = parse_request(request_raw,endpoint="/v1/sync/exchange",binding=self.binding,
+                        desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
+                        desktop_committed=state["watermark"],portal_high=portal_high)
+                    require(_pack(request) == request_raw and request["body"].keys() == {"receive_after","max_events"}
+                            and request["body"]["receive_after"]["sequence"] == 0)
+                    response = _load(response_raw)
+                    validator = _validator().evolve(schema={"$ref":
+                        "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/syncResponse"})
+                    require(_pack(response) == response_raw and validator.is_valid(response)
+                            and response["status"] == "committed"
+                            and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint")))
+                    require(db.execute("SELECT envelope_sha256,response FROM d21_requests WHERE request_id=?",
+                        (request["request_id"],)).fetchone() == (_digest(request),response_raw))
+                    result = response["result"]
+                    batch = result.get("batch")
+                    require("ack" not in result and result["state"]["outbound"]["stream_id"] == self.portal_stream
+                            and result["state"]["outbound"]["sequence"] <= portal_high)
+                    if batch is not None:
+                        require(batch["from_sequence"] == 1 and batch["to_sequence"] == len(batch["events"])
+                                and batch["to_sequence"] <= request["body"]["max_events"])
+                        for seq,event in enumerate(batch["events"],1):
+                            rows = db.execute("SELECT e.stream_sequence,o.envelope FROM events e "
+                                "JOIN c64_outbox o ON o.event_id=e.event_id WHERE e.event_id=? "
+                                "UNION ALL SELECT e.stream_sequence,o.envelope FROM c65_events e "
+                                "JOIN c65_outbox o ON o.event_id=e.event_id WHERE e.event_id=?",
+                                (event["event_id"],event["event_id"])).fetchall()
+                            require(rows == [(seq,_pack(event))])
+                    else:
+                        require(result["state"]["outbound"]["sequence"] == 0)
+                    self._transport(db,connection)
+                    witness = dict(desktop_id=self.binding.desktop_id,portal_id=self.binding.portal_id,
+                        epoch_id=self.binding.epoch_id,contract_version=self.binding.contract_version,
+                        credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
+                        request_sha256=_digest(request),response_sha256=_digest(response),
+                        batch_sha256=_digest(batch),guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
+                finally:
+                    db.rollback()
+                require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark and _mark(db) == mark)
+                self._live_transport(connection)
+                return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
+
     def _apply_batch(self, db, api, batch, state, commit_id, checks):
         first,last = batch["from_sequence"],batch["to_sequence"]
         digest = _digest(batch)
