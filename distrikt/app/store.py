@@ -926,13 +926,15 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 raise ValueError('IB-opfølgning kan kun oprettes ved indlevering.')
             if retain and not complete:
                 raise ValueError('En ny gennemgang kan kun starte efter en afsluttet gennemgang.')
-            if complete:
-                self.create_completion(c, day, loan['id'])
+            completion = self.create_completion(c, day, loan['id']) if complete else None
             if retain:
                 loan['cycle_start'] = day
                 loan.pop('reminder_count',None)
             else:
                 loan['returned'] = day
+                # Explicit final-cycle linkage. Missing key means legacy history;
+                # null means an intentional return without completion.
+                loan['return_completion_id'] = completion['id'] if completion else None
                 c['in_folder'] = False
                 self.put('cards', c)
             self.put('loans', loan)
