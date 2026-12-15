@@ -1,5 +1,7 @@
 """UTC visit boundaries; an authenticated lease owns an immutable interval."""
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 
 
 def timestamp(value):
@@ -31,3 +33,25 @@ def restore_window(value):
         return None, None
     return (lower.isoformat(timespec='microseconds') if lower is not None else None,
             upper.isoformat(timespec='microseconds'))
+
+
+class InstallationVisits:
+    """One local/shared principal; persist only the most recent visit marker.
+
+    The caller holds its existing server/account or access lock. Native and
+    shared-password installations, and Stable/Beta, use distinct files.
+    """
+    def __init__(self, root, channel):
+        self.path = Path(root) / ('login-visit-' + channel + '.json')
+
+    def prepare(self, wall_time):
+        try:
+            value = json.loads(self.path.read_text(encoding='utf-8'))
+            previous = value.get('last_login') if isinstance(value, dict) else None
+        except (FileNotFoundError, ValueError, UnicodeError):
+            previous = None
+        return window_at(previous, wall_time)
+
+    def commit(self, window):
+        from access import write_private
+        write_private(self.path, {'last_login': window[1]})

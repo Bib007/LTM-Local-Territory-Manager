@@ -21,11 +21,18 @@
   history integration.
 - This is NOT the completed feature. The old modal is unchanged. Before review,
   integrate the approved CHANGE HISTORY formatter/navigation and permission
-  projection, implement the dashboard panel and first/empty states, and cover
-  profile-less native and shared-password installations. A shared password
-  cannot establish individual users; use the existing shared principal rather
-  than inventing an identity. A remembered lease is the same authenticated
-  session after restart, not a new password login or page refresh.
+  projection, and implement the dashboard panel and first/empty states.
+- The backend also supports native and legacy LAN/shared-password installations.
+  Native registers its first authorized dashboard recap request once per server
+  process; reloading the browser does not create a visit. If a native launcher
+  reuses its running server, it is the same program session. A shared password
+  cannot establish individual users, so each successful shared login advances
+  the existing shared principal. Both modes persist only the latest UTC marker
+  in their own private, channel-specific files. A remembered lease is the same
+  authenticated session after restart, not a new password login or page refresh.
+  The new profile-less GET is guarded by the existing CSRF/host/LAN checks.
+  If a visit marker cannot be persisted, a new recap cannot be established;
+  no session or timestamp is invented.
 - The history store deliberately excludes private task changes; never bypass
   that protection to fill a recap. Some older events lack a stable target ID;
   use a safe history fallback from the shared implementation.

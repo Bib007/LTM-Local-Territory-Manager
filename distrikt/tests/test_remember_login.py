@@ -1,5 +1,6 @@
 """Restart-safe login over the real LAN/HA-style HTTP path, using fictional accounts."""
 import json
+from datetime import date
 import os
 import sys
 import tempfile
@@ -35,11 +36,11 @@ class RememberedLoginHTTPTests(unittest.TestCase):
         self.tmp.cleanup()
         self.env.stop()
 
-    def start(self):
+    def start(self,lan=True):
         # A loopback-only test listener with the same private access-host path
         # that Home Assistant starts; never reach a real HA installation.
         self.server = Server(('127.0.0.1', 0), self.store,
-                             access_host='192.168.1.77', password=LAN_PASSWORD)
+                             **({'access_host':'192.168.1.77','password':LAN_PASSWORD} if lan else {}))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -51,7 +52,7 @@ class RememberedLoginHTTPTests(unittest.TestCase):
             self.server = None
 
     def request(self, path, data=None, cookie='', csrf='', extra=None):
-        headers = {'Host': '192.168.1.77:' + str(self.server.server_port)}
+        headers = {'Host': ('192.168.1.77:' if self.server.access else '127.0.0.1:') + str(self.server.server_port)}
         if cookie:
             headers['Cookie'] = cookie
         if csrf:
@@ -125,6 +126,62 @@ class RememberedLoginHTTPTests(unittest.TestCase):
         self.stop()
         self.start()
         self.assertIn(b'loginForm', self.request('/', cookie=cookie)[2])
+
+    def issue_fictional_card(self):
+        card=self.store.mutate('card.save',{'number':'F1','temporary':True})['id']
+        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
+        self.store.mutate('loan.issue',{'card_id':card,'publisher_id':publisher,
+                          'date':date.today().isoformat(),'initial':True})
+
+    def test_shared_login_recap_is_stable_across_reload_and_remembered_restart(self):
+        path='/api/profiles/since-login'
+        self.start()
+        self.assertEqual(self.request(path,csrf=self.server.token)[0],401)
+        first,csrf,_=self.login(remember=True)
+        self.assertEqual(self.request(path,cookie=first,csrf='invalid')[0],403)
+        status,_,body=self.request(path,cookie=first,csrf=csrf)
+        self.assertEqual(status,200)
+        initial=json.loads(body)
+        self.assertTrue(initial['first_login'])
+        self.issue_fictional_card()
+        second,csrf,_=self.login(remember=True)
+        current=json.loads(self.request(path,cookie=second,csrf=csrf)[2])
+        self.assertEqual(current['previous_login_at'],initial['login_at'])
+        self.assertEqual(current['issued'],1)
+        self.assertEqual(json.loads(self.request(path,cookie=first,csrf=csrf)[2]),initial)
+        self.assertEqual(json.loads(self.request(path,cookie=second,csrf=csrf)[2]),current)
+        self.stop()
+        self.start()
+        self.assertEqual(json.loads(self.request(path,cookie=second,csrf=self.server.token)[2]),current)
+        third,csrf,_=self.login()
+        following=json.loads(self.request(path,cookie=third,csrf=csrf)[2])
+        self.assertEqual(following['previous_login_at'],current['login_at'])
+        self.assertEqual(following['events'],[])
+
+    def test_native_program_window_is_not_a_page_reload(self):
+        path='/api/profiles/since-login'
+        self.start(lan=False)
+        self.assertEqual(self.request(path,csrf='invalid')[0],403)
+        marker=Path(self.tmp.name)/'login-visit-native.json'
+        self.assertFalse(marker.exists())
+        status,_,body=self.request(path,csrf=self.server.token)
+        self.assertEqual(status,200)
+        initial=json.loads(body)
+        self.assertTrue(initial['first_login'])
+        self.assertTrue(marker.exists())
+        self.issue_fictional_card()
+        self.assertEqual(json.loads(self.request(path,csrf=self.server.token)[2]),initial)
+        self.stop()
+        self.start(lan=False)
+        current=json.loads(self.request(path,csrf=self.server.token)[2])
+        self.assertEqual(current['previous_login_at'],initial['login_at'])
+        self.assertEqual(current['issued'],1)
+        self.assertEqual(json.loads(self.request(path,csrf=self.server.token)[2]),current)
+        self.stop()
+        self.start(lan=False)
+        following=json.loads(self.request(path,csrf=self.server.token)[2])
+        self.assertEqual(following['previous_login_at'],current['login_at'])
+        self.assertEqual(following['events'],[])
 
     def test_profile_remembered_session_rechecks_csrf_rights_and_reset(self):
         accounts = ProfileAccounts(self.tmp.name)

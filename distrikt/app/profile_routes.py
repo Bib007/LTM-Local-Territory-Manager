@@ -38,11 +38,23 @@ class ProfileRuntime:
         self.cookie='ltm_profiles_beta' if server.beta else 'ltm_profiles'
         self.bases=EditSnapshots(capacity=512)
         self.workspace=ProfileWorkspace(accounts,server.store,self.bases)
+        self._native_login_window=None
         from profile_resolutions import ProfileResolutions
         self.reviews=ProfileResolutions(self)
 
     @property
     def enabled(self):return bool(self.accounts.data['users'])
+
+    def native_login_window(self):
+        """Record the first authorized dashboard visit of this server process."""
+        from login_window import InstallationVisits
+        with self.accounts.lock:
+            if self._native_login_window is None:
+                visits=InstallationVisits(self.server.store.root,'native-beta' if self.server.beta else 'native')
+                window=visits.prepare(time.time())
+                visits.commit(window)
+                self._native_login_window=window
+            return self._native_login_window
 
     def token(self,cookie):
         try:
@@ -225,6 +237,18 @@ class ProfileRoutes:
             self.send({'error':'Forkert brugernavn eller adgangskode. Vent fem minutter efter gentagne forsøg.'},status=401)
 
     def profile_get(self,path):
+        if path=='/api/profiles/since-login' and not self.server.profiles.enabled:
+            # profile_get runs before the generic API token check. Preserve
+            # the same CSRF/host/LAN boundary for the profile-less route.
+            if not self.allowed(token=True):return True
+            from profile_recap import recap
+            runtime=self.server.profiles
+            if self.server.access:
+                previous,current=self.server.access.login_window(self.headers.get('Cookie'))
+            else:
+                previous,current=runtime.native_login_window()
+            self.send(recap(runtime,{'permissions':PERMISSIONS,'id':None},previous,current,False))
+            return True
         if not self.server.profiles.enabled:return False
         runtime=self.server.profiles;token=self.profile_token()
         if path=='/api/profiles/since-login':
