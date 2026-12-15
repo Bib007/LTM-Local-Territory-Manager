@@ -1,0 +1,448 @@
+"""D23 synthetic P->D reception. Never a production sync/restore authority.
+
+Only a pre-provisioned D20/D21 fixture, its exact D19 TLS socket, and the
+separate committed Portal witness may enter this adapter. D24 owns conflict
+resolution/ACK adoption at P, and D66 owns general projection/identity flows.
+"""
+import hashlib
+import hmac
+import json
+import time
+from dataclasses import dataclass
+from datetime import date
+
+from desktop_outbox import (DesktopOutbox, OutboxQuarantined, canonical, digest,
+                            delivery_config, delivery_high, elapsed, new_uuid,
+                            require, checked_uuid)
+
+if __package__:
+    from .peer_binding import DesktopPeerStore
+else:
+    from peer_binding import DesktopPeerStore
+
+MAX_BODY = 8 * 1024 * 1024
+EVENTS = frozenset(("digital.claim", "digital.retain", "digital.return",
+                    "physical.retain.request"))
+REVISION_FIELDS = ("generation", "card_revision", "loan_revision", "cycle_revision",
+                   "auth_revision")
+D23_SCHEMA = """
+CREATE TABLE main.d23_inbox (
+    sequence INTEGER PRIMARY KEY CHECK(sequence>0),
+    event_id TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL UNIQUE,
+    operation_id TEXT NOT NULL UNIQUE,
+    envelope TEXT NOT NULL,
+    envelope_sha256 TEXT NOT NULL,
+    commit_id TEXT NOT NULL UNIQUE,
+    watermark INTEGER NOT NULL UNIQUE CHECK(watermark>0),
+    local_loan_id TEXT NOT NULL,
+    completion_id TEXT UNIQUE);
+"""
+
+
+def has_inbox(db):
+    return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d23_inbox'").fetchone() is not None
+
+
+def high(db):
+    require(has_inbox(db))
+    return db.execute("SELECT coalesce(max(sequence),0) FROM main.d23_inbox").fetchone()[0]
+
+
+def _integer(value, minimum=0):
+    require(type(value) is int and minimum <= value <= 2**53-1)
+    return value
+
+
+def _identity(current, stream):
+    return (current["peer_id"], current["installation_id"],
+            current["security_epoch_id"], current["contract_version"], stream)
+
+
+def _event(event, contracts, current, stream, sequence):
+    require(type(event) is dict and contracts.event.is_valid(event)
+            and event["event_type"] in EVENTS
+            and tuple(event[k] for k in ("installation_id","peer_id","security_epoch_id",
+                                        "contract_version","stream_id")) == _identity(current,stream)
+            and _integer(event["stream_sequence"],1) == sequence
+            and digest(event["payload"]) == event["payload_sha256"])
+    payload = event["payload"]
+    for key in REVISION_FIELDS:
+        if key in event:
+            require(_integer(event[key],1) == _integer(payload.get(key),1))
+    for key,value in payload.items():
+        if key.endswith("_revision") or key == "generation":
+            _integer(value,1)
+    if event["event_type"] == "digital.claim":
+        require(payload["loan_revision"] == payload["cycle_revision"] == 1)
+    if event["event_type"] == "digital.retain":
+        require(payload["next_cycle_revision"] == payload["expected_cycle_revision"]+1)
+    if event["event_type"] == "digital.return":
+        # D24 owns revocation reconciliation; no implicit closure here.
+        require("revoke_request_id" not in payload)
+
+
+def verify_inbox(db, current, contracts):
+    """Revalidate committed identities and prefix under the D20 guard."""
+    if not has_inbox(db):
+        return
+    stream,_ = delivery_config(db)
+    require(stream != current["stream_id"])
+    prior_watermark = 0
+    for sequence,row in enumerate(db.execute("SELECT * FROM main.d23_inbox ORDER BY sequence"),1):
+        (number,event_id,request_id,operation_id,raw,sha,commit_id,watermark,
+         local_loan,completion) = tuple(row)
+        event = json.loads(raw)
+        _event(event,contracts,current,stream,sequence)
+        require(number == sequence and canonical(event).decode() == raw and digest(event) == sha
+                and (event_id,request_id,operation_id) ==
+                    tuple(event[k] for k in ("event_id","request_id","operation_id"))
+                and prior_watermark < watermark <= current["commit_watermark"])
+        prior_watermark = watermark
+        commit = db.execute("SELECT commit_id FROM main.d20_commits WHERE watermark=?",(watermark,)).fetchone()
+        require(commit is not None and commit[0] == commit_id)
+        mapping = db.execute("SELECT object_id FROM main.d20_objects WHERE module='loans' AND local_id=?",
+                             (local_loan,)).fetchone()
+        require(mapping is not None and mapping[0] == event["payload"]["loan_id"])
+        if event["event_type"] == "physical.retain.request":
+            checked_uuid(completion)
+        else:
+            require(completion == event["payload"].get("completion_id"))
+        if completion is not None:
+            mapped = db.execute("SELECT local_id FROM main.d20_objects WHERE module='completions' AND object_id=?",
+                                (completion,)).fetchone()
+            require(mapped is not None)
+    require(high(db) == (sequence if prior_watermark else 0))
+
+
+def _decode(raw):
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
+    try:
+        value = json.loads(raw)
+        require(type(value) is dict and canonical(value) == raw)
+        return value
+    except (ValueError,TypeError,UnicodeError,RecursionError,OverflowError) as exc:
+        raise OutboxQuarantined("Invalid canonical sync envelope") from exc
+
+
+@dataclass(frozen=True, repr=False)
+class _Poll:
+    store: object
+    peers: object
+    socket: object
+    binding: object
+    request: bytes
+    wall: float
+    mono: float
+    window: object
+    witness_key: bytes
+
+    def final_check(self):
+        require(type(self.peers) is DesktopPeerStore
+                and self.wall <= time.time() < self.wall+60
+                and self.mono <= elapsed() < self.mono+60)
+        self.peers.deadlines.check(self.window,self.peers.clock())
+        require(self.peers.authorize_transport(self.socket,self.binding.credential_id) == self.binding)
+        self.peers.deadlines.check(self.window,self.peers.clock())
+        require(self.wall <= time.time() < self.wall+60
+                and self.mono <= elapsed() < self.mono+60)
+
+
+@dataclass(frozen=True, repr=False)
+class _Evidence:
+    poll: _Poll
+    response: bytes
+    witness: bytes
+    signature: str
+
+
+def _request(owner,current,poll):
+    require(type(poll) is _Poll and poll.store._desktop_outbox is owner)
+    stream,key_hash = delivery_config(owner.db)
+    require(type(poll.witness_key) is bytes and len(poll.witness_key) == 32
+            and hashlib.sha256(poll.witness_key).hexdigest() == key_hash)
+    binding = poll.binding
+    require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
+             current["contract_version"]) == (binding.desktop_id,binding.portal_id,
+                                              binding.epoch_id,binding.contract_version))
+    request = _decode(poll.request)
+    require(owner.contracts.request.is_valid(request) and request["endpoint"] == "/v1/sync/exchange"
+            and all(request[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version"))
+            and request["payload_sha256"] == digest(request["body"])
+            and request["body"].keys() == {"receive_after","max_events"}
+            and request["body"]["receive_after"] == {"stream_id":stream,"sequence":0}
+            and 1 <= _integer(request["body"]["max_events"],1) <= 100)
+    return request,stream
+
+
+def prepare_portal_poll(store, peers, socket, credential_id, raw, *, witness_key):
+    """Capture original deadline and exact pure-poll request BEFORE TLS send.
+
+    As with D21, the synthetic transport harness performs the network exchange
+    outside any Store transaction. No arbitrary cursor or combined D batch.
+    """
+    require(type(peers) is DesktopPeerStore)
+    owner = store._desktop_outbox
+    require(type(owner) is DesktopOutbox)
+    wall,mono = time.time(),elapsed()
+    start = peers.clock()
+    window = peers.deadlines.capture(start,int(start)+60)
+    binding = peers.authorize_transport(socket,credential_id)
+    poll = _Poll(store,peers,socket,binding,raw,wall,mono,window,witness_key)
+    with owner.lock:
+        current = owner.verify()
+        require(has_inbox(owner.db))
+        _request(owner,current,poll)
+    poll.final_check()
+    return poll
+
+
+def _validated(owner,current,evidence):
+    require(type(evidence) is _Evidence and type(evidence.poll) is _Poll)
+    poll = evidence.poll
+    request,stream = _request(owner,current,poll)
+    response,witness = _decode(evidence.response),_decode(evidence.witness)
+    binding = poll.binding
+    require(type(evidence.signature) is str and hmac.compare_digest(
+        hmac.digest(poll.witness_key,evidence.witness,"sha256").hex(),evidence.signature))
+    require(owner.contracts.sync_response.is_valid(response)
+            and response["status"] == "committed"
+            and all(response[k] == request[k] for k in ("contract_version","request_id","operation_id","endpoint")))
+    result = response["result"]
+    batch = result.get("batch")
+    remote = result["state"]
+    require("ack" not in result and remote["guard"]["state"] == "intact"
+            and remote["outbound"]["stream_id"] == stream
+            and remote["inbound"]["stream_id"] == current["stream_id"]
+            and delivery_high(owner.db) <= _integer(remote["inbound"]["sequence"]) <= current["stream_sequence"])
+    revision = _integer(remote["guard"]["guard_revision"],1)
+    require(_integer(remote["guard"]["commit_watermark"]) == revision-1)
+    remote_high = _integer(remote["outbound"]["sequence"])
+    require(witness.keys() == {"desktop_id","portal_id","epoch_id","contract_version","credential_id",
+            "desktop_pin","portal_pin","request_sha256","response_sha256","batch_sha256",
+            "guard_db_sha256","guard_revision"}
+            and tuple(witness[k] for k in ("desktop_id","portal_id","epoch_id","contract_version",
+                "credential_id","desktop_pin","portal_pin")) ==
+                (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version,
+                 binding.credential_id,binding.desktop_pin,binding.portal_pin)
+            and witness["request_sha256"] == digest(request) and witness["response_sha256"] == digest(response)
+            and witness["batch_sha256"] == digest(batch)
+            and _integer(witness["guard_revision"],1) >= revision
+            and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
+            and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
+    require(remote_high >= high(owner.db))
+    if batch is None:
+        require(remote_high == 0 and result["more_available"] is False)
+        return [],remote["inbound"]["sequence"]
+    require(tuple(batch[k] for k in ("installation_id","peer_id","security_epoch_id",
+                                     "contract_version","stream_id")) == _identity(current,stream))
+    events = batch["events"]
+    last = _integer(batch["to_sequence"],1)
+    require(_integer(batch["from_sequence"],1) == 1
+            and last == len(events) <= request["body"]["max_events"]
+            and last <= remote_high and result["more_available"] == (last < remote_high))
+    for key in ("event_id","request_id","operation_id"):
+        require(len({event[key] for event in events}) == len(events))
+    for seq,event in enumerate(events,1):
+        _event(event,owner.contracts,current,stream,seq)
+    return events,remote["inbound"]["sequence"]
+
+
+def _check_prefix(db, events):
+    saved = high(db)
+    require(len(events) >= saved)
+    for seq,event in enumerate(events[:saved],1):
+        row = db.execute("SELECT event_id,envelope,envelope_sha256 FROM main.d23_inbox WHERE sequence=?",(seq,)).fetchone()
+        require(row is not None and tuple(row) == (event["event_id"],canonical(event).decode(),digest(event)))
+    return saved
+
+
+def adopt_portal_poll(poll, response_raw, receipt):
+    """Import a contiguous prefix one durable Store commit per new event.
+
+    Exact retries return the existing commit ID. A denied later event leaves
+    the earlier committed prefix intact, but this call publishes no ACK.
+    P-side ACK adoption/reconciliation is deliberately not enabled here.
+    """
+    require(type(poll) is _Poll and type(receipt) is dict and receipt.keys() == {"proof","signature"})
+    evidence = _Evidence(poll,response_raw,canonical(receipt["proof"]),receipt["signature"])
+    owner = poll.store._desktop_outbox
+    require(type(owner) is DesktopOutbox)
+    with owner.lock:
+        poll.final_check()
+        current = owner.verify()
+        events,_ = _validated(owner,current,evidence)
+        saved = _check_prefix(owner.db,events)
+        for seq in range(saved+1,len(events)+1):
+            with poll.store.transaction():
+                stage_inbound(owner,evidence,seq)
+        current = owner.verify()
+        poll.final_check()
+        require(_check_prefix(owner.db,events) == len(events))
+        if not events:
+            return None
+        row = owner.db.execute("SELECT commit_id FROM main.d23_inbox WHERE sequence=?",(len(events),)).fetchone()
+        require(row is not None)
+        return dict(stream_id=delivery_config(owner.db)[0],security_epoch_id=current["security_epoch_id"],
+                    contiguous_sequence=len(events),committed_watermark=len(events),commit_id=row[0])
+
+
+def _journal(db, card, seen):
+    return [event for seq,raw in db.execute("SELECT sequence,body FROM main.d20_events ORDER BY sequence")
+            if seq <= seen and (event := json.loads(raw))["payload"].get("card_id") == card]
+
+
+def _binding(db, card, loan=None):
+    row = db.execute("SELECT local_id,ownership,card_revision,projection_revision,projected_loan_id,projected_account_id "
+                     "FROM main.d20_cards WHERE card_id=?",(card,)).fetchone()
+    require(row is not None)
+    if loan is None:
+        return tuple(row),None
+    mapping = db.execute("SELECT local_id,revision,cycle_revision FROM main.d20_objects "
+                         "WHERE module='loans' AND object_id=?",(loan,)).fetchone()
+    require(mapping is not None)
+    return tuple(row),tuple(mapping)
+
+
+def _account(db,publisher,account):
+    row = db.execute("SELECT local_publisher_id FROM main.d20_accounts WHERE publisher_id=? AND account_id=?",
+                     (publisher,account)).fetchone()
+    require(row is not None)
+    return row[0]
+
+
+def _date(day,card,loan=None):
+    require(type(day) is str and date.fromisoformat(day).isoformat() == day and day <= date.today().isoformat()
+            and (not card.get("last_completed") or day >= card["last_completed"])
+            and (loan is None or day >= loan["cycle_start"]))
+    return day
+
+
+def stage_inbound(owner,evidence,sequence):
+    """Private, one-event Store domain operation; never a generic write scope."""
+    ticket = owner.active
+    try:
+        require(ticket is not None and ticket.phase == "domain" and owner.db.in_transaction
+                and not ticket.denied and ticket.assignment is None and ticket.delivery is None
+                and ticket.inbound is None and not ticket.changes and not ticket.retained)
+        evidence.poll.final_check()
+        events,seen = _validated(owner,ticket.previous,evidence)
+        require(sequence == _check_prefix(owner.db,events)+1 <= len(events))
+        event = events[sequence-1]
+        p,kind = event["payload"],event["event_type"]
+        db,store = owner.db,evidence.poll.store
+        # Reject reused ID even when a malicious peer moves it to a new sequence.
+        require(db.execute("SELECT 1 FROM main.d23_inbox WHERE event_id=? OR request_id=? OR operation_id=?",
+                           (event["event_id"],event["request_id"],event["operation_id"])).fetchone() is None)
+        physical = kind == "physical.retain.request"
+        claim = kind == "digital.claim"
+        row,mapping = _binding(db,p["card_id"],None if claim else p["loan_id"])
+        local_card,ownership,card_revision,projection,projected_loan,projected_account = row
+        card = store.require("cards",local_card)
+        require(not card.get("planned") and not card.get("archived") and not card.get("in_folder"))
+        journal = _journal(db,p["card_id"],seen)
+        if physical:
+            require(ownership == "desktop" and projected_loan == p["loan_id"]
+                    and projected_account == p["account_id"] and p["actor_account_id"] == p["account_id"]
+                    and card_revision == p["expected_card_revision"])
+            projected = [e["payload"] for e in journal if e["event_type"] == "physical.loan.project"]
+            require(bool(projected))
+            last = projected[-1]
+            require(all(last[k] == p[k] for k in ("loan_id","publisher_id","account_id","auth_revision"))
+                    and (last["card_revision"],last["projection_revision"],last["loan_revision"],last["cycle_revision"]) ==
+                        (card_revision,projection,p["expected_loan_revision"],p["expected_cycle_revision"]))
+        else:
+            require(ownership == "reserved" and projected_loan is None and projected_account is None)
+            trio = [e for e in journal if e["event_type"] in
+                    ("reservation.freeze","card.projection.upsert","reservation.grant")]
+            require([e["event_type"] for e in trio] ==
+                    ["reservation.freeze","card.projection.upsert","reservation.grant"])
+            require(all(e["payload"]["generation"] == p["generation"]
+                        and e["payload"]["card_revision"] == card_revision for e in trio)
+                    and trio[0]["payload"]["paper_removed"] is True
+                    and trio[1]["payload"]["projection_revision"] ==
+                        trio[2]["payload"]["projection_revision"] == projection
+                    and len({e["payload"]["handover_id"] for e in trio}) == 1
+                    and len({e["operation_id"] for e in trio}) == 1)
+            previous = [json.loads(r[0])["payload"] for r in db.execute(
+                "SELECT envelope FROM main.d23_inbox WHERE json_extract(envelope,'$.event_type')='digital.claim' "
+                "AND json_extract(envelope,'$.payload.card_id')=?",(p["card_id"],))]
+            require(not previous if claim else len(previous)==1 and
+                    (previous[0]["generation"],previous[0]["loan_id"]) == (p["generation"],p["loan_id"]))
+        completion = None
+        if claim:
+            require(store.active_loan(local_card) is None
+                    and db.execute("SELECT 1 FROM main.d20_objects WHERE object_id=?",(p["loan_id"],)).fetchone() is None)
+            publisher = _account(db,p["publisher_id"],p["account_id"])
+            data = dict(card_id=local_card,publisher_id=publisher,date=_date(p["cycle_date"],card),from_box=True)
+            action = "loan.issue"
+        else:
+            local_loan,revision,cycle = mapping
+            loan = store.require("loans",local_loan)
+            require(loan["card_id"] == local_card and not loan.get("returned")
+                    and store.active_loan(local_card)["id"] == local_loan
+                    and (revision,cycle) == (p["expected_loan_revision"],p["expected_cycle_revision"]))
+            if physical:
+                require(loan["publisher_id"] == _account(db,p["publisher_id"],p["account_id"]))
+            # A05 complete=false deliberately carries no calendar return date.
+            # occurred_at is audit-only. Do not invent a historic S-13 date.
+            require(kind != "digital.return" or p["complete"] is True)
+            completion = new_uuid() if physical else p["completion_id"]
+            require(db.execute("SELECT 1 FROM main.d20_objects WHERE object_id=?",(completion,)).fetchone() is None)
+            data = dict(id=local_loan,date=_date(p["completion_date"],card,loan),
+                        retain=kind != "digital.return",complete=True)
+            action = "loan.finish"
+        ticket.inbound = evidence
+        ticket.inbound_card = local_card
+        ticket.inbound_mutating = True
+        try:
+            local_loan = store._mutate(action,data)["id"]
+        finally:
+            ticket.inbound_mutating = False
+        new_completions = [ident for (module,ident),(before,after) in ticket.changes.items()
+                           if module == "completions" and before is None and after is not None]
+        require(len(new_completions) == int(completion is not None)
+                and all(module in ("loans","cards","completions") for module,_ in ticket.changes))
+        if claim:
+            require(ticket.changes[("loans",local_loan)][0] is None)
+            ticket.external_ids[("loans",local_loan)] = p["loan_id"]
+        if completion is not None:
+            ticket.external_ids[("completions",new_completions[0])] = completion
+        ticket.inbound_result = (event,local_loan,completion,physical)
+        evidence.poll.final_check()
+    except BaseException:
+        if ticket is not None:
+            ticket.denied = True
+        raise
+
+
+def persist_inbound(ticket,current):
+    """Called only by D20's persisting phase, before its commit evidence."""
+    require(ticket.inbound_result is not None and not ticket.inbound_mutating
+            and ticket.phase == "persisting" and ticket.owner.internal)
+    event,local_loan,completion,physical = ticket.inbound_result
+    p,kind = event["payload"],event["event_type"]
+    db = ticket.db
+    mapped = db.execute("SELECT object_id,revision,cycle_revision FROM main.d20_objects "
+                        "WHERE module='loans' AND local_id=?",(local_loan,)).fetchone()
+    require(mapped is not None and mapped[0] == p["loan_id"])
+    if kind == "digital.claim":
+        require(tuple(mapped[1:]) == (1,1))
+    else:
+        require(tuple(mapped[1:]) == (p["expected_loan_revision"]+1,
+            p["expected_cycle_revision"]+int(kind != "digital.return")))
+    if physical:
+        # Reuse D21's existing fictional projection builder after D20's
+        # invalidation, not a new general D66 projection writer.
+        revision = db.execute("SELECT card_revision FROM main.d20_cards WHERE local_id=?",
+                              (ticket.inbound_card,)).fetchone()[0]
+        poll = ticket.inbound.poll
+        ticket._persist_assignment(current,assignment=(ticket.inbound_card,revision,False,
+                                   p["auth_revision"],poll.wall,poll.mono))
+        ticket._append_event(current,"physical.retain.result",dict(
+            source_request_id=event["request_id"],source_payload_sha256=event["payload_sha256"],
+            card_id=p["card_id"],loan_id=p["loan_id"],status="committed",reason_code="none",
+            committed_loan_revision=mapped[1],committed_cycle_revision=mapped[2],completion_id=completion))
+    db.execute("INSERT INTO main.d23_inbox VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (event["stream_sequence"],event["event_id"],event["request_id"],event["operation_id"],
+         canonical(event).decode(),digest(event),ticket.commit_id,current["commit_watermark"]+1,local_loan,completion))
