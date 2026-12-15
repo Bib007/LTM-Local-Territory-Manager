@@ -217,7 +217,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
                 identity=(*self.binding.identity()[:3],self.dstream),
                 account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
-                inbound=self._testMethodName.startswith(('test_d23_','test_d24_')),contract_version=self.CONTRACT_VERSION)
+                inbound=self._testMethodName.startswith(('test_d23_','test_d24_')),contract_version=self.CONTRACT_VERSION,
+                reconciliation=self._testMethodName.startswith("test_d24_"))
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
@@ -1524,12 +1525,6 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM main.d23_inbox").fetchone()[0],0)
         self.d23_assert_physical_rejected(source,"loan_closed")
 
-
-# Reuse fixture setup/ceremony, not the inherited D19 test suite.
-for name in dir(d19.DesktopBindingTests):
-    if name.startswith("test_") and name not in DurableAssignmentTests.__dict__:
-        setattr(DurableAssignmentTests,name,None)
-
     def d24_ack(self, ack, source=None, *, drop=False):
         source = self.witness() if source is None else source
         message = self.sync_message("/v1/sync/ack",dict(ack=ack))
@@ -1601,7 +1596,7 @@ for name in dir(d19.DesktopBindingTests):
         first = adopt_portal_poll(*self.d23_poll(source))
         self.d24_ack(first)
         loan = self.store.db.execute("SELECT json_extract(envelope,'$.payload.loan_id') FROM d23_inbox WHERE sequence=1").fetchone()[0]
-        payload = dict(card_id=digital["card_id"],generation=1,loan_id=loan,reason="administrator")
+        payload = dict(card_id=digital["card_id"],generation=1,loan_id=loan,reason="admin")
         request,operation = self.d24_command("digital.revoke",payload)
         source = self.witness()
         message = self.exchange(source,4,4)
@@ -1628,12 +1623,19 @@ for name in dir(d19.DesktopBindingTests):
         self.deliver(source,self.exchange(source,4,4))
         poll = self.d23_poll(source)
         # Precommit fault must neither ACK nor release.
-        with patch.object(d20_guard._Ticket,"_commit",side_effect=sqlite3.OperationalError("before commit")):
+        with patch.object(d20_guard._Ticket,"_persist",side_effect=sqlite3.OperationalError("before commit")):
             with self.assertRaises(sqlite3.OperationalError):
                 adopt_portal_poll(*poll)
         self.d24_deny_paper()
         adopt_portal_poll(*poll)
         self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(self.digital,)).fetchone()[0],"desktop")
+
+
+# Reuse fixture setup/ceremony, not the inherited D19 test suite.
+for name in dir(d19.DesktopBindingTests):
+    if name.startswith("test_") and name not in DurableAssignmentTests.__dict__:
+        setattr(DurableAssignmentTests,name,None)
+
 
 
 class IdentityHistoryTests(unittest.TestCase):

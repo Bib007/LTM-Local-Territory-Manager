@@ -803,7 +803,8 @@ class SyntheticInbox:
             else:
                 require(freeze[5] is not None and freeze[6] == payload["projection_revision"])
         else:
-            require(freeze is None and payload["scope"] == "own_physical_loan")
+            require(payload["scope"] == "own_physical_loan" and
+                    (freeze is None or api._latest(card)[4] == "in_box"))
         require(api.ingest_desktop(raw,final_checks=checks) is True)
         if kind == "card.projection.upsert":
             db.execute("UPDATE d21_freezes SET projection_event_id=?,projection_revision=? WHERE card_id=?",

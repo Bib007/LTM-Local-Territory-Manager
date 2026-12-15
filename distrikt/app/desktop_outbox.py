@@ -654,6 +654,8 @@ class DesktopOutbox:
                     and ticket.delivery is None and ticket.inbound is None and not ticket.changes
                     and not ticket.retained and has_inbox(self.db)
                     and kind in ("reservation.fence","digital.revoke") and type(payload) is dict)
+            from desktop_inbox import d24_enabled
+            require(d24_enabled(self.db) and ticket.previous["contract_version"] == "2.0.0")
             checked_uuid(request_id)
             checked_uuid(operation_id)
             ticket.reservation = (kind,json.loads(canonical(payload)),request_id,operation_id)

@@ -34,8 +34,8 @@ D23_SCHEMA = """
 CREATE TABLE main.d23_inbox (
     sequence INTEGER PRIMARY KEY CHECK(sequence>0),
     event_id TEXT NOT NULL UNIQUE,
-    request_id TEXT NOT NULL,
-    operation_id TEXT NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    operation_id TEXT NOT NULL UNIQUE,
     envelope TEXT NOT NULL,
     envelope_sha256 TEXT NOT NULL,
     commit_id TEXT NOT NULL UNIQUE,
@@ -43,6 +43,15 @@ CREATE TABLE main.d23_inbox (
     local_loan_id TEXT NOT NULL,
     completion_id TEXT UNIQUE);
 """
+
+# Explicit fresh D24 fixture schema. Existing D23/v1 journals are never altered.
+D24_SCHEMA = D23_SCHEMA.replace("request_id TEXT NOT NULL UNIQUE", "request_id TEXT NOT NULL").replace(
+    "operation_id TEXT NOT NULL UNIQUE", "operation_id TEXT NOT NULL")
+
+
+def d24_enabled(db):
+    row = db.execute("SELECT sql FROM main.sqlite_master WHERE name='d23_inbox'").fetchone()
+    return row is not None and "request_id TEXT NOT NULL UNIQUE" not in row[0]
 
 
 def has_inbox(db):
@@ -433,6 +442,7 @@ def stage_inbound(owner,evidence,sequence):
                            (event["event_id"],)).fetchone() is None)
         from reconciliation import RESULTS, validate_result, source_command
         if kind in RESULTS:
+            require(d24_enabled(db) and ticket.previous["contract_version"] == "2.0.0")
             validate_result(db,event)
             row,_ = _binding(db,p["card_id"])
             require(row[1] == "reserved")
@@ -446,6 +456,11 @@ def stage_inbound(owner,evidence,sequence):
                         if e["event_type"] == "digital.revoke" and e["request_id"] == p["revoke_request_id"]]
             require(len(commands)==1 and all(commands[0]["payload"][k]==p[k]
                                            for k in ("card_id","generation","loan_id")))
+        # Request/operation reuse is allowed only for a revoke's exact paired
+        # return/result. Ordinary actions keep D23's original uniqueness rule.
+        duplicate = db.execute("SELECT envelope FROM main.d23_inbox WHERE request_id=? OR operation_id=?",
+                               (event["request_id"],event["operation_id"])).fetchall()
+        require(not duplicate)
         physical = kind == "physical.retain.request"
         claim = kind == "digital.claim"
         v2 = event["contract_version"] == "2.0.0"
@@ -466,6 +481,8 @@ def stage_inbound(owner,evidence,sequence):
         card = store.require("cards",local_card)
         require(not card.get("planned") and not card.get("archived") and not card.get("in_folder"))
         if not physical:
+            from reconciliation import generation
+            require(generation(db,p["card_id"])["payload"]["generation"] == p["generation"])
             require(ownership == "reserved" and projected_loan is None and projected_account is None)
             trio = [e for e in journal if e["event_type"] in
                     ("reservation.freeze","card.projection.upsert","reservation.grant")
