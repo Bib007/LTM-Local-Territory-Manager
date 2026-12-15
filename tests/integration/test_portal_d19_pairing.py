@@ -44,13 +44,14 @@ def uid():
     return str(uuid4())
 
 
-def material(folder):
+def material(folder, *, valid_from=None):
     now = datetime.now(timezone.utc)
+    valid_from = min(now - timedelta(days=2), valid_from or now)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TEST CA")])
     ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
-          .not_valid_before(now - timedelta(days=2)).not_valid_after(now + timedelta(days=2))
+          .not_valid_before(valid_from).not_valid_after(now + timedelta(days=2))
           .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
           .sign(ca_key, hashes.SHA256()))
     (folder / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
@@ -62,7 +63,7 @@ def material(folder):
         san = x509.IPAddress(ipaddress.ip_address("127.0.0.1")) if server else x509.DNSName(label + ".test")
         cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(name)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                .not_valid_before(now - timedelta(days=2))
+                .not_valid_before(valid_from)
                 .not_valid_after(now - timedelta(days=1) if label == "expired" else
                                  now + timedelta(minutes=10) if label in ("desktop_short","portal_short") else
                                  now + timedelta(days=1))
@@ -104,7 +105,7 @@ class PairingTests(unittest.TestCase):
             portal_id, epoch_id = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
         self.binding = Binding(uid(), portal_id, epoch_id, self.pins["desktop"], self.pins["portal"], self.CONTRACT_VERSION)
         self.key = ed25519.Ed25519PrivateKey.generate()
-        self.now = int(time.time())
+        self.now = getattr(self, "fixture_now", int(time.time()))
         self.ticks = 1000.0
         self.deadlines = DeadlineBook(monotonic=lambda: self.ticks)
         self.registry = self.fresh_registry()

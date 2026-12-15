@@ -16,6 +16,7 @@ from portal.access_policy import AccessDenied, AccessPolicy
 from portal.card_assignments import _load, _pack
 from portal.content_transport import Route, VerifiedEnvelope
 from portal.fixtures import generate
+from portal.contract_version import fixture_contract, service_day
 from portal.reservations import Reservations, ClosingAckEvidence
 from portal.account_administration import AccountCommand
 from portal.storage import initialize_fresh, _migrate, _scripts, _validate
@@ -44,7 +45,7 @@ class Setup(c16.Setup):
             client_id=str(uuid4()),signing_kid="test",encryption_kid="test",
             installation_id=self.i,epoch_id=self.e,session_id=str(uuid4()),auth_revision=1,
             origin="https://test.invalid",server_signing_kid="test",server_encryption_kid="test",
-            nonce_id=str(uuid4()),issued_at=now,expires_at=now+30,request_hash="test")
+            nonce_id=str(uuid4()),issued_at=now,expires_at=now+30,request_hash="test",contract_version=fixture_contract(self.db))
 
     def claim(self, evidence, *, other=False, db=None, api=None, session=None):
         db,api = db or self.db,api or self.api
@@ -73,7 +74,8 @@ class ReservationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path=Path(self.temp.name)/"portal.sqlite3"
         self.db=self.connect()
-        initialize_fresh(self.db,generate("small"))
+        initialize_fresh(self.db,generate("small"),**({"contract_version":"2.0.0",
+            "service_timezone":"Europe/Copenhagen"} if self._testMethodName == "test_v2_revoke_return_date_preserves_original_event" else {}))
         self.f=Setup(self.db)
 
     def connect(self):
@@ -240,6 +242,28 @@ class ReservationTests(unittest.TestCase):
             self.f.ingest("card.projection.upsert",dict(data,generation=2,projection_revision=2))
         self.f.now+=timedelta(days=2)
         self.assertEqual(db.execute("SELECT state FROM c64_reservations").fetchall(),[("digital_return_pending",)])
+
+    def test_v2_revoke_return_date_preserves_original_event(self):
+        data=self.ready()
+        result=self.f.claim(self.f.evidence(self.f.body(data)))
+        raw=self.f.revoke(data,result["loan_id"])
+        with self.f.tx(): self.assertTrue(self.f.api.ingest_desktop(raw))
+        original=self.f.outgoing()
+        returned=original[1]
+        self.assertEqual(returned["contract_version"],"2.0.0")
+        self.assertEqual(returned["payload"]["return_date"],service_day(self.db,self.f.now).isoformat())
+        self.assertIs(returned["payload"]["complete"],False)
+        self.assertNotIn("completion_id",returned["payload"])
+        self.f.now+=timedelta(seconds=5)
+        with self.f.tx(): self.assertFalse(self.f.api.ingest_desktop(raw))
+        self.assertEqual(self.f.outgoing(),original)
+        with self.f.tx(): self.assertTrue(self.f.api.ingest_desktop(self.f.revoke(data,result["loan_id"])))
+        after=self.f.outgoing()
+        self.assertEqual(after[:len(original)],original)
+        self.assertEqual(after[-1]["payload"]["status"],"already_closed")
+        self.assertEqual(after[-1]["payload"]["return_event_id"],returned["event_id"])
+        self.assertEqual(self.db.execute("SELECT state FROM c64_reservations").fetchall(),
+                         [("digital_return_pending",)])
 
     def test_exact_ack_surrender_release_and_new_generation(self):
         data=self.ready()

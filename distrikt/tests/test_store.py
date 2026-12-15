@@ -495,6 +495,9 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(allocation_rows(state,year+1)[0]['previous'],august)
 
     def test_portal_split_return_reports_completion_in_original_service_year(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try: ZoneInfo('Europe/Copenhagen')
+        except ZoneInfoNotFoundError: self.skipTest('Synthetic service calendar requires IANA timezone data')
         year=date.today().year-1
         august=f'{year}-08-31';september=f'{year}-09-01'
         card=self.make_card()

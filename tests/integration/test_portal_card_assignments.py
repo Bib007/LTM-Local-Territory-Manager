@@ -19,6 +19,7 @@ from portal.access_policy import (
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.card_assignments import CardAssignments, DesktopEvidence, _pack, _load
 from portal.fixtures import fixture_id, generate
+from portal.contract_version import fixture_contract
 from portal.storage import initialize_fresh, _migrate, _validate, _scripts
 from test_portal_content_encryption import Fixture, Client
 
@@ -141,7 +142,7 @@ class Setup:
 
     def event(self, kind, payload, *, register=True, handover=True, **kw):
         self.seq += 1
-        e = dict(contract_version="1.0.0", installation_id=self.peer, peer_id=self.i,
+        e = dict(contract_version=fixture_contract(self.db), installation_id=self.peer, peer_id=self.i,
                  security_epoch_id=self.e, event_id=str(uuid4()), operation_id=str(uuid4()),
                  request_id=str(uuid4()), occurred_at=self.clock().isoformat().replace("+00:00", "Z"),
                  stream_id=self.stream, stream_sequence=self.seq, event_type=kind,

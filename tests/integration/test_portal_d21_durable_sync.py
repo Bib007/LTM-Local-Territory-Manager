@@ -21,6 +21,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
@@ -144,6 +145,11 @@ class CommittedSource:
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
         self.CONTRACT_VERSION = "2.0.0" if self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
+        if self._testMethodName == "test_d23_v2_service_year_split_return_delayed_sync":
+            instant = datetime(date.today().year-1,8,31,21,59,50,tzinfo=timezone.utc)
+            self.fixture_now = int(instant.timestamp())
+            self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            self.pins = d19.fixture.material(self.folder,valid_from=instant-timedelta(days=1))
         super().setUp()
         self.credential = self.pair()
         self.dstream,self.pstream = uid(),uid()
@@ -1160,6 +1166,118 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(self.store._desktop_outbox.verify(),before)
         # Reconstruct a fresh D-initiated poll after reopening the Store.
         self.assertEqual(adopt_portal_poll(*self.d23_poll(source)),ack)
+
+
+    def d23_v2_day(self):
+        return datetime.fromtimestamp(self.now,ZoneInfo("Europe/Copenhagen")).date().isoformat()
+
+    def d23_v2_advance(self, seconds):
+        self.now += seconds
+        self.ticks += seconds
+        self.desktop_ticks += seconds
+
+    def test_d23_v2_same_day_incomplete_return_retry(self):
+        source,digital = self.d23_claim()
+        today = self.d23_v2_day()
+        for revision in (1,2):
+            self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,
+                "loans.retain",loan_revision=revision,cycle_revision=revision,completion_date=today))
+        evidence = self.d22_action_evidence(source,digital,"loans.return",complete=False,
+                                           loan_revision=3,cycle_revision=3)
+        result = self.domain(source,"return",evidence=evidence)
+        before = self.snapshot_portal()
+        self.assertEqual(self.domain(source,"return",evidence=evidence),result)
+        self.assertEqual(self.snapshot_portal()["c64_outbox"],before["c64_outbox"])
+        self.assertEqual(self.snapshot_portal()["assignments"],before["assignments"])
+        poll,raw,receipt = self.d23_poll(source)
+        events = _load(raw)["result"]["batch"]["events"]
+        payload = events[-1]["payload"]
+        self.assertEqual(payload["return_date"],today)
+        self.assertIs(payload["complete"],False)
+        self.assertNotIn("completion_id",payload)
+        self.assertNotIn("completion_date",payload)
+        ack = adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(ack["contiguous_sequence"],4)
+        rows = self.store.db.execute("SELECT local_loan_id,completion_id FROM main.d23_inbox ORDER BY sequence").fetchall()
+        self.assertEqual(len({r[0] for r in rows}),1)
+        self.assertIsNone(rows[-1][1])
+        self.assertEqual(len({r[1] for r in rows[1:3]}),2)
+        loan = self.store.require("loans",rows[0][0])
+        self.assertEqual(loan["returned"],today)
+        self.assertIsNone(loan["return_completion_id"])
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
+            (self.digital,)).fetchone()[0],"reserved")
+        from pdf_export import allocation_rows
+        day = date.fromisoformat(today)
+        report = allocation_rows(self.store.state(),day.year+int(day.month>=9))
+        number = self.store.require("cards",self.digital)["number"]
+        self.assertEqual([a["completed"] for row in report if row["number"]==number
+                          for a in row["allocations"]],[today,today,None])
+        before_d = self.store._desktop_outbox.verify()
+        self.store.close()
+        with self.assertRaises(OutboxQuarantined):
+            d20.suite_module.open_fixture(self.root)
+        self.store = d20.suite_module.open_fixture(self.root,contract_version="2.0.0")
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(source)),ack)
+        self.assertEqual(self.store._desktop_outbox.verify(),before_d)
+
+    def test_d23_v2_service_year_split_return_delayed_sync(self):
+        source,digital = self.d23_claim()
+        august = self.d23_v2_day()
+        self.assertTrue(august.endswith("-08-31"))
+        self.d23_v2_advance(15)
+        source = self.witness()
+        september = self.d23_v2_day()
+        self.assertTrue(september.endswith("-09-01"))
+        evidence = self.d22_action_evidence(source,digital,"loans.return",
+                                            complete=True,completion_date=august)
+        result = self.domain(source,"return",evidence=evidence)
+        before = self.snapshot_portal()
+        self.assertEqual(self.domain(source,"return",evidence=evidence),result)
+        self.assertEqual(self.snapshot_portal()["c64_outbox"],before["c64_outbox"])
+        self.d23_v2_advance(86400)
+        source = self.witness()
+        poll,raw,receipt = self.d23_poll(source)
+        events = _load(raw)["result"]["batch"]["events"]
+        self.assertEqual(events[-1]["payload"]["return_date"],september)
+        self.assertEqual(events[-1]["payload"]["completion_date"],august)
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt)["contiguous_sequence"],2)
+        local = self.store.db.execute("SELECT local_loan_id FROM main.d23_inbox WHERE sequence=2").fetchone()[0]
+        record = self.store.require("loans",local)
+        self.assertEqual(record["returned"],september)
+        self.assertEqual(self.store.require("completions",record["return_completion_id"])["date"],august)
+        from pdf_export import allocation_rows
+        number = self.store.require("cards",self.digital)["number"]
+        def allocations(year):
+            return [a for row in allocation_rows(self.store.state(),year) if row["number"]==number
+                    for a in row["allocations"]]
+        year = date.fromisoformat(august).year
+        self.assertEqual([a["completed"] for a in allocations(year)],[august])
+        self.assertEqual(allocations(year+1),[])
+
+    def test_d23_v2_wrong_version_and_return_rollback_lost_response(self):
+        source,digital = self.d23_claim()
+        adopt_portal_poll(*self.d23_poll(source,1))
+        evidence = self.d22_action_evidence(source,digital,"loans.return",complete=False)
+        before_p = self.snapshot_portal()
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"return",evidence=replace(evidence,contract_version="1.0.0"))
+        message = self.sync_message("/v1/sync/exchange",
+            dict(receive_after=dict(stream_id=self.pstream,sequence=0),max_events=100))
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,dict(message,contract_version="1.0.0"))
+        self.assertEqual(self.snapshot_portal(),before_p)
+        self.domain(source,"return",evidence=evidence)
+        self.d23_poll(source,drop=True)
+        poll,raw,receipt = self.d23_poll(source)
+        before_d = self.store._desktop_outbox.verify()
+        with patch.object(d20_guard._Ticket,"before_commit",side_effect=RuntimeError("before commit")):
+            with self.assertRaises(RuntimeError):
+                adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(self.store._desktop_outbox.verify(),before_d)
+        self.assertIsNotNone(self.store.active_loan(self.digital))
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt)["contiguous_sequence"],2)
+        self.assertIsNone(self.store.active_loan(self.digital))
 
     def test_d23_missing_return_date_blocks_without_ack_or_completion(self):
         source,digital = self.d23_claim()
