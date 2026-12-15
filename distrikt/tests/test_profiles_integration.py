@@ -175,21 +175,21 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.change(reader,self.state(reader),'note.resolve',{'id':ident,'resolved':True})
         self.assertTrue(self.store.require('notes',ident)['resolved'])
 
-    def test_recap_counts_only_survive_later_login_until_acknowledged(self):
+    def test_recap_counts_require_detail_access_and_ack_does_not_move_window(self):
         reader,_,_=self.reader(['activity.recap'])
-        self.assertEqual(self.value('/api/profiles/since-login',session=reader)['issued'],0)
+        self.assertTrue(self.value('/api/profiles/since-login',session=reader)['first_login'])
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
         self.store.mutate('loan.issue',{'card_id':self.card,'publisher_id':publisher,
                           'date':self.state(self.admin)['today'],'initial':True})
         first=self.login('Fiktiv bruger','Fiktiv-password-456')
         recap=self.value('/api/profiles/since-login',session=first)
-        self.assertEqual((recap['issued'],recap['returned'],recap['events']),(1,0,[]))
+        self.assertEqual((recap['issued'],recap['returned'],recap['events']),(0,0,[]))
         later=self.login('Fiktiv bruger','Fiktiv-password-456')
         current=self.value('/api/profiles/since-login',session=later)
+        self.assertEqual(current['previous_login_at'],recap['login_at'])
+        self.assertEqual(self.value('/api/profiles/since-login',session=first),recap)
         self.value('/api/profiles/since-login/ack',{'login_at':recap['login_at']},first)
-        self.assertEqual(self.value('/api/profiles/since-login',session=later)['issued'],1)
-        self.value('/api/profiles/since-login/ack',{'login_at':current['login_at']},later)
-        self.assertEqual(self.value('/api/profiles/since-login',session=later)['issued'],0)
+        self.assertEqual(self.value('/api/profiles/since-login',session=later),current)
 
     def test_task_assignment_and_completion_do_not_grant_account_admin_or_deletion(self):
         editor,_,owner=self.reader(['notes.view','notes.edit','notes.assign','notes.complete'])
@@ -229,7 +229,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.assertEqual(denied.exception.code,403)
         self.value('/api/profiles/users/save',{'name':'Fiktiv konto','roles':[role],'password':'Fiktiv-password-789'},manager)
 
-    def test_reset_replays_acknowledged_recap_for_admin_and_respects_visibility(self):
+    def test_reset_replays_real_window_without_fabricating_statistics(self):
         admin=self.state(self.admin)['profile']['user']['id']
         role=self.value('/api/profiles/admin',session=self.admin)['roles'][0]
         self.value('/api/profiles/roles/save',{'id':role['id'],'name':role['name'],
@@ -245,37 +245,19 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.store.mutate('loan.finish',{'id':loan,'date':day,'revise_ib':True})
         admin_session=self.login('Fiktiv admin','Fiktiv-password-123')
         first=self.value('/api/profiles/since-login',session=admin_session)
-        self.assertEqual(first['extra'],{'tasks':2,'followups':1,'overdue':0})
+        self.assertEqual((first['issued'],first['returned'],first['extra']),(1,1,{}))
         self.value('/api/profiles/since-login/ack',{'login_at':first['login_at']},admin_session)
-        self.assertFalse(self.value('/api/profiles/since-login',session=admin_session)['extra'])
+        self.assertEqual(self.value('/api/profiles/since-login',session=admin_session),first)
         self.value('/api/profiles/since-login/reset',{'user_id':admin},admin_session)
         replay=self.value('/api/profiles/since-login',session=admin_session)
-        self.assertTrue(replay['forced'])
-        self.assertEqual(replay['extra'],first['extra'])
+        self.assertEqual(replay,{**first,'forced':True})
         self.value('/api/profiles/since-login/ack',{'login_at':first['login_at']},admin_session)
-        self.assertTrue(self.value('/api/profiles/since-login',session=admin_session)['forced'])
+        self.assertEqual(self.value('/api/profiles/since-login',session=admin_session),first)
         with self.assertRaises(urllib.error.HTTPError) as denied:
             self.value('/api/profiles/since-login/reset',{'user_id':admin},outsider)
         self.assertEqual(denied.exception.code,403)
-
-    def test_recap_overdue_threshold_matches_calendar_months(self):
-        from datetime import date, datetime
-        from profile_recap import overdue_on, recap
-        self.assertEqual(overdue_on('2026-10-31'),date(2027,3,1))
-        self.assertEqual(overdue_on('2026-01-31'),date(2026,6,1))
-        self.assertIsNone(overdue_on(None))
-        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
-        with self.store.transaction():
-            self.store.put('loans',{'id':'fictional-overdue','card_id':self.card,'publisher_id':publisher,
-                                    'assigned':'2026-01-31','cycle_start':'2026-01-31','returned':None})
-        with self.server.accounts.authorized_session(self.admin['token']) as admin:
-            may=date(2026,5,31)
-            june=date(2026,6,1)
-            lower=datetime.combine(may,datetime.min.time()).astimezone().isoformat()
-            upper=datetime.combine(june,datetime.min.time()).astimezone().isoformat()
-            self.assertEqual(recap(self.server.profiles,admin,lower,upper,False)['extra']['overdue'],1)
-            restricted={**admin,'permissions':{'activity.recap','loans.view'}}
-            self.assertNotIn('overdue',recap(self.server.profiles,restricted,lower,upper,False)['extra'])
+        self.value('/api/profiles/since-login/reset',{'user_id':other},admin_session)
+        self.assertTrue(self.value('/api/profiles/since-login',session=outsider)['first_login'])
 
     def test_return_only_role_cannot_issue_move_or_record_completion(self):
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv person'})['id']
