@@ -7,7 +7,7 @@ Control Center: `ltm-wish-readable-change-history`. Base: `362c92e65250ce316715f
 * `actionLabel(event, lang)`: localized title, including return/completion/retain variants. Unknown keys never become visible labels.
 * `format(event, lang)`: plain-text presentation model with title, timestamp, actor, card numbers, record rows, changes and legacy snapshots. No network, writes or login calculations. The caller supplies an already-authorized activity event.
 * `render(events, {lang, current, has})`: escaped, date-grouped HTML. Only use an authorized current state and permission predicate.
-* `destination(row, current, has)`: stable-ID route descriptor or null. No number/name resolution. Missing, deleted or archived cards are not opened. Existing application dialogs and server authorization remain authoritative.
+* `destination(row, current, has)`: stable-ID route descriptor or null. No number/name resolution. Missing/deleted records are not opened; a current archived card or its exact authorized history record opens an explicitly read-only current-state view. Existing application dialogs and server authorization remain authoritative.
 
 For the parallel “Sket siden sidst” work, import/use the formatter and destination resolver rather than duplicating dictionaries. Existing recap projection does not currently return complete activity events: adapt only the already-permitted fields at the caller; do not broaden permissions or use unfiltered audit records. Login/recap calculations are not changed here.
 
@@ -106,4 +106,4 @@ Inspected the centralized producer in store.py, the policy GROUPS registry, and 
 ## Verification and limitations
 
 Run `TZ=Europe/Copenhagen node distrikt/tests/test_activity_view.cjs` and `python -m unittest discover -s distrikt/tests -p test_activity.py -v` on fictional data. Then the existing CI suite.
-Navigation is exact for supported active card, publisher, task, IB and loan/completion routes; other records, deleted/archived cards and legacy records without IDs may have no route. Geo address counts are selected IDs, not household/visit totals. The initial candidate does not include dedicated browser screenshots, comprehensive navigation tests or tests executing every mutation variant. Do not approve the release without completing these checks.
+Navigation is exact for supported active card, publisher, task, IB and loan/completion routes; other records, deleted objects and legacy records without IDs may have no route. Archived card/loan/completion views are read-only and use current authorized state. Geo address counts are selected IDs, not household/visit totals. The initial candidate does not include dedicated browser screenshots, comprehensive navigation tests or tests executing every mutation variant. Do not approve the release without completing these checks.

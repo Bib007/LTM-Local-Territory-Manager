@@ -60,3 +60,42 @@ class ActivityTests(unittest.TestCase):
         returned = next(r for r in event['details'] if r['module']=='loans')
         self.assertEqual((returned['position_before'],returned['position_after']),('issued','box'))
         self.assertFalse(self.store.all('completions'))
+
+    def test_completed_and_retained_has_distinct_completion_and_placement(self):
+        loan = self.store.mutate('loan.issue',{'card_id':self.card,'publisher_id':self.person,
+            'date':self.day(10),'initial':True})['id']
+        self.store.mutate('loan.finish',{'id':loan,'date':self.day(1),'complete':True,'retain':True})
+        event = self.store.activity()[0]
+        assignment = next(r for r in event['details'] if r['module']=='loans')
+        completion = next(r for r in event['details'] if r['module']=='completions')
+        self.assertEqual((assignment['position_before'],assignment['position_after']),('issued','issued'))
+        self.assertEqual(completion['id'],self.store.all('completions')[0]['id'])
+        self.assertIsNone(self.store.get('loans',loan)['returned'])
+
+    def test_protected_values_and_rights(self):
+        self.store.mutate('ib.save',{'card_id':self.card,'road':'PRIVATE_TEST_ROAD',
+            'number':'PRIVATE_TEST_NUMBER','date':self.day(8)})
+        event = self.store.activity()[0]
+        self.assertNotIn('PRIVATE_TEST',str(event))
+        self.assertTrue(any(row['module']=='ib' for row in event['details']))
+        projected = project(event,{'activity.view','cards.view'})
+        self.assertFalse(any(row['module']=='ib' for row in projected['details']))
+        self.assertFalse(any(c['field']=='back_revision' for row in projected['details'] for c in row['changes']))
+        note = self.store.mutate('note.save',{'text':'PRIVATE_TEST_TASK','task':True})['id']
+        self.store.mutate('note.resolve',{'id':note,'resolved':True})
+        self.assertNotIn('PRIVATE_TEST',str(self.store.activity()))
+        event = self.store.activity()[0]
+        self.assertTrue(any(row['module']=='notes' for row in event['details']))
+        self.assertFalse(any(row['module']=='notes' for row in project(event,{'activity.view'})['details']))
+
+    def test_deletion_and_backup_roundtrip_preserve_event(self):
+        from portable import snapshot, Restores
+        self.store.mutate('delete',{'module':'publishers','id':self.person})
+        event = self.store.activity()[0]
+        row = next(r for r in event['details'] if r['module']=='publishers')
+        self.assertEqual((row['operation'],row['id']),('deleted',self.person))
+        data = snapshot(self.store,'1.16.0-beta.2')
+        restore = Restores(self.store,'1.16.0-beta.2')
+        preview = restore.preview(data)
+        restore.apply(preview['token'])
+        self.assertEqual(self.store.get('notes',event['id']),event)

@@ -38,3 +38,9 @@ console.log('Activity presentation contracts passed');
  const candidates=[...groups.matchAll(/:'([^']+)'/g)].flatMap(m=>m[1].split(' ')).filter(a=>!a.endsWith('.preview')&&!a.endsWith('.inspect'));
  for(const action of candidates)assert.ok(Object.hasOwn(A.actions,action),'Missing activity label: '+action);
  for(const action of ['delete','restore','recovery.purge','workflow.undo','setup.apply'])assert.ok(Object.hasOwn(A.actions,action),'Missing shared action: '+action);
+
+assert.equal(A.actionLabel({action:'card.save',details:[{module:'cards',operation:'created'}]},'da'),'Distriktskort oprettet');
+assert.equal(A.destination(event.details[0],{archived_cards:[{id:'card-id'}],loans:current.loans},all).kind,'archived-history');
+assert.equal(A.destination(event.details[0],{archived_cards:[{id:'card-id'}],loans:current.loans},(...rights)=>!rights.includes('history.view')),null);
+assert.equal(A.destination({module:'ib',id:'ib-id',card_id:'card-id',operation:'updated'},{...current,ib:[{id:'ib-id',card_id:'card-id'}]},(...rights)=>!rights.includes('ib.edit')).kind,'ib-read');
+assert.equal(A.destination({module:'publishers',id:'p-id',operation:'updated'},{publishers:[{id:'p-id'}]},()=>false),null);

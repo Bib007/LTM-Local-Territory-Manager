@@ -110,6 +110,12 @@ const ActivityView=(()=>{
    if(a.length&&a.every(x=>x.complete&&x.position==='Kort i kassen'))return tr(['Indleveret og gennemgået','Returned and completed'],lang);
    if(a.length&&a.every(x=>!x.complete&&x.position==='Kort i kassen'))return tr(['Indleveret uden gennemgang','Returned without completion'],lang);
   }
+  const module={ 'card.save':'cards','publisher.save':'publishers','ib.save':'ib','note.save':'notes' }[event.action];
+  const records=module?(event.details||[]).filter(r=>r.module===module):[];
+  if(records.length===1){const op=records[0].operation;
+   const names={'cards':{created:['Distriktskort oprettet','Territory created'],updated:['Distriktskort ændret','Territory changed']},'publishers':{created:['Forkynder oprettet','Publisher created'],updated:['Forkynder ændret','Publisher changed']},'ib':{created:['IB-registrering oprettet','Do-not-call record created'],updated:['IB-registrering ændret','Do-not-call record changed']},'notes':{created:['Opgave oprettet','Task created'],updated:['Opgave ændret','Task changed']}};
+   if(own(names[module],op))return tr(names[module][op],lang);
+  }
   return label(actions,event.action,lang,['Ældre eller ukendt ændring','Older or unknown change']);
  }
  function dateText(value,lang){
@@ -126,7 +132,7 @@ const ActivityView=(()=>{
   if(typeof value!=='string')return '—';
   if(['date','assigned','returned','cycle_start','last_completed','previous_completed','resolved_at'].includes(field))return dateText(value,lang)||'—';
   if(field==='kind')return label({By:['By','Urban'],Land:['Land','Rural'],Ukendt:['Ukendt','Unknown']},value,lang,['Ukendt','Unknown']);
-  if(field==='group_role')return label({member:['Medlem','Member'],assistant:['Gruppeassistent','Group assistant'],overseer:['Gruppetjener','Group overseer']},value,lang,['Ikke angivet','Not specified']);
+  if(field==='group_role')return label({member:['Medlem','Member'],assistant:['Gruppeassistent','Group assistant'],overseer:['Gruppetilsynsmand','Group overseer']},value,lang,['Ikke angivet','Not specified']);
   return value;
  }
  function changeText(change,lang,module){
@@ -135,15 +141,16 @@ const ActivityView=(()=>{
   const name=tr(pair,lang),before=own(change,'before'),after=own(change,'after');
   if(!before&&!after)return name+' · '+tr(['ændret','changed'],lang);
   if(before&&after)return name+': '+valueText(change.before,lang,change.field)+' → '+valueText(change.after,lang,change.field);
-  return name+' · '+tr(before?['Tidligere værdi','Previous value']:['Ny værdi','New value'],lang)+': '+valueText(before?change.before:change.after,lang,change.field);
+  return name+': '+valueText(before?change.before:change.after,lang,change.field)+(before?' · '+tr(['Tidligere værdi','Previous value'],lang):'');
  }
  const positionText=(value,lang)=>label(positions,value,lang,['Ukendt placering','Unknown location']);
  function format(event,lang='da'){
   const title=actionLabel(event,lang),cardNumbers=[...new Set((event.cards||[]).map(String).concat((event.details||[]).filter(r=>r.card_number).map(r=>String(r.card_number))))];
   const rows=(event.details||[]).map(row=>{
    const title=label(modules,row.module,lang,['Post','Record'])+' · '+label(operations,row.operation,lang,['Ændring','Change']);
-   const context=[row.card_number?tr(['Distrikt','Territory'],lang)+' '+row.card_number:'',row.label||row.publisher_name||''].filter(Boolean).join(' · ');
+   const context=[row.card_number&&cardNumbers.length!==1?tr(['Distrikt','Territory'],lang)+' '+row.card_number:'',row.label||''].filter(Boolean).join(' · ');
    const changes=(row.changes||[]).map(c=>changeText(c,lang,row.module)).filter(Boolean);
+   if(row.publisher_name){const role=event.action==='loan.issue'?['Udleveret til','Assigned to']:event.action==='loan.finish'&&row.position_after==='box'?['Indleveret af','Returned by']:['Forkynder','Publisher'];changes.unshift(tr(role,lang)+': '+row.publisher_name);}
    if(row.position_after)changes.push(tr(['Placering ved handlingen','Location at time of action'],lang)+': '+(row.position_before?positionText(row.position_before,lang)+' → ':'')+positionText(row.position_after,lang));
    return {title,context,changes,target:row};
   });
@@ -171,7 +178,13 @@ const ActivityView=(()=>{
   if(row.module==='publishers'&&has('publishers.view')&&find('publishers',row.id))return {kind:'publisher',id:row.id};
   if(row.module==='notes'&&has('notes.view')&&find('notes',row.id))return {kind:has('notes.edit')?'task':'task-read',id:row.id};
   if(row.module==='ib'&&has('cards.view','ib.view','ib.edit')&&find('ib',row.id)?.card_id===row.card_id&&find('cards',row.card_id))return {kind:'ib',id:row.id,cardId:row.card_id};
-  if(!row.card_id||!has('cards.view')||!find('cards',row.card_id))return null;
+  if(!row.card_id||!has('cards.view'))return null;
+  if(!find('cards',row.card_id)){
+   if(!find('archived_cards',row.card_id))return null;
+   if(row.module==='cards'&&row.id===row.card_id)return {kind:'archived-card',id:row.card_id};
+   if(['loans','completions'].includes(row.module)&&has('loans.view','history.view','publishers.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:'archived-history',id:row.id,cardId:row.card_id,module:row.module};
+   return null;
+  }
   if(['loans','completions'].includes(row.module)&&has('loans.view','history.view','publishers.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:'history',id:row.id,cardId:row.card_id,module:row.module};
   if(row.module==='cards'&&row.changes?.some(c=>['geo_polygon','addresses','address_ids','geo_addresses'].includes(c.field))&&has('cards.view','geo.view','cards.edit','geo.edit'))return {kind:'geo',id:row.card_id};
   if(row.module==='ib'&&has('ib.view')&&find('ib',row.id)?.card_id===row.card_id)return {kind:'ib-read',id:row.id,cardId:row.card_id};
@@ -184,7 +197,7 @@ const ActivityView=(()=>{
   return events.map(event=>{
    const model=format(event,lang),group=day!==model.day;day=model.day;
    const title=(model.cardNumbers.length?tr(['Distrikt','Territory'],lang)+' '+model.cardNumbers.join(', ')+' – ':'')+model.title;
-   const body=model.rows.map((row,i)=>{
+   const body=model.rows.map(row=>{
     const dest=destination(row.target,current,has),lines=row.changes.map(c=>'<div>'+safe(c)+'</div>').join('');
     const target={module:row.target.module,id:row.target.id,card_id:row.target.card_id,operation:row.target.operation,changes:(row.target.changes||[]).filter(c=>own(fields,c.field)).map(c=>({field:c.field}))};
     const button=dest?'<button type="button" class="link" data-activity-target="'+safe(JSON.stringify(target))+'">'+safe(tr(['Åbn relevant post','Open related record'],lang))+' →</button>':row.target.operation==='deleted'?'<small>'+safe(tr(['Posten blev slettet ved handlingen','The record was deleted at the time of this action'],lang))+'</small>':'';
@@ -193,7 +206,7 @@ const ActivityView=(()=>{
    const extra=model.omitted?'<p class="hint">'+safe(model.omitted+' '+tr(['yderligere poster ikke vist','additional records not shown'],lang))+'</p>':'';
    const details=body?(model.rows.length>3?'<details><summary>'+safe(tr(['Vis ændringer','Show changes'],lang))+' ('+model.rows.length+')</summary>'+body+extra+'</details>':body+extra):extra;
    return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
-    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+safe(model.actor)+' · <time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.count===null?'':' · '+safe(model.count+' '+tr(['poster','records'],lang)))+'</small>'+
+    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+safe(model.actor)+' · <time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</small>'+
     model.legacy.map(c=>'<div>'+safe(c)+'</div>').join('')+details+'</div></article>';
   }).join('');
  }
@@ -213,6 +226,19 @@ const ActivityView=(()=>{
    button?.closest('.line')?.scrollIntoView({block:'center'});
   }
   if(dest.kind==='card')detail(dest.id);
+  if(dest.kind==='archived-card'||dest.kind==='archived-history'){
+   const lang=I18n.language(),c=state.archived_cards.find(x=>x.id===(dest.cardId||dest.id));if(!c)return;
+   const lines=[tr(['Nuværende status: Arkiveret','Current status: Archived'],lang)];
+   if(dest.kind==='archived-history'){
+    const record=state[dest.module].find(x=>x.id===dest.id&&x.card_id===c.id);if(!record)return;
+    if(dest.module==='loans'){
+     lines.push(tr(['Forkynder','Publisher'],lang)+': '+publisherName(record.publisher_id,tr(['Ukendt','Unknown'],lang)));
+     lines.push(tr(['Udleveringsdato','Assignment date'],lang)+': '+(dateText(record.assigned,lang)||'—'));
+     lines.push(tr(['Indleveringsdato','Return date'],lang)+': '+(dateText(record.returned,lang)||'—'));
+    }else lines.push(tr(['Gennemgangsdato','Completion date'],lang)+': '+(dateText(record.date,lang)||'—'));
+   }
+   openDialog('<h2>'+safe(tr(['Distrikt','Territory'],lang)+' '+c.number+(c.name?' · '+c.name:''))+'</h2>'+lines.map(line=>'<p>'+safe(line)+'</p>').join(''),lang);
+  }
   if(dest.kind==='history'){
    detail(dest.cardId,'Historik');
    const button=[...el('dialog').querySelectorAll('[data-id]')].find(n=>n.dataset.id===dest.id&&(n.dataset.admin==='correct'||n.dataset.module===dest.module));
