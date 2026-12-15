@@ -16,6 +16,8 @@ assert.match(A.format(event,'en').rows[0].changes[0],/Assignment date/);
 const current={cards:[{id:'card-id'}],loans:[{id:'loan-id',card_id:'card-id'}]};
 const all=()=>true;
 assert.equal(A.destination(event.details[0],current,all).id,'loan-id');
+assert.equal(A.destination({...event.details[0],card_id:'wrong'},current,all),null);
+assert.equal(A.destination({...event.details[0],module:'notes',id:'note-id'},{notes:[{id:'note-id'}]},(...rights)=>!rights.includes('notes.edit')).kind,'task-read');
 assert.equal(A.destination(event.details[0],current,()=>false),null);
 assert.equal(A.destination({...event.details[0],operation:'deleted'},current,all),null);
 assert.equal(A.destination(event.details[0],{cards:[{id:'another',number:'27'}],loans:[]},all),null);
@@ -29,3 +31,10 @@ assert.equal(A.actionLabel({action:'loan.finish',assignments:[{complete:true,pos
 assert.equal(A.actionLabel({action:'loan.finish',assignments:[{complete:false,position:'Kort i kassen'}]},'en'),'Returned without completion');
 assert.doesNotMatch(A.render([{action:'history.grid.add',fields:['unknown.field'],at:'2026-12-15T12:00:00Z'}]),/unknown\.field|history\.grid\.add/);
 console.log('Activity presentation contracts passed');
+
+ // Verify the mutation policy's named write actions, not just the formatter's own list.
+ const policy=require('node:fs').readFileSync(require('node:path').join(__dirname,'../app/profile_policy.py'),'utf8');
+ const groups=policy.slice(policy.indexOf('GROUPS={'),policy.indexOf('ACTIONS={'));
+ const candidates=[...groups.matchAll(/:'([^']+)'/g)].flatMap(m=>m[1].split(' ')).filter(a=>!a.endsWith('.preview')&&!a.endsWith('.inspect'));
+ for(const action of candidates)assert.ok(Object.hasOwn(A.actions,action),'Missing activity label: '+action);
+ for(const action of ['delete','restore','recovery.purge','workflow.undo','setup.apply'])assert.ok(Object.hasOwn(A.actions,action),'Missing shared action: '+action);

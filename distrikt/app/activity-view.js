@@ -161,7 +161,7 @@ const ActivityView=(()=>{
   return {title,icon:own(actions,event.action)?actions[event.action][2]:'·',cardNumbers,rows,legacy,
     actor:event.actor_name||tr(event.actor_id?['Tidligere bruger','Former user']:['Fælles login / system','Shared login / system'],lang),
     at:dateText(event.at,lang),day:typeof event.at==='string'&&Number.isFinite(new Date(event.at).getTime())?new Date(event.at).toLocaleDateString(locale(lang)):'',
-    omitted:event.details_omitted||0};
+    omitted:event.details_omitted||0,count:Number.isInteger(event.count)?event.count:null};
  }
  // Resolve only exact IDs from the current, already permission-filtered state.
  // No links by historical name/number; a missing/archived object stays unavailable.
@@ -169,12 +169,13 @@ const ActivityView=(()=>{
   if(!row||!current||row.operation==='deleted')return null;
   const find=(module,id)=>current[module]?.find(x=>x.id===id);
   if(row.module==='publishers'&&has('publishers.view')&&find('publishers',row.id))return {kind:'publisher',id:row.id};
-  if(row.module==='notes'&&has('notes.view','notes.edit')&&find('notes',row.id))return {kind:'task',id:row.id};
-  if(row.module==='ib'&&has('cards.view','ib.view','ib.edit')&&find('ib',row.id)&&find('cards',row.card_id))return {kind:'ib',id:row.id,cardId:row.card_id};
+  if(row.module==='notes'&&has('notes.view')&&find('notes',row.id))return {kind:has('notes.edit')?'task':'task-read',id:row.id};
+  if(row.module==='ib'&&has('cards.view','ib.view','ib.edit')&&find('ib',row.id)?.card_id===row.card_id&&find('cards',row.card_id))return {kind:'ib',id:row.id,cardId:row.card_id};
   if(!row.card_id||!has('cards.view')||!find('cards',row.card_id))return null;
-  if(['loans','completions'].includes(row.module)&&has('loans.view','history.view','publishers.view')&&find(row.module,row.id))return {kind:'history',id:row.id,cardId:row.card_id,module:row.module};
+  if(['loans','completions'].includes(row.module)&&has('loans.view','history.view','publishers.view')&&find(row.module,row.id)?.card_id===row.card_id)return {kind:'history',id:row.id,cardId:row.card_id,module:row.module};
   if(row.module==='cards'&&row.changes?.some(c=>['geo_polygon','addresses','address_ids','geo_addresses'].includes(c.field))&&has('cards.view','geo.view','cards.edit','geo.edit'))return {kind:'geo',id:row.card_id};
-  if(row.module==='cards')return {kind:'card',id:row.card_id};
+  if(row.module==='ib'&&has('ib.view')&&find('ib',row.id)?.card_id===row.card_id)return {kind:'ib-read',id:row.id,cardId:row.card_id};
+  if(row.module==='cards'&&row.id===row.card_id)return {kind:'card',id:row.card_id};
   return null;
  }
  const safe=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -185,13 +186,14 @@ const ActivityView=(()=>{
    const title=(model.cardNumbers.length?tr(['Distrikt','Territory'],lang)+' '+model.cardNumbers.join(', ')+' – ':'')+model.title;
    const body=model.rows.map((row,i)=>{
     const dest=destination(row.target,current,has),lines=row.changes.map(c=>'<div>'+safe(c)+'</div>').join('');
-    const button=dest?'<button type="button" class="link" data-activity-target="'+safe(JSON.stringify(row.target))+'">'+safe(tr(['Åbn relevant post','Open related record'],lang))+' →</button>':'';
+    const target={module:row.target.module,id:row.target.id,card_id:row.target.card_id,operation:row.target.operation,changes:(row.target.changes||[]).filter(c=>own(fields,c.field)).map(c=>({field:c.field}))};
+    const button=dest?'<button type="button" class="link" data-activity-target="'+safe(JSON.stringify(target))+'">'+safe(tr(['Åbn relevant post','Open related record'],lang))+' →</button>':row.target.operation==='deleted'?'<small>'+safe(tr(['Posten blev slettet ved handlingen','The record was deleted at the time of this action'],lang))+'</small>':'';
     return '<div class="activityRecord"><b>'+safe(row.title)+'</b>'+(row.context?' <small>'+safe(row.context)+'</small>':'')+lines+button+'</div>';
    }).join('');
    const extra=model.omitted?'<p class="hint">'+safe(model.omitted+' '+tr(['yderligere poster ikke vist','additional records not shown'],lang))+'</p>':'';
    const details=body?(model.rows.length>3?'<details><summary>'+safe(tr(['Vis ændringer','Show changes'],lang))+' ('+model.rows.length+')</summary>'+body+extra+'</details>':body+extra):extra;
    return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
-    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+safe(model.actor)+' · <time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time></small>'+
+    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+safe(model.actor)+' · <time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.count===null?'':' · '+safe(model.count+' '+tr(['poster','records'],lang)))+'</small>'+
     model.legacy.map(c=>'<div>'+safe(c)+'</div>').join('')+details+'</div></article>';
   }).join('');
  }
@@ -201,12 +203,20 @@ const ActivityView=(()=>{
   if(dest.kind==='geo'){await closeRequested();if(!el('dialog').open&&destination(row,state,(...rights)=>ProfilesUI.has(...rights))?.kind==='geo')await GeoUI.openCard(dest.id);return;}
   if(dest.kind==='publisher')publisherProfile(dest.id);
   if(dest.kind==='task')Workspace.noteForm(dest.id);
+  if(dest.kind==='task-read'){
+   const note=state.notes.find(n=>n.id===dest.id);if(!note)return;
+   openDialog('<h2>'+safe(tr(['Opgave','Task'],I18n.language()))+'</h2><p style="white-space:pre-wrap;overflow-wrap:anywhere">'+safe(note.text)+'</p>'+Workspace.taskOwner(note)+Workspace.taskSchedule(note)+Workspace.taskImages(note)+Workspace.taskHistory(note,false),I18n.language());
+  }
   if(dest.kind==='ib')editIB(dest.id,dest.cardId);
+  if(dest.kind==='ib-read'){
+   detail(dest.cardId,'IB-bagside');const button=[...el('dialog').querySelectorAll('[data-id]')].find(n=>n.dataset.id===dest.id&&n.dataset.action==='ib');
+   button?.closest('.line')?.scrollIntoView({block:'center'});
+  }
   if(dest.kind==='card')detail(dest.id);
   if(dest.kind==='history'){
    detail(dest.cardId,'Historik');
    const button=[...el('dialog').querySelectorAll('[data-id]')].find(n=>n.dataset.id===dest.id&&(n.dataset.admin==='correct'||n.dataset.module===dest.module));
-   if(button){button.scrollIntoView({block:'center'});button.focus({preventScroll:true});}
+   if(button){const line=button.closest('.line')||button;line.scrollIntoView({block:'center'});line.setAttribute('tabindex','-1');line.focus({preventScroll:true});}
   }
  }
  if(typeof document!=='undefined')document.addEventListener('click',async e=>{

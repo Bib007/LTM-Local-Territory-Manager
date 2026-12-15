@@ -91,7 +91,10 @@ def capture(store, touched, action, data):
                             'restored' if previous and previous[2] else
                             'created' if not old else 'updated'}
         if card_id:
-            target = store.get('cards', card_id, deleted=True)
+            target = current if module == 'cards' else store.get('cards', card_id, deleted=True)
+            if not target:
+                previous_card = touched.get(('cards', card_id))
+                target = json.loads(previous_card[1]) if previous_card else None
             row['card_id'] = card_id
             if target and target.get('number'):
                 row['card_number'] = target['number']
