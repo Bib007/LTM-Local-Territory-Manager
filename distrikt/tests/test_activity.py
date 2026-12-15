@@ -90,7 +90,12 @@ class ActivityTests(unittest.TestCase):
 
     def test_deletion_and_backup_roundtrip_preserve_event(self):
         from portable import snapshot, Restores
-        self.store.mutate('delete',{'module':'publishers','id':self.person})
+        person = self.store.require('publishers', self.person)
+        expected = {key: person.get(key, False if key == 'pioneer' else '')
+                    for key in ('name', 'group', 'group_role', 'pioneer')}
+        expected['aliases'] = person.get('aliases', [])
+        self.store.mutate('delete', {'module':'publishers', 'id':self.person,
+            'confirmation':'SLET FORKYNDER', 'expected':expected})
         event = self.store.activity()[0]
         row = next(r for r in event['details'] if r['module']=='publishers')
         self.assertEqual((row['operation'],row['id']),('deleted',self.person))
