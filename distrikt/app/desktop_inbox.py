@@ -257,7 +257,7 @@ def _validated(owner,current,evidence):
     require("ack" not in result and remote["guard"]["state"] == "intact"
             and remote["outbound"]["stream_id"] == stream
             and remote["inbound"]["stream_id"] == current["stream_id"]
-            and delivery_high(owner.db) <= _integer(remote["inbound"]["sequence"]) <= current["stream_sequence"])
+            and _integer(remote["inbound"]["sequence"]) <= current["stream_sequence"])
     revision = _integer(remote["guard"]["guard_revision"],1)
     require(_integer(remote["guard"]["commit_watermark"]) == revision-1)
     remote_high = _integer(remote["outbound"]["sequence"])
@@ -273,7 +273,6 @@ def _validated(owner,current,evidence):
             and _integer(witness["guard_revision"],1) >= revision
             and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
-    require(remote_high >= high(owner.db))
     if batch is None:
         require(remote_high == request["body"]["receive_after"]["sequence"]
                 and result["more_available"] is False)
@@ -289,6 +288,13 @@ def _validated(owner,current,evidence):
     require(len({event["event_id"] for event in events}) == len(events))
     for seq,event in enumerate(events,first):
         _event(event,owner.contracts,current,stream,seq)
+    if last <= high(owner.db):
+        # A committed historical response is a receipt, never new authority.
+        # Both remote high-waters may predate later local journal progress.
+        _check_prefix(owner.db,events)
+    else:
+        require(remote_high >= high(owner.db)
+                and remote["inbound"]["sequence"] >= delivery_high(owner.db))
     return events,remote["inbound"]["sequence"]
 
 
@@ -482,8 +488,9 @@ def stage_inbound(owner,evidence,sequence):
         card = store.require("cards",local_card)
         require(not card.get("planned") and not card.get("archived") and not card.get("in_folder"))
         if not physical:
-            from reconciliation import generation
-            require(generation(db,p["card_id"])["payload"]["generation"] == p["generation"])
+            from reconciliation import generation, generation_proofs
+            require(generation(db,p["card_id"])["payload"]["generation"] == p["generation"]
+                    and not generation_proofs(db,p["card_id"],p["generation"]))
             require(ownership == "reserved" and projected_loan is None and projected_account is None)
             trio = [e for e in journal if e["event_type"] in
                     ("reservation.freeze","card.projection.upsert","reservation.grant")

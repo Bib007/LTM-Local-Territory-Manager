@@ -543,6 +543,10 @@ class DesktopOutbox:
         if has_inbox(self.db):
             from desktop_inbox import verify_inbox
             verify_inbox(self.db,current,self.contracts)
+            from desktop_inbox import d24_enabled
+            if d24_enabled(self.db):
+                from reconciliation import verify_release_commands
+                verify_release_commands(self.db)
         commits = rows(self.db, "main.d20_commits")
         require(len(commits) == current["commit_watermark"] and
                 all(row[0] == i for i, row in enumerate(commits, 1)))
@@ -994,6 +998,10 @@ class _Ticket:
         if has_inbox(self.db):
             from desktop_inbox import verify_inbox
             verify_inbox(self.db,current,self.owner.contracts)
+            from desktop_inbox import d24_enabled
+            if d24_enabled(self.db):
+                from reconciliation import verify_release_commands
+                verify_release_commands(self.db)
 
     def _assignment_deadline(self):
         if self.inbound is not None:

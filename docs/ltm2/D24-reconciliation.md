@@ -110,3 +110,46 @@ The developer machine blocks loopback listeners and PyPI DNS; therefore the
 full Portal/Linux guard suite must be verified by CI, not inferred from a
 local compile or a skipped test. Physical power loss, independent restore,
 legacy-binary fencing and platform storage guarantees remain G41 work.
+
+## D24-R1 – concurrent closure and historical receipts
+
+The ACK dispatcher selects one pending reservation in stable card/generation
+order per current complete ACK. That surrender advances the P stream;
+subsequent reservations wait for the next exact ACK covering that new prefix.
+C64 still requires current stream-high == closing watermark. No shared
+closing proof is stretched across later, unacknowledged surrender events.
+
+A valid surrender is imported even if an issued D revoke/fence remains in
+flight. The existing immutable inbox entry records the pending proof; D
+ownership stays reserved. Later command results drain in normal P sequence.
+Only after every issued command has its exact source/hash-bound result can
+a guarded metadata import commit release. Revoke must be closed/already_closed;
+a fence rejection merely settles its command and supplies no closure proof.
+Release references the original surrender/unused-fence event and the exact D
+commit/prefix through the last required result. Original events and dates are
+unchanged. No secondary domain ledger, startup repair or cursor skip is used.
+
+New local commands serialize per generation. An outstanding command blocks
+another new fence/revoke; imported return, surrender or unused-fence tombstone
+blocks unnecessary new commands. An active imported claim cannot use unused
+fence. Exact historical command retries remain no-ops. Previously issued
+multiple commands are drained from the original journals. Old candidate
+snapshots that already released with unresolved commands fail the guarded
+startup audit; no journal rewrite or automatic recovery is attempted.
+
+An authenticated historical poll can return the original ACK only when every
+included event matches the committed D inbox byte-for-byte. Its recorded
+remote high-waters may predate later P imports or D delivery ACKs. Any new
+suffix still requires the current high-water checks. A changed historical
+event fails. After the original attempt deadline expires or D restarts, retry
+the exact durable request on a fresh current D19 connection, receive its exact
+stored response and committed witness, and revalidate the existing prefix.
+This grants no new domain access, renews no old source window and never lowers
+a cursor. Missing commit/guard evidence remains quarantined under G41.
+
+R1 focused regressions run before the complete Portal suite in the existing
+workflow. They cover three simultaneous returns with common ACK, dropped
+responses, guarded reopen and all three releases; surrender before one/two
+late revoke results; multiple legacy fences; concurrent command admission;
+old polls after both journal directions advance; changed or unimported old
+suffixes; and quarantine of an old premature-release snapshot.

@@ -546,7 +546,11 @@ class Reservations(CardAssignments):
         require(not self._db.execute("SELECT 1 FROM assignments WHERE card_id=? AND closed_at IS NULL",(card,)).fetchone())
 
     def surrender(self, card, generation, handover, ack):
-        """Internal sync seam, never a browser route; outer caller commits."""
+        """Internal sync seam, never a browser route; outer caller commits.
+
+        Each append advances the shared P stream. Other reservations require
+        a subsequent exact ACK covering that new prefix, not this old ACK.
+        """
         with self._atomic():
             latest = self._latest(uuid(card))
             require(latest is not None and latest[:2] == (_revision(generation),uuid(handover)))

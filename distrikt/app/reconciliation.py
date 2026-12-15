@@ -37,7 +37,8 @@ def validate_result(db, event):
     p,kind = event['payload'],event['event_type']
     freeze = generation(db,p['card_id'])['payload']
     require(p['generation']==freeze['generation'])
-    prior = _events(db,'d23_inbox','envelope')
+    prior = [e for e in _events(db,'d23_inbox','envelope')
+             if e['stream_sequence'] < event['stream_sequence']]
     if kind in ('digital.revoke.result','reservation.fence.result'):
         require(not any(e['event_type']==kind and e['payload'].get('source_request_id')==p['source_request_id'] for e in prior))
     if kind=='digital.revoke.result':
@@ -78,11 +79,9 @@ def validate_result(db, event):
     returns = [e for e in relevant if e['event_type']=='digital.return']
     require(len(claims)==len(returns)==1 and claims[0]['payload']['loan_id']==returns[0]['payload']['loan_id']
             and all(e['stream_sequence']<=n for e in relevant))
-    # Every issued revoke must have its exact result before surrender.
-    for command in _events(db,'d20_events','body'):
-        if command['event_type']=='digital.revoke' and all(command['payload'][k]==p[k] for k in ('card_id','generation')):
-            require(any(e['event_type']=='digital.revoke.result' and
-                        e['payload']['source_request_id']==command['request_id'] for e in relevant))
+    # Issued D commands can still be in flight when P commits this proof.
+    # Journal the valid surrender first; readiness below gates ownership until
+    # all of those exact results have arrived, including later P sequences.
     return True
 
 
@@ -90,20 +89,81 @@ def persist_result(ticket,current):
     event,local_loan,completion,physical = ticket.inbound_result
     require(not local_loan and completion is None and not physical and not ticket.changes)
     db,p = ticket.db,event['payload']
-    release = validate_result(db,event)
-    if release:
-        require(db.execute("SELECT ownership FROM main.d20_cards WHERE card_id=?",(p['card_id'],)).fetchone()[0]=='reserved')
-        require(db.execute("SELECT 1 FROM loans.records WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=? "
-                           "AND coalesce(json_extract(payload,'$.returned'),'') IN ('',0)",(ticket.inbound_card,)).fetchone() is None)
+    validate_result(db,event)
     db.execute('INSERT INTO main.d23_inbox VALUES(?,?,?,?,?,?,?,?,?,?)',
         (event['stream_sequence'],event['event_id'],event['request_id'],event['operation_id'],
          canonical(event).decode(),digest(event),ticket.commit_id,current['commit_watermark']+1,'',None))
-    if release:
-        ticket._append_event(current,'reservation.release',dict(card_id=p['card_id'],generation=p['generation'],
-            handover_id=p['handover_id'],target='in_box',proof_event_id=event['event_id'],
-            proof_kind='surrender' if event['event_type']=='reservation.surrender' else 'unused_fence',
+    proof = ready_proof(db,p['card_id'],p['generation'])
+    if proof is not None:
+        require(db.execute("SELECT ownership FROM main.d20_cards WHERE card_id=?",(p['card_id'],)).fetchone()[0]=='reserved')
+        require(db.execute("SELECT 1 FROM loans.records WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=? "
+                           "AND coalesce(json_extract(payload,'$.returned'),'') IN ('',0)",(ticket.inbound_card,)).fetchone() is None)
+        q = proof['payload']
+        ticket._append_event(current,'reservation.release',dict(card_id=q['card_id'],generation=q['generation'],
+            handover_id=q['handover_id'],target='in_box',proof_event_id=proof['event_id'],
+            proof_kind='surrender' if proof['event_type']=='reservation.surrender' else 'unused_fence',
             closing_stream_id=event['stream_id'],closing_watermark=event['stream_sequence'],closing_commit_id=ticket.commit_id))
-        db.execute("UPDATE main.d20_cards SET ownership='desktop' WHERE card_id=?",(p['card_id'],))
+        db.execute("UPDATE main.d20_cards SET ownership='desktop' WHERE card_id=?",(q['card_id'],))
+
+
+def commands(db, card, generation):
+    return [e for e in _events(db,'d20_events','body')
+            if e['event_type'] in ('digital.revoke','reservation.fence')
+            and e['payload']['card_id']==card and e['payload']['generation']==generation]
+
+
+def command_results(db, command):
+    kind = command['event_type']+'.result'
+    results = [e for e in _events(db,'d23_inbox','envelope')
+               if e['event_type']==kind and e['payload']['source_request_id']==command['request_id']]
+    require(len(results)<=1)
+    if results:
+        require(source_command(db,results[0],command['event_type'])==command)
+    return results
+
+
+def generation_proofs(db, card, generation):
+    return [e for e in _events(db,'d23_inbox','envelope')
+            if e['payload'].get('card_id')==card and e['payload'].get('generation')==generation
+            and (e['event_type']=='reservation.surrender' or
+                 (e['event_type']=='reservation.fence.result' and e['payload']['status']=='fenced'))]
+
+
+def ready_proof(db, card, generation):
+    """Use an immutable original proof only once all issued commands settle.
+
+    This is derived from the existing guarded journals, not a second domain
+    ledger. A missing/rejected revoke is never release evidence.
+    """
+    proofs = generation_proofs(db,card,generation)
+    require(len(proofs)<=1)
+    if not proofs:
+        return None
+    proof = proofs[0]
+    require(validate_result(db,proof) is True)
+    for command in commands(db,card,generation):
+        results = command_results(db,command)
+        if not results:
+            return None
+        if command['event_type']=='digital.revoke' and results[0]['payload']['status'] not in ('closed','already_closed'):
+            return None
+        # Any exact fence result settles that command. The original verified
+        # surrender/unused-fence tombstone, not a rejection, proves closure.
+    return proof
+
+
+def command_ready(db, kind, payload):
+    """Serialize new local commands per generation; historical exact retries precede this."""
+    card,generation = payload['card_id'],payload['generation']
+    prior = [e for e in _events(db,'d23_inbox','envelope')
+             if e['payload'].get('card_id')==card and e['payload'].get('generation')==generation]
+    if generation_proofs(db,card,generation) or any(e['event_type']=='digital.return' for e in prior):
+        return False
+    if any(not command_results(db,command) for command in commands(db,card,generation)):
+        return False
+    if kind=='reservation.fence' and any(e['event_type']=='digital.claim' for e in prior):
+        return False
+    return True
 
 
 def persist_command(ticket,current):
@@ -118,6 +178,7 @@ def persist_command(ticket,current):
     require(payload['generation']==freeze['generation'])
     row = db.execute('SELECT ownership FROM main.d20_cards WHERE card_id=?',(payload['card_id'],)).fetchone()
     require(row is not None and row[0]=='reserved')
+    require(command_ready(db,kind,payload))
     if kind=='reservation.fence':
         require(payload['handover_id']==freeze['handover_id'])
     else:
@@ -128,3 +189,28 @@ def persist_command(ticket,current):
     ticket.request_id,ticket.operation_id = request,operation
     ticket._append_event(current,kind,payload)
     return True
+
+
+def verify_release_commands(db):
+    """Quarantine old candidate snapshots that released with unresolved commands.
+
+    Never rewrite their journals or infer a repair/ownership change at startup.
+    """
+    inbound = {e['stream_sequence']:e for e in _events(db,'d23_inbox','envelope')}
+    for release in _events(db,'d20_events','body'):
+        if release['event_type']!='reservation.release':
+            continue
+        p = release['payload']
+        row = db.execute('SELECT commit_id FROM main.d23_inbox WHERE sequence=?',(p['closing_watermark'],)).fetchone()
+        require(row is not None and row[0]==p['closing_commit_id'])
+        proof = [e for e in inbound.values() if e['event_id']==p['proof_event_id']]
+        require(len(proof)==1 and proof[0]['stream_id']==p['closing_stream_id']
+                and proof[0]['stream_sequence']<=p['closing_watermark']
+                and all(proof[0]['payload'][k]==p[k] for k in ('card_id','generation','handover_id'))
+                and proof[0]['payload'].get('tombstone') is True)
+        for command in commands(db,p['card_id'],p['generation']):
+            result = command_results(db,command)
+            require(command['stream_sequence']<release['stream_sequence'] and len(result)==1
+                    and result[0]['stream_sequence']<=p['closing_watermark'])
+            if command['event_type']=='digital.revoke':
+                require(result[0]['payload']['status'] in ('closed','already_closed'))

@@ -1822,6 +1822,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
     def test_d24_r1_late_revoke_result_after_surrender_drains_before_release(self):
         source,digital = self.d23_claim()
+        self.deliver(source,self.exchange(source,1,3),adopt=True)
         self.d24_ack(adopt_portal_poll(*self.d23_poll(source)))
         payload = self.d24_r1_revoke_payload(digital)
         self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
@@ -1867,9 +1868,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         current = adopt_portal_poll(*self.d24_poll(source,1))
         self.assertEqual(current["contiguous_sequence"],2)
         self.d24_ack(current)
+        self.assertEqual(adopt_portal_poll(*historical),original)
+        self.deliver(self.witness(),self.exchange(self.witness(),1,3),adopt=True)
         self.stage(self.physical)
         source = self.witness()
-        self.deliver(source,self.exchange(source,1,4),adopt=True)
+        self.deliver(source,self.exchange(source,4,4),adopt=True)
         before = self.store._desktop_outbox.verify()
         domain = copy.deepcopy(self.store.all("loans")),copy.deepcopy(self.store.all("completions"))
         self.assertEqual(adopt_portal_poll(*historical),original)
@@ -1906,11 +1909,142 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.d24_command("reservation.fence",{k:freeze[k] for k in ("card_id","generation","handover_id")})
         self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
         adopt_portal_poll(*self.d23_poll(self.witness()))
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4))
+        adopt_portal_poll(*self.d23_poll(self.witness()))
         before = self.store._desktop_outbox.verify()
         with self.assertRaises(OutboxQuarantined):
             self.d24_command("digital.revoke",payload)
         self.assertEqual(self.store._desktop_outbox.verify(),before)
         self.d24_r1_assert_reserved()
+
+    def test_d24_r1_legacy_two_revokes_drain_after_surrender(self):
+        source,digital = self.d23_claim()
+        self.d24_ack(adopt_portal_poll(*self.d23_poll(source)))
+        payload = self.d24_r1_revoke_payload(digital)
+        # The reviewed D24 candidate allowed several outstanding commands.
+        # Disable only the new admission policy to seed that legacy history;
+        # normal guarded event/identity/loan validation still runs.
+        with patch("reconciliation.command_ready",return_value=True):
+            self.d24_command("digital.revoke",payload)
+            self.d24_command("digital.revoke",payload)
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        returned = adopt_portal_poll(*self.d24_poll(self.witness(),1))
+        self.d24_ack(returned)
+        surrendered = adopt_portal_poll(*self.d24_poll(self.witness(),2))
+        self.d24_ack(surrendered)
+        self.d24_r1_assert_reserved()
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4))
+        first = adopt_portal_poll(*self.d24_poll(self.witness(),3))
+        self.assertEqual(first["contiguous_sequence"],4)
+        self.d24_r1_assert_reserved()
+        self.d24_r1_reopen()
+        self.d24_ack(first)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,5,5))
+        final = adopt_portal_poll(*self.d24_poll(self.witness(),4))
+        self.assertEqual(final["contiguous_sequence"],5)
+        releases = [e for e in self.witness().snapshot["events"] if e["event_type"] == "reservation.release"]
+        self.assertEqual(len(releases),1)
+        self.assertEqual((releases[0]["payload"]["closing_watermark"],releases[0]["payload"]["closing_commit_id"]),(5,final["commit_id"]))
+        source = self.witness()
+        self.deliver(source,self.exchange(source,6,6))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT state FROM c64_reservations").fetchone()[0],"in_box")
+        self.assertFalse(self.store.all("completions"))
+
+    def test_d24_r1_legacy_two_fences_wait_for_all_exact_results(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        freeze = source.snapshot["events"][0]["payload"]
+        payload = {k:freeze[k] for k in ("card_id","generation","handover_id")}
+        with patch("reconciliation.command_ready",return_value=True):
+            self.d24_command("reservation.fence",payload)
+            self.d24_command("reservation.fence",payload)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4))
+        first = adopt_portal_poll(*self.d23_poll(self.witness()))
+        self.d24_ack(first)
+        self.d24_r1_assert_reserved()
+        before = self.store._desktop_outbox.verify()
+        with self.assertRaises(OutboxQuarantined):
+            self.d24_command("reservation.fence",payload)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.d24_r1_reopen()
+        source = self.witness()
+        self.deliver(source,self.exchange(source,5,5))
+        poll = self.d24_poll(self.witness(),1)
+        # A fault before commit must leave the derived release unavailable.
+        with patch.object(d20_guard._Ticket,"before_commit",side_effect=RuntimeError("before final result")):
+            with self.assertRaises(RuntimeError):
+                adopt_portal_poll(*poll)
+        self.d24_r1_assert_reserved()
+        final = adopt_portal_poll(*poll)
+        self.assertEqual(final["contiguous_sequence"],2)
+        releases = [e for e in self.witness().snapshot["events"] if e["event_type"] == "reservation.release"]
+        self.assertEqual(len(releases),1)
+        proof = json.loads(self.store.db.execute("SELECT envelope FROM d23_inbox WHERE sequence=1").fetchone()[0])
+        self.assertEqual(releases[0]["payload"]["proof_event_id"],proof["event_id"])
+        self.assertEqual((releases[0]["payload"]["closing_watermark"],releases[0]["payload"]["closing_commit_id"]),(2,final["commit_id"]))
+        source = self.witness()
+        self.deliver(source,self.exchange(source,6,6))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT state FROM c64_reservations").fetchone()[0],"in_box")
+
+    def test_d24_r1_old_poll_cannot_import_changed_or_new_events(self):
+        source,digital = self.d23_claim()
+        old = self.d23_poll(source)
+        adopt_portal_poll(*old)
+        self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,"loans.retain"))
+        uncommitted = self.d23_poll(source)
+        self.deliver(self.witness(),self.exchange(self.witness(),1,3),adopt=True)
+        self.stage(self.physical)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4),adopt=True)
+        before = self.store._desktop_outbox.verify()
+        # This old response includes an unimported suffix. It cannot inherit
+        # the historical no-op exception after D delivery has advanced.
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(*uncommitted)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        poll,raw,receipt = old
+        response = _load(raw)
+        batch = response["result"]["batch"]
+        batch["events"][0]["payload"]["loan_id"] = uid()
+        batch["events"][0]["payload_sha256"] = digest(batch["events"][0]["payload"])
+        proof = dict(receipt["proof"],batch_sha256=digest(batch),response_sha256=digest(response))
+        signature = hmac.digest(self.witness_key,_pack(proof),"sha256").hex()
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(poll,_pack(response),dict(proof=proof,signature=signature))
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        final = adopt_portal_poll(*self.d23_poll(self.witness()))
+        self.assertEqual(final["contiguous_sequence"],2)
+        self.assertEqual(len(self.store.all("completions")),1)
+
+    def test_d24_r1_old_premature_release_snapshot_is_quarantined(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        freeze = source.snapshot["events"][0]["payload"]
+        payload = {k:freeze[k] for k in ("card_id","generation","handover_id")}
+        with patch("reconciliation.command_ready",return_value=True):
+            self.d24_command("reservation.fence",payload)
+            self.d24_command("reservation.fence",payload)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4))
+        # Seed the original candidate's previously possible committed state:
+        # the first fence result released despite another issued command.
+        import reconciliation
+        def original_candidate_ready(db,card,generation):
+            return reconciliation.generation_proofs(db,card,generation)[0]
+        with patch("reconciliation.ready_proof",side_effect=original_candidate_ready), \
+             patch("reconciliation.verify_release_commands",return_value=None):
+            adopt_portal_poll(*self.d23_poll(source))
+        self.store.close()
+        with self.assertRaises(OutboxQuarantined):
+            d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
 
 
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.

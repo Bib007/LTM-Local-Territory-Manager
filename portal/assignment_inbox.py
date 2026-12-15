@@ -444,9 +444,12 @@ class SyntheticInbox:
                                 checks.append(lambda: api._fresh_all((fresh,)))
                             result["accepted_ack"] = ack
                             if number == portal_high:
+                                # One surrender advances the shared P stream. The next
+                                # reservation waits for an ACK covering that new prefix;
+                                # never relax C64's exact current-high closing proof.
                                 for card,generation,handover in db.execute(
                                     "SELECT card_id,generation,handover_id FROM c64_reservations "
-                                    "WHERE state='digital_return_pending'").fetchall():
+                                    "WHERE state='digital_return_pending' ORDER BY card_id,generation LIMIT 1").fetchall():
                                     api.surrender(card,generation,handover,ack)
                         else:
                             batch = message["body"].get("batch")
