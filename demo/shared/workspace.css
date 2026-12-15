@@ -556,3 +556,6 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .publisherLookupLoan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr));gap:10px;margin:0;background:var(--bg);border-radius:6px;padding:10px 12px}
 .publisherLookupLoan dt{font-size:.85em;color:var(--muted)}
 .publisherLookupLoan dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere}
+
+/* Compact activity timeline, using existing theme tokens. */
+.activityEvent{padding:10px 0;gap:10px;overflow-wrap:anywhere;align-items:flex-start}.activityEvent[hidden],.activityDay[hidden]{display:none}.activityBody{flex:1;min-width:0}.activityBody>small{display:block;margin:3px 0 6px}.activityDay{font-size:.9rem;margin:16px 0 2px;color:var(--muted)}.activityRecord{margin:5px 0;padding:5px 8px;border-left:2px solid var(--line);font-size:.9rem}.activityRecord>small{display:inline}.activityRecord .link{min-height:32px;padding:2px 0;text-align:left}.activityBody details{margin-top:5px}.activityBody details summary{cursor:pointer}.activityDot{background:var(--line);color:inherit;flex-basis:26px;height:26px}.activityBody time{white-space:normal}@media(max-width:600px){.activityEvent{gap:7px}.activityRecord{padding-left:6px}}
