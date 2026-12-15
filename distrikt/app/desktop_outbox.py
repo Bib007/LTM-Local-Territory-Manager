@@ -214,6 +214,10 @@ def has_delivery(db):
     return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d21_delivery'").fetchone() is not None
 
 
+def has_inbox(db):
+    return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d23_inbox'").fetchone() is not None
+
+
 def delivery_config(db):
     row = db.execute("SELECT portal_stream,witness_key_sha256 FROM main.d21_config WHERE singleton=1").fetchone()
     require(row is not None)
@@ -283,6 +287,12 @@ def verify_schema(db):
                         ("singleton","portal_stream","witness_key_sha256"))
                 require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d21_delivery)")) ==
                         ("last_sequence","first_sequence","commit_id","batch_sha256","ack","witness_sha256"))
+        if module == "main" and has_inbox(db):
+            require(has_delivery(db))
+            expected.add("d23_inbox")
+            require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d23_inbox)")) ==
+                    ("sequence","event_id","request_id","operation_id","envelope","envelope_sha256",
+                     "commit_id","watermark","local_loan_id","completion_id"))
         elif module == "notes":
             expected.add("task_images")
         actual = set(tuple(row) for row in db.execute(
@@ -315,6 +325,8 @@ def registry_hash(db):
     names = ("d20_cards","d20_objects","d20_accounts","d20_commits")
     if has_delivery(db):
         names += ("d21_config","d21_delivery")
+    if has_inbox(db):
+        names += ("d23_inbox",)
     return digest([rows(db,"main."+name) for name in names])
 
 
@@ -496,7 +508,7 @@ class DesktopOutbox:
                 ticket = self.active
                 if not ticket.denied and self.db.in_transaction:
                     if (ticket.phase == "persisting" and self.internal and database == "main"
-                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits", "d21_delivery")):
+                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits", "d21_delivery", "d23_inbox")):
                         return ok
                     if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
                         return ok
@@ -518,6 +530,9 @@ class DesktopOutbox:
         require(current["domain_sha256"] == domain_hash(self.db))
         verify_bindings(self.db)
         verify_delivery(self.db,current)
+        if has_inbox(self.db):
+            from desktop_inbox import verify_inbox
+            verify_inbox(self.db,current,self.contracts)
         commits = rows(self.db, "main.d20_commits")
         require(len(commits) == current["commit_watermark"] and
                 all(row[0] == i for i, row in enumerate(commits, 1)))
@@ -599,7 +614,7 @@ class DesktopOutbox:
             require(ticket is not None and ticket.thread_id == threading.get_ident()
                     and ticket.phase == "domain" and self.db.in_transaction
                     and not ticket.denied and ticket.assignment is None and ticket.delivery is None
-                    and not ticket.changes and not ticket.retained)
+                    and ticket.inbound is None and not ticket.changes and not ticket.retained)
             wall = time.time()
             mono = elapsed()
             ticket.assignment = (local_id, expected_revision, paper_removed,
@@ -617,7 +632,7 @@ class DesktopOutbox:
             require(type(evidence) is SyntheticDeliveryEvidence and ticket is not None
                     and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
                     and self.db.in_transaction and not ticket.denied and ticket.assignment is None
-                    and ticket.delivery is None and not ticket.changes and not ticket.retained
+                    and ticket.delivery is None and ticket.inbound is None and not ticket.changes and not ticket.retained
                     and has_delivery(self.db))
             ticket.delivery = evidence
             ticket._assignment_deadline()
@@ -632,6 +647,8 @@ class DesktopOutbox:
             require(ticket is not None and ticket.thread_id == threading.get_ident()
                     and ticket.phase == "domain" and not ticket.denied
                     and not ticket.attempted and ticket.assignment is None and ticket.delivery is None
+                    and (ticket.inbound is None or (ticket.inbound_mutating and
+                         module in ("cards","loans","completions")))
                     and self.db.in_transaction)
             before = json.loads(old) if old is not None else None
             after = json.loads(new) if new is not None else None
@@ -665,7 +682,12 @@ class DesktopOutbox:
                 for record in records:
                     card = record["id"] if module == "cards" else record.get("card_id")
                     if card:
-                        require(ticket.ownership.get(card) == "desktop")
+                        owner = ticket.ownership.get(card)
+                        require(owner == "desktop" or (owner == "reserved" and
+                                ticket.inbound is not None and ticket.inbound_mutating and
+                                card == ticket.inbound_card))
+                        if ticket.inbound is not None:
+                            require(card == ticket.inbound_card)
                         ticket.cards.add(card)
                     elif module == "notes" and not record.get("loan_id"):
                         # Unbound notes are local-only; no domain authority.
@@ -706,6 +728,11 @@ class _Ticket:
         self.retained = set()
         self.assignment = None
         self.delivery = None
+        self.inbound = None
+        self.inbound_card = None
+        self.inbound_mutating = False
+        self.inbound_result = None
+        self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
         self.phase = "pending"
@@ -821,10 +848,14 @@ class _Ticket:
             new = json.loads(after[1]) if after else {}
             cycle = (module == "loans" and ident not in completed and before is not None
                      and after is not None and old.get("cycle_start") != new.get("cycle_start"))
+            external = self.external_ids.get((module,ident))
+            if external is not None:
+                require(self.inbound is not None and before is None and after is not None)
+                checked_uuid(external)
             self.db.execute("""INSERT INTO main.d20_objects VALUES(?,?,?,?,?)
                 ON CONFLICT(module,local_id) DO UPDATE SET revision=revision+1,
                 cycle_revision=cycle_revision+?""",
-                (module, ident, new_uuid(), 1, int(module == "loans"), int(cycle)))
+                (module, ident, external or new_uuid(), 1, int(module == "loans"), int(cycle)))
         # Apply the explicit retain cycle exactly once, independently of
         # whether the serialized loan row itself changed.
         for ident in completed:
@@ -840,7 +871,12 @@ class _Ticket:
             records = [json.loads(row[1]) for row in (before, after) if row is not None]
             if module == "cards":
                 affected.add(ident)
-                card_versions.add(ident)
+                # A05 freezes the grant card version for the digital generation.
+                # Only this exact scoped import of loan/completion metadata is
+                # exempt; ordinary local card writes keep the D20 revision rule.
+                if not (self.inbound is not None and ident == self.inbound_card
+                        and self.ownership[ident] == "reserved"):
+                    card_versions.add(ident)
                 # Cross-card geometry/identity effects are not proven narrow.
                 if before is None or after is None or before[2:] != after[2:]:
                     affected.update(self.ownership)
@@ -898,7 +934,11 @@ class _Ticket:
         if self.delivery is not None:
             require(not changed and not self.retained and self.assignment is None)
             delivery_changed = self._persist_delivery(current)
-        if not changed and self.assignment is None and not delivery_changed:
+        if self.inbound is not None:
+            require(self.assignment is None and self.delivery is None and bool(changed))
+            from desktop_inbox import persist_inbound
+            persist_inbound(self,current)
+        if not changed and self.assignment is None and not delivery_changed and self.inbound is None:
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -910,8 +950,15 @@ class _Ticket:
                         (canonical(current).decode(),))
         verify_bindings(self.db)
         verify_delivery(self.db,current)
+        if has_inbox(self.db):
+            from desktop_inbox import verify_inbox
+            verify_inbox(self.db,current,self.owner.contracts)
 
     def _assignment_deadline(self):
+        if self.inbound is not None:
+            require(not self.owner.internal and self.db.in_transaction and not self.denied)
+            self.inbound.poll.final_check()
+            require(self.db.in_transaction and not self.denied)
         if self.assignment is not None:
             wall, mono = self.assignment[-2:]
             require(wall <= time.time() < wall + 60
@@ -963,9 +1010,16 @@ class _Ticket:
             (last,first,ack["commit_id"],digest(batch),ack_raw,digest({"proof":witness,"signature":proof.signature})))
         return True
 
-    def _persist_assignment(self, current):
-        local_id, expected, paper_removed, auth_revision, wall, _ = self.assignment
-        self._assignment_deadline()
+    def _persist_assignment(self, current, *, assignment=None):
+        if assignment is None:
+            local_id, expected, paper_removed, auth_revision, wall, _ = self.assignment
+            self._assignment_deadline()
+        else:
+            require(self.inbound is not None and self.inbound_result is not None
+                    and self.inbound_result[-1] is True and self.assignment is None)
+            local_id, expected, paper_removed, auth_revision, wall, mono = assignment
+            require(local_id == self.inbound_card and paper_removed is False
+                    and wall <= time.time() < wall+60 and mono <= elapsed() < mono+60)
         row = self.db.execute("""SELECT card_id,ownership,card_revision,projection_revision,
             projected_loan_id,projected_account_id FROM main.d20_cards WHERE local_id=?""",
             (local_id,)).fetchone()
