@@ -17,6 +17,7 @@ from .content_transport import ProtectedResult, Route, VerifiedEnvelope
 from .sync_identity import journal_peer, bound_stream
 from .assignment_sync import validate_portal_event
 from . import content_profile as profile
+from .contract_version import V2, service_day
 
 
 def _time_from_evidence(evidence):
@@ -169,7 +170,7 @@ class Reservations(CardAssignments):
                 for table in self._event_tables()))
         sequence = self._stream_high(identity)+1
         _revision(sequence)
-        event = dict(contract_version="1.0.0", installation_id=i, peer_id=peer,
+        event = dict(contract_version=self._contract_version, installation_id=i, peer_id=peer,
                      security_epoch_id=epoch, operation_id=uuid(operation_id),
                      request_id=uuid(request_id), occurred_at=self._clock().isoformat().replace("+00:00","Z"),
                      event_id=str(uuid4()), stream_id=self._stream_id, stream_sequence=sequence,
@@ -178,7 +179,7 @@ class Reservations(CardAssignments):
         # Validate the actual generated envelope and its exact A05 payload
         # inside the same savepoint as the caller's domain mutation.
         validate_portal_event(event,installation_id=i,peer_id=peer,
-                              epoch_id=epoch,stream_id=self._stream_id)
+                              epoch_id=epoch,stream_id=self._stream_id,contract_version=self._contract_version)
         require(not self._event_exists(event["event_id"]))
         table, outbox = self._outgoing_tables(kind)
         columns = tuple(k for k in ENVELOPE if k != "payload")
@@ -241,7 +242,8 @@ class Reservations(CardAssignments):
         return body
 
     def _request(self, session, evidence):
-        require(type(evidence) is VerifiedEnvelope and evidence.operation == "cards.claim"
+        require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
+                and evidence.operation == "cards.claim"
                 and (evidence.installation_id, evidence.epoch_id, evidence.auth_revision)
                     == (session.installation_id, session.epoch_id, session.auth_revision)
                 and hashlib.sha256(evidence.body).hexdigest() == evidence.payload_sha256)
@@ -322,7 +324,7 @@ class Reservations(CardAssignments):
             generation = request["generation"]
             # UTC is the synthetic cycle-date policy. Real D calendar policy
             # remains an integration prerequisite, never inferred from browser.
-            date = self._clock().date().isoformat()
+            date = service_day(self._db,self._clock()).isoformat()
             readiness = self._claim_readiness(policy,session,actor,proof,data,loan,date)
             changed = self._db.execute("""UPDATE c64_reservations SET state='digital_issued'
                 WHERE card_id=? AND generation=? AND handover_id=? AND card_revision=?
@@ -361,7 +363,7 @@ class Reservations(CardAssignments):
                 final_checks.append(check)
             return self._result(self._loan_row(loan))
 
-    def _close_loan(self, row, payload, request_id, operation_id, *, desktop_peer=None):
+    def _close_loan(self, row, payload, request_id, operation_id, *, desktop_peer=None, closed_at=None):
         require_domain(self._db)
         """One authoritative P closure; never surrender or release ownership."""
         card, generation, loan = row["card_id"], row["generation"], row["loan_id"]
@@ -372,6 +374,18 @@ class Reservations(CardAssignments):
                 and (payload["card_id"], payload["generation"], payload["loan_id"],
                      payload["expected_loan_revision"], payload["expected_cycle_revision"])
                     == (card, generation, loan, row["loan_revision"], row["cycle_revision"]))
+        if self._contract_version == V2:
+            # One server instant for the first successful closure, including revoke.
+            # The event and assignment timestamp are persisted in the same TX.
+            require("return_date" not in payload)
+            closed_at = self._clock() if closed_at is None else closed_at
+            returned_day = service_day(self._db,closed_at).isoformat()
+            require(row["cycle_start"] <= returned_day
+                    and (not payload["complete"] or
+                         row["cycle_start"] <= payload["completion_date"] <= returned_day))
+            payload = dict(payload,return_date=returned_day)
+        else:
+            require(closed_at is None and "return_date" not in payload)
         revision = _revision(row["loan_revision"] + 1)
         returned = self._append("digital.return", payload, request_id, operation_id,
                                 desktop_peer=desktop_peer)
@@ -380,7 +394,7 @@ class Reservations(CardAssignments):
             (revision,returned["event_id"],loan,generation,row["loan_revision"],row["cycle_revision"])).rowcount == 1)
         require(self._db.execute("""UPDATE assignments SET closed_at=?,loan_revision=?
             WHERE loan_id=? AND card_id=? AND generation=? AND account_id=? AND publisher_id=?
-              AND scope=? AND closed_at IS NULL""", (self._clock().isoformat(),revision,loan,
+              AND scope=? AND closed_at IS NULL""", ((self._clock() if closed_at is None else closed_at).isoformat(),revision,loan,
               card,generation,row["account_id"],row["publisher_id"],DIGITAL)).rowcount == 1)
         require(self._db.execute("""UPDATE c64_reservations SET state='digital_return_pending'
             WHERE card_id=? AND generation=? AND state='digital_issued'""", (card,generation)).rowcount == 1)

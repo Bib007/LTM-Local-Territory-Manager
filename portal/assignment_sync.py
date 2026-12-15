@@ -15,6 +15,7 @@ from .peer_listener import MAX_BODY, _invalid_constant, _unique_pairs, _validato
 from .peer_pairing import Binding
 from .domain_guard import require_sync_domain
 from .sync_identity import P_EVENTS
+from .contract_version import directory, V2
 
 ENDPOINTS = frozenset(("/v1/sync/hello", "/v1/sync/exchange", "/v1/sync/ack"))
 EVENT_TYPES = frozenset(("reservation.freeze", "card.projection.upsert",
@@ -98,7 +99,7 @@ def parse_request(raw, *, endpoint, binding, desktop_stream, portal_stream,
         require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
         message = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs,
                              parse_constant=_invalid_constant)
-        require(type(message) is dict and _validator().is_valid(message)
+        require(type(message) is dict and _validator(binding.contract_version).is_valid(message)
                 and message["endpoint"] == endpoint)
         expected = binding.identity()
         _identity(message, expected)
@@ -125,7 +126,7 @@ def parse_request(raw, *, endpoint, binding, desktop_stream, portal_stream,
         raise AccessDenied() from None
 
 
-def validate_portal_event(event, *, installation_id, peer_id, epoch_id, stream_id):
+def validate_portal_event(event, *, installation_id, peer_id, epoch_id, stream_id, contract_version='1.0.0'):
     """Validate a new P envelope before persistence, and again on read.
 
     The A05 event schema uses the closed, event-type-specific payload
@@ -134,7 +135,7 @@ def validate_portal_event(event, *, installation_id, peer_id, epoch_id, stream_i
     """
     try:
         require(type(event) is dict and event["event_type"] in P_EVENTS)
-        _identity(event,(installation_id,peer_id,epoch_id,"1.0.0"))
+        _identity(event,(installation_id,peer_id,epoch_id,contract_version))
         require(installation_id != peer_id and event["stream_id"] == stream_id)
         _sequence(event["stream_sequence"],minimum=1)
         require(_hash(event["payload"]) == event["payload_sha256"])
@@ -142,9 +143,12 @@ def validate_portal_event(event, *, installation_id, peer_id, epoch_id, stream_i
             if key in event:
                 require(_sequence(event[key],minimum=1) ==
                         _sequence(event["payload"].get(key),minimum=1))
-        validator = _validator().evolve(schema={"$ref":
-            "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/event"})
+        validator = _validator(contract_version).evolve(schema={"$ref":
+            f"https://localterritorymanager.com/contracts/{directory(contract_version)}/messages.schema.json#/$defs/event"})
         require(validator.is_valid(event))
+        if contract_version == V2 and event["event_type"] == "digital.return":
+            p = event["payload"]
+            require(not p["complete"] or p["completion_date"] <= p["return_date"])
         require(len(rfc8785.dumps(event)) <= MAX_BODY)
     except (ValueError,TypeError,KeyError,UnicodeError,RecursionError,
             OverflowError,rfc8785.CanonicalizationError):
@@ -213,7 +217,7 @@ def read_portal_prefix(db, binding, stream, *, maximum):
                                parse_constant=_invalid_constant)
             validate_portal_event(event,installation_id=binding.portal_id,
                                   peer_id=binding.desktop_id,epoch_id=binding.epoch_id,
-                                  stream_id=stream)
+                                  stream_id=stream,contract_version=binding.contract_version)
             require(rfc8785.dumps(event) == raw
                     and tuple(event[k] for k in _P_COLUMNS) == row[:-1]
                     and event["stream_sequence"] == seq)
@@ -225,8 +229,8 @@ def read_portal_prefix(db, binding, stream, *, maximum):
                 batch["to_sequence"] = seq-1
                 require(bool(batch["events"]))
                 break
-        validator = _validator().evolve(schema={"$ref":
-            "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/portalBatch"})
+        validator = _validator(binding.contract_version).evolve(schema={"$ref":
+            f"https://localterritorymanager.com/contracts/{directory(binding.contract_version)}/messages.schema.json#/$defs/portalBatch"})
         require(bool(batch["events"]) and validator.is_valid(batch))
         return batch,batch["to_sequence"] < high
     except (ValueError,TypeError,KeyError,UnicodeError,RecursionError,

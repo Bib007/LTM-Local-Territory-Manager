@@ -30,8 +30,9 @@ from .card_delivery import ProtectedCardDelivery
 from .access_policy import AccessPolicy
 from .domain_guard import _verified_scope
 from .peer_tls import BoundPortalTLS
-from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock
+from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock, _validate, _scripts, SCHEMA_VERSION
 from .sync_identity import journal_peer
+from .contract_version import directory, fixture_contract, V2
 
 _ZERO = "0"*64
 _STATE = ("desktop_id","portal_id","epoch_id","desktop_stream","portal_stream",
@@ -131,8 +132,9 @@ def _ack(state, commit_id, sequence):
 def _response(message, result, clock):
     response = {key:message[key] for key in ("contract_version","request_id","operation_id","endpoint")}
     response.update(status="committed",committed_at=clock().isoformat().replace("+00:00","Z"),result=result)
-    validator = _validator().evolve(schema={"$ref":
-        "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/syncResponse"})
+    version = message["contract_version"]
+    validator = _validator(version).evolve(schema={"$ref":
+        f"https://localterritorymanager.com/contracts/{directory(version)}/messages.schema.json#/$defs/syncResponse"})
     require(validator.is_valid(response))
     return _pack(response)
 
@@ -185,6 +187,9 @@ class SyntheticInbox:
             db.execute("PRAGMA synchronous=FULL")
             require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
                     and db.execute("PRAGMA user_version").fetchone()[0] >= 19)
+            require(fixture_contract(db) == self.binding.contract_version)
+            if self.binding.contract_version == V2:
+                _validate(db,_scripts(V2),SCHEMA_VERSION)
             yield db
 
     def _identity(self, db, state, *, domain=False):
@@ -638,8 +643,9 @@ class SyntheticInbox:
                     require(_pack(request) == request_raw and request["body"].keys() == {"receive_after","max_events"}
                             and request["body"]["receive_after"]["sequence"] == 0)
                     response = _load(response_raw)
-                    validator = _validator().evolve(schema={"$ref":
-                        "https://localterritorymanager.com/contracts/v1/messages.schema.json#/$defs/syncResponse"})
+                    version = self.binding.contract_version
+                    validator = _validator(version).evolve(schema={"$ref":
+                        f"https://localterritorymanager.com/contracts/{directory(version)}/messages.schema.json#/$defs/syncResponse"})
                     require(_pack(response) == response_raw and validator.is_valid(response)
                             and response["status"] == "committed"
                             and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint")))

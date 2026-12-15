@@ -22,6 +22,7 @@ from .access_policy import (
 )
 from .account_administration import MAX_REVISION
 from .sync_identity import journal_peer, bound_stream
+from .contract_version import fixture_contract
 
 LIMIT = 8 * 1024 * 1024
 # O06 synthetic development maximum, not a production approval.
@@ -104,6 +105,7 @@ class CardAssignments:
         require(accounts._db is db)
         self._db, self._accounts, self._source = db, accounts, authority
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._contract_version = fixture_contract(db)
 
     @contextmanager
     def _atomic(self):
@@ -212,7 +214,7 @@ class CardAssignments:
         event = _load(raw)
         require(type(event) is dict and ENVELOPE <= event.keys()
                 and event.keys() <= ENVELOPE | REVISIONS
-                and event["contract_version"] == "1.0.0" and event["event_type"] in self._event_types)
+                and event["contract_version"] == self._contract_version and event["event_type"] in self._event_types)
         for key in ("installation_id", "peer_id", "security_epoch_id", "event_id",
                     "operation_id", "request_id", "stream_id"):
             uuid(event[key])

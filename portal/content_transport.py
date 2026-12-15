@@ -19,6 +19,7 @@ from .session_security import (SessionSecurity, Request, VerifiedBinding, Commit
 from .invitations import PURPOSE as INVITATION, charge_invitation
 from .account_recovery import charge_recovery
 from .storage import APPLICATION_ID, SCHEMA_VERSION
+from .contract_version import fixture_contract, V1
 
 AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
                   "auth.recover", "auth.invitation.verify", "session.rotate", "session.logout"))
@@ -71,6 +72,7 @@ class VerifiedEnvelope:
     issued_at: int
     expires_at: int
     request_hash: str
+    contract_version: str = V1
 
 
 @dataclass(frozen=True, repr=False)
@@ -174,7 +176,8 @@ class ContentTransport:
                   and db.execute("PRAGMA synchronous").fetchone()[0] >= 2
                   and bool(db.execute("PRAGMA database_list").fetchone()[2])
                   and db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
-                  and db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION)
+                  and db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+                  and fixture_contract(db) == V1)
         db.execute("BEGIN IMMEDIATE")
         try:
             instance = db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
@@ -340,7 +343,7 @@ class ContentTransport:
         return keys
 
     def _check_evidence_deadline(self, evidence):
-        p.require(type(evidence) is VerifiedEnvelope)
+        p.require(type(evidence) is VerifiedEnvelope and evidence.contract_version == V1)
         return self._check_deadline(evidence.server_encryption_kid,
                                     evidence.issued_at, evidence.expires_at)
 
@@ -378,7 +381,7 @@ class ContentTransport:
             m["request_id"], m["operation_id"], m["client_id"], m["client_signing_kid"],
             m["client_encryption_kid"], m["installation_id"], m["security_epoch_id"],
             m["session_id"], m["auth_revision"], m["origin"], m["server_signing_kid"],
-            m["server_encryption_kid"], m["nonce_id"], m["issued_at"], m["expires_at"], p.digest(m))
+            m["server_encryption_kid"], m["nonce_id"], m["issued_at"], m["expires_at"], p.digest(m), contract_version=m["contract_version"])
 
     def _verify_client(self, ctx, operation, body, evidence):
         if type(evidence) is not VerifiedEnvelope:

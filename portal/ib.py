@@ -224,6 +224,7 @@ class IBChanges(ProtectedCardDelivery):
     def _evidence(self, session, evidence):
         self._ib_gate()
         require(type(evidence) is VerifiedEnvelope
+                and evidence.contract_version == self._contract_version
                 and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision) ==
                     (session.installation_id,session.epoch_id,session.auth_revision)
                 and _digest(evidence.body) == evidence.payload_sha256

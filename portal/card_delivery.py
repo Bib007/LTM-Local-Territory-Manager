@@ -11,6 +11,7 @@ from uuid import uuid4
 from .domain_guard import require_domain
 
 from . import content_profile as profile
+from .contract_version import V2, service_day
 from .access_policy import (
     AccessDenied, AccessPolicy, DIGITAL, PHYSICAL, DigitalLoanStatus, Freshness, require,
     uuid, positive, day, position, sequence, string,
@@ -296,7 +297,7 @@ class ProtectedCardDelivery(Reservations):
                     with self._atomic():
                         proof, data = self._ready(policy, instance, card)
                         guard = self._claim_readiness(policy, session, actor, proof, data,
-                                                      str(uuid4()), self._clock().date().isoformat())
+                                                      str(uuid4()), service_day(self._db,self._clock()).isoformat())
                         summary = {**policy._base(data), **{k:data[k] for k in
                                    ("card_revision","projection_revision","generation")}}
                     candidates.append((summary, guard))
@@ -375,6 +376,7 @@ class ProtectedCardDelivery(Reservations):
         require_domain(self._db)
         require(type(policy) is AccessPolicy and policy._db is self._db and policy._authority is self
                 and type(evidence) is VerifiedEnvelope
+                and evidence.contract_version == self._contract_version
                 and evidence.operation in ("cards.detail", "cards.s12"))
         request = self._body(evidence.body)
         require(_digest(evidence.body) == evidence.payload_sha256
@@ -431,7 +433,8 @@ class ProtectedCardDelivery(Reservations):
         return binding, data, complete
 
     def _return_request(self, session, evidence):
-        require(type(evidence) is VerifiedEnvelope and evidence.operation == "loans.return"
+        require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
+                and evidence.operation == "loans.return"
                 and _digest(evidence.body) == evidence.payload_sha256
                 and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
                     == (session.installation_id,session.epoch_id,session.auth_revision)
@@ -519,12 +522,12 @@ class ProtectedCardDelivery(Reservations):
             payload = dict(card_id=row["card_id"],generation=row["generation"],loan_id=row["loan_id"],
                            expected_loan_revision=row["loan_revision"],expected_cycle_revision=row["cycle_revision"],
                            complete=complete)
+            closed_at = self._clock() if self._contract_version == V2 else None
             if complete:
-                # Same synthetic UTC calendar policy as C64 claim. No
-                # production calendar adapter or S-13 calculation is installed.
-                completion = self._completion_date(projection,row["cycle_start"],data)
+                completion = self._completion_date(projection,row["cycle_start"],data,
+                    today=None if closed_at is None else service_day(self._db,closed_at))
                 payload.update(completion_id=str(uuid4()),completion_date=completion)
-            event, _ = self._close_loan(row,payload,evidence.request_id,evidence.operation_id)
+            event, _ = self._close_loan(row,payload,evidence.request_id,evidence.operation_id,closed_at=closed_at)
             self._db.execute("DELETE FROM c17_material WHERE card_id=?", (row["card_id"],))
             self._db.execute("INSERT INTO c18_return_receipts VALUES (?,?,?,?,?,?,?,?)",
                 (session.account_id,session.epoch_id,evidence.request_id,evidence.operation_id,
@@ -539,7 +542,8 @@ class ProtectedCardDelivery(Reservations):
 
     def _retain_request(self, session, evidence, *, physical):
         operation = "loans.physical.retain" if physical else "loans.retain"
-        require(type(evidence) is VerifiedEnvelope and evidence.operation == operation
+        require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
+                and evidence.operation == operation
                 and _digest(evidence.body) == evidence.payload_sha256
                 and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
                     == (session.installation_id,session.epoch_id,session.auth_revision)
@@ -572,11 +576,11 @@ class ProtectedCardDelivery(Reservations):
                 and rows[0][9:] == (data["loan_revision"],data["cycle_revision"]))
         return rows[0]
 
-    def _completion_date(self, projection, cycle_start, data):
+    def _completion_date(self, projection, cycle_start, data, *, today=None):
         # Store loan.finish allows equality with cycle_start, and D20
         # explicitly increments revisions for same-day retains. Distinct
         # cycles are fenced by revisions/IDs, never by a strict day increase.
-        today = self._clock().date()
+        today = service_day(self._db,self._clock()) if today is None else today
         completion = day(data["completion_date"]) if "completion_date" in data else today
         previous = projection["card"]["base"]["last_completed_date"]
         # A05 also calls for checking previous completion. Preserve the
