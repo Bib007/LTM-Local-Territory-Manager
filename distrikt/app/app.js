@@ -1204,7 +1204,7 @@ const SinceLogin={
    const fmt=at=>new Date(at).toLocaleString(lang==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'short'});
    const period=`<p class="hint">${esc(fmt(data.previous_login_at))} – ${esc(fmt(data.login_at))}</p>`;
    if(!data.events.length)body=period+`<p>${t('Ingen ændringer siden sidste login.','No changes since your previous login.')}</p>`;
-   else body=period+`<p><strong>${data.events.length}</strong> ${t(data.events.length===1?'handling':'handlinger',data.events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret','territories assigned')} · ${data.returned} ${t('kort indleveret','territories returned')}`:''}</p><details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(data.events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
+   else body=period+`<p><strong>${data.events.length}</strong> ${t(data.events.length===1?'handling':'handlinger',data.events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret',data.issued===1?'territory assigned':'territories assigned')} · ${data.returned} ${t('kort indleveret',data.returned===1?'territory returned':'territories returned')}`:''}</p><details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(data.events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
   }
   return `<section class="panel sinceLogin" aria-labelledby="sinceLoginHeading"><h2 id="sinceLoginHeading">${ui('Sket siden sidst')}</h2>${body}${this.news(lang)}</section>`;
  },

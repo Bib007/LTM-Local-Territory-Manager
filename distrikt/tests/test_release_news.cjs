@@ -6,6 +6,8 @@ assert.equal(news.render('1.16.1',{has:all}),'');
 for(const version of ['1.16.0-beta.3','1.16.0-beta.10','1.16.0']){
  const danish=news.render(version,{has:all}),english=news.render(version,{lang:'en',has:all});
  assert.match(danish,/Søg efter specifik forkynder/);
+ assert.match(danish,/<div class="recapNews" role="complementary">/);
+ assert.doesNotMatch(danish,/<aside/);
  assert.match(english,/Search for a specific publisher/);
  assert.match(english,/Territory desk/);
  assert.doesNotMatch(english,/<img|recapNewsPreview/);

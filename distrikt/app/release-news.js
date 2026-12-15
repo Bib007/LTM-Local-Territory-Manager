@@ -23,7 +23,7 @@ const ReleaseNews=(()=>{
    const image=localImage(item)?`<button type="button" class="recapNewsPreview" data-release-news-image="${safe(item.id)}" aria-label="${safe(t('Vis billede i stor størrelse','View larger image'))}"><img loading="lazy" src="${safe(item.image.src)}" alt="${safe(item.image.alt[l])}"></button>`:'';
    // Only existing explicitly supported application actions may be linked.
    const link=item.action==='publisher-cards'&&item.link?`<button type="button" data-action="publisher-cards">${safe(item.link[l])}</button>`:'';
-   return `<aside class="recapNews"><strong>${t('Nyhed','What’s new')} · ${safe(item.title[l])}</strong><p>${safe(item.body[l])}</p>${image}${link}</aside>`;
+   return `<div class="recapNews" role="complementary"><strong>${t('Nyhed','What’s new')} · ${safe(item.title[l])}</strong><p>${safe(item.body[l])}</p>${image}${link}</div>`;
   }).join('');
  }
  function open(id,version,{lang='da',has=()=>false,records=items}={}){

@@ -29,13 +29,23 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    fs.mkdirSync(process.env.LTM_BROWSER_OUTPUT,{recursive:true});
    await page.screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,name+'.png'),fullPage:true});
   }
+  async function newsLayout(page){
+   const news=page.locator('.sinceLogin .recapNews');
+   assert.equal(await news.count(),1);
+   assert.ok(await news.isVisible());
+   assert.equal(await news.evaluate(el=>{
+    const a=el.getBoundingClientRect(),b=el.closest('.sinceLogin').getBoundingClientRect();
+    return getComputedStyle(el).position!=='fixed'&&a.width>0&&a.height>0&&
+      a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;
+   }),true,'Product news must remain inside recap, not become the global fixed sidebar');
+  }
   const admin=await login('Fiktiv admin',{width:1440,height:1000},'da','light');
   const panel=admin.locator('.sinceLogin');
   await panel.getByText('Se ændringer',{exact:true}).click();
   assert.ok(await panel.locator('.activityEvent').count()>=5);
   assert.match(await panel.innerText(),/Fiktiv Person/);
   assert.doesNotMatch(await panel.innerText(),/Fiktiv hemmelig vej/);
-  assert.equal(await panel.locator('.recapNews').count(),1);
+  await newsLayout(admin);
   await screenshot(admin,'activity-recap-da-light');
   const loan=panel.locator('.activityEvent').filter({hasText:'Kort udleveret'}).first();
   const link=loan.locator('[data-activity-target]').first();await link.click();
@@ -43,7 +53,12 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await admin.keyboard.press('Escape');
   await panel.locator('.recapNews button').click();
   assert.match(await admin.locator('dialog h2').innerText(),/Se specifik forkynders kort/);
+  await admin.locator('#lookupPublisherName').fill('Fiktiv Person');
+  await admin.locator('[data-publisher-option]').first().click();
+  assert.match(await admin.locator('#publisherCardsResults').innerText(),/Fiktiv Person/);
+  assert.match(await admin.locator('#publisherCardsResults').innerText(),/F101/);
   await screenshot(admin,'activity-publisher-lookup-da-light');
+  if(process.env.LTM_BROWSER_OUTPUT)await admin.locator('dialog[open]').screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,'activity-publisher-lookup-dialog-da-light.png')});
   await admin.keyboard.press('Escape');
   // Same events, real history endpoint, and stable period after refresh.
   const before=await admin.evaluate(async()=>await(await api('/api/profiles/since-login')).json());
@@ -54,6 +69,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await screenshot(admin,'activity-history-da-light');
   const reader=await login('Fiktiv læser',{width:390,height:844},'en','dark');
   const small=reader.locator('.sinceLogin');await small.getByText('View changes',{exact:true}).click();
+  assert.match(await small.innerText(),/1 territory assigned/);
   assert.doesNotMatch(await small.innerText(),/Fiktiv Person|Do-not-call|Fiktiv offentlig|Fiktiv admin|Shared login/);
   assert.equal(await small.locator('.recapNews').count(),0);
   await small.locator('.activityEvent').filter({hasText:'Territory assigned'}).locator('[data-activity-target]').first().click();
@@ -67,6 +83,10 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await first.locator('.activityEvent').count(),0);
   const empty=await login('Fiktiv ny',{width:390,height:844},'en','light');
   assert.match(await empty.locator('.sinceLogin').innerText(),/No changes since your previous login/);
+  const mobileAdmin=await login('Fiktiv admin',{width:390,height:844},'en','dark');
+  await newsLayout(mobileAdmin);
+  assert.equal(await mobileAdmin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await screenshot(mobileAdmin,'activity-news-en-dark-mobile');
   assert.deepEqual(errors,[]);
   console.log('Real activity/recap browser checks passed');
  }finally{if(browser)await browser.close();child.kill();}
