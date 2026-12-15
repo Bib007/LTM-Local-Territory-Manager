@@ -494,6 +494,30 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([(a['assigned'],a['completed']) for a in new],[(august,None)])
         self.assertEqual(allocation_rows(state,year+1)[0]['previous'],august)
 
+    def test_portal_split_return_reports_completion_in_original_service_year(self):
+        year=date.today().year-1
+        august=f'{year}-08-31';september=f'{year}-09-01'
+        card=self.make_card()
+        loan=self.s.mutate('loan.issue',{'card_id':card,'publisher_id':self.publisher,
+            'date':august,'initial':True})['id']
+        with self.s.transaction():
+            self.s._mutate('loan.finish',{'id':loan,'date':september,
+                'complete':True,'retain':False},portal_return=(september,august))
+        record=self.s.require('loans',loan)
+        event=self.s.require('completions',record['return_completion_id'])
+        self.assertEqual((record['returned'],event['date']),(september,august))
+        self.assertEqual([a['completed'] for a in allocation_rows(self.s.state(),year)[0]['allocations']],[august])
+        self.assertEqual(allocation_rows(self.s.state(),year+1)[0]['allocations'],[])
+        # Editing the closure date cannot edit its independent completion.
+        self.s.mutate('history.grid.edit',{'id':loan,'field':'returned',
+            'date':f'{year}-09-02','revision':self.s.revision})
+        self.assertEqual(self.s.require('completions',event['id'])['date'],august)
+        self.assertEqual(self.s.require('loans',loan)['returned'],f'{year}-09-02')
+        with self.assertRaises(ValueError):
+            self.s.mutate('history.grid.edit',{'id':loan,'field':'returned',
+                'date':f'{year}-08-30','revision':self.s.revision})
+        self.assertEqual(self.s.require('completions',event['id'])['date'],august)
+
     def test_pdf_pages_and_text(self):
         for n in range(21):self.make_card(str(n))
         pdf=s13_pdf(self.s.state(),2027);self.assertTrue(pdf.startswith(b'%PDF-1.4'));self.assertIn(b'/Count 2',pdf);self.assertIn(b'2026/2027',pdf)

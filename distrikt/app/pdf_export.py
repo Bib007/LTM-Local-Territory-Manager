@@ -133,8 +133,7 @@ def allocation_rows(state, year, language='da'):
                 # without this field retain their original date heuristic.
                 if 'return_completion_id' in loan:
                     completed_return = bool(loan.get('returned') and any(
-                        e['id'] == loan['return_completion_id'] and
-                        e['date'] == loan['returned'] for e in finished))
+                        e['id'] == loan['return_completion_id'] for e in finished))
                 else:
                     completed_return = bool(done and loan.get('returned')==done[-1])
                 if not completed_return:

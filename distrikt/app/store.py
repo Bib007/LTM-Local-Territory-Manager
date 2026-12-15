@@ -635,7 +635,9 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         elif changed:self._undo=None
         return result
 
-    def _mutate(self, action, data, *, geographic=False, ib_address_only=False):
+    def _mutate(self, action, data, *, geographic=False, ib_address_only=False, portal_return=None):
+        if portal_return is not None and action != 'loan.finish':
+            raise ValueError('Portal-afleveringsdato kræver loan.finish.')
         # Domain boundary also applies in shared-login mode and to direct Store calls.
         # Never allow generic note actions to change a system IB review.
         if (action in ('note.save','note.resolve','note.task','note.complete','note.reply.delete','note.reply.read')
@@ -913,7 +915,25 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             if loan.get('returned'):
                 raise ValueError('Kortet er allerede afleveret.')
             c = self.require('cards', loan['card_id'])
-            day = valid_day(data.get('date'))
+            # Only the private authenticated inbox can supply separate closure
+            # and completion dates. Public paper actions retain their single day.
+            if portal_return is None:
+                day = valid_day(data.get('date'))
+                completion_day = day
+            else:
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                today = datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat()
+                day = valid_day(portal_return[0], future=True)
+                completion_day = (valid_day(portal_return[1], future=True)
+                                  if portal_return[1] is not None else None)
+                if (day != portal_return[0] or day != data.get('date') or day > today
+                        or data.get('retain') is not False
+                        or type(data.get('complete')) is not bool
+                        or data['complete'] != (completion_day is not None)
+                        or (completion_day is not None and not
+                            loan['cycle_start'] <= completion_day <= day)):
+                    raise ValueError('Ugyldige autoritative Portal-datoer.')
             if day < loan['cycle_start']:
                 raise ValueError('Datoen skal være efter udlevering / seneste gennemgang.')
             note=clean_text(data.get('note'),1000)
@@ -926,7 +946,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 raise ValueError('IB-opfølgning kan kun oprettes ved indlevering.')
             if retain and not complete:
                 raise ValueError('En ny gennemgang kan kun starte efter en afsluttet gennemgang.')
-            completion = self.create_completion(c, day, loan['id']) if complete else None
+            completion = self.create_completion(c, completion_day, loan['id']) if complete else None
             if retain:
                 loan['cycle_start'] = day
                 loan.pop('reminder_count',None)
@@ -935,6 +955,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 # Explicit final-cycle linkage. Missing key means legacy history;
                 # null means an intentional return without completion.
                 loan['return_completion_id'] = completion['id'] if completion else None
+                if portal_return is not None:
+                    loan['return_date_independent'] = True
                 c['in_folder'] = False
                 self.put('cards', c)
             self.put('loans', loan)
