@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .access_policy import AccessDenied, require, uuid, emergency_stopped
 from .storage import _check_files, _existing_header
+from .contract_version import fixture_contract, V2
 from .peer_tls import presented_client_fingerprint, private_key_path
 from .peer_deadlines import DeadlineError, PROCESS_DEADLINES
 
@@ -57,7 +58,7 @@ class Binding:
     def checked(self):
         for value in (self.desktop_id, self.portal_id, self.epoch_id):
             uuid(value)
-        require(self.desktop_id != self.portal_id and self.contract_version == VERSION)
+        require(self.desktop_id != self.portal_id and self.contract_version in (VERSION,V2))
         pin(self.desktop_pin)
         pin(self.portal_pin)
         require(self.desktop_pin != self.portal_pin)
@@ -278,6 +279,7 @@ class PairingRegistry:
     def _instance(db, binding):
         require(type(binding) is Binding)
         binding.checked()
+        require(binding.contract_version == fixture_contract(db))
         require(db.execute("SELECT installation_id,epoch_id FROM instance").fetchall()
                 == [(binding.portal_id, binding.epoch_id)])
 

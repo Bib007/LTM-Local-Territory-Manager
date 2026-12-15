@@ -1,5 +1,6 @@
 """A05 directional identity checks; never rewrite persisted envelopes."""
 from .access_policy import require, uuid
+from .contract_version import fixture_contract
 
 D_EVENTS = frozenset(("reservation.freeze","reservation.grant","reservation.fence","reservation.release",
     "digital.revoke","physical.retain.result","authorization.snapshot","authorization.revoke","account.invite",
@@ -20,11 +21,12 @@ def journal_peer(db):
     """
     local, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
     version = db.execute("PRAGMA user_version").fetchone()[0]
+    contract = fixture_contract(db)
     pair = db.execute("SELECT desktop_id,portal_id,epoch_id,contract_version FROM d19_peer").fetchone() if version >= 18 else None
     remote = None
     if pair:
         remote = uuid(pair[0])
-        require(remote != local and pair[1:] == (local, epoch, "1.0.0"))
+        require(remote != local and pair[1:] == (local, epoch, contract))
     if version < 13:
         return remote
     source = db.execute("SELECT peer_id,stream_id,last_sequence FROM c16_source").fetchone()
@@ -57,12 +59,12 @@ def journal_peer(db):
                 "e.contract_version,e.stream_id,e.stream_sequence FROM "+table+" e JOIN "+receipt+
                 " r ON r.event_id=e.event_id"):
             require(source is not None and (i,p,e,v,s) ==
-                    (remote,local,epoch,"1.0.0",source[1]) and 0 < n <= source[2])
+                    (remote,local,epoch,contract,source[1]) and 0 < n <= source[2])
     for table, receipt in outbound:
         for i,p,e,v,s in db.execute("SELECT e.installation_id,e.peer_id,e.security_epoch_id,"
                 "e.contract_version,e.stream_id FROM "+table+" e JOIN "+receipt+
                 " r ON r.event_id=e.event_id"):
-            require(outgoing is not None and (i,p,e,s) == outgoing and v == "1.0.0")
+            require(outgoing is not None and (i,p,e,s) == outgoing and v == contract)
     # Even rows without receipts must have the right wire orientation.
     # An unpaired bare row does not establish a new authoritative peer.
     observed_peer = remote
@@ -80,7 +82,7 @@ def journal_peer(db):
             direction = "desktop" if event in D_EVENTS else "portal"
             other = i if direction == "desktop" else p
             require((p if direction == "desktop" else i) == local and e == epoch
-                    and v == "1.0.0" and uuid(other) != local
+                    and v == contract and uuid(other) != local
                     and (observed_peer is None or observed_peer == other))
             observed_peer = other
             require(streams.setdefault(direction,uuid(s)) == s)

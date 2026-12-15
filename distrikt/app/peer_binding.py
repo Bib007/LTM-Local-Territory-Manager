@@ -30,6 +30,7 @@ else:
     from peer_deadlines import PROCESS_DEADLINES, Window
 
 VERSION = "1.0.0"
+SUPPORTED_VERSIONS = (VERSION,"2.0.0")
 APPLICATION_ID = 0x4C544D44
 DB_NAME = "d19-peer.sqlite3"
 OVERLAP_SECONDS = 300
@@ -78,7 +79,7 @@ class LocalBinding:
     def checked(self):
         for value in (self.desktop_id, self.portal_id, self.epoch_id, self.credential_id):
             canonical_uuid(value)
-        require(self.desktop_id != self.portal_id and self.contract_version == VERSION)
+        require(self.desktop_id != self.portal_id and self.contract_version in SUPPORTED_VERSIONS)
         fingerprint(self.desktop_pin)
         fingerprint(self.portal_pin)
         require(self.desktop_pin != self.portal_pin)
@@ -126,7 +127,7 @@ def sign_pairing_proof(*, key_file, challenge_id, code, desktop_id, portal_id,
     fingerprint(desktop_pin)
     fingerprint(portal_pin)
     require(desktop_id != portal_id and desktop_pin != portal_pin
-            and contract_version == VERSION and type(code) is str
+            and contract_version in SUPPORTED_VERSIONS and type(code) is str
             and len(code) == 43 and code.isascii())
     message = json.dumps(["ltm-d19-pair-possession-v1", challenge_id,
                           hashlib.sha256(code.encode("ascii")).hexdigest(),
@@ -392,7 +393,7 @@ class DesktopPeerStore:
             self.deadlines.check(window, self.clock())
             db.execute("CREATE TABLE peer(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
                        "desktop_id TEXT NOT NULL,portal_id TEXT NOT NULL,epoch_id TEXT NOT NULL,"
-                       "version TEXT NOT NULL CHECK(version='1.0.0'),port INTEGER NOT NULL,"
+                       f"version TEXT NOT NULL CHECK(version='{binding.checked().contract_version}'),port INTEGER NOT NULL,"
                        "endpoint TEXT NOT NULL)")
             db.execute("CREATE TABLE credentials(credential_id TEXT PRIMARY KEY NOT NULL,"
                        "desktop_pin TEXT NOT NULL,portal_pin TEXT NOT NULL,activated_at INTEGER NOT NULL,"

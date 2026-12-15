@@ -47,8 +47,9 @@ class LocalListenerConfig:
     admin_public_key: Ed25519PublicKey
 
 
-def _validator():
-    folder = Path(__file__).resolve().parents[1] / "shared/contracts/v1"
+def _validator(contract_version="1.0.0"):
+    from .contract_version import directory
+    folder = Path(__file__).resolve().parents[1] / "shared/contracts" / directory(contract_version)
     messages, events = [json.loads((folder / name).read_text(encoding="utf-8"))
                         for name in ("messages.schema.json", "events.schema.json")]
     registry = Registry().with_resources((s["$id"], Resource.from_contents(s))

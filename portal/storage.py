@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from .config import validate_slot
 from .access_policy import AccessDenied
 from .sync_identity import journal_peer
+from .contract_version import V1, V2, PILOT_ZONE
 from .fixtures import generate
 
 APPLICATION_ID = 0x4C544D50
@@ -41,8 +42,12 @@ DB_NAME = "portal.sqlite3"
 LOCK_NAME = ".service.lock"
 
 
-def _scripts():
-    return tuple(path.read_bytes() for path in MIGRATIONS)
+def _scripts(contract_version=V1):
+    if contract_version not in (V1,V2):
+        raise ValueError("Unsupported fixture contract")
+    return tuple((path.parent / "a05_v2" / path.name
+                  if contract_version == V2 and i in (2,17,18) else path).read_bytes()
+                 for i,path in enumerate(MIGRATIONS,1))
 
 
 def _journal(scripts, version):
@@ -118,8 +123,14 @@ def _seed(connection, data):
                            [(r["card_id"], r["number"], r["label"], r["card_revision"]) for r in data["cards"]])
 
 
-def _migrate(connection, *, fresh, data=None, target=SCHEMA_VERSION):
-    scripts = _scripts()
+def _migrate(connection, *, fresh, data=None, target=SCHEMA_VERSION,
+             contract_version=V1, service_timezone=None):
+    if contract_version == V2:
+        if not fresh or target != SCHEMA_VERSION or service_timezone != PILOT_ZONE:
+            raise ValueError("V2 requires a fresh explicit synthetic pilot fixture")
+    elif contract_version != V1 or service_timezone is not None:
+        raise ValueError("Unsupported fixture contract or timezone")
+    scripts = _scripts(contract_version)
     if target not in range(1, SCHEMA_VERSION + 1):
         raise ValueError("Unsupported migration target")
     connection.execute("PRAGMA foreign_keys=ON")
@@ -146,6 +157,9 @@ def _migrate(connection, *, fresh, data=None, target=SCHEMA_VERSION):
             if i == 1:
                 connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
                 _seed(connection, data)
+            if i == 2 and contract_version == V2:
+                connection.execute("INSERT INTO a05_v2_fixture VALUES(1,?,?)",
+                                   (contract_version,service_timezone))
             connection.execute(f"PRAGMA user_version={i}")
         _validate(connection, scripts, target, full=True)
         connection.execute("COMMIT")
@@ -155,9 +169,11 @@ def _migrate(connection, *, fresh, data=None, target=SCHEMA_VERSION):
         raise
 
 
-def initialize_fresh(connection, data, *, target=SCHEMA_VERSION):
-    """Fresh owned file (or in-memory synthetic test); target=1 builds an upgrade fixture."""
-    _migrate(connection, fresh=True, data=data, target=target)
+def initialize_fresh(connection, data, *, target=SCHEMA_VERSION,
+                     contract_version=V1, service_timezone=None):
+    """Fresh owned synthetic fixture; never migrate a paired installation to v2."""
+    _migrate(connection, fresh=True, data=data, target=target,
+             contract_version=contract_version,service_timezone=service_timezone)
 
 
 def _private(path, *, directory=False):
@@ -303,14 +319,15 @@ def persistent_store(profile, slot):
 
 
 @contextmanager
-def development_store(profile):
+def development_store(profile, *, contract_version=V1, service_timezone=None):
     """Safe default: new synthetic DB, latest schema, removed on normal exit."""
     temp_root = str(Path("/tmp").resolve()) if os.name == "posix" else None
     with tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir=temp_root) as folder:
         path = Path(folder) / DB_NAME
         _create_file(path)
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None)) as connection:
-            initialize_fresh(connection, generate(profile))
+            initialize_fresh(connection, generate(profile),contract_version=contract_version,
+                             service_timezone=service_timezone)
         yield path
 
 
