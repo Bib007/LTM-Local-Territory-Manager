@@ -644,6 +644,24 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
+    def stage_reservation_command(self, kind, payload, *, request_id, operation_id):
+        """Explicit synthetic local command. No ownership changes or arbitrary enqueue."""
+        ticket = self.active
+        try:
+            require(ticket is not None and ticket.thread_id == threading.get_ident()
+                    and ticket.phase == "domain" and self.db.in_transaction and not ticket.denied
+                    and ticket.reservation is None and ticket.assignment is None
+                    and ticket.delivery is None and ticket.inbound is None and not ticket.changes
+                    and not ticket.retained and has_inbox(self.db)
+                    and kind in ("reservation.fence","digital.revoke") and type(payload) is dict)
+            checked_uuid(request_id)
+            checked_uuid(operation_id)
+            ticket.reservation = (kind,json.loads(canonical(payload)),request_id,operation_id)
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def _record_write(self, module, old, new):
         ticket = self.active
         try:
@@ -730,6 +748,7 @@ class _Ticket:
         self.changes = {}
         self.retained = set()
         self.assignment = None
+        self.reservation = None
         self.delivery = None
         self.inbound = None
         self.inbound_card = None
@@ -934,16 +953,24 @@ class _Ticket:
         if self.assignment is not None:
             require(not changed and not self.retained)
             self._persist_assignment(current)
+        command_changed = False
+        if self.reservation is not None:
+            require(not changed and not self.retained and self.assignment is None
+                    and self.delivery is None and self.inbound is None)
+            from reconciliation import persist_command
+            command_changed = persist_command(self,current)
         delivery_changed = False
         if self.delivery is not None:
             require(not changed and not self.retained and self.assignment is None)
             delivery_changed = self._persist_delivery(current)
         if self.inbound is not None:
             require(self.assignment is None and self.delivery is None
-                    and (bool(changed) if self.inbound_rejection is None else not changed))
+                    and (bool(changed) if self.inbound_rejection is None
+                         and self.inbound_result[0]["event_type"] not in
+                         ("digital.revoke.result","reservation.fence.result","reservation.surrender") else not changed))
             from desktop_inbox import persist_inbound
             persist_inbound(self,current)
-        if not changed and self.assignment is None and not delivery_changed and self.inbound is None:
+        if not changed and self.assignment is None and not delivery_changed and not command_changed and self.inbound is None:
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -992,13 +1019,13 @@ class _Ticket:
                 and request["payload_sha256"] == digest(request["body"])
                 and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint"))
                 and request["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0}
-                and "ack" not in request["body"] and "batch" not in response["result"])
+                and "ack" not in request["body"])
         batch,ack = request["body"]["batch"],response["result"]["ack"]
         require((witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"]) ==
                 (current["installation_id"],current["peer_id"],current["security_epoch_id"],current["contract_version"])
                 and witness["request_sha256"] == digest(request) and witness["response_sha256"] == digest(response)
                 and witness["batch_sha256"] == digest(batch) and witness["ack"] == ack
-                and response["result"]["state"]["outbound"] == {"stream_id":portal_stream,"sequence":0}
+                and response["result"]["state"]["outbound"]["stream_id"] == portal_stream
                 and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
         ack_raw = canonical(ack).decode()
@@ -1053,18 +1080,23 @@ class _Ticket:
         if auth_revision is None:
             require(paper_removed is True and not loans
                     and old_loan is None and old_account is None)
-            # No release or generation reuse before D24.
-            require(not any(json.loads(r[0])["event_type"] == "reservation.freeze"
-                    and json.loads(r[0])["payload"]["card_id"] == card
-                    for r in self.db.execute("SELECT body FROM main.d20_events")))
-            freeze = dict(card_id=card,generation=1,card_revision=revision,
+            from reconciliation import _events
+            history = [e for e in _events(self.db,"d20_events","body")
+                       if e["payload"].get("card_id") == card]
+            freezes = [e for e in history if e["event_type"] == "reservation.freeze"]
+            previous = freezes[-1]["payload"]["generation"] if freezes else 0
+            if previous:
+                require(any(e["event_type"] == "reservation.release" and
+                            e["payload"]["generation"] == previous for e in history))
+            generation = previous+1
+            freeze = dict(card_id=card,generation=generation,card_revision=revision,
                           handover_id=new_uuid(),paper_removed=True)
             self.db.execute("""UPDATE main.d20_cards SET ownership='reserved',
                 projection_revision=? WHERE local_id=?""",(projection+1,local_id))
             self._append_event(current,"reservation.freeze",freeze)
             binding = {k:v for k,v in freeze.items() if k != "paper_removed"}
             self._append_event(current,"card.projection.upsert",
-                dict(common,scope="digital_reservation",generation=1,handover_id=freeze["handover_id"]))
+                dict(common,scope="digital_reservation",generation=generation,handover_id=freeze["handover_id"]))
             self._append_event(current,"reservation.grant",dict(binding,projection_revision=projection+1))
         else:
             require(type(auth_revision) is int and auth_revision > 0 and paper_removed is False

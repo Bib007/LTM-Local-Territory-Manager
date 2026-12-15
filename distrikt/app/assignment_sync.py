@@ -65,16 +65,17 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id):
         require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
                  current["contract_version"]) ==
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
-        # Deliberately bounded synthetic harness, not a bulk export API.
-        require(current["stream_sequence"] <= 100)
         events = [json.loads(row[0]) for row in outbox.db.execute(
             "SELECT body FROM main.d20_events ORDER BY sequence")]
         cards = [list(row) for row in outbox.db.execute(
             "SELECT card_id,ownership,card_revision,projection_revision FROM main.d20_cards ORDER BY card_id")]
+        inbound = ([list(r) for r in outbox.db.execute("SELECT sequence,envelope,commit_id FROM main.d23_inbox ORDER BY sequence")]
+                   if outbox.db.execute("SELECT 1 FROM sqlite_master WHERE name='d23_inbox'").fetchone() else [])
         require(len(events) == current["stream_sequence"] and outbox.verify() == current)
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return dict(state=current, events=events, cards=cards, credential_id=credential_id,
-                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin)
+                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin,
+                inbound=inbound)
 
 @dataclass(frozen=True, repr=False)
 class _SyntheticAttempt:
@@ -165,8 +166,7 @@ def accept_synthetic_ack(attempt,response_raw,receipt):
             and all(response[k] == request[k] for k in ("contract_version","request_id","operation_id","endpoint")))
     batch = request["body"]["batch"]
     ack = response["result"]["ack"]
-    require(response["result"]["state"]["outbound"] == {"stream_id":attempt.portal_stream,"sequence":0}
-            and "batch" not in response["result"]
+    require(response["result"]["state"]["outbound"]["stream_id"] == attempt.portal_stream
             and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
             and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
     require(witness.keys() == {"desktop_id","portal_id","epoch_id","contract_version","credential_id",

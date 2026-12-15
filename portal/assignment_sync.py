@@ -20,7 +20,8 @@ from .contract_version import directory, V2
 ENDPOINTS = frozenset(("/v1/sync/hello", "/v1/sync/exchange", "/v1/sync/ack"))
 EVENT_TYPES = frozenset(("reservation.freeze", "card.projection.upsert",
                          "reservation.grant", "physical.loan.project",
-                         "projection.invalidate"))
+                         "projection.invalidate", "digital.revoke", "reservation.fence",
+                         "reservation.release", "physical.retain.result"))
 IDENTITY = ("installation_id", "peer_id", "security_epoch_id", "contract_version")
 REVISIONS = ("generation", "card_revision", "loan_revision", "cycle_revision", "auth_revision")
 
@@ -190,7 +191,7 @@ def portal_outbox_high(db, binding, stream):
     return _sequence(high)
 
 
-def read_portal_prefix(db, binding, stream, *, maximum):
+def read_portal_prefix(db, binding, stream, *, maximum, after=0):
     """Read the first unacknowledged prefix inside a D21 verified scope.
 
     D23 has no durable commit witness yet, so receive_after=0 remains the
@@ -201,16 +202,18 @@ def read_portal_prefix(db, binding, stream, *, maximum):
     maximum = _sequence(maximum,minimum=1)
     require(maximum <= 100)
     high = portal_outbox_high(db,binding,stream)
-    if not high:
+    after = _sequence(after)
+    require(after <= high)
+    if after == high:
         return None,False
     batch = dict(contract_version=binding.contract_version,
                  installation_id=binding.portal_id,peer_id=binding.desktop_id,
                  security_epoch_id=binding.epoch_id,stream_id=stream,
-                 from_sequence=1,to_sequence=0,events=[])
-    rows = db.execute("SELECT * FROM ("+_P_ROWS+") ORDER BY stream_sequence LIMIT ?",
-                      (binding.portal_id,binding.portal_id,maximum))
+                 from_sequence=after+1,to_sequence=after,events=[])
+    rows = db.execute("SELECT * FROM ("+_P_ROWS+") WHERE stream_sequence>? ORDER BY stream_sequence LIMIT ?",
+                      (binding.portal_id,binding.portal_id,after,maximum))
     try:
-        for seq,row in enumerate(rows,1):
+        for seq,row in enumerate(rows,after+1):
             raw = row[-1]
             require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
             event = json.loads(raw.decode("utf-8"),object_pairs_hook=_unique_pairs,

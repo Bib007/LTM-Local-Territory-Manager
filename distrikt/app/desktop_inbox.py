@@ -24,7 +24,8 @@ except ModuleNotFoundError:
 
 MAX_BODY = 8 * 1024 * 1024
 EVENTS = frozenset(("digital.claim", "digital.retain", "digital.return",
-                    "physical.retain.request"))
+                    "physical.retain.request", "digital.revoke.result",
+                    "reservation.fence.result", "reservation.surrender"))
 PHYSICAL_REJECTIONS = frozenset(("loan_closed","loan_changed","wrong_borrower",
                                  "scope_revoked","stale_card","invalid_date","conflict"))
 REVISION_FIELDS = ("generation", "card_revision", "loan_revision", "cycle_revision",
@@ -33,8 +34,8 @@ D23_SCHEMA = """
 CREATE TABLE main.d23_inbox (
     sequence INTEGER PRIMARY KEY CHECK(sequence>0),
     event_id TEXT NOT NULL UNIQUE,
-    request_id TEXT NOT NULL UNIQUE,
-    operation_id TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
     envelope TEXT NOT NULL,
     envelope_sha256 TEXT NOT NULL,
     commit_id TEXT NOT NULL UNIQUE,
@@ -82,8 +83,6 @@ def _event(event, contracts, current, stream, sequence):
     if event["event_type"] == "digital.retain":
         require(payload["next_cycle_revision"] == payload["expected_cycle_revision"]+1)
     if event["event_type"] == "digital.return":
-        # D24 owns revocation reconciliation; no implicit closure here.
-        require("revoke_request_id" not in payload)
         if current["contract_version"] == "2.0.0":
             require(not payload["complete"] or payload["completion_date"] <= payload["return_date"])
 
@@ -108,6 +107,10 @@ def verify_inbox(db, current, contracts):
         prior_watermark = watermark
         commit = db.execute("SELECT commit_id FROM main.d20_commits WHERE watermark=?",(watermark,)).fetchone()
         require(commit is not None and commit[0] == commit_id)
+        from reconciliation import RESULTS
+        if event["event_type"] in RESULTS:
+            require(local_loan == "" and completion is None)
+            continue
         mapping = db.execute("SELECT object_id FROM main.d20_objects WHERE module='loans' AND local_id=?",
                              (local_loan,)).fetchone()
         require(mapping is not None and mapping[0] == event["payload"]["loan_id"])
@@ -200,7 +203,8 @@ def _request(owner,current,poll):
             and all(request[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version"))
             and request["payload_sha256"] == digest(request["body"])
             and request["body"].keys() == {"receive_after","max_events"}
-            and request["body"]["receive_after"] == {"stream_id":stream,"sequence":0}
+            and request["body"]["receive_after"]["stream_id"] == stream
+            and _integer(request["body"]["receive_after"]["sequence"]) <= high(owner.db)
             and 1 <= _integer(request["body"]["max_events"],1) <= 100)
     return request,stream
 
@@ -262,26 +266,31 @@ def _validated(owner,current,evidence):
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
     require(remote_high >= high(owner.db))
     if batch is None:
-        require(remote_high == 0 and result["more_available"] is False)
+        require(remote_high == request["body"]["receive_after"]["sequence"]
+                and result["more_available"] is False)
         return [],remote["inbound"]["sequence"]
     require(tuple(batch[k] for k in ("installation_id","peer_id","security_epoch_id",
                                      "contract_version","stream_id")) == _identity(current,stream))
     events = batch["events"]
     last = _integer(batch["to_sequence"],1)
-    require(_integer(batch["from_sequence"],1) == 1
-            and last == len(events) <= request["body"]["max_events"]
+    first = _integer(batch["from_sequence"],1)
+    require(first == request["body"]["receive_after"]["sequence"]+1
+            and last == first+len(events)-1 and len(events) <= request["body"]["max_events"]
             and last <= remote_high and result["more_available"] == (last < remote_high))
-    for key in ("event_id","request_id","operation_id"):
-        require(len({event[key] for event in events}) == len(events))
-    for seq,event in enumerate(events,1):
+    require(len({event["event_id"] for event in events}) == len(events))
+    for seq,event in enumerate(events,first):
         _event(event,owner.contracts,current,stream,seq)
     return events,remote["inbound"]["sequence"]
 
 
 def _check_prefix(db, events):
     saved = high(db)
-    require(len(events) >= saved)
-    for seq,event in enumerate(events[:saved],1):
+    if events:
+        require(events[0]["stream_sequence"] <= saved+1)
+    for event in events:
+        seq = event["stream_sequence"]
+        if seq > saved:
+            break
         row = db.execute("SELECT event_id,envelope,envelope_sha256 FROM main.d23_inbox WHERE sequence=?",(seq,)).fetchone()
         require(row is not None and tuple(row) == (event["event_id"],canonical(event).decode(),digest(event)))
     return saved
@@ -303,19 +312,20 @@ def adopt_portal_poll(poll, response_raw, receipt):
         current = owner.verify()
         events,_ = _validated(owner,current,evidence)
         saved = _check_prefix(owner.db,events)
-        for seq in range(saved+1,len(events)+1):
+        last = events[-1]["stream_sequence"] if events else 0
+        for seq in range(saved+1,last+1):
             with poll.store.transaction():
                 stage_inbound(owner,evidence,seq)
         current = owner.verify()
         poll.final_check()
         require(owner.verify() == current)
-        require(_check_prefix(owner.db,events) == len(events))
+        require(_check_prefix(owner.db,events) >= last)
         if not events:
             return None
-        row = owner.db.execute("SELECT commit_id FROM main.d23_inbox WHERE sequence=?",(len(events),)).fetchone()
+        row = owner.db.execute("SELECT commit_id FROM main.d23_inbox WHERE sequence=?",(last,)).fetchone()
         require(row is not None)
         return dict(stream_id=delivery_config(owner.db)[0],security_epoch_id=current["security_epoch_id"],
-                    contiguous_sequence=len(events),committed_watermark=len(events),commit_id=row[0])
+                    contiguous_sequence=last,committed_watermark=last,commit_id=row[0])
 
 
 def _journal(db, card, seen):
@@ -414,13 +424,28 @@ def stage_inbound(owner,evidence,sequence):
                 and ticket.inbound is None and not ticket.changes and not ticket.retained)
         evidence.poll.final_check()
         events,seen = _validated(owner,ticket.previous,evidence)
-        require(sequence == _check_prefix(owner.db,events)+1 <= len(events))
-        event = events[sequence-1]
+        require(sequence == _check_prefix(owner.db,events)+1 <= events[-1]["stream_sequence"])
+        event = events[sequence-events[0]["stream_sequence"]]
         p,kind = event["payload"],event["event_type"]
         db,store = owner.db,evidence.poll.store
         # Reject reused ID even when a malicious peer moves it to a new sequence.
-        require(db.execute("SELECT 1 FROM main.d23_inbox WHERE event_id=? OR request_id=? OR operation_id=?",
-                           (event["event_id"],event["request_id"],event["operation_id"])).fetchone() is None)
+        require(db.execute("SELECT 1 FROM main.d23_inbox WHERE event_id=?",
+                           (event["event_id"],)).fetchone() is None)
+        from reconciliation import RESULTS, validate_result, source_command
+        if kind in RESULTS:
+            validate_result(db,event)
+            row,_ = _binding(db,p["card_id"])
+            require(row[1] == "reserved")
+            ticket.inbound = evidence
+            ticket.inbound_card = row[0]
+            ticket.inbound_result = (event,"",None,False)
+            evidence.poll.final_check()
+            return
+        if kind == "digital.return" and "revoke_request_id" in p:
+            commands = [e for e in _journal(db,p["card_id"],seen)
+                        if e["event_type"] == "digital.revoke" and e["request_id"] == p["revoke_request_id"]]
+            require(len(commands)==1 and all(commands[0]["payload"][k]==p[k]
+                                           for k in ("card_id","generation","loan_id")))
         physical = kind == "physical.retain.request"
         claim = kind == "digital.claim"
         v2 = event["contract_version"] == "2.0.0"
@@ -443,7 +468,8 @@ def stage_inbound(owner,evidence,sequence):
         if not physical:
             require(ownership == "reserved" and projected_loan is None and projected_account is None)
             trio = [e for e in journal if e["event_type"] in
-                    ("reservation.freeze","card.projection.upsert","reservation.grant")]
+                    ("reservation.freeze","card.projection.upsert","reservation.grant")
+                    and e["payload"]["generation"] == p["generation"]]
             require([e["event_type"] for e in trio] ==
                     ["reservation.freeze","card.projection.upsert","reservation.grant"])
             require(all(e["payload"]["generation"] == p["generation"]
@@ -455,7 +481,8 @@ def stage_inbound(owner,evidence,sequence):
                     and len({e["operation_id"] for e in trio}) == 1)
             previous = [json.loads(r[0])["payload"] for r in db.execute(
                 "SELECT envelope FROM main.d23_inbox WHERE json_extract(envelope,'$.event_type')='digital.claim' "
-                "AND json_extract(envelope,'$.payload.card_id')=?",(p["card_id"],))]
+                "AND json_extract(envelope,'$.payload.card_id')=? "
+                "AND json_extract(envelope,'$.payload.generation')=?",(p["card_id"],p["generation"]))]
             require(not previous if claim else len(previous)==1 and
                     (previous[0]["generation"],previous[0]["loan_id"]) == (p["generation"],p["loan_id"]))
         completion = None
@@ -522,6 +549,10 @@ def persist_inbound(ticket,current):
     event,local_loan,completion,physical = ticket.inbound_result
     p,kind = event["payload"],event["event_type"]
     db = ticket.db
+    from reconciliation import RESULTS, persist_result
+    if kind in RESULTS:
+        persist_result(ticket,current)
+        return
     mapped = db.execute("SELECT object_id,revision,cycle_revision FROM main.d20_objects "
                         "WHERE module='loans' AND local_id=?",(local_loan,)).fetchone()
     require(mapped is not None and mapped[0] == p["loan_id"])

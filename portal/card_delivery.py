@@ -612,6 +612,27 @@ class ProtectedCardDelivery(Reservations):
                     and payload["next_cycle_revision"] == binding["cycle_revision"]+1)
             current.update(loan_revision=_revision(binding["loan_revision"]+1),
                            cycle_revision=_revision(binding["cycle_revision"]+1))
+        physical_status = "pending"
+        if physical and self._db.execute("SELECT 1 FROM sqlite_master WHERE name='d24_physical_results'").fetchone():
+            saved = self._db.execute("SELECT envelope FROM d24_physical_results WHERE source_request_id=?",
+                                     (event["request_id"],)).fetchone()
+            if saved is not None:
+                result_event = _load(saved[0])
+                result_payload = result_event["payload"]
+                require(result_payload["source_payload_sha256"] == event["payload_sha256"])
+                if result_payload["status"] == "rejected":
+                    physical_status = "rejected"
+                else:
+                    projection = self._record(binding["card_id"])
+                    require(projection is not None and projection[1] == PHYSICAL and projection[2] == 1)
+                    updated = _load(projection[4])
+                    if (updated["loan_id"],updated["account_id"],updated["publisher_id"],updated["auth_revision"],
+                        updated["loan_revision"],updated["cycle_revision"]) == (
+                        binding["loan_id"],session.account_id,session.publisher_id,binding["auth_revision"],
+                        result_payload["committed_loan_revision"],result_payload["committed_cycle_revision"]):
+                        require(updated["cycle_start"] == payload["completion_date"])
+                        current.update({k:updated[k] for k in ("card_revision","projection_revision","loan_revision","cycle_revision")})
+                        physical_status = "committed"
         # A receipt is not a capability. Reauthorize the exact resulting
         # active cycle (or unchanged physical projection). A later cycle or
         # closed loan denies rather than returning stale active-state success
@@ -620,7 +641,7 @@ class ProtectedCardDelivery(Reservations):
         row,_,current_proofs,current_expiry = self._authorize(policy,session,current,before)
         require(row["scope"] == (PHYSICAL if physical else DIGITAL))
         if physical:
-            result = dict(loan_id=row["loan_id"],status="pending",event_id=event["event_id"])
+            result = dict(loan_id=row["loan_id"],status=physical_status,event_id=event["event_id"])
         else:
             require(row["cycle_start"] == payload["completion_date"])
             ledger = self._loan_row(row["loan_id"])

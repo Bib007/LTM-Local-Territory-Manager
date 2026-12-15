@@ -39,7 +39,7 @@ from portal.content_transport import VerifiedEnvelope
 from portal.fixtures import fixture_id, generate
 from portal.peer_pairing import Quarantined
 from portal.peer_tls import BoundPortalTLS, server_context
-from portal.reservations import Reservations
+from portal.reservations import Reservations, ClosingAckEvidence
 from portal.storage import initialize_fresh, _migrate
 from portal.sync_identity import journal_peer
 
@@ -93,7 +93,12 @@ class CommittedSource:
                 keys = ("card_id","generation","handover_id","card_revision")
                 assert all(payload[k] == projection[k] == grant[k] for k in keys)
                 assert payload["paper_removed"] is True and projection["projection_revision"] == grant["projection_revision"]
-                assert cards[card] == ["reserved",payload["card_revision"],grant["projection_revision"]]
+                later = snapshot["events"][index+3:]
+                released = any(e["event_type"] == "reservation.release" and
+                               e["payload"]["card_id"] == card and
+                               e["payload"]["generation"] == payload["generation"] for e in later)
+                if not released:
+                    assert cards[card] == ["reserved",payload["card_revision"],grant["projection_revision"]]
                 self.handover.update((_pack(event),_pack(trio[2])))
             if kind in ("card.projection.upsert","physical.loan.project"):
                 if cards[card][1:] == [payload["card_revision"],payload["projection_revision"]]:
@@ -112,6 +117,18 @@ class CommittedSource:
         if self.after_verify:
             self.after_verify()
         return proof
+
+    def verify_closing_ack(self, raw):
+        self.check()
+        ack = _load(raw)
+        n = ack["contiguous_sequence"]
+        rows = self.snapshot.get("inbound",[])
+        if (ack["stream_id"] != self.portal_stream or ack["security_epoch_id"] != self.binding.epoch_id
+                or n != ack["committed_watermark"] or not 1 <= n <= len(rows)
+                or rows[n-1][0] != n or rows[n-1][2] != ack["commit_id"]):
+            return None
+        assert all(row[0] == seq for seq,row in enumerate(rows,1))
+        return ClosingAckEvidence(self.binding.portal_id,self.binding.desktop_id,self.binding.epoch_id,raw,self.freshness)
 
     def projection_freshness(self, raw):
         self.check()
@@ -144,7 +161,7 @@ class CommittedSource:
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
-        self.CONTRACT_VERSION = "2.0.0" if self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
+        self.CONTRACT_VERSION = "2.0.0" if self._testMethodName.startswith(("test_d23_v2_","test_d24_")) else "1.0.0"
         if self._testMethodName == "test_d23_v2_service_year_split_return_delayed_sync":
             instant = datetime(date.today().year-1,8,31,21,59,50,tzinfo=timezone.utc)
             self.fixture_now = int(instant.timestamp())
@@ -200,7 +217,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
                 identity=(*self.binding.identity()[:3],self.dstream),
                 account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
-                inbound=self._testMethodName.startswith('test_d23_'),contract_version=self.CONTRACT_VERSION)
+                inbound=self._testMethodName.startswith(('test_d23_','test_d24_')),contract_version=self.CONTRACT_VERSION)
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
@@ -1512,6 +1529,111 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 for name in dir(d19.DesktopBindingTests):
     if name.startswith("test_") and name not in DurableAssignmentTests.__dict__:
         setattr(DurableAssignmentTests,name,None)
+
+    def d24_ack(self, ack, source=None, *, drop=False):
+        source = self.witness() if source is None else source
+        message = self.sync_message("/v1/sync/ack",dict(ack=ack))
+        raw = self.deliver(source,message,drop=drop)
+        self.assertEqual(_load(raw)["result"]["accepted_ack"],ack)
+        return message,raw
+
+    def d24_poll(self, source, after, maximum=100):
+        message = self.sync_message("/v1/sync/exchange",
+            dict(receive_after=dict(stream_id=self.pstream,sequence=after),max_events=maximum))
+        request = _pack(message)
+        poll = prepare_portal_poll(self.store,self.desktop,self.client,self.credential,request,witness_key=self.witness_key)
+        raw = self.deliver(source,message)
+        return poll,raw,self.inbox.committed_poll_receipt(request,raw,connection=self.server)
+
+    def d24_command(self, kind, payload):
+        request,operation = uid(),uid()
+        with self.store.transaction():
+            self.store._desktop_outbox.stage_reservation_command(kind,payload,request_id=request,operation_id=operation)
+        return request,operation
+
+    def d24_deny_paper(self):
+        before = self.store._desktop_outbox.verify()
+        with self.assertRaises((OutboxQuarantined,sqlite3.DatabaseError)):
+            self.store.mutate("loan.issue",dict(card_id=self.digital,publisher_id=self.publisher,date=date.today().isoformat(),from_box=True))
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+
+    def test_d24_return_ack_surrender_release_and_new_generation(self):
+        source,digital = self.d23_claim()
+        self.d24_deny_paper()
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        ack = adopt_portal_poll(*self.d23_poll(source))
+        self.d24_deny_paper()
+        message,raw = self.d24_ack(ack,drop=True)
+        self.assertEqual(self.deliver(self.witness(),message),raw)
+        self.d24_deny_paper()
+        source = self.witness()
+        proof_ack = adopt_portal_poll(*self.d24_poll(source,ack["contiguous_sequence"]))
+        self.assertEqual(proof_ack["contiguous_sequence"],3)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(self.digital,)).fetchone()[0],"desktop")
+        # Release is a guarded D outbox event; exact repeat cannot append again.
+        events = self.witness().snapshot["events"]
+        self.assertEqual([e["event_type"] for e in events][-1],"reservation.release")
+        self.assertEqual(adopt_portal_poll(*self.d24_poll(source,ack["contiguous_sequence"])),proof_ack)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4),adopt=False)
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.assertEqual(source.snapshot["events"][-3]["payload"]["generation"],2)
+        self.deliver(source,self.exchange(source,5,7))
+        self.d24_deny_paper()
+
+    def test_d24_ack_exact_commit_prefix_and_cursor_rejection(self):
+        source,digital = self.d23_claim()
+        ack = adopt_portal_poll(*self.d23_poll(source))
+        snapshot = self.snapshot_portal()
+        for changed in (dict(ack,commit_id=uid()),dict(ack,contiguous_sequence=2,committed_watermark=2),dict(ack,security_epoch_id=uid())):
+            with self.assertRaises(AccessDenied):
+                self.d24_ack(changed)
+            self.assertEqual(self.snapshot_portal(),snapshot)
+        with self.assertRaises(AccessDenied):
+            self.d24_poll(source,1)
+        self.d24_ack(ack)
+        self.d24_ack(ack)  # independently enveloped duplicate is a no-op
+        self.d24_deny_paper()
+
+    def test_d24_revoke_closure_and_result_share_one_authoritative_return(self):
+        source,digital = self.d23_claim()
+        first = adopt_portal_poll(*self.d23_poll(source))
+        self.d24_ack(first)
+        loan = self.store.db.execute("SELECT json_extract(envelope,'$.payload.loan_id') FROM d23_inbox WHERE sequence=1").fetchone()[0]
+        payload = dict(card_id=digital["card_id"],generation=1,loan_id=loan,reason="administrator")
+        request,operation = self.d24_command("digital.revoke",payload)
+        source = self.witness()
+        message = self.exchange(source,4,4)
+        raw = self.deliver(source,message)
+        self.assertEqual(self.deliver(source,message),raw)
+        self.d24_deny_paper()
+        ack = adopt_portal_poll(*self.d24_poll(source,1))
+        self.assertEqual(ack["contiguous_sequence"],3)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM d23_inbox WHERE json_extract(envelope,'$.event_type')='digital.return'").fetchone()[0],1)
+        self.assertFalse(self.store.all("completions"))
+        self.d24_deny_paper()
+        self.d24_ack(ack)
+        adopt_portal_poll(*self.d24_poll(self.witness(),3))
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(self.digital,)).fetchone()[0],"desktop")
+
+    def test_d24_unused_fence_releases_only_exact_durable_tombstone(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        freeze = source.snapshot["events"][0]["payload"]
+        self.d24_command("reservation.fence",{k:freeze[k] for k in ("card_id","generation","handover_id")})
+        self.d24_deny_paper()
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4))
+        poll = self.d23_poll(source)
+        # Precommit fault must neither ACK nor release.
+        with patch.object(d20_guard._Ticket,"_commit",side_effect=sqlite3.OperationalError("before commit")):
+            with self.assertRaises(sqlite3.OperationalError):
+                adopt_portal_poll(*poll)
+        self.d24_deny_paper()
+        adopt_portal_poll(*poll)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(self.digital,)).fetchone()[0],"desktop")
 
 
 class IdentityHistoryTests(unittest.TestCase):

@@ -25,7 +25,7 @@ from .assignment_sync import parse_request, portal_outbox_high, read_portal_pref
 from .card_assignments import DesktopEvidence, _pack, _load
 from .peer_listener import _validator
 from .peer_pairing import Binding, PairingRegistry
-from .reservations import Reservations
+from .reservations import Reservations, ClosingAckEvidence
 from .card_delivery import ProtectedCardDelivery
 from .access_policy import AccessPolicy
 from .domain_guard import _verified_scope
@@ -370,15 +370,13 @@ class SyntheticInbox:
                 message = parse_request(raw,endpoint=endpoint,binding=self.binding,
                     desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
                     desktop_committed=0 if endpoint.endswith("/hello") else state["watermark"],portal_high=portal_high)
-                # A P->D ACK cannot be proved by this D->P-only adapter.
-                require(endpoint in ("/v1/sync/hello","/v1/sync/exchange"))
+                accepted = self._accepted_acks(db)
+                accepted_high = max(accepted,default=0)
                 if endpoint.endswith("/exchange"):
-                    require("ack" not in message["body"]
-                            and message["body"]["receive_after"]["sequence"] == 0)
-                    # Keep D21 intake separate until D23/D24 implement
-                    # commit reconciliation; pure P polls remain available.
-                else:
-                    require(message["body"]["state"]["inbound"]["sequence"] == 0)
+                    require("ack" not in message["body"])
+                    require(message["body"]["receive_after"]["sequence"] <= accepted_high)
+                elif endpoint.endswith("/hello"):
+                    require(message["body"]["state"]["inbound"]["sequence"] <= accepted_high)
                 digest = _digest(message)
                 previous = db.execute("""SELECT envelope_sha256,response FROM d21_requests
                     WHERE request_id=?""",(message["request_id"],)).fetchone()
@@ -400,7 +398,7 @@ class SyntheticInbox:
                     # local source window, even if intake is still blocked.
                     if "batch" in message["body"]:
                         self._local_window = None
-                    require(not portal_high or "batch" not in message["body"])
+
                 require(db.execute("""SELECT 1 FROM d21_requests
                     WHERE operation_id=? OR idempotency_key=?""",
                     (message["operation_id"],message["idempotency_key"])).fetchone() is None)
@@ -434,19 +432,37 @@ class SyntheticInbox:
                                                             "FROM d21_inbox ORDER BY sequence"))
                                 local_ready = callable(verify) and verify(receipts) is True
                             result["outcome"] = "ready"
+                        elif endpoint.endswith("/ack"):
+                            ack = message["body"]["ack"]
+                            number = ack["contiguous_sequence"]
+                            require(number > 0)
+                            if number in accepted:
+                                require(accepted[number] == ack)
+                            else:
+                                require(number > accepted_high and number <= self._sent_high(db))
+                                fresh = api._verified_ack(ack)
+                                checks.append(lambda: api._fresh(fresh))
+                            result["accepted_ack"] = ack
+                            if number == portal_high:
+                                for card,generation,handover in db.execute(
+                                    "SELECT card_id,generation,handover_id FROM c64_reservations "
+                                    "WHERE state='digital_return_pending'").fetchall():
+                                    api.surrender(card,generation,handover,ack)
                         else:
                             batch = message["body"].get("batch")
                             if batch is not None:
                                 result["ack"] = self._apply_batch(db,api,batch,state,commit_id,checks)
                             outgoing,more = read_portal_prefix(db,self.binding,self.portal_stream,
-                                maximum=message["body"]["max_events"])
+                                maximum=message["body"]["max_events"],
+                                after=message["body"]["receive_after"]["sequence"])
                             if outgoing is not None:
                                 result["batch"] = outgoing
                             result["more_available"] = more
                         state = _state(db)
                         db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
                         state = _state(db)
-                        result["state"] = _wire_state(state,portal_high)
+                        if not endpoint.endswith("/ack"):
+                            result["state"] = _wire_state(state,self._identity(db,state))
                         response = _response(message,result,self.clock)
                         db.execute("INSERT INTO d21_requests VALUES(?,?,?,?,?)",
                             (message["request_id"],message["operation_id"],message["idempotency_key"],digest,response))
@@ -594,7 +610,7 @@ class SyntheticInbox:
                     self._transport(db,connection)
                     request = parse_request(request_raw,endpoint="/v1/sync/exchange",binding=self.binding,
                         desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
-                        desktop_committed=state["watermark"],portal_high=0)
+                        desktop_committed=state["watermark"],portal_high=portal_outbox_high(db,self.binding,self.portal_stream))
                     response = _load(response_raw)
                     require(_pack(response) == response_raw and response["status"] == "committed"
                             and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint")))
@@ -640,8 +656,7 @@ class SyntheticInbox:
                     request = parse_request(request_raw,endpoint="/v1/sync/exchange",binding=self.binding,
                         desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
                         desktop_committed=state["watermark"],portal_high=portal_high)
-                    require(_pack(request) == request_raw and request["body"].keys() == {"receive_after","max_events"}
-                            and request["body"]["receive_after"]["sequence"] == 0)
+                    require(_pack(request) == request_raw and request["body"].keys() == {"receive_after","max_events"})
                     response = _load(response_raw)
                     version = self.binding.contract_version
                     validator = _validator(version).evolve(schema={"$ref":
@@ -656,9 +671,10 @@ class SyntheticInbox:
                     require("ack" not in result and result["state"]["outbound"]["stream_id"] == self.portal_stream
                             and result["state"]["outbound"]["sequence"] <= portal_high)
                     if batch is not None:
-                        require(batch["from_sequence"] == 1 and batch["to_sequence"] == len(batch["events"])
-                                and batch["to_sequence"] <= request["body"]["max_events"])
-                        for seq,event in enumerate(batch["events"],1):
+                        require(batch["from_sequence"] == request["body"]["receive_after"]["sequence"]+1
+                                and batch["to_sequence"] == batch["from_sequence"]+len(batch["events"])-1
+                                and len(batch["events"]) <= request["body"]["max_events"])
+                        for seq,event in enumerate(batch["events"],batch["from_sequence"]):
                             rows = db.execute("SELECT e.stream_sequence,o.envelope FROM events e "
                                 "JOIN c64_outbox o ON o.event_id=e.event_id WHERE e.event_id=? "
                                 "UNION ALL SELECT e.stream_sequence,o.envelope FROM c65_events e "
@@ -666,7 +682,7 @@ class SyntheticInbox:
                                 (event["event_id"],event["event_id"])).fetchall()
                             require(rows == [(seq,_pack(event))])
                     else:
-                        require(result["state"]["outbound"]["sequence"] == 0)
+                        require(result["state"]["outbound"]["sequence"] == request["body"]["receive_after"]["sequence"])
                     self._transport(db,connection)
                     witness = dict(desktop_id=self.binding.desktop_id,portal_id=self.binding.portal_id,
                         epoch_id=self.binding.epoch_id,contract_version=self.binding.contract_version,
@@ -678,6 +694,30 @@ class SyntheticInbox:
                 require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark and _mark(db) == mark)
                 self._live_transport(connection)
                 return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
+
+    @staticmethod
+    def _accepted_acks(db):
+        # Original exact responses are the durable journal. Never infer ACKs
+        # from a caller cursor, current outbox high-water or elapsed time.
+        accepted = {}
+        for (raw,) in db.execute("SELECT response FROM d21_requests"):
+            response = _load(raw)
+            if response["endpoint"] == "/v1/sync/ack":
+                ack = response["result"]["accepted_ack"]
+                n = ack["contiguous_sequence"]
+                require(n not in accepted or accepted[n] == ack)
+                accepted[n] = ack
+        return accepted
+
+    @staticmethod
+    def _sent_high(db):
+        high = 0
+        for (raw,) in db.execute("SELECT response FROM d21_requests"):
+            response = _load(raw)
+            batch = response.get("result",{}).get("batch")
+            if batch is not None:
+                high = max(high,batch["to_sequence"])
+        return high
 
     def _apply_batch(self, db, api, batch, state, commit_id, checks):
         first,last = batch["from_sequence"],batch["to_sequence"]
@@ -724,20 +764,29 @@ class SyntheticInbox:
         freeze = db.execute("""SELECT generation,handover_id,card_revision,operation_id,request_id,
             projection_event_id,projection_revision,grant_event_id FROM d21_freezes WHERE card_id=?""",
             (card,)).fetchone()
+        if kind in ("digital.revoke","reservation.fence","reservation.release","physical.retain.result"):
+            require(api.ingest_desktop(raw,final_checks=checks) is True)
+            return
         if kind == "reservation.freeze":
             # The trusted local witness proves the D20 ownership/commit, not
             # merely the wire event's paper_removed bit.
             evidence = api._source.verify_desktop(raw)
             require(type(evidence) is DesktopEvidence and evidence.handover_confirmed is True)
             fresh = api._fresh(evidence.freshness)
-            require(freeze is None and payload["generation"] == 1 and payload["paper_removed"] is True
-                    and api._latest(card) is None)
+            latest = api._latest(card)
+            require(payload["paper_removed"] is True and
+                    ((freeze is None and latest is None and payload["generation"] == 1) or
+                     (freeze is not None and latest is not None and latest[4] == "in_box"
+                      and payload["generation"] == freeze[0]+1 == latest[0]+1)))
             api._no_active(card)
             old = api._record(card)
-            require(old is None or (old[1] == "own_physical_loan" and old[2] == 0))
+            require(old is None or old[2] == 0)
             api._record_incoming(event,_digest(event))
             db.execute("""INSERT INTO d21_freezes(card_id,generation,handover_id,card_revision,
-                event_id,operation_id,request_id) VALUES(?,?,?,?,?,?,?)""",
+                event_id,operation_id,request_id) VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(card_id) DO UPDATE SET generation=excluded.generation,handover_id=excluded.handover_id,
+                card_revision=excluded.card_revision,event_id=excluded.event_id,operation_id=excluded.operation_id,
+                request_id=excluded.request_id,projection_event_id=NULL,projection_revision=NULL,grant_event_id=NULL""",
                 (card,payload["generation"],payload["handover_id"],payload["card_revision"],
                  event["event_id"],event["operation_id"],event["request_id"]))
             db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)

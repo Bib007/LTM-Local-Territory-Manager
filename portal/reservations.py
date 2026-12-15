@@ -46,7 +46,7 @@ class Reservations(CardAssignments):
     local outbox must not be sent until D/P pairing and the common sync
     transport can verify and adopt its stream. No automatic stream rotation.
     """
-    _event_types = TYPES | {"reservation.fence", "digital.revoke", "reservation.release"}
+    _event_types = TYPES | {"reservation.fence", "digital.revoke", "reservation.release", "physical.retain.result"}
     _claim_keys = {"card_id", "card_revision", "projection_revision",
                    "generation", "idempotency_key"}
 
@@ -407,6 +407,25 @@ class Reservations(CardAssignments):
         # second command; the receipt shares the incoming event transaction.
         self._db.execute("INSERT INTO c64_commands VALUES (?,?,?,?)",
                          (event["request_id"],event["operation_id"],event["event_id"],event["payload_sha256"]))
+        if event["event_type"] == "physical.retain.result":
+            p = event["payload"]
+            receipt = self._db.execute("SELECT event_id,loan_id FROM d22_action_receipts "
+                "WHERE request_id=? AND kind='physical.retain.request'",(p["source_request_id"],)).fetchone()
+            require(receipt is not None and receipt[1] == p["loan_id"])
+            original = self._proof_event(receipt[0])
+            payload = original["payload"]
+            require(original["payload_sha256"] == p["source_payload_sha256"]
+                    and payload["card_id"] == p["card_id"])
+            if p["status"] == "committed":
+                require(p["reason_code"] == "none" and
+                        p["committed_loan_revision"] == payload["expected_loan_revision"]+1 and
+                        p["committed_cycle_revision"] == payload["expected_cycle_revision"]+1)
+            else:
+                require(p["status"] == "rejected" and p["reason_code"] != "none")
+            self._db.execute("INSERT INTO d24_physical_results VALUES(?,?,?,?)",
+                (p["source_request_id"],p["source_payload_sha256"],event["event_id"],_pack(event)))
+            self._fresh(evidence.freshness)
+            return ()
         data = event["payload"]
         card, generation = uuid(data["card_id"]), _revision(data["generation"])
         latest = self._latest(card)
