@@ -732,6 +732,7 @@ class _Ticket:
         self.inbound_card = None
         self.inbound_mutating = False
         self.inbound_result = None
+        self.inbound_rejection = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -935,7 +936,8 @@ class _Ticket:
             require(not changed and not self.retained and self.assignment is None)
             delivery_changed = self._persist_delivery(current)
         if self.inbound is not None:
-            require(self.assignment is None and self.delivery is None and bool(changed))
+            require(self.assignment is None and self.delivery is None
+                    and (bool(changed) if self.inbound_rejection is None else not changed))
             from desktop_inbox import persist_inbound
             persist_inbound(self,current)
         if not changed and self.assignment is None and not delivery_changed and self.inbound is None:
