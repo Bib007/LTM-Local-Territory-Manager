@@ -1144,6 +1144,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             "WHERE module='loans' AND local_id=?",(rows[0][1],)).fetchone()),(4,3))
         self.assertEqual(db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
             (self.digital,)).fetchone()[0],"reserved")
+        from pdf_export import allocation_rows
+        service_year = date.today().year + int(date.today().month >= 9)
+        report = allocation_rows(self.store.state(),service_year)
+        number = self.store.require("cards",self.digital)["number"]
+        allocations = [a for row in report if row["number"] == number for a in row["allocations"]]
+        self.assertEqual(len(allocations),3)
+        self.assertEqual([a["completed"] for a in allocations],[today]*3)
         before = self.store._desktop_outbox.verify()
         self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
         self.assertEqual(self.store._desktop_outbox.verify(),before)
@@ -1216,6 +1223,45 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.store.close()
         with self.assertRaises(OutboxQuarantined):
             d20.suite_module.open_fixture(self.root)
+
+
+
+    def test_d23_stale_revision_and_generation_are_not_applied(self):
+        source,digital = self.d23_claim()
+        adopt_portal_poll(*self.d23_poll(source,1))
+        self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,
+            "loans.retain",completion_date=date.today().isoformat()))
+        poll,raw,receipt = self.d23_poll(source)
+        before = self.store._desktop_outbox.verify()
+        for key in ("expected_loan_revision","expected_cycle_revision","generation"):
+            response = _load(raw)
+            batch = response["result"]["batch"]
+            event = batch["events"][1]
+            event["payload"][key] += 1
+            if key == "expected_cycle_revision":
+                event["payload"]["next_cycle_revision"] += 1
+            if key in event:
+                event[key] = event["payload"][key]
+            event["payload_sha256"] = digest(event["payload"])
+            proof = dict(receipt["proof"],response_sha256=digest(response),batch_sha256=digest(batch))
+            signed = dict(proof=proof,signature=hmac.digest(self.witness_key,_pack(proof),"sha256").hex())
+            with self.assertRaises(OutboxQuarantined):
+                adopt_portal_poll(poll,_pack(response),signed)
+            self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.assertEqual(adopt_portal_poll(poll,raw,receipt)["contiguous_sequence"],2)
+
+    def test_d23_guard_mismatch_prevents_ack_on_retry(self):
+        source,_ = self.d23_claim()
+        poll,raw,receipt = self.d23_poll(source)
+        adopt_portal_poll(poll,raw,receipt)
+        guard = self.store._desktop_outbox.path
+        before = guard.read_bytes()
+        try:
+            guard.write_bytes(b'{}')
+            with self.assertRaises((OutboxQuarantined,ValueError)):
+                adopt_portal_poll(poll,raw,receipt)
+        finally:
+            guard.write_bytes(before)
 
 
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.
