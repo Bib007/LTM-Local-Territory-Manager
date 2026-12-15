@@ -439,6 +439,61 @@ class StorageTests(unittest.TestCase):
     def test_no_false_allocation_after_completed_return(self):
         c=self.make_card();l=self.issue(c,True);self.s.mutate('loan.finish',{'id':l,'date':date.today().isoformat(),'complete':True,'retain':False})
         rows=allocation_rows(self.s.state(),date.today().year+(date.today().month>=9));self.assertEqual(len(rows[0]['allocations']),1)
+    def test_s13_same_day_retains_then_incomplete_return(self):
+        card=self.make_card();loan=self.issue(card,True)
+        day=date.today().isoformat()
+        for _ in range(2):
+            self.s.mutate('loan.finish',{'id':loan,'date':day,'complete':True,'retain':True})
+        self.s.mutate('loan.finish',{'id':loan,'date':day,'complete':False,'retain':False})
+        events=self.s.all('completions')
+        self.assertEqual(len({e['id'] for e in events}),2)
+        self.assertIsNone(self.s.require('loans',loan)['return_completion_id'])
+        self.assertIsNone(self.s.active_loan(card))
+        rows=allocation_rows(self.s.state(),date.today().year+(date.today().month>=9))
+        self.assertEqual([a['completed'] for a in rows[0]['allocations']],[day,day,None])
+
+    def test_s13_same_day_completed_return_identifies_final_cycle(self):
+        card=self.make_card();loan=self.issue(card,True)
+        day=date.today().isoformat()
+        self.s.mutate('loan.finish',{'id':loan,'date':day,'complete':True,'retain':True})
+        earlier=self.s.all('completions')[0]['id']
+        self.s.mutate('loan.finish',{'id':loan,'date':day,'complete':True,'retain':False})
+        final=self.s.require('loans',loan)['return_completion_id']
+        self.assertNotEqual(final,earlier)
+        self.assertEqual(self.s.require('completions',final)['loan_id'],loan)
+        rows=allocation_rows(self.s.state(),date.today().year+(date.today().month>=9))
+        self.assertEqual([a['completed'] for a in rows[0]['allocations']],[day,day])
+
+    def test_s13_historical_return_without_link_preserves_legacy_result(self):
+        card=self.make_card();loan=self.issue(card,True)
+        day=date.today().isoformat()
+        self.s.mutate('loan.finish',{'id':loan,'date':day,'complete':True,'retain':False})
+        legacy=self.s.require('loans',loan);legacy.pop('return_completion_id')
+        with self.s.transaction():
+            self.s.put('loans',legacy)
+        rows=allocation_rows(self.s.state(),date.today().year+(date.today().month>=9))
+        self.assertEqual([a['completed'] for a in rows[0]['allocations']],[day])
+        self.assertNotIn('return_completion_id',self.s.require('loans',loan))
+
+    def test_s13_delayed_domain_application_across_service_year(self):
+        # Apply historical business dates now, not the actual receipt date.
+        year=date.today().year-1
+        august=f'{year}-08-31';september=f'{year}-09-01'
+        card=self.make_card()
+        loan=self.s.mutate('loan.issue',{'card_id':card,'publisher_id':self.publisher,
+            'date':august,'initial':True})['id']
+        self.s.mutate('loan.finish',{'id':loan,'date':august,'complete':True,'retain':True})
+        self.s.mutate('loan.finish',{'id':loan,'date':september,'complete':False,'retain':False})
+        self.assertEqual(self.s.require('loans',loan)['returned'],september)
+        self.assertIsNone(self.s.require('loans',loan)['return_completion_id'])
+        state=self.s.state()
+        old=allocation_rows(state,year)[0]['allocations']
+        new=allocation_rows(state,year+1)[0]['allocations']
+        self.assertEqual([(a['assigned'],a['completed']) for a in old],
+                         [(august,august),(august,None)])
+        self.assertEqual([(a['assigned'],a['completed']) for a in new],[(august,None)])
+        self.assertEqual(allocation_rows(state,year+1)[0]['previous'],august)
+
     def test_pdf_pages_and_text(self):
         for n in range(21):self.make_card(str(n))
         pdf=s13_pdf(self.s.state(),2027);self.assertTrue(pdf.startswith(b'%PDF-1.4'));self.assertIn(b'/Count 2',pdf);self.assertIn(b'2026/2027',pdf)
