@@ -215,7 +215,15 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             store.mutate("loan.issue",{"card_id":self.physical,"publisher_id":self.publisher,
                                        "date":date.today().isoformat(),"initial":True})
             account,publisher = self.accounts[0]
-            fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
+            guarded_cards = [(self.digital,"desktop"),(self.physical,"desktop")]
+            self.digital_cards = [self.digital]
+            if self._testMethodName == "test_d24_r1_three_returns_shared_ack_lost_reply_and_restart":
+                for number in (2,3):
+                    local = store.mutate("card.save",dict(number="D21-D"+str(number),
+                        name="TEST-D21-DIGITAL-"+str(number),temporary=True,kind="By"))["id"]
+                    self.digital_cards.append(local)
+                    guarded_cards.append((local,"desktop"))
+            fixture.provision(store,guarded_cards,
                 identity=(*self.binding.identity()[:3],self.dstream),
                 account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
                 inbound=self._testMethodName.startswith(('test_d23_','test_d24_')),contract_version=self.CONTRACT_VERSION,
@@ -1754,6 +1762,155 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.store.close()
         with self.assertRaises(OutboxQuarantined):
             d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+
+    def d24_r1_reopen(self):
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+        self.inbox = self.new_inbox()
+
+    def d24_r1_assert_reserved(self, cards=None):
+        for local in cards or [self.digital]:
+            self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(local,)).fetchone()[0],"reserved")
+        self.d24_deny_paper()
+
+    def d24_r1_revoke_payload(self, digital):
+        loan = self.store.active_loan(self.digital)
+        external = self.store.db.execute("SELECT object_id FROM d20_objects WHERE module='loans' AND local_id=?",(loan["id"],)).fetchone()[0]
+        return dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
+
+    def test_d24_r1_three_returns_shared_ack_lost_reply_and_restart(self):
+        for card in self.digital_cards:
+            self.stage(card,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,9))
+        projections = [e["payload"] for e in source.snapshot["events"] if e["event_type"] == "card.projection.upsert"]
+        for data in projections:
+            self.domain(source,"claim",evidence=self.claim_evidence(source,data))
+        for data in projections:
+            self.domain(source,"return",evidence=self.d22_action_evidence(source,data,"loans.return",complete=False))
+        common = adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(common["contiguous_sequence"],6)
+        self.d24_r1_assert_reserved(self.digital_cards)
+        message,reply = self.d24_ack(common,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),message),reply)
+        cursor = 6
+        for released in range(1,4):
+            source = self.witness()
+            poll,raw,receipt = self.d24_poll(source,cursor)
+            batch = _load(raw)["result"]["batch"]
+            self.assertEqual(len(batch["events"]),1)
+            self.assertEqual(batch["events"][0]["event_type"],"reservation.surrender")
+            ack = adopt_portal_poll(poll,raw,receipt)
+            self.assertEqual(ack["contiguous_sequence"],cursor+1)
+            owners = [self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(c,)).fetchone()[0] for c in self.digital_cards]
+            self.assertEqual(owners.count("desktop"),released)
+            self.assertEqual(owners.count("reserved"),3-released)
+            self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
+            cursor += 1
+            self.d24_ack(ack)
+        source = self.witness()
+        message = self.exchange(source,10,12)
+        reply = self.deliver(source,message,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),message),reply)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM c64_closures WHERE proof_kind='surrender' AND release_event_id IS NOT NULL").fetchone()[0],3)
+            self.assertEqual(db.execute("SELECT count(*) FROM c64_reservations WHERE state='in_box'").fetchone()[0],3)
+        self.assertEqual(len(self.store.all("loans")),4)  # three digital + fixture physical
+        self.assertFalse(self.store.all("completions"))
+
+    def test_d24_r1_late_revoke_result_after_surrender_drains_before_release(self):
+        source,digital = self.d23_claim()
+        self.d24_ack(adopt_portal_poll(*self.d23_poll(source)))
+        payload = self.d24_r1_revoke_payload(digital)
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        # D has not imported P's return and can still legitimately issue revoke.
+        self.d24_command("digital.revoke",payload)
+        source = self.witness()
+        returned = adopt_portal_poll(*self.d24_poll(source,1))
+        self.d24_ack(returned)
+        pending = adopt_portal_poll(*self.d24_poll(self.witness(),2))
+        self.assertEqual(pending["contiguous_sequence"],3)
+        self.d24_r1_assert_reserved()
+        self.d24_r1_reopen()
+        self.d24_ack(pending)
+        source = self.witness()
+        message = self.exchange(source,4,4)
+        reply = self.deliver(source,message,drop=True)
+        self.assertEqual(self.deliver(source,message,adopt=True),reply)
+        self.d24_r1_assert_reserved()
+        final = adopt_portal_poll(*self.d24_poll(self.witness(),3))
+        self.assertEqual(final["contiguous_sequence"],4)
+        events = [json.loads(r[0]) for r in self.store.db.execute("SELECT envelope FROM d23_inbox ORDER BY sequence")]
+        self.assertEqual([e["event_type"] for e in events],
+            ["digital.claim","digital.return","reservation.surrender","digital.revoke.result"])
+        self.assertEqual(events[-1]["payload"]["status"],"already_closed")
+        release = self.witness().snapshot["events"][-1]
+        self.assertEqual(release["event_type"],"reservation.release")
+        self.assertEqual(release["payload"]["proof_event_id"],events[2]["event_id"])
+        self.assertEqual((release["payload"]["closing_watermark"],release["payload"]["closing_commit_id"]),
+                         (4,final["commit_id"]))
+        self.assertFalse(self.store.all("completions"))
+        self.d24_r1_reopen()
+        source = self.witness()
+        self.deliver(source,self.exchange(source,5,5))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT state FROM c64_reservations").fetchone()[0],"in_box")
+
+    def test_d24_r1_known_poll_after_both_journals_advance(self):
+        source,digital = self.d23_claim()
+        historical = self.d23_poll(source)
+        original = adopt_portal_poll(*historical)
+        self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,"loans.retain"))
+        self.d24_ack(original)
+        current = adopt_portal_poll(*self.d24_poll(source,1))
+        self.assertEqual(current["contiguous_sequence"],2)
+        self.d24_ack(current)
+        self.stage(self.physical)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,4),adopt=True)
+        before = self.store._desktop_outbox.verify()
+        domain = copy.deepcopy(self.store.all("loans")),copy.deepcopy(self.store.all("completions"))
+        self.assertEqual(adopt_portal_poll(*historical),original)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.assertEqual((self.store.all("loans"),self.store.all("completions")),domain)
+        self.d24_r1_reopen()
+        # Fresh authenticated attempt, exact old durable request/response/receipt.
+        poll,raw,receipt = historical
+        new = prepare_portal_poll(self.store,self.desktop,self.client,self.credential,
+                                  poll.request,witness_key=self.witness_key)
+        reply = self.deliver(self.witness(),_load(poll.request))
+        self.assertEqual(reply,raw)
+        proof = self.inbox.committed_poll_receipt(poll.request,raw,connection=self.server)
+        before = self.store._desktop_outbox.verify()
+        self.assertEqual(adopt_portal_poll(new,raw,proof),original)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.d24_ack(original)
+        self.assertIsNone(adopt_portal_poll(*self.d24_poll(self.witness(),2)))
+
+    def test_d24_r1_competing_commands_and_new_revoke_after_return_deny(self):
+        source,digital = self.d23_claim()
+        adopt_portal_poll(*self.d23_poll(source))
+        payload = self.d24_r1_revoke_payload(digital)
+        def command():
+            try:
+                self.d24_command("digital.revoke",payload)
+                return "issued"
+            except OutboxQuarantined:
+                return "denied"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(lambda _:command(),range(2))),["denied","issued"])
+        freeze = source.snapshot["events"][0]["payload"]
+        with self.assertRaises(OutboxQuarantined):
+            self.d24_command("reservation.fence",{k:freeze[k] for k in ("card_id","generation","handover_id")})
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        adopt_portal_poll(*self.d23_poll(self.witness()))
+        before = self.store._desktop_outbox.verify()
+        with self.assertRaises(OutboxQuarantined):
+            self.d24_command("digital.revoke",payload)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.d24_r1_assert_reserved()
 
 
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.
