@@ -41,6 +41,8 @@ class Contracts:
                             for name in ("messages.schema.json", "events.schema.json")]
         for schema in (messages, events):
             Draft202012Validator.check_schema(schema)
+        self.version = messages["$defs"]["event"]["properties"]["contract_version"]["const"]
+        require(self.version in ("1.0.0","2.0.0"))
         registry = Registry().with_resources((s["$id"], Resource.from_contents(s))
                                              for s in (messages, events))
         self.event = Draft202012Validator({"$ref": messages["$id"] + "#/$defs/event"},
@@ -406,8 +408,9 @@ def state(db):
     return result
 
 
-def initial_state(db, installation_id, peer_id, security_epoch_id, stream_id):
-    return dict(contract_version="1.0.0", installation_id=checked_uuid(installation_id),
+def initial_state(db, installation_id, peer_id, security_epoch_id, stream_id, *, contract_version='1.0.0'):
+    require(contract_version in ('1.0.0','2.0.0'))
+    return dict(contract_version=contract_version, installation_id=checked_uuid(installation_id),
                 peer_id=checked_uuid(peer_id), security_epoch_id=checked_uuid(security_epoch_id),
                 stream_id=checked_uuid(stream_id), guard_revision=1, commit_watermark=0,
                 commit_id=new_uuid(), stream_sequence=0, journal_head_sha256="0"*64,
@@ -541,7 +544,7 @@ class DesktopOutbox:
         require(current["guard_revision"] == current["commit_watermark"] + 1)
         for key in ("installation_id","peer_id","security_epoch_id","stream_id","commit_id"):
             checked_uuid(current[key])
-        require(current["contract_version"] == "1.0.0")
+        require(current["contract_version"] == self.contracts.version)
         require(external_snapshot(self.db) == observed)
         self.external = observed
         self.last_verified = current

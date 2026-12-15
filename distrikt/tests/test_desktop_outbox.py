@@ -24,7 +24,7 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
               for name in ("rfc8785", "jsonschema", "referencing", "rfc3339_validator"))
 
 
-def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None, inbound=False):
+def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None, inbound=False, contract_version='1.0.0'):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     if delivery is not None:
@@ -63,14 +63,15 @@ def provision(store, cards, projected=(), *, identity=None, account_mappings=Non
                           bindings[("loans",loan["id"])] if loan else None,
                           accounts[loan["publisher_id"]] if loan else None))
     first = initial_state(store.db, *(identity if identity is not None else
-                                      (new_uuid() for _ in range(4))))
+                                      (new_uuid() for _ in range(4))),contract_version=contract_version)
     store.db.execute("INSERT INTO main.d20_state VALUES(1,?)", (canonical(first).decode(),))
     store.db.commit()
     durable_replace(guard_path(store.root), {"status": "committed", "state": first})
 
 
-def open_fixture(root):
-    return Store(root, _d20_test_contracts=CONTRACTS)
+def open_fixture(root, *, contract_version='1.0.0'):
+    assert contract_version in ('1.0.0','2.0.0')
+    return Store(root, _d20_test_contracts=CONTRACTS if contract_version == '1.0.0' else CONTRACTS.with_name('v2'))
 
 
 def crash_worker(root, phase):

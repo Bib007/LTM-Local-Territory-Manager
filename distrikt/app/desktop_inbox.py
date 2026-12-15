@@ -11,6 +11,7 @@ import time
 import threading
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from desktop_outbox import (DesktopOutbox, OutboxQuarantined, canonical, digest,
                             delivery_config, delivery_high, elapsed, new_uuid,
@@ -83,6 +84,8 @@ def _event(event, contracts, current, stream, sequence):
     if event["event_type"] == "digital.return":
         # D24 owns revocation reconciliation; no implicit closure here.
         require("revoke_request_id" not in payload)
+        if current["contract_version"] == "2.0.0":
+            require(not payload["complete"] or payload["completion_date"] <= payload["return_date"])
 
 
 def verify_inbox(db, current, contracts):
@@ -339,14 +342,15 @@ def _account(db,publisher,account):
     return row[0]
 
 
-def _date(day,card,loan=None):
-    require(type(day) is str and date.fromisoformat(day).isoformat() == day and day <= date.today().isoformat()
-            and (not card.get("last_completed") or day >= card["last_completed"])
+def _date(day,card,loan=None,*,v2=False,completion_floor=True):
+    today = (datetime.now(ZoneInfo("Europe/Copenhagen")).date() if v2 else date.today())
+    require(type(day) is str and date.fromisoformat(day).isoformat() == day and day <= today.isoformat()
+            and (not completion_floor or not card.get("last_completed") or day >= card["last_completed"])
             and (loan is None or day >= loan["cycle_start"]))
     return day
 
 
-def _physical_rejection(db,store,p,row,mapping,journal):
+def _physical_rejection(db,store,p,row,mapping,journal,*,v2=False):
     """Classify a known, authenticated historical physical request.
 
     Unknown targets with no D-issued projection are not accepted as domain
@@ -394,7 +398,7 @@ def _physical_rejection(db,store,p,row,mapping,journal):
             or datetime.fromisoformat(last["expires_at"].replace("Z","+00:00")) <= datetime.now(timezone.utc)):
         return "scope_revoked"
     try:
-        _date(p["completion_date"],card,loan)
+        _date(p["completion_date"],card,loan,v2=v2)
     except (OutboxQuarantined,ValueError):
         return "invalid_date"
     return None
@@ -419,11 +423,13 @@ def stage_inbound(owner,evidence,sequence):
                            (event["event_id"],event["request_id"],event["operation_id"])).fetchone() is None)
         physical = kind == "physical.retain.request"
         claim = kind == "digital.claim"
+        v2 = event["contract_version"] == "2.0.0"
+        portal_return = None
         row,mapping = _binding(db,p["card_id"],None if claim else p["loan_id"])
         local_card,ownership,card_revision,projection,projected_loan,projected_account = row
         journal = _journal(db,p["card_id"],seen)
         if physical:
-            reason = _physical_rejection(db,store,p,row,mapping,journal)
+            reason = _physical_rejection(db,store,p,row,mapping,journal,v2=v2)
             if reason is not None:
                 require(reason in PHYSICAL_REJECTIONS)
                 ticket.inbound = evidence
@@ -457,7 +463,7 @@ def stage_inbound(owner,evidence,sequence):
             require(store.active_loan(local_card) is None
                     and db.execute("SELECT 1 FROM main.d20_objects WHERE object_id=?",(p["loan_id"],)).fetchone() is None)
             publisher = _account(db,p["publisher_id"],p["account_id"])
-            data = dict(card_id=local_card,publisher_id=publisher,date=_date(p["cycle_date"],card),from_box=True)
+            data = dict(card_id=local_card,publisher_id=publisher,date=_date(p["cycle_date"],card,v2=v2),from_box=True)
             action = "loan.issue"
         else:
             local_loan,revision,cycle = mapping
@@ -467,19 +473,29 @@ def stage_inbound(owner,evidence,sequence):
                     and (revision,cycle) == (p["expected_loan_revision"],p["expected_cycle_revision"]))
             if physical:
                 require(loan["publisher_id"] == _account(db,p["publisher_id"],p["account_id"]))
-            # A05 complete=false deliberately carries no calendar return date.
-            # occurred_at is audit-only. Do not invent a historic S-13 date.
-            require(kind != "digital.return" or p["complete"] is True)
-            completion = new_uuid() if physical else p["completion_id"]
-            require(db.execute("SELECT 1 FROM main.d20_objects WHERE object_id=?",(completion,)).fetchone() is None)
-            data = dict(id=local_loan,date=_date(p["completion_date"],card,loan),
-                        retain=kind != "digital.return",complete=True)
+            if kind == "digital.return" and v2:
+                day = _date(p["return_date"],card,loan,v2=True,completion_floor=False)
+                completed = (_date(p["completion_date"],card,loan,v2=True)
+                             if p["complete"] else None)
+                require(completed is None or completed <= day)
+                portal_return = (day,completed)
+                completion = p.get("completion_id")
+                data = dict(id=local_loan,date=day,retain=False,complete=p["complete"])
+            else:
+                # V1 incomplete returns remain fail-closed; no date can be invented.
+                require(kind != "digital.return" or p["complete"] is True)
+                completion = new_uuid() if physical else p["completion_id"]
+                data = dict(id=local_loan,date=_date(p["completion_date"],card,loan,v2=v2),
+                            retain=kind != "digital.return",complete=True)
+            if completion is not None:
+                require(db.execute("SELECT 1 FROM main.d20_objects WHERE object_id=?",(completion,)).fetchone() is None)
             action = "loan.finish"
         ticket.inbound = evidence
         ticket.inbound_card = local_card
         ticket.inbound_mutating = True
         try:
-            local_loan = store._mutate(action,data)["id"]
+            local_loan = store._mutate(action,data,portal_return=portal_return,
+                                       portal_calendar=v2)["id"]
         finally:
             ticket.inbound_mutating = False
         new_completions = [ident for (module,ident),(before,after) in ticket.changes.items()

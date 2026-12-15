@@ -95,11 +95,14 @@ class PairingTests(unittest.TestCase):
         cls.pins = material(cls.folder)
         cls.hello = json.loads((ROOT / "shared/contracts/v1/examples.json").read_text())["positive_sync"][0]
 
+    CONTRACT_VERSION = "1.0.0"
+
     def setUp(self):
-        self.path = self.enterContext(development_store("small"))
+        self.path = self.enterContext(development_store("small",contract_version=self.CONTRACT_VERSION,
+            service_timezone="Europe/Copenhagen" if self.CONTRACT_VERSION == "2.0.0" else None))
         with closing(sqlite3.connect(self.path)) as db:
             portal_id, epoch_id = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
-        self.binding = Binding(uid(), portal_id, epoch_id, self.pins["desktop"], self.pins["portal"])
+        self.binding = Binding(uid(), portal_id, epoch_id, self.pins["desktop"], self.pins["portal"], self.CONTRACT_VERSION)
         self.key = ed25519.Ed25519PrivateKey.generate()
         self.now = int(time.time())
         self.ticks = 1000.0
@@ -151,7 +154,8 @@ class PairingTests(unittest.TestCase):
                 key_file=self.folder / (self.cert_name(binding.desktop_pin) + ".key"),
                 challenge_id=challenge, code=code, desktop_id=binding.desktop_id,
                 portal_id=binding.portal_id, epoch_id=binding.epoch_id,
-                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin)
+                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin,
+                contract_version=binding.contract_version)
             args["portal_proof"] = sign_local_proof(
                 self.folder / (self.cert_name(binding.portal_pin) + ".key"), challenge, code, binding)
         except (PeerDenied, AccessDenied):

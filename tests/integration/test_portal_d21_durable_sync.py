@@ -143,6 +143,7 @@ class CommittedSource:
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
+        self.CONTRACT_VERSION = "2.0.0" if self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
         super().setUp()
         self.credential = self.pair()
         self.dstream,self.pstream = uid(),uid()
@@ -193,10 +194,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             fixture.provision(store,[(self.digital,"desktop"),(self.physical,"desktop")],
                 identity=(*self.binding.identity()[:3],self.dstream),
                 account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
-                inbound=self._testMethodName.startswith('test_d23_'))
+                inbound=self._testMethodName.startswith('test_d23_'),contract_version=self.CONTRACT_VERSION)
         finally:
             store.close()
-        self.store = fixture.open_fixture(self.root)
+        self.store = fixture.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
         self.addCleanup(lambda:self.store.close())
         self.inbox = self.new_inbox()
         self.inbox.provision()
@@ -253,7 +254,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         return CommittedSource(self,snapshot,window)
 
     def sync_message(self, endpoint, body):
-        return dict(contract_version="1.0.0",installation_id=self.binding.desktop_id,
+        return dict(contract_version=self.binding.contract_version,installation_id=self.binding.desktop_id,
                     peer_id=self.binding.portal_id,security_epoch_id=self.binding.epoch_id,
                     request_id=uid(),operation_id=uid(),idempotency_key=uid(),
                     occurred_at=datetime.fromtimestamp(self.now,timezone.utc).isoformat().replace("+00:00","Z"),
@@ -261,7 +262,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
     def exchange(self,source,first,last):
         events = copy.deepcopy(source.snapshot["events"][first-1:last])
-        batch = dict(contract_version="1.0.0",installation_id=self.binding.desktop_id,
+        batch = dict(contract_version=self.binding.contract_version,installation_id=self.binding.desktop_id,
                      peer_id=self.binding.portal_id,security_epoch_id=self.binding.epoch_id,
                      stream_id=self.dstream,from_sequence=first,to_sequence=last,events=events)
         return self.sync_message("/v1/sync/exchange",dict(receive_after=dict(stream_id=self.pstream,sequence=0),
@@ -326,7 +327,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             installation_id=self.binding.portal_id,epoch_id=self.binding.epoch_id,session_id=uid(),
             auth_revision=1,origin="https://test.invalid",server_signing_kid="test",
             server_encryption_kid="test",nonce_id=uid(),issued_at=self.now,expires_at=self.now+30,
-            request_hash="test")
+            request_hash="test",contract_version=self.binding.contract_version)
 
     def material_evidence(self,source,data):
         body = {k:data[k] for k in ("card_id","generation","card_revision","projection_revision")}

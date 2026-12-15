@@ -635,9 +635,20 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         elif changed:self._undo=None
         return result
 
-    def _mutate(self, action, data, *, geographic=False, ib_address_only=False, portal_return=None):
+    def _mutate(self, action, data, *, geographic=False, ib_address_only=False, portal_return=None, portal_calendar=False):
         if portal_return is not None and action != 'loan.finish':
             raise ValueError('Portal-afleveringsdato kræver loan.finish.')
+        if portal_calendar and action not in ('loan.issue','loan.finish'):
+            raise ValueError('Ugyldig Portal-kalenderhandling.')
+        def loan_day(value):
+            if not portal_calendar:
+                return valid_day(value)
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            result = valid_day(value,future=True)
+            if result != value or result > datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat():
+                raise ValueError('Ugyldig Portal-dato.')
+            return result
         # Domain boundary also applies in shared-login mode and to direct Store calls.
         # Never allow generic note actions to change a system IB review.
         if (action in ('note.save','note.resolve','note.task','note.complete','note.reply.delete','note.reply.read')
@@ -814,7 +825,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if not publisher:
                     ident = self._mutate('publisher.save', {'name': name})['id']
                     publisher = self.require('publishers', ident)
-            day = valid_day(data.get('date'))
+            day = loan_day(data.get('date'))
             initial = bool(data.get('initial', False))
             if not initial and config.get('folder_enabled', True) is not False and not c['in_folder'] and data.get('from_box') is not True:
                 raise ValueError('Læg kortet i mappen først, eller vælg registrering af et eksisterende udlån.')
@@ -918,7 +929,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             # Only the private authenticated inbox can supply separate closure
             # and completion dates. Public paper actions retain their single day.
             if portal_return is None:
-                day = valid_day(data.get('date'))
+                day = loan_day(data.get('date'))
                 completion_day = day
             else:
                 from datetime import datetime

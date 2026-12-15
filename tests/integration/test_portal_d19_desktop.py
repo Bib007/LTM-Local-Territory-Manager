@@ -84,7 +84,8 @@ class DesktopBindingTests(fixture.PairingTests):
     def local_binding(self, credential, port, desktop_pin=None):
         return LocalBinding(self.binding.desktop_id, self.binding.portal_id,
                             self.binding.epoch_id, credential,
-                            desktop_pin or self.pins["desktop"], self.pins["portal"], port)
+                            desktop_pin or self.pins["desktop"], self.pins["portal"], port,
+                            contract_version=self.binding.contract_version)
 
     def local_connect(self, credential, name="desktop"):
         return self.desktop.open_transport(credential, ca_file=self.folder / "ca.pem",
