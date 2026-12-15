@@ -931,7 +931,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 day = loan_day(data.get('date'))
                 completion_day = day
             else:
-                    from zoneinfo import ZoneInfo
+                from zoneinfo import ZoneInfo
                 service_today = datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat()
                 day = valid_day(portal_return[0], future=True)
                 completion_day = (valid_day(portal_return[1], future=True)
