@@ -21,7 +21,6 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
    await page.goto(fixture.origin);await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill('Fiktiv-password-123');await page.locator('#loginForm button').click();
    await page.waitForFunction(()=>typeof state!=='undefined'&&state&&SinceLogin.status==='ready');
-   await page.waitForFunction(()=>state.profile.user.onboarded||document.querySelector('[data-profile=welcome-done]'));
    const welcome=page.locator('[data-profile=welcome-done]');if(await welcome.count()){await welcome.click();await page.locator('dialog[open]').waitFor({state:'hidden'});}
    return page;
   }
