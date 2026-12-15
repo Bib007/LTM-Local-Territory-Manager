@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import time
+import threading
 from dataclasses import dataclass
 from datetime import date
 
@@ -279,6 +280,7 @@ def adopt_portal_poll(poll, response_raw, receipt):
                 stage_inbound(owner,evidence,seq)
         current = owner.verify()
         poll.final_check()
+        require(owner.verify() == current)
         require(_check_prefix(owner.db,events) == len(events))
         if not events:
             return None
@@ -323,7 +325,8 @@ def stage_inbound(owner,evidence,sequence):
     """Private, one-event Store domain operation; never a generic write scope."""
     ticket = owner.active
     try:
-        require(ticket is not None and ticket.phase == "domain" and owner.db.in_transaction
+        require(ticket is not None and ticket.thread_id == threading.get_ident()
+                and ticket.phase == "domain" and owner.db.in_transaction
                 and not ticket.denied and ticket.assignment is None and ticket.delivery is None
                 and ticket.inbound is None and not ticket.changes and not ticket.retained)
         evidence.poll.final_check()
