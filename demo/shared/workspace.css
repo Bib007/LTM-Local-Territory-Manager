@@ -565,3 +565,4 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .sinceLogin h2{margin-top:0}.recapTimeline{margin-top:8px}.recapTimeline>summary{cursor:pointer;font-weight:600}
 .recapNews{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 .recapNews p{margin:6px 0 10px}.recapNews button{max-width:100%;white-space:normal}
+.recapNewsPreview{display:block;width:min(100%,320px);padding:4px;margin:6px 0 10px}.recapNewsPreview img,.recapNewsLarge{display:block;width:100%;height:auto}.recapNewsLarge{max-width:100%;max-height:75vh;object-fit:contain}

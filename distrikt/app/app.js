@@ -1191,14 +1191,7 @@ const SinceLogin={
  key:null,data:null,status:'idle',request:0,
  context(){return JSON.stringify([state?.profile?.user?.id||null,state?.profile?.permissions?.slice().sort()||null]);},
  allowed(){return !state?.profile||ProfilesUI.has('activity.recap')||ProfilesUI.has('users.manage','roles.manage');},
- news(lang){
-  // Versioned and independent of login events. Keep the beta news for the
-  // corresponding stable version, not for older or later product versions.
-  const version=String(state?.version||'');
-  if(!/^1\.16\.0(?:-beta\.[3-9]\d*|-beta\.[1-9]\d+)?$/.test(version)||!canSeePublisherCards())return '';
-  const t=(da,en)=>lang==='en'?en:da;
-  return `<aside class="recapNews"><strong>${t('Nyhed','What’s new')} · ${t('Søg efter specifik forkynder','Search for a specific publisher')}</strong><p>${t('Under Daglig brug kan du vælge en bestemt forkynder og se, hvilke distriktskort vedkommende har fået udleveret.','In Territory desk, you can select a specific publisher and see which territory cards they currently have on loan.')}</p><button type="button" data-action="publisher-cards">${ui('Se specifik forkynders kort')}</button></aside>`;
- },
+ news(lang){return ReleaseNews.render(state.version,{lang,has:(...rights)=>ProfilesUI.has(...rights)});},
  panel(){
   if(!this.allowed())return '';
   const lang=I18n.language(),t=(da,en)=>lang==='en'?en:da;
@@ -1211,7 +1204,7 @@ const SinceLogin={
    const fmt=at=>new Date(at).toLocaleString(lang==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'short'});
    const period=`<p class="hint">${esc(fmt(data.previous_login_at))} – ${esc(fmt(data.login_at))}</p>`;
    if(!data.events.length)body=period+`<p>${t('Ingen ændringer siden sidste login.','No changes since your previous login.')}</p>`;
-   else body=period+`<p><strong>${data.events.length}</strong> ${t(data.events.length===1?'handling':'handlinger',data.events.length===1?'action':'actions')}</p><details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(data.events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
+   else body=period+`<p><strong>${data.events.length}</strong> ${t(data.events.length===1?'handling':'handlinger',data.events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret','territories assigned')} · ${data.returned} ${t('kort indleveret','territories returned')}`:''}</p><details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(data.events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
   }
   return `<section class="panel sinceLogin" aria-labelledby="sinceLoginHeading"><h2 id="sinceLoginHeading">${ui('Sket siden sidst')}</h2>${body}${this.news(lang)}</section>`;
  },

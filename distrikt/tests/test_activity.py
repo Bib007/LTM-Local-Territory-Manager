@@ -104,3 +104,42 @@ class ActivityTests(unittest.TestCase):
         preview = restore.preview(data)
         restore.apply(preview['token'])
         self.assertEqual(self.store.get('notes',event['id']),event)
+
+    def test_multi_issue_return_and_failed_write_are_exact(self):
+        second = self.store.mutate('card.save', {'number': 'FIK-28'})['id']
+        base = {'card_id': self.card, 'additional_card_ids': [second],
+                'publisher_id': self.person, 'date': self.day(10), 'from_box': True}
+        before = self.store.activity()
+        with self.assertRaises(ValueError):
+            self.store.mutate('loan.issue', {**base, 'additional_card_ids': ['missing']})
+        self.assertEqual(self.store.activity(), before)
+        self.assertFalse(self.store.all('loans'))
+        result = self.store.mutate('loan.issue', base)
+        issued = self.store.activity()[0]
+        self.assertEqual({row['id'] for row in issued['details'] if row['module']=='loans'},
+                         set(result['ids']))
+        self.assertEqual({entry['card'] for entry in issued['assignments']}, {'FIK-27','FIK-28'})
+        self.store.mutate('loan.finish', {'id': result['ids'][0], 'date':self.day(1),
+                                          'complete':True, 'retain':False})
+        event = self.store.activity()[0]
+        self.assertEqual(event['assignments'][0]['position'], 'Kort i kassen')
+        self.assertTrue(event['assignments'][0]['complete'])
+        self.assertEqual({row['id'] for row in event['details'] if row['module']=='loans'},
+                         {result['ids'][0]})
+        self.assertTrue(any(row['module']=='completions' for row in event['details']))
+        self.store.mutate('workflow.undo', {'expected_revision':self.store.revision})
+        self.assertEqual(self.store.activity()[0]['action'], 'workflow.undo')
+        self.assertEqual(self.store.get('notes', issued['id']), issued)
+        self.assertTrue(self.store.active_loan(self.card))
+
+    def test_recap_domains_do_not_reveal_derived_card_changes(self):
+        from activity import recap_event
+        self.store.mutate('ib.save', {'card_id':self.card,'road':'FICTIONAL_PRIVATE','number':'88','date':self.day(2)})
+        event=self.store.activity()[0]
+        self.assertIsNone(recap_event(event,{'cards.view','loans.view','activity.recap'}))
+        allowed=recap_event(event,{'cards.view','ib.view','activity.recap'})
+        self.assertTrue(allowed['actor_hidden'])
+        self.assertNotIn('count',allowed)
+        self.assertNotIn('FICTIONAL_PRIVATE',str(allowed))
+        self.assertNotIn('batches',allowed)
+        self.assertIsNone(recap_event({'action':'delete','count':1}, {'activity.recap','notes.view'}))
