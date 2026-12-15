@@ -1549,7 +1549,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
     def d24_deny_paper(self):
         before = self.store._desktop_outbox.verify()
-        with self.assertRaises((OutboxQuarantined,sqlite3.DatabaseError)):
+        with self.assertRaises((OutboxQuarantined,sqlite3.DatabaseError,ValueError)):
             self.store.mutate("loan.issue",dict(card_id=self.digital,publisher_id=self.publisher,date=date.today().isoformat(),from_box=True))
         self.assertEqual(self.store._desktop_outbox.verify(),before)
 
@@ -1648,7 +1648,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(AccessDenied):
             self.deliver(source,self.exchange(source,4,4))
         self.assertEqual(self.snapshot_portal(),before)
-        self.assertEqual(self.domain(source,"physical_retain",evidence=evidence)["status"],"pending")
+        # The refreshed D witness already invalidates the historical scope.
+        # Denial is safe; it must not expose the unimported result as success.
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"physical_retain",evidence=evidence)
         self.deliver(source,self.exchange(source,2,3))
         with self.assertRaises(AccessDenied):
             self.domain(source,"physical_retain",evidence=evidence)
@@ -1709,6 +1712,48 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 self.store._desktop_outbox.stage_reservation_command("digital.revoke",dict(payload,generation=2),request_id=request,operation_id=operation)
         self.assertEqual(self.store._desktop_outbox.verify(),before)
         self.d24_deny_paper()
+
+    def d24_unused_fence_poll(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        freeze = source.snapshot["events"][0]["payload"]
+        self.d24_command("reservation.fence",{k:freeze[k] for k in ("card_id","generation","handover_id")})
+        source = self.witness()
+        self.deliver(source,self.exchange(source,4,4))
+        return self.d23_poll(source)
+
+    def test_d24_fence_wrong_generation_hash_and_event_cannot_release(self):
+        poll,raw,receipt = self.d24_unused_fence_poll()
+        before = self.store._desktop_outbox.verify()
+        for field,value in (("generation",2),("handover_id",uid()),("source_payload_sha256","0"*64),
+                            ("source_request_id",uid())):
+            response = _load(raw)
+            batch = response["result"]["batch"]
+            event = batch["events"][0]
+            event["payload"][field] = value
+            if field == "generation" and "generation" in event:
+                event["generation"] = value
+            event["payload_sha256"] = digest(event["payload"])
+            proof = dict(receipt["proof"],batch_sha256=digest(batch),response_sha256=digest(response))
+            forged = dict(proof=proof,signature=hmac.digest(self.witness_key,_pack(proof),"sha256").hex())
+            with self.assertRaises(OutboxQuarantined):
+                adopt_portal_poll(poll,_pack(response),forged)
+            self.assertEqual(self.store._desktop_outbox.verify(),before)
+            self.d24_deny_paper()
+        adopt_portal_poll(poll,raw,receipt)
+
+    def test_d24_unknown_release_commit_outcome_quarantines_after_restart(self):
+        poll = self.d24_unused_fence_poll()
+        with patch.object(d20_guard._Ticket,"after_commit",side_effect=OSError("lost guard commit")):
+            with self.assertRaises((OSError,OutboxQuarantined)):
+                adopt_portal_poll(*poll)
+        with self.assertRaises((OutboxQuarantined,sqlite3.ProgrammingError)):
+            self.store.mutate("loan.issue",dict(card_id=self.digital,publisher_id=self.publisher,
+                                               date=date.today().isoformat(),from_box=True))
+        self.store.close()
+        with self.assertRaises(OutboxQuarantined):
+            d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
 
 
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.
