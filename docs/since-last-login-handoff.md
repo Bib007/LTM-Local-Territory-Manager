@@ -38,3 +38,26 @@
   use a safe history fallback from the shared implementation.
 - Synthetic unit and HTTP tests are included; execute the focused tests and
   real browser scenarios on a checked-out candidate. No production data.
+
+## Verification at this milestone
+
+- Original cursor failure reproduced in a local Python replay of the exact
+  original cursor expressions (synthetic account/session fixture, not the
+  full server).
+- Six isolated tests passed locally against GitHub-blob-verified copies of
+  `login_window.py` and `profile_recap.py`: first/legacy lease, DST boundaries,
+  rollback, 450+ events and duplicate IDs, count/detail permission parity,
+  empty/first login. The recap dependencies were synthetic stubs. Both files
+  also compiled. This is not a full checkout or HTTP test run.
+- Full synthetic account/HTTP regression cases added in
+  `test_since_login.py`, `test_profiles_integration.py` and
+  `test_remember_login.py`. Run with
+  `python -m unittest discover -s distrikt/tests -p test_since_login.py -v`,
+  then the two integration modules and the required CI suite. No results for
+  those complete suites or real browser screenshots are claimed.
+- Local GitHub clone was blocked by the environment's network/DNS. Draft
+  CHANGE HISTORY PR #293 provides `ActivityView` and `activity.project` but
+  is not yet approved/merged into develop. Reuse those components after merge.
+  Do not merge this draft as a finished feature or release it.
+- Recheck package exclusions for private visit metadata, clock rollback and
+  write-failure handling, and legacy remembered-session UI messaging.
