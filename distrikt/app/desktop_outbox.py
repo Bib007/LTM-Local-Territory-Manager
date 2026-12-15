@@ -329,7 +329,14 @@ def registry_hash(db):
         names += ("d21_config","d21_delivery")
     if has_inbox(db):
         names += ("d23_inbox",)
-    return digest([rows(db,"main."+name) for name in names])
+    values = [rows(db,"main."+name) for name in names]
+    if has_inbox(db):
+        from desktop_inbox import d24_enabled, D24_SCHEMA
+        if d24_enabled(db):
+            schema = db.execute("SELECT sql FROM main.sqlite_master WHERE name='d23_inbox'").fetchone()[0]
+            require(schema == D24_SCHEMA.strip().rstrip(";").replace("main.d23_inbox","d23_inbox"))
+            values.append(["D24-fresh-v2",schema])
+    return digest(values)
 
 
 def domain_hash(db):

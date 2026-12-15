@@ -26,7 +26,8 @@ def source_command(db, event, kind):
                and e['request_id']==p['source_request_id']]
     require(len(matches)==1)
     source = matches[0]
-    require(source['payload_sha256']==p['source_payload_sha256']
+    require((event['request_id'],event['operation_id'])==(source['request_id'],source['operation_id'])
+            and source['payload_sha256']==p['source_payload_sha256']
             and all(source['payload'][k]==p[k] for k in ('card_id','generation')))
     return source
 
@@ -37,6 +38,8 @@ def validate_result(db, event):
     freeze = generation(db,p['card_id'])['payload']
     require(p['generation']==freeze['generation'])
     prior = _events(db,'d23_inbox','envelope')
+    if kind in ('digital.revoke.result','reservation.fence.result'):
+        require(not any(e['event_type']==kind and e['payload'].get('source_request_id')==p['source_request_id'] for e in prior))
     if kind=='digital.revoke.result':
         command = source_command(db,event,'digital.revoke')
         require(command['payload']['loan_id']==p['loan_id'])

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 import copy
+import json
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -1629,6 +1630,85 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.d24_deny_paper()
         adopt_portal_poll(*poll)
         self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",(self.digital,)).fetchone()[0],"desktop")
+
+    def test_d24_physical_result_requires_projection_and_current_scope(self):
+        self.stage(self.physical)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,1))
+        physical = dict(source.snapshot["events"][0]["payload"],generation=None)
+        evidence = self.d22_action_evidence(source,physical,"loans.physical.retain")
+        self.assertEqual(self.domain(source,"physical_retain",evidence=evidence)["status"],"pending")
+        adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(len(self.store.all("completions")),1)
+        source = self.witness()
+        self.assertEqual([e["event_type"] for e in source.snapshot["events"]],
+                         ["physical.loan.project","projection.invalidate","physical.loan.project","physical.retain.result"])
+        # A reordered result cannot skip the missing invalidation/projection.
+        before = self.snapshot_portal()
+        with self.assertRaises(AccessDenied):
+            self.deliver(source,self.exchange(source,4,4))
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertEqual(self.domain(source,"physical_retain",evidence=evidence)["status"],"pending")
+        self.deliver(source,self.exchange(source,2,3))
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"physical_retain",evidence=evidence)
+        self.deliver(source,self.exchange(source,4,4))
+        self.assertEqual(self.domain(source,"physical_retain",evidence=evidence)["status"],"committed")
+        self.deliver(source,self.exchange(source,4,4))
+        self.assertEqual(len(self.store.all("completions")),1)
+        loan = self.store.active_loan(self.physical)
+        self.store.mutate("loan.finish",dict(id=loan["id"],date=date.today().isoformat(),complete=False,retain=False))
+        source = self.witness()
+        self.deliver(source,self.exchange(source,5,5))
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"physical_retain",evidence=evidence)
+
+    def test_d24_more_than_one_hundred_events_and_restart_without_cursor_jump(self):
+        source,digital = self.d23_claim()
+        for revision in range(1,102):
+            self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,"loans.retain",
+                loan_revision=revision,cycle_revision=revision,completion_date=self.d23_v2_day()))
+        poll = self.d23_poll(source)
+        first = adopt_portal_poll(*poll)
+        self.assertEqual(first["contiguous_sequence"],100)
+        self.d24_ack(first)
+        # Actual guarded Store reopen, original immutable events and receipts.
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+        source = self.witness()
+        last = adopt_portal_poll(*self.d24_poll(source,100))
+        self.assertEqual(last["contiguous_sequence"],102)
+        self.assertEqual(len(self.store.all("completions")),101)
+        self.d24_ack(last)
+        self.d24_ack(first)  # known old ACK cannot lower accepted high-water
+        self.assertIsNone(adopt_portal_poll(*self.d24_poll(self.witness(),102)))
+        self.d24_deny_paper()
+
+    def test_d24_return_wins_revoke_race_and_changed_command_is_denied(self):
+        source,digital = self.d23_claim()
+        first = adopt_portal_poll(*self.d23_poll(source))
+        self.d24_ack(first)
+        loan = self.store.active_loan(self.digital)
+        external = self.store.db.execute("SELECT object_id FROM d20_objects WHERE module='loans' AND local_id=?",(loan["id"],)).fetchone()[0]
+        payload = dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
+        request,operation = self.d24_command("digital.revoke",payload)
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=True))
+        source = self.witness()
+        raw = self.deliver(source,self.exchange(source,4,4))
+        ack = adopt_portal_poll(*self.d24_poll(source,1))
+        self.assertEqual(ack["contiguous_sequence"],3)
+        self.assertEqual(len(self.store.all("completions")),1)
+        events = [json.loads(r[0]) for r in self.store.db.execute("SELECT envelope FROM d23_inbox")]
+        self.assertEqual(events[-1]["payload"]["status"],"already_closed")
+        before = self.store._desktop_outbox.verify()
+        with self.store.transaction():
+            self.store._desktop_outbox.stage_reservation_command("digital.revoke",payload,request_id=request,operation_id=operation)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        with self.assertRaises(OutboxQuarantined):
+            with self.store.transaction():
+                self.store._desktop_outbox.stage_reservation_command("digital.revoke",dict(payload,generation=2),request_id=request,operation_id=operation)
+        self.assertEqual(self.store._desktop_outbox.verify(),before)
+        self.d24_deny_paper()
 
 
 # Reuse fixture setup/ceremony, not the inherited D19 test suite.

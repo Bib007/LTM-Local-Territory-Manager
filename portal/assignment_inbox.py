@@ -441,7 +441,7 @@ class SyntheticInbox:
                             else:
                                 require(number > accepted_high and number <= self._sent_high(db))
                                 fresh = api._verified_ack(ack)
-                                checks.append(lambda: api._fresh(fresh))
+                                checks.append(lambda: api._fresh_all((fresh,)))
                             result["accepted_ack"] = ack
                             if number == portal_high:
                                 for card,generation,handover in db.execute(

@@ -1,8 +1,8 @@
 """D23 synthetic P->D reception. Never a production sync/restore authority.
 
 Only a pre-provisioned D20/D21 fixture, its exact D19 TLS socket, and the
-separate committed Portal witness may enter this adapter. D24 owns conflict
-resolution/ACK adoption at P, and D66 owns general projection/identity flows.
+separate committed Portal witness may enter this adapter. D24 adds exact lifecycle proofs and ACK adoption at P; D66 owns general
+projection/identity flows.
 """
 import hashlib
 import hmac
@@ -310,7 +310,8 @@ def adopt_portal_poll(poll, response_raw, receipt):
 
     Exact retries return the existing commit ID. A denied later event leaves
     the earlier committed prefix intact, but this call publishes no ACK.
-    P-side ACK adoption/reconciliation is deliberately not enabled here.
+    A subsequent bounded retry can recover its original exact commit proof.
+    P adopts that ACK only through its separate guarded ACK transaction.
     """
     require(type(poll) is _Poll and type(receipt) is dict and receipt.keys() == {"proof","signature"})
     evidence = _Evidence(poll,response_raw,canonical(receipt["proof"]),receipt["signature"])

@@ -194,8 +194,8 @@ def portal_outbox_high(db, binding, stream):
 def read_portal_prefix(db, binding, stream, *, maximum, after=0):
     """Read the first unacknowledged prefix inside a D21 verified scope.
 
-    D23 has no durable commit witness yet, so receive_after=0 remains the
-    only supported cursor. Never delete rows or advance a cursor.
+    D24's guarded dispatcher authorizes the cursor against its exact durable
+    ACK journal. This reader never deletes history or advances a cursor.
     """
     require_sync_domain(db)
     require(db.in_transaction)
