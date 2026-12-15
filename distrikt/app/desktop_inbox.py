@@ -10,7 +10,7 @@ import json
 import time
 import threading
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 
 from desktop_outbox import (DesktopOutbox, OutboxQuarantined, canonical, digest,
                             delivery_config, delivery_high, elapsed, new_uuid,
@@ -24,6 +24,8 @@ except ModuleNotFoundError:
 MAX_BODY = 8 * 1024 * 1024
 EVENTS = frozenset(("digital.claim", "digital.retain", "digital.return",
                     "physical.retain.request"))
+PHYSICAL_REJECTIONS = frozenset(("loan_closed","loan_changed","wrong_borrower",
+                                 "scope_revoked","stale_card","invalid_date","conflict"))
 REVISION_FIELDS = ("generation", "card_revision", "loan_revision", "cycle_revision",
                    "auth_revision")
 D23_SCHEMA = """
@@ -107,7 +109,30 @@ def verify_inbox(db, current, contracts):
                              (local_loan,)).fetchone()
         require(mapping is not None and mapping[0] == event["payload"]["loan_id"])
         if event["event_type"] == "physical.retain.request":
-            checked_uuid(completion)
+            # The result is itself part of the same durable D20 commit/outbox.
+            # No completion mapping is created for an authenticated rejection.
+            results = [json.loads(row[0])["payload"] for row in db.execute(
+                "SELECT e.body FROM main.d20_events e JOIN main.d20_commits c "
+                "ON json_extract(e.body,'$.operation_id')=c.operation_id "
+                "AND json_extract(e.body,'$.request_id')=c.request_id "
+                "WHERE c.commit_id=? AND json_extract(e.body,'$.event_type')='physical.retain.result'",
+                (commit_id,))]
+            require(len(results) == 1)
+            result = results[0]
+            p = event["payload"]
+            require((result["source_request_id"],result["source_payload_sha256"],
+                     result["card_id"],result["loan_id"]) ==
+                    (event["request_id"],event["payload_sha256"],p["card_id"],p["loan_id"]))
+            if completion is None:
+                require(result["status"] == "rejected" and result["reason_code"] in PHYSICAL_REJECTIONS
+                        and not any(k in result for k in ("completion_id","committed_loan_revision",
+                                                           "committed_cycle_revision")))
+            else:
+                checked_uuid(completion)
+                require(result["status"] == "committed" and result["reason_code"] == "none"
+                        and result["completion_id"] == completion
+                        and result["committed_loan_revision"] == p["expected_loan_revision"]+1
+                        and result["committed_cycle_revision"] == p["expected_cycle_revision"]+1)
         else:
             require(completion == event["payload"].get("completion_id"))
         if completion is not None:
@@ -321,6 +346,60 @@ def _date(day,card,loan=None):
     return day
 
 
+def _physical_rejection(db,store,p,row,mapping,journal):
+    """Classify a known, authenticated historical physical request.
+
+    Unknown targets with no D-issued projection are not accepted as domain
+    requests. Only committed local evidence can authorize a mutation. A
+    rejection is a terminal result for this request, not ownership release.
+    """
+    local_card,ownership,card_revision,projection,projected_loan,projected_account = row
+    local_loan,revision,cycle = mapping
+    # Require the peer to have received a D-issued projection of this exact
+    # card/loan before the poll's witnessed D-stream watermark. Never infer
+    # physical authority from a P-supplied loan ID alone.
+    projected = [e["payload"] for e in journal if e["event_type"] == "physical.loan.project"
+                 and e["payload"]["loan_id"] == p["loan_id"]]
+    require(bool(projected))
+    last = projected[-1]
+    if (p["actor_account_id"] != p["account_id"] or
+            any(last[k] != p[k] for k in ("publisher_id","account_id"))):
+        return "wrong_borrower"
+    card = store.get("cards",local_card)
+    loan = store.get("loans",local_loan)
+    active = store.active_loan(local_card)
+    if active and active["id"] != local_loan:
+        return "loan_changed"
+    if not loan or loan.get("returned") or not active:
+        return "loan_closed"
+    if loan["card_id"] != local_card or ownership != "desktop":
+        return "conflict"
+    if not card or card.get("planned") or card.get("archived") or card.get("in_folder"):
+        return "stale_card"
+    if (revision,cycle) != (p["expected_loan_revision"],p["expected_cycle_revision"]):
+        return "loan_changed"
+    if card_revision != p["expected_card_revision"] or last["card_revision"] != card_revision:
+        return "stale_card"
+    if (last["loan_revision"],last["cycle_revision"]) != (revision,cycle):
+        return "loan_changed"
+    account = db.execute("SELECT local_publisher_id FROM main.d20_accounts "
+                         "WHERE publisher_id=? AND account_id=?",(p["publisher_id"],p["account_id"])).fetchone()
+    if account is None or account[0] != loan["publisher_id"] or not store.get("publishers",account[0]):
+        return "scope_revoked"
+    # The fixture has no independent D66/F33 account authority store. A
+    # cleared/replaced projection or expired original scope cannot authorize
+    # this request, even with an otherwise unchanged loan.
+    if (last["auth_revision"] != p["auth_revision"] or projected_account != p["account_id"]
+            or projected_loan != p["loan_id"] or last["projection_revision"] != projection
+            or datetime.fromisoformat(last["expires_at"].replace("Z","+00:00")) <= datetime.now(timezone.utc)):
+        return "scope_revoked"
+    try:
+        _date(p["completion_date"],card,loan)
+    except (OutboxQuarantined,ValueError):
+        return "invalid_date"
+    return None
+
+
 def stage_inbound(owner,evidence,sequence):
     """Private, one-event Store domain operation; never a generic write scope."""
     ticket = owner.active
@@ -342,20 +421,20 @@ def stage_inbound(owner,evidence,sequence):
         claim = kind == "digital.claim"
         row,mapping = _binding(db,p["card_id"],None if claim else p["loan_id"])
         local_card,ownership,card_revision,projection,projected_loan,projected_account = row
-        card = store.require("cards",local_card)
-        require(not card.get("planned") and not card.get("archived") and not card.get("in_folder"))
         journal = _journal(db,p["card_id"],seen)
         if physical:
-            require(ownership == "desktop" and projected_loan == p["loan_id"]
-                    and projected_account == p["account_id"] and p["actor_account_id"] == p["account_id"]
-                    and card_revision == p["expected_card_revision"])
-            projected = [e["payload"] for e in journal if e["event_type"] == "physical.loan.project"]
-            require(bool(projected))
-            last = projected[-1]
-            require(all(last[k] == p[k] for k in ("loan_id","publisher_id","account_id","auth_revision"))
-                    and (last["card_revision"],last["projection_revision"],last["loan_revision"],last["cycle_revision"]) ==
-                        (card_revision,projection,p["expected_loan_revision"],p["expected_cycle_revision"]))
-        else:
+            reason = _physical_rejection(db,store,p,row,mapping,journal)
+            if reason is not None:
+                require(reason in PHYSICAL_REJECTIONS)
+                ticket.inbound = evidence
+                ticket.inbound_card = local_card
+                ticket.inbound_rejection = reason
+                ticket.inbound_result = (event,mapping[0],None,True)
+                evidence.poll.final_check()
+                return
+        card = store.require("cards",local_card)
+        require(not card.get("planned") and not card.get("archived") and not card.get("in_folder"))
+        if not physical:
             require(ownership == "reserved" and projected_loan is None and projected_account is None)
             trio = [e for e in journal if e["event_type"] in
                     ("reservation.freeze","card.projection.upsert","reservation.grant")]
@@ -430,12 +509,20 @@ def persist_inbound(ticket,current):
     mapped = db.execute("SELECT object_id,revision,cycle_revision FROM main.d20_objects "
                         "WHERE module='loans' AND local_id=?",(local_loan,)).fetchone()
     require(mapped is not None and mapped[0] == p["loan_id"])
-    if kind == "digital.claim":
+    reason = ticket.inbound_rejection
+    if reason is not None:
+        require(physical and kind == "physical.retain.request" and reason in PHYSICAL_REJECTIONS
+                and completion is None and not ticket.changes and not ticket.retained
+                and not ticket.external_ids)
+        ticket._append_event(current,"physical.retain.result",dict(
+            source_request_id=event["request_id"],source_payload_sha256=event["payload_sha256"],
+            card_id=p["card_id"],loan_id=p["loan_id"],status="rejected",reason_code=reason))
+    elif kind == "digital.claim":
         require(tuple(mapped[1:]) == (1,1))
     else:
         require(tuple(mapped[1:]) == (p["expected_loan_revision"]+1,
             p["expected_cycle_revision"]+int(kind != "digital.return")))
-    if physical:
+    if physical and reason is None:
         # Reuse D21's existing fictional projection builder after D20's
         # invalidation, not a new general D66 projection writer.
         revision = db.execute("SELECT card_revision FROM main.d20_cards WHERE local_id=?",
