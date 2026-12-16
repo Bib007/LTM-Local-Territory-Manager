@@ -22,6 +22,8 @@ EVENT_TYPES = frozenset(("reservation.freeze", "card.projection.upsert",
                          "reservation.grant", "physical.loan.project",
                          "projection.invalidate", "digital.revoke", "reservation.fence",
                          "reservation.release", "physical.retain.result"))
+D66_EVENT_TYPES = frozenset(("ib.case.result", "authorization.snapshot", "authorization.revoke",
+                            "account.disable", "group.status.project"))
 IDENTITY = ("installation_id", "peer_id", "security_epoch_id", "contract_version")
 REVISIONS = ("generation", "card_revision", "loan_revision", "cycle_revision", "auth_revision")
 
@@ -66,12 +68,13 @@ def _batch(batch, expected, stream, committed):
     # Refuse gaps and mixed old/new ranges. An entirely old range is only a
     # retry candidate: the future inbox must compare every durable receipt.
     require(first == committed + 1 or last <= committed)
+    allowed = EVENT_TYPES | D66_EVENT_TYPES if expected[-1] == V2 else EVENT_TYPES
     seen = set()
     for seq, event in enumerate(events, first):
         _identity(event, expected)
         require(event["stream_id"] == stream
                 and _sequence(event["stream_sequence"], minimum=1) == seq
-                and event["event_type"] in EVENT_TYPES
+                and event["event_type"] in allowed
                 and event["event_id"] not in seen
                 and _hash(event["payload"]) == event["payload_sha256"])
         seen.add(event["event_id"])

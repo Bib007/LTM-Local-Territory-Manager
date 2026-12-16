@@ -71,11 +71,20 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id):
             "SELECT card_id,ownership,card_revision,projection_revision FROM main.d20_cards ORDER BY card_id")]
         inbound = ([list(r) for r in outbox.db.execute("SELECT sequence,envelope,commit_id FROM main.d23_inbox ORDER BY sequence")]
                    if outbox.db.execute("SELECT 1 FROM sqlite_master WHERE name='d23_inbox'").fetchone() else [])
+        from desktop_inbox import ib_enabled
+        decisions = ([tuple(row) for row in outbox.db.execute("""
+            SELECT d.result_event_id,i.envelope_sha256 FROM main.d66_ib_cases d
+            JOIN main.d23_inbox i ON i.sequence=d.sequence WHERE d.result_event_id IS NOT NULL
+            ORDER BY d.result_event_id
+        """)] if ib_enabled(outbox.db) else [])
+        from desktop_directory import enabled as directory_enabled
+        directory_admin = ([row[0] for row in outbox.db.execute("SELECT event_id FROM main.d66_directory_admin ORDER BY event_id")]
+                           if directory_enabled(outbox.db) else [])
         require(len(events) == current["stream_sequence"] and outbox.verify() == current)
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return dict(state=current, events=events, cards=cards, credential_id=credential_id,
                 desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin,
-                inbound=inbound)
+                inbound=inbound, ib_decisions=decisions, directory_admin=directory_admin)
 
 @dataclass(frozen=True, repr=False)
 class _SyntheticAttempt:

@@ -24,7 +24,9 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
               for name in ("rfc8785", "jsonschema", "referencing", "rfc3339_validator"))
 
 
-def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None, inbound=False, contract_version='1.0.0', reconciliation=False):
+def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None,
+              inbound=False, contract_version='1.0.0', reconciliation=False, ib_front=None,
+              directory_groups=(), publisher_ids=None):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     if delivery is not None:
@@ -35,13 +37,24 @@ def provision(store, cards, projected=(), *, identity=None, account_mappings=Non
         from desktop_inbox import D23_SCHEMA, D24_SCHEMA
         assert not reconciliation or contract_version == "2.0.0"
         store.db.executescript(D24_SCHEMA if reconciliation else D23_SCHEMA)
+    if ib_front is not None:
+        from desktop_inbox import D66_CONFIG, D66_CASES
+        assert inbound and reconciliation and contract_version == "2.0.0"
+        store.db.executescript(D66_CONFIG+D66_CASES)
+        store.db.execute("INSERT INTO d66_ib_config VALUES (1,?)", (ib_front,))
+    if directory_groups:
+        from desktop_directory import SCHEMA as DIRECTORY_SCHEMA, ADMIN_SCHEMA
+        assert inbound and reconciliation and contract_version == "2.0.0"
+        store.db.executescript(DIRECTORY_SCHEMA+ADMIN_SCHEMA)
+        store.db.executemany("INSERT INTO d66_directory_groups VALUES(?,?,?)",directory_groups)
     bindings = {}
     account_mappings = account_mappings or {}
+    publisher_ids = (publisher_ids or {}) | {local: binding[0] for local,binding in account_mappings.items()}
     for module in OBJECT_MODULES:
         legacy = "settings" if module == "main" else module
         for record in store.all(legacy, deleted=True) + store.all(legacy):
-            ident = (account_mappings[record["id"]][0]
-                     if module == "publishers" and record["id"] in account_mappings else new_uuid())
+            ident = publisher_ids.get(record["id"]) if module == "publishers" else None
+            ident = ident or new_uuid()
             store.db.execute("INSERT INTO main.d20_objects VALUES(?,?,?,?,?)",
                              (module, record["id"], ident, 1, int(module == "loans")))
             bindings[(module, record["id"])] = ident

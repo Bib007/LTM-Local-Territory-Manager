@@ -295,6 +295,20 @@ def verify_schema(db):
             require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d23_inbox)")) ==
                     ("sequence","event_id","request_id","operation_id","envelope","envelope_sha256",
                      "commit_id","watermark","local_loan_id","completion_id"))
+            from desktop_inbox import ib_enabled, d24_enabled, D66_CONFIG, D66_CASES
+            if ib_enabled(db):
+                require(d24_enabled(db))
+                for name, schema in (("d66_ib_config", D66_CONFIG), ("d66_ib_cases", D66_CASES)):
+                    expected.add(name)
+                    sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name=?", (name,)).fetchone()
+                    require(sql is not None and sql[0] == schema.rstrip(";").replace("main." + name, name))
+            from desktop_directory import enabled, SCHEMA as DIRECTORY_SCHEMA, ADMIN_SCHEMA
+            if enabled(db):
+                require(d24_enabled(db))
+                for name, schema in (("d66_directory_groups", DIRECTORY_SCHEMA), ("d66_directory_admin", ADMIN_SCHEMA)):
+                    expected.add(name)
+                    sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name=?", (name,)).fetchone()
+                    require(sql is not None and sql[0] == schema.rstrip(";").replace("main." + name, name))
         elif module == "notes":
             expected.add("task_images")
         actual = set(tuple(row) for row in db.execute(
@@ -331,11 +345,19 @@ def registry_hash(db):
         names += ("d23_inbox",)
     values = [rows(db,"main."+name) for name in names]
     if has_inbox(db):
-        from desktop_inbox import d24_enabled, D24_SCHEMA
+        from desktop_inbox import d24_enabled, D24_SCHEMA, ib_enabled
         if d24_enabled(db):
             schema = db.execute("SELECT sql FROM main.sqlite_master WHERE name='d23_inbox'").fetchone()[0]
             require(schema == D24_SCHEMA.strip().rstrip(";").replace("main.d23_inbox","d23_inbox"))
             values.append(["D24-fresh-v2",schema])
+        if ib_enabled(db):
+            front = db.execute("SELECT singleton,front FROM main.d66_ib_config").fetchall()
+            require(len(front) == 1 and front[0][0] == 1
+                    and type(front[0][1]) is bytes and 0 < len(front[0][1]) <= 2*1024*1024)
+            values.extend((["D66-IB",hashlib.sha256(front[0][1]).hexdigest()], rows(db,"main.d66_ib_cases")))
+        from desktop_directory import enabled
+        if enabled(db):
+            values.append(["D66-directory",rows(db,"main.d66_directory_groups"),rows(db,"main.d66_directory_admin")])
     return digest(values)
 
 
@@ -518,7 +540,8 @@ class DesktopOutbox:
                 ticket = self.active
                 if not ticket.denied and self.db.in_transaction:
                     if (ticket.phase == "persisting" and self.internal and database == "main"
-                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits", "d21_delivery", "d23_inbox")):
+                            and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits",
+                                         "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin")):
                         return ok
                     if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
                         return ok
@@ -768,6 +791,8 @@ class _Ticket:
         self.inbound_mutating = False
         self.inbound_result = None
         self.inbound_rejection = None
+        self.ib_decision = None
+        self.directory = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -977,13 +1002,24 @@ class _Ticket:
             require(not changed and not self.retained and self.assignment is None)
             delivery_changed = self._persist_delivery(current)
         if self.inbound is not None:
+            from desktop_inbox import IB_REQUESTS, persist_inbound
+            receipt_only = IB_REQUESTS | {"digital.revoke.result", "reservation.fence.result", "reservation.surrender"}
             require(self.assignment is None and self.delivery is None
                     and (bool(changed) if self.inbound_rejection is None
-                         and self.inbound_result[0]["event_type"] not in
-                         ("digital.revoke.result","reservation.fence.result","reservation.surrender") else not changed))
-            from desktop_inbox import persist_inbound
+                         and self.inbound_result[0]["event_type"] not in receipt_only else not changed))
             persist_inbound(self,current)
-        if not changed and self.assignment is None and not delivery_changed and not command_changed and self.inbound is None:
+        if self.ib_decision is not None:
+            require(not changed and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is None)
+            from desktop_inbox import persist_ib_decision
+            persist_ib_decision(self,current)
+        if self.directory is not None:
+            require(not changed and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.ib_decision is None)
+            from desktop_directory import persist
+            persist(self,current)
+        if (not changed and self.assignment is None and not delivery_changed and not command_changed
+                and self.inbound is self.ib_decision is self.directory is None):
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -1083,6 +1119,9 @@ class _Ticket:
                 and not record.get("area_id") and not record.get("in_folder"))
         # Explicit fixture-only material. No real geometry, S-12 or addresses.
         asset_bytes = b"%PDF-fixture"
+        from desktop_inbox import ib_enabled
+        if ib_enabled(self.db):
+            asset_bytes = self.db.execute("SELECT front FROM main.d66_ib_config WHERE singleton=1").fetchone()[0]
         detail = dict(base=dict(number=record["number"],name=record["name"],area="",
             boundary_simplified=[[[0,0],[0,1],[1,1],[0,0]]],visit_count=0,
             last_completed_date=record.get("last_completed")),addresses=[],street_lines=[],
@@ -1112,6 +1151,12 @@ class _Ticket:
                 projection_revision=? WHERE local_id=?""",(projection+1,local_id))
             self._append_event(current,"reservation.freeze",freeze)
             binding = {k:v for k,v in freeze.items() if k != "paper_removed"}
+            if ib_enabled(self.db):
+                # This fixture has no IB catalogue. Only an actually empty local
+                # catalogue can be represented by its authoritative empty list.
+                require(self.db.execute("""SELECT 1 FROM ib.records WHERE deleted_at IS NULL
+                    AND json_extract(payload,'$.card_id')=?""", (local_id,)).fetchone() is None)
+                common.update(ib_entries=[],ib_count=0)
             self._append_event(current,"card.projection.upsert",
                 dict(common,scope="digital_reservation",generation=generation,handover_id=freeze["handover_id"]))
             self._append_event(current,"reservation.grant",dict(binding,projection_revision=projection+1))
