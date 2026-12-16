@@ -43,7 +43,7 @@ def files():
         for p in sorted((SRC/section).rglob('*')):
             if not p.is_file() or '__pycache__' in p.parts:continue
             if p.is_symlink():raise ValueError('Symlink not allowed in release: '+str(p))
-            if p.suffix in BLOCKED_SUFFIXES or p.name in BLOCKED_NAMES or p.name.startswith('accounts-before-restore-'):raise ValueError('Private/runtime file in source tree: '+str(p))
+            if p.suffix in BLOCKED_SUFFIXES or p.name in BLOCKED_NAMES or p.name.startswith(('accounts-before-restore-','login-visit-')):raise ValueError('Private/runtime file in source tree: '+str(p))
             if account_backup(p.read_bytes()):raise ValueError('Private account backup in source tree: '+str(p))
             relative=p.relative_to(SRC).as_posix()
             if any(part.startswith('.') for part in p.relative_to(SRC).parts):continue

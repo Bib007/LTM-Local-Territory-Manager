@@ -1,0 +1,93 @@
+'use strict';
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
+const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');
+const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+(async()=>{
+ const child=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'fixtures/activity_server.py')],{stdio:['ignore','pipe','inherit']});
+ let browser;
+ try{
+  const fixture=await new Promise((resolve,reject)=>{
+   const lines=createInterface({input:child.stdout}),timer=setTimeout(()=>reject(Error('Fixture timed out')),15000);
+   lines.once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line));});
+   child.once('exit',code=>reject(Error('Fixture exited '+code)));
+  });
+  const engine=process.env.LTM_BROWSER_ENGINE==='webkit'?webkit:chromium;
+  browser=await engine.launch({...((engine===chromium)?{args:['--no-sandbox']}:{}),...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});
+  const errors=[];
+  async function login(name,viewport,language,theme){
+   const context=await browser.newContext({viewport,hasTouch:viewport.width<500});
+   await context.addInitScript(({language,theme})=>{localStorage.setItem('ltm-language',language);localStorage.setItem('ltm-appearance',theme);},{language,theme});
+   await context.route('**/*',route=>{assert.equal(new URL(route.request().url()).origin,fixture.origin);return route.continue();});
+   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
+   await page.goto(fixture.origin);await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill('Fiktiv-password-123');await page.locator('#loginForm button').click();
+   await page.waitForFunction(()=>typeof state!=='undefined'&&state&&SinceLogin.status==='ready');
+   const welcome=page.locator('[data-profile=welcome-done]');if(await welcome.count()){await welcome.click();await page.locator('dialog[open]').waitFor({state:'hidden'});}
+   return page;
+  }
+  async function screenshot(page,name){
+   if(!process.env.LTM_BROWSER_OUTPUT)return;
+   fs.mkdirSync(process.env.LTM_BROWSER_OUTPUT,{recursive:true});
+   await page.screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,name+'.png'),fullPage:true});
+  }
+  async function newsLayout(page){
+   const news=page.locator('.sinceLogin .recapNews');
+   assert.equal(await news.count(),1);
+   assert.ok(await news.isVisible());
+   assert.equal(await news.evaluate(el=>{
+    const a=el.getBoundingClientRect(),b=el.closest('.sinceLogin').getBoundingClientRect();
+    return getComputedStyle(el).position!=='fixed'&&a.width>0&&a.height>0&&
+      a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;
+   }),true,'Product news must remain inside recap, not become the global fixed sidebar');
+  }
+  const admin=await login('Fiktiv admin',{width:1440,height:1000},'da','light');
+  const panel=admin.locator('.sinceLogin');
+  await panel.getByText('Se ændringer',{exact:true}).click();
+  assert.ok(await panel.locator('.activityEvent').count()>=5);
+  assert.match(await panel.innerText(),/Fiktiv Person/);
+  assert.doesNotMatch(await panel.innerText(),/Fiktiv hemmelig vej/);
+  await newsLayout(admin);
+  await screenshot(admin,'activity-recap-da-light');
+  const loan=panel.locator('.activityEvent').filter({hasText:'Kort udleveret'}).first();
+  const link=loan.locator('[data-activity-target]').first();await link.click();
+  await admin.locator('dialog[open]').waitFor();assert.match(await admin.locator('dialog h2').innerText(),/F101/);
+  await admin.keyboard.press('Escape');
+  await panel.locator('.recapNews button').click();
+  assert.match(await admin.locator('dialog h2').innerText(),/Se specifik forkynders kort/);
+  await admin.locator('#lookupPublisherName').fill('Fiktiv Person');
+  await admin.locator('[data-publisher-option]').first().click();
+  assert.match(await admin.locator('#publisherCardsResults').innerText(),/Fiktiv Person/);
+  assert.match(await admin.locator('#publisherCardsResults').innerText(),/F101/);
+  await screenshot(admin,'activity-publisher-lookup-da-light');
+  if(process.env.LTM_BROWSER_OUTPUT)await admin.locator('dialog[open]').screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,'activity-publisher-lookup-dialog-da-light.png')});
+  await admin.keyboard.press('Escape');
+  // Same events, real history endpoint, and stable period after refresh.
+  const before=await admin.evaluate(async()=>await(await api('/api/profiles/since-login')).json());
+  await admin.reload();await admin.waitForFunction(()=>typeof SinceLogin!=='undefined'&&SinceLogin.status==='ready');
+  assert.deepEqual(await admin.evaluate(async()=>await(await api('/api/profiles/since-login')).json()),before);
+  await admin.evaluate(async()=>{const result=await(await api('/api/activity')).json();Workspace.activityData=result.items;openDialog(Workspace.activity(),I18n.language());});
+  await admin.locator('#activitySearch').fill('F101');assert.ok(await admin.locator('.activityEvent:not([hidden])').count()>0);
+  await screenshot(admin,'activity-history-da-light');
+  const reader=await login('Fiktiv læser',{width:390,height:844},'en','dark');
+  const small=reader.locator('.sinceLogin');await small.getByText('View changes',{exact:true}).click();
+  assert.match(await small.innerText(),/1 territory assigned/);
+  assert.doesNotMatch(await small.innerText(),/Fiktiv Person|Do-not-call|Fiktiv offentlig|Fiktiv admin|Shared login/);
+  assert.equal(await small.locator('.recapNews').count(),0);
+  await small.locator('.activityEvent').filter({hasText:'Territory assigned'}).locator('[data-activity-target]').first().click();
+  assert.match(await reader.locator('dialog[open] h2').innerText(),/F101/);
+  assert.doesNotMatch(await reader.locator('dialog[open]').innerText(),/Fiktiv Person/);
+  await reader.keyboard.press('Escape');
+  assert.equal(await reader.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await screenshot(reader,'activity-recap-en-dark-mobile');
+  const first=await login('Fiktiv ny',{width:390,height:844},'en','light');
+  assert.match(await first.locator('.sinceLogin').innerText(),/first login/);
+  assert.equal(await first.locator('.activityEvent').count(),0);
+  const empty=await login('Fiktiv ny',{width:390,height:844},'en','light');
+  assert.match(await empty.locator('.sinceLogin').innerText(),/No changes since your previous login/);
+  const mobileAdmin=await login('Fiktiv admin',{width:390,height:844},'en','dark');
+  await newsLayout(mobileAdmin);
+  assert.equal(await mobileAdmin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await screenshot(mobileAdmin,'activity-news-en-dark-mobile');
+  assert.deepEqual(errors,[]);
+  console.log('Real activity/recap browser checks passed');
+ }finally{if(browser)await browser.close();child.kill();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

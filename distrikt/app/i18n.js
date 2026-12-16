@@ -418,7 +418,7 @@ const I18n={
   "Nye opgaver":"New tasks",
   "Nye opfølgninger":"New follow-ups",
   "Kort blevet for gamle":"Newly overdue cards",
-  "Se forkynderens kort":"View publisher’s cards",
+  "Se specifik forkynders kort":"View a specific publisher’s cards",
   "Ingen kort er udleveret til denne forkynder.":"This publisher has no cards on loan.",
   "Se på vejkort":"View on street map",
   "Ingen forkyndere matcher.":"No matching publishers.",

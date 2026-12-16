@@ -9,6 +9,7 @@ module.exports=async(browser,out)=>{
   await context.route('**/*',async route=>{
    const u=new URL(route.request().url());assert.equal(u.hostname,'ltm.print.test');
    const json=v=>route.fulfill({contentType:'application/json',body:JSON.stringify(v)});
+   if(u.pathname==='/api/profiles/since-login')return json({events:[],previous_login_at:null,login_at:'2026-12-15T12:00:00+00:00',first_login:true,issued:0,returned:0,extra:{},forced:false});
    if(u.pathname==='/api/state')return json(state);
    if(u.pathname==='/api/geo')return json({addresses:[],roads:[],buildings:[],info:{},status:{},main_boundary:{points:[]}});
    if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});
