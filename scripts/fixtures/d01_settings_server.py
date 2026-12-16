@@ -1,0 +1,23 @@
+"""Disposable D01 server, accounts and settings; no production data."""
+import json, signal, sys, tempfile
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'distrikt/app'))
+from server import Server
+from store import Store
+
+with tempfile.TemporaryDirectory(prefix='ltm-d01-') as root:
+    store=Store(root)
+    store.mutate('card.save',{'number':'F101','name':'Fiktivt kort','temporary':True})
+    store.mutate('setup.onboarding.save',{'answers':{'mode':'desk','boundary':'later','cards':'numbers','ib':'later'},'tour_completed':True})
+    server=Server(('127.0.0.1',0),store)
+    accounts=server.accounts
+    accounts.bootstrap('Fiktiv admin','Fiktiv-password-123')
+    admin=accounts.login('Fiktiv admin','Fiktiv-password-123','admin')
+    role=accounts.save_role(admin,'Kun forbindelser',['connections.manage'])
+    accounts.save_user(admin,'Fiktiv begrænset',[role],password='Fiktiv-password-456')
+    restricted=accounts.login('Fiktiv begrænset','Fiktiv-password-456','restricted')
+    cookie=lambda token:{'name':server.profiles.cookie,'value':token,'url':server.origin}
+    signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
+    print(json.dumps({'origin':server.origin,'admin':cookie(admin),'restricted':cookie(restricted)}),flush=True)
+    try:server.serve_forever()
+    finally:server.server_close();store.close()
