@@ -503,9 +503,11 @@ class SyntheticInbox:
 
         No socket or Desktop callback may be provided by the caller. A new
         process has no local window and must contact D before new mutations.
-        No sync reply, browser endpoint, restore recovery or D24/D66 action.
+        A v2 claim still requires the existing authoritative reservation,
+        exact account and projection proofs, and the original local window.
         """
-        require(operation in ("retain","return","physical_retain"))
+        require(operation in ("retain","return","physical_retain")
+                or (operation == "claim" and self.binding.contract_version == V2))
         permit = self._local_window
         require(type(permit) is _LocalDomainWindow)
         return self._domain(operation,connection=None,source=permit.source,

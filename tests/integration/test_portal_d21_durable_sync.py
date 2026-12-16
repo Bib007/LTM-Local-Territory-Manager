@@ -162,7 +162,8 @@ class CommittedSource:
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
-        self.CONTRACT_VERSION = "2.0.0" if self._testMethodName.startswith(("test_d23_v2_","test_d24_")) else "1.0.0"
+        lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
+        self.CONTRACT_VERSION = "2.0.0" if lifecycle or self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
         if self._testMethodName == "test_d23_v2_service_year_split_return_delayed_sync":
             instant = datetime(date.today().year-1,8,31,21,59,50,tzinfo=timezone.utc)
             self.fixture_now = int(instant.timestamp())
@@ -172,26 +173,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.credential = self.pair()
         self.dstream,self.pstream = uid(),uid()
         self.witness_key = secrets.token_bytes(32)
-        listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
-        listener.bind(("127.0.0.1",0))
-        listener.listen(1)
-        listener.settimeout(5)
-        local = self.local_binding(self.credential,listener.getsockname()[1])
+        self.listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
+        self.listener.bind(("127.0.0.1",0))
+        self.listener.listen(1)
+        self.listener.settimeout(5)
+        local = self.local_binding(self.credential,self.listener.getsockname()[1])
         self.desktop.provision(local,**self.signed_local("pair",local))
         self.tls = self.acceptor("portal")
-        def accept():
-            raw,_ = listener.accept()
-            raw.settimeout(5)
-            try:
-                return self.tls.wrap(raw,binding=self.binding,credential_id=self.credential)
-            except BaseException:
-                raw.close()
-                raise
-        pool = self.enterContext(ThreadPoolExecutor(max_workers=1))
-        future = pool.submit(accept)
-        self.client = self.enterContext(self.local_connect(self.credential))
-        self.server = self.enterContext(future.result(timeout=5))
-        self.client.settimeout(5)
+        self.connect_desktop()
         self.accounts = [(fixture_id("account",i),fixture_id("publisher",i)) for i in (1,2)]
         with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
             db.execute("PRAGMA foreign_keys=ON")
@@ -226,8 +215,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             fixture.provision(store,guarded_cards,
                 identity=(*self.binding.identity()[:3],self.dstream),
                 account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
-                inbound=self._testMethodName.startswith(('test_d23_','test_d24_')),contract_version=self.CONTRACT_VERSION,
-                reconciliation=self._testMethodName.startswith("test_d24_"))
+                inbound=lifecycle or self._testMethodName.startswith('test_d23_'),
+                contract_version=self.CONTRACT_VERSION,reconciliation=lifecycle)
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
@@ -238,6 +227,22 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def acceptor(self, name):
         return BoundPortalTLS(ca_file=self.folder/"ca.pem",cert_file=self.folder/(name+".pem"),
                               key_file=self.folder/(name+".key"))
+
+    def connect_desktop(self):
+        def accept():
+            raw,_ = self.listener.accept()
+            raw.settimeout(5)
+            try:
+                return self.tls.wrap(raw,binding=self.binding,credential_id=self.credential)
+            except BaseException:
+                raw.close()
+                raise
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(accept)
+            self.client = self.enterContext(self.local_connect(self.credential))
+            self.server = self.enterContext(future.result(timeout=5))
+        self.client.settimeout(5)
 
     def new_inbox(self, *, binding=None, credential=None, tls=None):
         return SyntheticInbox(self.path,self.registry,binding or self.binding,credential or self.credential,
@@ -1777,6 +1782,108 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         loan = self.store.active_loan(self.digital)
         external = self.store.db.execute("SELECT object_id FROM d20_objects WHERE module='loans' AND local_id=?",(loan["id"],)).fetchone()[0]
         return dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
+
+    def test_d66_c64_offline_return_interrupted_import_and_lost_ack(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        digital = source.snapshot["events"][1]["payload"]
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        self.client.close()
+        self.server.close()
+        self.store.close()
+
+        def offline(operation,evidence,actor=0):
+            return self.inbox.offline_domain(operation,session=self.session(actor),evidence=evidence)
+
+        claim = self.claim_evidence(source,digital)
+        claimed = offline("claim",claim)
+        self.assertEqual(offline("claim",claim),claimed)
+        with self.assertRaises(AccessDenied):
+            offline("claim",self.claim_evidence(source,digital),actor=1)
+        day = self.d23_v2_day()
+        retain = self.d22_action_evidence(source,digital,"loans.retain",completion_date=day)
+        offline("retain",retain)
+        with self.assertRaises(AccessDenied):
+            offline("return",self.d22_action_evidence(source,digital,"loans.return",complete=True,
+                completion_date=day))
+        returned = self.d22_action_evidence(source,digital,"loans.return",complete=True,
+            loan_revision=2,cycle_revision=2,completion_date=day)
+        closed = offline("return",returned)
+        self.assertEqual(offline("return",returned),closed)
+        loan_id = claimed["loan_id"]
+        with closing(sqlite3.connect(self.path)) as db:
+            history = db.execute("SELECT o.envelope FROM c64_outbox o JOIN events e ON e.event_id=o.event_id "
+                                 "ORDER BY e.stream_sequence").fetchall()
+        events = [_load(row[0]) for row in history]
+        self.assertEqual([e["event_type"] for e in events],
+                         ["digital.claim","digital.retain","digital.return"])
+
+        self.store = d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+        self.tls = self.acceptor("portal")
+        self.inbox = self.new_inbox()
+        self.connect_desktop()
+        source = self.witness()
+        poll,raw,receipt = self.d24_poll(source,0)
+        original = d20_guard._Ticket.before_commit
+
+        def interrupt_return(ticket):
+            if ticket.inbound_result[0]["event_type"] == "digital.return":
+                raise RuntimeError("interrupted before Desktop return commit")
+            original(ticket)
+
+        with patch.object(d20_guard._Ticket,"before_commit",interrupt_return):
+            with self.assertRaisesRegex(RuntimeError,"interrupted before Desktop return commit"):
+                adopt_portal_poll(poll,raw,receipt)
+        prefix = adopt_portal_poll(*self.d24_poll(source,0,maximum=2))
+        self.assertEqual(prefix["contiguous_sequence"],2)
+        self.assertEqual(len(self.store.all("completions")),1)
+        with self.assertRaises(AccessDenied):
+            self.d24_ack(dict(prefix,contiguous_sequence=3,committed_watermark=3))
+        self.d24_ack(prefix)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",
+                                               (self.digital,)).fetchone()[0],"reserved")
+
+        self.d24_r1_reopen()
+        closure = adopt_portal_poll(*self.d24_poll(self.witness(),2))
+        self.assertEqual(closure["contiguous_sequence"],3)
+        self.assertNotEqual(closure["commit_id"],prefix["commit_id"])
+        message,reply = self.d24_ack(closure,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),message),reply)
+        surrender = adopt_portal_poll(*self.d24_poll(self.witness(),3))
+        self.assertEqual(surrender["contiguous_sequence"],4)
+        self.d24_ack(surrender)
+        source = self.witness()
+        release = self.exchange(source,4,4)
+        reply = self.deliver(source,release,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),release),reply)
+
+        self.assertIsNone(self.store.active_loan(self.digital))
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",
+                                               (self.digital,)).fetchone()[0],"desktop")
+        imported = self.store.db.execute("SELECT envelope,completion_id FROM d23_inbox "
+                                         "ORDER BY sequence").fetchall()
+        self.assertEqual([(row[0].encode(),) for row in imported[:3]],history)
+        self.assertEqual([row[1] for row in imported[:3]],
+                         [None]+[e["payload"]["completion_id"] for e in events[1:]])
+        self.assertEqual(len(self.store.all("completions")),2)
+        from pdf_export import allocation_rows
+        service_day = date.fromisoformat(day)
+        report = allocation_rows(self.store.state(),service_day.year+int(service_day.month>=9))
+        number = self.store.require("cards",self.digital)["number"]
+        self.assertEqual([a["completed"] for row in report if row["number"]==number
+                          for a in row["allocations"]],[day,day])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT active,loan_revision,cycle_revision,return_event_id "
+                "FROM c64_loans WHERE loan_id=?",(loan_id,)).fetchall(),[(0,3,2,events[2]["event_id"])])
+            self.assertEqual(db.execute("SELECT state FROM c64_reservations WHERE card_id=?",
+                (digital["card_id"],)).fetchone(),("in_box",))
+            self.assertEqual(db.execute("SELECT envelope FROM c64_outbox o JOIN events e "
+                "ON e.event_id=o.event_id WHERE e.stream_sequence<=3 ORDER BY e.stream_sequence").fetchall(),history)
+            self.assertEqual(db.execute("SELECT count(*) FROM c64_closures WHERE release_event_id IS NOT NULL"
+                ).fetchone(),(1,))
 
     def test_d24_r1_three_returns_shared_ack_lost_reply_and_restart(self):
         for card in self.digital_cards:
