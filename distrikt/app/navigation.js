@@ -72,7 +72,7 @@ const Navigation={
   const icon=key=>'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+icons[key]+'</svg>';
   const allowed=name=>typeof ProfilesUI==='undefined'||ProfilesUI.pageAllowed(name);
   const groups=this.groups.map(([name,items],i)=>{
-   if(name==='Hjælp')return `<div class="navcaption">${esc(I18n.text(name).toUpperCase())}</div>${this.guideLink()}${this.feedbackLink()}`;
+   if(name==='Hjælp')return `<div class="navcaption">${esc(I18n.text(name).toUpperCase())}</div>${this.guideLink()}${this.feedbackLink()}${allowed('Indstillinger')&&(typeof ProfilesUI==='undefined'||ProfilesUI.settingsAllowed('general'))?`<button type="button" class="navExternal" data-welcome="open" ${I18n.attribute('title','Opsætningsguide')}><span aria-hidden="true" class="navIcon">↻</span><span class="navExternalLabel">${esc(I18n.text('Opsætningsguide'))}</span></button>`:''}`;
    const buttons=items.map((item,j)=>{
     if(!allowed(item[1]))return '';
     const count=item[1]==='Opfølgninger'&&typeof GeoUI!=='undefined'&&GeoUI.loaded?Workspace.followupItems().length:null;
