@@ -1,5 +1,11 @@
 # Ændringslog
 
+## 1.16.0-beta.3 · 2026-12-16
+
+- **Ændringshistorik:** Se læsbare hændelser med tidspunkt, relevante detaljer og links til de poster, du har adgang til.
+- **Sket siden sidst:** Oversigten viser ændringer siden dit forrige login. Den bliver stående på forsiden og følger dine rettigheder.
+- **Forkynderopslag:** Knappen hedder nu Se specifik forkynders kort. Nyheden vises på forsiden for brugere med adgang.
+
 ## 1.16.0-beta.2 · 2026-12-11
 
 - **Daglig brug:** Knappen Se forkynderens kort er flyttet hen ved siden af Udlever og Aflever og matcher deres design. Hvert kort vises i sin egen boks med udleveringsdato og tid siden udlevering.
