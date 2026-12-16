@@ -9,7 +9,8 @@ import time
 import unicodedata
 import uuid
 from copy import deepcopy
-from datetime import datetime,timedelta,timezone
+from datetime import datetime,timezone
+from login_window import window_at, restore_window
 from concurrent_edits import reconcile
 from pathlib import Path
 from contextlib import contextmanager
@@ -175,7 +176,8 @@ class ProfileAccounts(GuideAccounts):
                 remaining=record['until']-self.wall_clock()
                 if remaining>0:
                     session={'user':user['id'],'expires':now+remaining,'seen':now,'remembered_credential':record['credential'],
-                             'guide_assignment':deepcopy(record.get('assignment'))}
+                             'guide_assignment':deepcopy(record.get('assignment')),
+                             'login_window':restore_window(record.get('login_window'))}
                     self.sessions[token]=session
             if not session:raise PermissionError('Sign in again')
         user=self.data['users'].get(session['user'])
@@ -247,29 +249,36 @@ class ProfileAccounts(GuideAccounts):
             if not user or user.get('disabled') or not valid:raise PermissionError('Incorrect login')
             self.attempts.pop(client,None);self.account_attempts.pop(account,None)
             if _verify_only:return user['id']
-            previous_login=(user.get('recap_since') or user.get('last_login')) if can_see_recap(self._permissions(self.data,user)) else None
-            login_at=datetime.fromtimestamp(self.wall_clock(),timezone.utc).isoformat(timespec='microseconds')
+            window=window_at(user.get('last_login'),self.wall_clock())
             data=self._copy()
-            account=data['users'][user['id']]
-            account['last_login']=login_at
-            account['recap_since']=previous_login
-            write_private(self.path,data)
-            self.data=data
+            data['users'][user['id']]['last_login']=window[1]
             token=secrets.token_urlsafe(40)
+            # Do not advance the account marker if persisting the remembered
+            # lease fails. A token is not disclosed until both writes succeed.
+            if remember:
+                self.remembered.issue(token,user['id'],self._credential_id(user),
+                                      user.get('intro',{}).get('assigned'),login_window=window)
+            try:
+                write_private(self.path,data)
+            except OSError:
+                if remember:self.remembered.revoke(token)
+                raise
+            self.data=data
             self.sessions={k:v for k,v in self.sessions.items() if v['expires']>now}
             if len(self.sessions)>=100:self.sessions.pop(next(iter(self.sessions)))
-            if remember:self.remembered.issue(token,user['id'],self._credential_id(user),user.get('intro',{}).get('assigned'))
             self.sessions[token]={'user':user['id'],'expires':now+(REMEMBER_LIFETIME if remember else SESSION_LIFETIME),'seen':now,'guide_assignment':deepcopy(user.get('intro',{}).get('assigned')),
+                                  'login_window':window,
                                   **({'remembered_credential':self._credential_id(user)} if remember else {})}
             return token
 
     def login_window(self,token):
         with self.lock:
-            _,user=self._session(token)
-            upper=max(filter(None,(user.get('last_login'),user.get('recap_reset_at'))),default=None)
-            return user.get('recap_since'),upper,bool(user.get('recap_reset_at'))
+            session,_=self._session(token)
+            previous,current=restore_window(session.get('login_window'))
+            return previous,current,bool(session.get('recap_forced'))
 
     def reset_recap(self,token,ident):
+        """Compatibility for the old modal: replay only an actual lease window."""
         with self.lock:
             self.authorize(token,'users.manage')
             user=self.data['users'].get(ident) if isinstance(ident,str) else None
@@ -277,28 +286,19 @@ class ProfileAccounts(GuideAccounts):
             self.require_user_edit(token,user,user['roles'])
             if not can_see_recap(self._permissions(self.data,user)):
                 raise ValueError('Brugeren skal have adgang til Sket siden sidst.')
-            current=datetime.fromtimestamp(self.wall_clock(),timezone.utc)
-            data=self._copy()
-            account=data['users'][ident]
-            account['recap_since']=(user.get('recap_since') or user.get('recap_last_since')
-                                    or (current-timedelta(days=7)).isoformat(timespec='microseconds'))
-            account['recap_reset_at']=current.isoformat(timespec='microseconds')
-            write_private(self.path,data)
-            self.data=data
+            for session in self.sessions.values():
+                if session['user']==ident and session['expires']>self.clock():
+                    previous,current=restore_window(session.get('login_window'))
+                    if previous is not None and current is not None:
+                        session['recap_forced']=True
 
     def acknowledge_recap(self,token,login_at):
+        """Closing the old modal never consumes or moves a login interval."""
         with self.lock:
-            _,user=self._session(token)
-            since,upper,_=self.login_window(token)
-            if not can_see_recap(self._permissions(self.data,user)) or not isinstance(login_at,str) or login_at!=upper or not since:
-                return
-            data=self._copy()
-            account=data['users'][user['id']]
-            account['recap_last_since']=since
-            account['recap_since']=None
-            account.pop('recap_reset_at',None)
-            write_private(self.path,data)
-            self.data=data
+            session,user=self._session(token)
+            _,current=restore_window(session.get('login_window'))
+            if can_see_recap(self._permissions(self.data,user)) and current is not None and login_at==current:
+                session.pop('recap_forced',None)
 
     def logout(self,token):
         with self.lock:
