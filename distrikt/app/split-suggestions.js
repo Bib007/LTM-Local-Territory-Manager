@@ -214,7 +214,7 @@ const SplitSuggestions={
   if(!this.available())return;await closeRequested();if(el('dialog').open)return;
   this.target=this.visitLimit();
   try{const options=JSON.parse(localStorage.getItem('ltm-split-suggestions'));if(typeof options?.boxOnly==='boolean')this.boxOnly=options.boxOnly;}catch{}
-  openDialog(`<h2>${ui('Opdelingsforslag')}</h2><p>${ui('Forslag ud fra indlæste besøgstal. Ingen kort, adresser, datoer eller udleveringer ændres.')}</p><label for="splitTarget">${ui('Ca. besøg pr. kort')}</label><input id="splitTarget" type="number" min="1" max="1000" step="any" value="${this.target}"><label class="check"><input id="splitBoxOnly" type="checkbox" ${this.boxOnly?'checked':''}>${ui('Kun kort i kassen')}</label><p class="hint">${ui('Menighedens faste grænse indstilles under Indstillinger → Menighed og mappe. Dette tal kan ændres midlertidigt for at prøve andre forslag; kun kassefilteret huskes i browseren.')}</p><p class="hint">${ui('Kort i mappen og udleverede kort er skjult, når kassefilteret er valgt.')}</p><div id="splitSuggestionResults" aria-live="polite"></div><p class="hint">${ui('Historik bevares på de oprindelige kort. Et nyt kort får ingen opdigtet gennemgang og skal kontrolleres og genprintes.')}</p><button data-action="close">${ui('Luk')}</button>`,I18n.language());
+  openDialog(`<h2>${ui('Opdelingsforslag')}</h2><p>${ui('Forslag ud fra indlæste besøgstal. Ingen kort, adresser, datoer eller udleveringer ændres.')}</p><label for="splitTarget">${ui('Ca. besøg pr. kort')}</label><input id="splitTarget" type="number" min="1" max="1000" step="any" value="${this.target}"><label class="check"><input id="splitBoxOnly" type="checkbox" ${this.boxOnly?'checked':''}>${ui('Kun kort i kassen')}</label><p class="hint">${ui('Prøv et andet antal uden at ændre den faste grænse på {limit}.',{limit:this.visitLimit()})}</p>${(!state.profile||ProfilesUI.has('settings.manage'))?`<button type="button" data-split-suggestions="save-limit">${ui('Gem som fast grænse')}</button>`:''}<p class="hint">${ui('Kort i mappen og udleverede kort er skjult, når kassefilteret er valgt.')}</p><div id="splitSuggestionResults" aria-live="polite"></div><p class="hint">${ui('Historik bevares på de oprindelige kort. Et nyt kort får ingen opdigtet gennemgang og skal kontrolleres og genprintes.')}</p><button data-action="close">${ui('Luk')}</button>`,I18n.language());
   this.paint();
  },
  addresses(units){return `<details><summary>${ui('Se foreslåede adresser')}</summary><ul>${units.map(a=>`<li style="overflow-wrap:anywhere">${esc(a.label||[a.road,a.number,a.floor,a.door].filter(Boolean).join(' '))} · ${esc(a.count)}</li>`).join('')}</ul></details>`;},
@@ -259,6 +259,11 @@ const SplitSuggestions={
  async handle(action,id,targetId){
   if(action==='open')return this.open();if(!this.available()||!el('splitSuggestionResults'))return;
   if(this.revision!==state.revision){this.paint();toast('Oversigten er ændret. Gennemgå de opdaterede forslag igen.');return;}
+  if(action==='save-limit'){
+   if(state.profile&&!ProfilesUI.has('settings.manage'))return;
+   const value=Number(el('splitTarget').value);if(!Number.isInteger(value)||value<1||value>1000)throw Error('Vælg et helt antal fra 1 til 1.000.');
+   await mutate('settings.save',{split_visit_limit:value},{close:false,message:I18n.text('Indstillinger gemt')});this.paint();return;
+  }
   if(action==='card'){if(card(id))detail(id);return;}
   if(action==='restore'){
    if(state.profile&&!ProfilesUI.canAction('split.suggestion.restore'))return;

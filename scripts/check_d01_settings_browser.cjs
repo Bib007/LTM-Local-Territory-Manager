@@ -17,7 +17,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    // Open settings through the same navigation handler, then use each visible tab.
    await p.evaluate(()=>Navigation.go('2:2'));await p.locator('#settings-general').waitFor();
    assert.equal(await p.locator('#app [data-welcome=open]').count(),0);
-   assert.equal(await p.locator('#app [data-split-suggestions=open]').count(),0);
+   assert.equal(await p.locator('#app [data-split-suggestions=open]').count(),0);assert.equal(await p.locator('#splitVisitLimit, #settingsForm [data-overdue=edit-templates]').count(),0);assert.equal(await p.locator('#settingsFolderEnabled').evaluate(n=>n.closest('section')===document.querySelector('.workflowLabels').closest('section')),true);
    assert.equal(await p.locator('#nav [data-welcome=open]').count(),1);
    const tabs=await p.locator('.settingsSectionTabs button').evaluateAll(ns=>ns.map(n=>n.dataset.value));
    assert.deepEqual(tabs,['general','areas','printing','usage','connections','import','data','sharing','users']);
@@ -26,11 +26,12 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const guide=p.locator('#nav [data-welcome=open]');if(width<751)await p.locator('.mobileMenu').click();await guide.click();assert.equal(await p.locator('#dialog').evaluate(n=>n.open),true);assert.ok(await p.locator('[data-onboarding-answer=mode]').count());await p.locator('.dialogClose').click();
    if(process.env.LTM_BROWSER_OUTPUT&&((width===1440&&language==='da'&&theme==='light')||(width===390&&language==='en'&&theme==='dark'))){fs.mkdirSync(process.env.LTM_BROWSER_OUTPUT,{recursive:true});await p.screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,`d01-${language}-${theme}-${width}.png`),fullPage:true});}
    if(width===1440&&language==='da'&&theme==='light'){
-    await p.locator('#splitVisitLimit').fill('73');await p.locator('#settingsForm button.primary').click();await p.waitForFunction(()=>state.settings.split_visit_limit===73&&SaveStatus.kind==='saved');await p.reload();await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');await p.evaluate(()=>Navigation.go('2:2'));await p.locator('#splitVisitLimit').waitFor();assert.equal(await p.locator('#splitVisitLimit').inputValue(),'73');
+    const oldLimit=await p.evaluate(()=>state.settings.split_visit_limit);await p.locator('#settingsCongregation').fill('Fiktiv menighed');await p.locator('#settingsForm button.primary').click();await p.waitForFunction(()=>state.settings.congregation==='Fiktiv menighed'&&SaveStatus.kind==='saved');await p.reload();await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');await p.evaluate(()=>Navigation.go('2:2'));await p.locator('#settingsCongregation').waitFor();assert.equal(await p.locator('#settingsCongregation').inputValue(),'Fiktiv menighed');assert.equal(await p.evaluate(()=>state.settings.split_visit_limit),oldLimit);
    }
    assert.deepEqual(errors,[]);await context.close();
   }
   const restricted=await browser.newContext();await restricted.addCookies([fixture.restricted]);await restricted.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());const rp=await restricted.newPage();await rp.goto(fixture.origin);await rp.waitForFunction(()=>typeof state!=='undefined'&&state);assert.equal(await rp.locator('#nav [data-welcome=open]').count(),0);await rp.evaluate(()=>Navigation.go('2:2'));assert.equal(await rp.locator('[data-work=settings-tab][data-value=general]').count(),0);assert.equal(await rp.locator('[data-work=settings-tab][data-value=connections]').count(),1);await restricted.close();
-  console.log(`D01 ${process.env.LTM_BROWSER_ENGINE||'chromium'}: 9 tabs × 2 languages × 2 themes × 3 widths, setup reopening, saved split limit and restricted account passed.`);
+  const reader=await browser.newContext();await reader.addCookies([fixture.reader]);await reader.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());const rpage=await reader.newPage();await rpage.goto(fixture.origin);await rpage.waitForFunction(()=>typeof state!=='undefined'&&state);await rpage.evaluate(()=>Navigation.go('1:0'));await rpage.locator('[data-split-suggestions=open]').click();assert.equal(await rpage.locator('[data-split-suggestions=save-limit]').count(),0);await reader.close();
+  console.log(`D01 ${process.env.LTM_BROWSER_ENGINE||'chromium'}: 9 tabs × 2 languages × 2 themes × 3 widths, setup reopening, saved settings and restricted account passed.`);
  }finally{await browser?.close();child.kill('SIGTERM');}
 })().catch(error=>{console.error(error);process.exitCode=1;});

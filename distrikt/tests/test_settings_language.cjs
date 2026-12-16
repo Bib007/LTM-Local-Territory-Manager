@@ -32,7 +32,7 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
   assert.equal((html.match(/<form id="settingsForm">/g)||[]).length,1);
   assert.match(html,/id="settings-connections"[\s\S]*?<form id="externalDataForm">[\s\S]*?role="switch"/);
   assert.match(html,/<fieldset id="folderWorkflowOptions"[^>]*><legend>/);
-  assert.match(html,/data-overdue="edit-templates"/);
+  assert.doesNotMatch(html,/data-overdue="edit-templates"|id="splitVisitLimit"/);
   assert.doesNotMatch(html,/id="overdueTemplate"|id="ibAutoMatchThreshold"/);
   assert.match(html,/<div class="actions settingsSaveActions"><button class="primary">/);
   assert.match(html,/value="manual" selected/);assert.match(html,/name="rural_minimum"[^>]*max="30"/);

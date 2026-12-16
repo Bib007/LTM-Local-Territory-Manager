@@ -3031,6 +3031,8 @@ const I18n={
   "Avanceret":"Advanced",
   "Kom godt i gang · åbn opsætningsguide":"Getting started · open setup guide",
   "Opsætningsguide":"Setup guide",
+  "Prøv et andet antal uden at ændre den faste grænse på {limit}.":"Try another number without changing the saved limit of {limit}.",
+  "Gem som fast grænse":"Save as the fixed limit",
   "Tilpas navne og arbejdsgange til menigheden. Ændringerne påvirker ikke eksisterende data.":"Customize names and workflows for your congregation. Changes do not affect existing data.",
   "Maksimalt antal besøg pr. distriktskort":"Maximum visits per territory card",
   "Installeret version {version}":"Installed version {version}",
