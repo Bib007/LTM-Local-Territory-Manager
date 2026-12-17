@@ -119,6 +119,21 @@ const formContract=markup=>(markup.match(/(?:name|value|type|max|maxlength|data-
   contracts[language].push(formContract(visitForm));
   const fields=[['date','2026-09-08']];await submit({target:{id:'visitForm',dataset:{id:'v'},fields,reportValidity(){return true;},querySelector(){return {disabled:false};}},preventDefault(){}});submitted[language]=JSON.parse(JSON.stringify(writes.at(-1)));
   assert.equal('note' in submitted[language].data,false,'Omitted remarks are preserved by the server');
+  assert.equal(submitted[language].data.scheduled,false);
+  await submit({target:{id:'visitForm',dataset:{},fields:[['date','2026-10-20'],['scheduled','on']],reportValidity(){return true;},querySelector(){return {disabled:false};}},preventDefault(){}});
+  assert.equal(writes.at(-1).data.scheduled,true);
+  run("state.visits.push({id:'extra',date:'2026-09-22'},{id:'planned',date:'2026-10-20',scheduled:true})");
+  const chart=run("Workspace.dashboardChart('2026-09-01','2027-08-31')");
+  assert.equal((chart.match(/data-ktm-marker="previous"/g)||[]).length,2);
+  assert.equal((chart.match(/data-ktm-marker="scheduled"/g)||[]).length,1);
+  assert.match(chart,language==='en'?/Next CO visit/:/Næste KTM-besøg/);
+  const report=run("Workspace.reportChart('2026-09-01','2026-10-31')");
+  assert.match(report,/data-ktm-marker="scheduled"/);
+  assert.equal((report.match(/data-ktm-marker="previous"/g)||[]).length,2);
+  const partial=run("Workspace.reportChart('2026-09-11','2026-10-19')");
+  assert.equal((partial.match(/data-ktm-marker=\"previous\"/g)||[]).length,1);
+  assert.doesNotMatch(partial,/data-ktm-marker=\"scheduled\"/);
+  run('state.visits.splice(-2)');
   const details=run('reportDetails(true)');assert.doesNotMatch(details,/DO_NOT_INCLUDE_ROAD|PRIVATE_NO|Midlertidige kort|Temporary cards/);assert.doesNotMatch(details,/Forkynder|publisher|Anslåede|Estimated|IB-registreringer/);assert.match(details,/class="tablewrap"/);
   assert.equal(run('JSON.stringify(state)'),original);
  }

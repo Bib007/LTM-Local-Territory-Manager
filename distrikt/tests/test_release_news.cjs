@@ -14,6 +14,9 @@ for(const version of ['1.16.0-beta.3','1.16.0-beta.10','1.16.0']){
  assert.match(english,/recap-news\/publisher-lookup-en\.png/);
  assert.equal(news.render(version,{has:(...rights)=>!rights.includes('publishers.view')}),'');
 }
+assert.doesNotMatch(news.render('1.16.0-beta.4',{has:all}),/Vejledende mål/);
+assert.match(news.render('1.16.0-beta.5',{lang:'en',has:all}),/Dashboard targets/);
+assert.doesNotMatch(news.render('1.16.0-beta.5',{has:(...rights)=>!rights.includes('history.view')}),/Vejledende mål/);
 const item={...news.items[0],image:{src:'/recap-news/fictional.png',alt:{da:'Fiktivt skærmbillede',en:'Fictional screenshot'}}};
 assert.match(news.render('1.16.0',{lang:'en',has:all,records:[item]}),/alt="Fictional screenshot"/);
 assert.match(news.open(item.id,'1.16.0',{has:all,records:[item]}),/recapNewsLarge/);

@@ -21,6 +21,14 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-activity-') as root:
     server.accounts.save_user(admin,'Fiktiv læser',[role],password=PASSWORD)
     server.accounts.login('Fiktiv læser',PASSWORD,'fixture')
     server.accounts.save_user(admin,'Fiktiv ny',[role],password=PASSWORD)
+    server.accounts.save_user(admin,'Fiktiv ældre session',[role],password=PASSWORD)
+    legacy=server.accounts.login('Fiktiv ældre session',PASSWORD,'fixture',remember=True)
+    # Model a genuine pre-upgrade remembered session lacking a recorded interval.
+    legacy_records=server.accounts.remembered.records
+    for record in legacy_records.values():
+        record.pop('login_window',None)
+    server.accounts.remembered._replace(legacy_records)
+    server.accounts.sessions.pop(legacy)
     card=store.mutate('card.save',{'number':'F101','name':'Fiktivt kort','temporary':True})['id']
     person=store.mutate('publisher.save',{'name':'Fiktiv Person'})['id']
     store.mutate('loan.issue',{'card_id':card,'publisher_id':person,'date':store.state()['today'],'initial':True})
@@ -28,6 +36,6 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-activity-') as root:
     store.mutate('ib.save',{'card_id':card,'road':'Fiktiv hemmelig vej','number':'88','date':store.state()['today']})
     def stop(*args):raise SystemExit(0)
     signal.signal(signal.SIGTERM,stop)
-    print(json.dumps({'origin':server.origin,'card':card}),flush=True)
+    print(json.dumps({'origin':server.origin,'card':card,'legacy_cookie':{'name':server.profiles.cookie,'value':legacy}}),flush=True)
     try:server.serve_forever()
     finally:server.server_close();store.close()

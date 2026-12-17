@@ -12,6 +12,11 @@ const ReleaseNews=(()=>{
   image:{src:'/recap-news/publisher-lookup-da.png',srcEn:'/recap-news/publisher-lookup-en.png',
          alt:{da:'Forkyndersøgning og et udleveret distriktskort med fiktive testdata',
               en:'Publisher lookup and an assigned territory card with fictional test data'}}
+ },{
+  id:'dashboard-goals',version:'1.16.0',firstBeta:5,
+  rights:['cards.view','loans.view','history.view','publishers.view','notes.view','geo.view'],
+  title:{da:'Vejledende mål på forsiden',en:'Dashboard targets'},
+  body:{da:'Du kan nu sammenligne det ældste ledige kort og den gennemsnitlige udleveringstid med hver sit mål. Målene ændrer ikke eksisterende udlånsregler.',en:'Compare the oldest available territory and average time on loan against separate targets. Targets do not change the existing loan rules.'}
  }]);
  const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
  const localImage=(item,lang)=>{

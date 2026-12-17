@@ -255,16 +255,63 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   };
   const insert=i=>{const e=handles.edges[i];if(!e)return null;const p=round([(e.a[0]+e.b[0])/2,(e.a[1]+e.b[1])/2]);if(fixed(p)||key(p)===key(e.a)||key(p)===key(e.b))return null;snapshot();for(const [ri,j] of e.refs)rings[ri].splice(j+1,0,p.slice());paint();return key(p);};
   const remove=k=>{if(!removable(k))return;snapshot();rings=rings.map(r=>r.filter(p=>key(p)!==k));selectedVertex=null;paint();};
+  // Snap exterior endpoints to the entire original outline. Crossing a
+  // corner transfers the crossed exterior arc to the other child, rather
+  // than replacing it with a chord that would change the parent outline.
+  const sides=parent.map((a,i)=>{const b=parent[(i+1)%parent.length],dx=x(b)-x(a),dy=y(b)-y(a),length=Math.hypot(dx,dy);return {a,b,length,t:p=>((x(p)-x(a))*dx+(y(p)-y(a))*dy)/(length*length||1)};});
+  let perimeter=0;
+  for(const side of sides){side.start=perimeter;perimeter+=side.length;}
+  const wrap=d=>(d+perimeter)%perimeter;
+  const atOn=(p,side)=>side.start+side.length*Math.max(0,Math.min(1,side.t(p)));
+  const snap=p=>sides.reduce((best,side)=>{
+   if(!side.length)return best;
+   const t=Math.max(0,Math.min(1,side.t(p))),a=side.a,b=side.b,point=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],d=Math.hypot(x(p)-x(point),y(p)-y(point));
+   return !best||d<best.d?{side,t,d}:best;
+  },null);
+  const moveExterior=(previous,p,old)=>{
+   const edge=onEdge(previous),candidate=snap(p);if(edge<0||!candidate)return null;
+   const from=sides[edge],{side}=candidate,margin=2e-7/Math.hypot(side.b[0]-side.a[0],side.b[1]-side.a[1]);
+   if(margin>=.5)return null;
+   const t=Math.max(margin,Math.min(1-margin,candidate.t)),next=round([side.a[0]+(side.b[0]-side.a[0])*t,side.a[1]+(side.b[1]-side.a[1])*t]),k=key(next);
+   if(k===old||onEdge(next)<0||rings.some(r=>r.some(q=>key(q)===k)))return null;
+   const oldAt=atOn(previous,from),newAt=atOn(next,side),cw=wrap(newAt-oldAt),dir=cw<=perimeter/2?1:-1,distance=dir===1?cw:perimeter-cw;
+   const along=at=>wrap((at-oldAt)*dir),passes=p=>{const edge=snap(p);return edge&&fixed(p)&&along(atOn(p,edge.side))<=distance+1e-8;};
+   const shared=new Map();
+   rings.forEach((r,i)=>r.forEach(q=>{const id=key(q);if(!shared.has(id))shared.set(id,{q,owners:new Set()});shared.get(id).owners.add(i);}));
+   // Endpoints may not reorder or collide, including with another cut that
+   // already starts at an original corner.
+   if([...shared].some(([id,v])=>id!==old&&v.owners.size>1&&passes(v.q)))return null;
+   const touched=shared.get(old)?.owners;
+   if(touched?.size!==2)return null;
+   const crossed=sides.filter(s=>along(s.start)<distance).sort((a,b)=>along(a.start)-along(b.start)).map(s=>s.a);
+   const adjacent=q=>dist(q,from.a,from.b)<=1e-7;
+   let shrinking=0,growing=0;
+   const proposed=rings.map((r,ri)=>{
+    if(!touched.has(ri))return r;
+    const i=r.findIndex(q=>key(q)===old),before=r[(i+r.length-1)%r.length],after=r[(i+1)%r.length],beforeOuter=adjacent(before),afterOuter=adjacent(after);
+    if(beforeOuter===afterOuter)return r;
+    const neighbour=afterOuter?after:before;
+    if((atOn(neighbour,from)-oldAt)*dir>0){
+     shrinking++;
+     return r.flatMap(q=>key(q)===old?[next.slice()]:passes(q)?[]:[q]);
+    }
+    growing++;
+    const arc=crossed.map(q=>q.slice()),replacement=beforeOuter?[...arc,next.slice()]:[next.slice(),...arc.reverse()];
+    return r.flatMap(q=>key(q)===old?replacement:[q]);
+   });
+   if(shrinking!==1||growing!==1||proposed.some(r=>r.length<3||new Set(r.map(key)).size!==r.length)||proposed.reduce((n,r)=>n+r.length,parent.length)>1200)return null;
+   return {next,rings:proposed};
+  };
   const move=(old,p)=>{
    const previous=rings.flat().find(q=>key(q)===old);if(!previous||rings.filter(r=>r.some(q=>key(q)===old)).length<2)return old;
    if(fixed(previous)){
-    const edge=onEdge(previous);if(edge<0)return old;
-    const a=parent[edge],b=parent[(edge+1)%parent.length],dx=b[0]-a[0],dy=b[1]-a[1],den=dx*dx+dy*dy,t=q=>((q[0]-a[0])*dx+(q[1]-a[1])*dy)/den,at=t(previous);
-    let lo=0,hi=1;for(const q of rings.flat())if(key(q)!==old&&dist(q,a,b)<=1e-7){const v=t(q);if(v<at)lo=Math.max(lo,v);else if(v>at)hi=Math.min(hi,v);}
-    const next=t(p),margin=2e-7/Math.sqrt(den);if(next<=lo+margin||next>=hi-margin)return old;p=round([a[0]+dx*next,a[1]+dy*next]);
-   }else{p=round(p);if(fixed(p)||!contains(p,parent))return old;}
-   const k=key(p);if(k!==old&&rings.some(r=>r.some(q=>key(q)===k)))return old;
-   rings=rings.map(r=>r.map(q=>key(q)===old?p.slice():q));selectedVertex=k;paint();return k;
+    const result=moveExterior(previous,p,old);if(!result)return old;
+    rings=result.rings;p=result.next;
+   }else{
+    p=round(p);if(fixed(p)||!contains(p,parent)||rings.some(r=>r.some(q=>key(q)===key(p))))return old;
+    rings=rings.map(r=>r.map(q=>key(q)===old?p.slice():q));
+   }
+   const k=key(p);selectedVertex=k;paint();return k;
   };
   const viewport=this.splitViewport(svg,frame,el('partitionBackground'),el('partitionEditTiles'));this.wireSplitControls('partitionZoom',viewport);
   const coord=e=>{const q=viewport.point(e);return q?frame.unproject(q.x,q.y):null;};
@@ -348,7 +395,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  subtitle(p){return I18n.text(({Opstart:'Import af IB fra fil',Forside:'Status og udvikling i dette tjenesteår',Udlevering:state?.settings?.folder_enabled===false?'Udlever og aflever kort':'Udlever fra mappen · aflever til kassen',Distrikter:'Find, fremvis og administrer distriktskort',Opgaver:'Private opgaver og planlægning',Opfølgninger:'Kortkontrol, genprint og adresseændringer',Rapporter:'Perioder, korthistorik og KTM-besøg',Adresser:'Adresser, IB og kortgrænser',Kortoversigt:'Find distrikter geografisk',Indstillinger:'Menighed, områder, import, backup og deling'})[p]||'');},
  title(pageName){if(state?.profile?.desk_only&&pageName==='Udlevering')return I18n.text('Ind/udlevering');return I18n.text(({Opstart:'Lokal IB-import',Forside:'Forside',Udlevering:'Daglig brug',Distrikter:'Distriktskort',Opgaver:'Opgaver',Rapporter:'Rapporter og historik',Adresser:'Kort og adresser'})[pageName]||pageName);},
  periodBounds(mode=this.reportPeriod){if(mode==='calendar'){const value=this.calendarYear??Number(state.today.slice(0,4));return [value+'-01-01',[value+'-12-31',state.today].sort()[0]];}if(mode!=='rolling')return yearBounds();const end=state.today,back=new Date(end+'T12:00:00Z'),month=back.getUTCMonth();back.setUTCFullYear(back.getUTCFullYear()-1);if(back.getUTCMonth()!==month)back.setUTCDate(0);return [back.toISOString().slice(0,10),end];},
- chart(start,end){const events=this.reportEvents(start,end),first=new Date(start+'T12:00:00Z'),last=new Date(end+'T12:00:00Z'),months=[];let d=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth(),1,12));while(d<=last){const key=d.toISOString().slice(0,7);months.push({key,label:d.toLocaleDateString('da-DK',{month:'short',year:'2-digit',timeZone:'UTC'}),count:events.filter(e=>e.date.startsWith(key)).length});d.setUTCMonth(d.getUTCMonth()+1);}const max=Math.max(1,...months.map(m=>m.count)),step=660/Math.max(1,months.length),ktm=state.visits.filter(v=>v.date>=start&&v.date<=end).sort((a,b)=>cmp(a.date,b.date)),lastVisit=ktm[ktm.length-1];return `<div class="reportchart"><h3>Gennemgange pr. måned</h3><svg viewBox="0 0 760 270" role="img" aria-label="Gennemgange pr. måned; sidste KTM-besøg markeret med gul pil"><line x1="45" y1="210" x2="720" y2="210" stroke="#c9d7e1"/>${months.map((m,i)=>{const bar=Math.min(36,step*.6),x=55+i*step+(step-bar)/2,h=m.count/max*145;return `<rect x="${x}" y="${210-h}" width="${bar}" height="${Math.max(1,h)}" rx="5" fill="#628db3"/><text x="${x+bar/2}" y="${201-h}" text-anchor="middle" font-size="12" fill="#54718a">${m.count}</text><text x="${x+bar/2}" y="235" text-anchor="middle" font-size="10" fill="#71889a">${m.label}</text>`;}).join('')}${lastVisit?(()=>{const i=months.findIndex(m=>m.key===lastVisit.date.slice(0,7)),x=55+(i+.5)*step;return `<line x1="${x}" y1="51" x2="${x}" y2="212" stroke="#c69a25" stroke-width="2" stroke-dasharray="4 4"/><path d="M${x-5} 53L${x} 46L${x+5} 53" fill="none" stroke="#c69a25" stroke-width="2"/><text x="${Math.max(130,Math.min(630,x))}" y="22" text-anchor="middle" font-size="12" fill="#a17b1c">Sidste KTM besøg</text><text x="${Math.max(130,Math.min(630,x))}" y="39" text-anchor="middle" font-size="10" fill="#a17b1c">${fmt(lastVisit.date)}</text>`;})():''}</svg></div>`;},
+ chart(start,end){const events=this.reportEvents(start,end),first=new Date(start+'T12:00:00Z'),last=new Date(end+'T12:00:00Z'),months=[];let d=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth(),1,12));while(d<=last){const key=d.toISOString().slice(0,7);months.push({key,label:d.toLocaleDateString('da-DK',{month:'short',year:'2-digit',timeZone:'UTC'}),count:events.filter(e=>e.date.startsWith(key)).length});d.setUTCMonth(d.getUTCMonth()+1);}const max=Math.max(1,...months.map(m=>m.count)),step=660/Math.max(1,months.length);return `<div class="reportchart"><h3>Gennemgange pr. måned</h3><svg viewBox="0 0 760 270" role="img" aria-label="Gennemgange pr. måned"><line x1="45" y1="210" x2="720" y2="210" stroke="#c9d7e1"/>${months.map((m,i)=>{const bar=Math.min(36,step*.6),x=55+i*step+(step-bar)/2,h=m.count/max*145;return `<rect x="${x}" y="${210-h}" width="${bar}" height="${Math.max(1,h)}" rx="5" fill="#628db3"/><text x="${x+bar/2}" y="${201-h}" text-anchor="middle" font-size="12" fill="#54718a">${m.count}</text><text x="${x+bar/2}" y="235" text-anchor="middle" font-size="10" fill="#71889a">${m.label}</text>`;}).join('')}${this.visitMarkers(months,step,55,true,start,end)}</svg>${this.visitDates(months,true,start,end)}</div>`;},
  reportTitle(mode,localized=false){const t=key=>localized?ui(key):key;return mode==='calendar'?t('Kalenderår')+' '+(this.calendarYear??state.today.slice(0,4)):mode==='rolling'?t('Seneste 12 måneder'):t('Tjenesteår')+' '+yearLabel(year);},
  printPeriodPicker(){return `<label for="reportPrintPeriod">${ui('Udskriv periode')}</label><select id="reportPrintPeriod">${[['calendar','Kalenderår'],['service','Tjenesteår'],['rolling','Seneste 12 måneder'],['all','Alle tre perioder']].map(([mode,label])=>`<option value="${mode}" ${this.reportPeriod===mode?'selected':''}>${ui(label)}</option>`).join('')}</select>`;},
  reportDay(day,today=state.today){
@@ -393,22 +440,48 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(!state.profile||ProfilesUI.has('history.view'))choices.push(['Besøg','KTM-besøg']);
   if(!choices.some(([key])=>key===reportTab))reportTab='Rapport';
   const tabs=`<div class="tabs">${choices.map(([key,label])=>`<button data-work="report-tab" data-value="${key}" class="${reportTab===key?'active':''}" aria-pressed="${reportTab===key}">${ui(label)}</button>`).join('')}</div>`;
-  if(reportTab==='Historik')return tabs+this.history();
+  if(reportTab==='Historik')return tabs+this.history()+this.visitList();
   if(reportTab==='Besøg')return tabs+this.visitList();
   if(raw)return tabs+this.detailedReports();
   return tabs+`<div class="toolbar">${this.printPeriodPicker()}<button data-profile="print-summary">${ui('Print rapportoversigt / PDF')}</button></div>`+this.boundaryReport()+ProfilesUI.summaryHTML(state.report_summary,true,this.reportPeriod);
  },
  detailedReports(){const planned=this.plannedReportIds(),calendarYears=[...new Set([Number(state.today.slice(0,4)),this.calendarYear??Number(state.today.slice(0,4)),...state.completions.filter(e=>!planned.has(e.card_id)).flatMap(e=>[e.date,e.previous_completed]).concat(state.cards.filter(c=>!c.planned).map(c=>c.last_completed)).filter(d=>this.reportDay(d)).map(d=>Number(d.slice(0,4)))])].sort((a,b)=>b-a);return `<div class="toolbar">${(this.reportPeriod==='calendar'||this.reportPeriod==='all')?`<label>${ui('Kalenderår')} <select id="calendarYear">${calendarYears.map(y=>`<option value="${y}" ${y===(this.calendarYear??Number(state.today.slice(0,4)))?'selected':''}>${y}</option>`).join('')}</select></label>`:''}${this.printPeriodPicker()}<label class="check"><input id="reportMapNumbers" type="checkbox" ${this.reportShowNumbers?'checked':''}>${ui('Vis distriktsnumre på rapportkortet')}</label><label class="check"><input id="reportMapAreas" type="checkbox" ${this.reportShowAreas?'checked':''}>${ui('Vis områdenavne på rapportkortet')}</label><button data-work="report-view">${ui('Vis rapport')}</button><button class="primary" data-action="print-report">${ui('Print samlet rapport / PDF')}</button><button data-action="s13">${ui(this.reportPeriod==='service'&&(typeof PrintPreview==='undefined'||!PrintPreview.standalone())?'Hent original udfyldt S-13':'Print S-13-formular for perioden / PDF')}</button></div>`+(this.reportPreview?this.boundaryReport()+this.reportSummary(this.reportPeriod==='all'?'service':this.reportPeriod,false,true)+(!this.reportWithoutMap&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view'))?this.reportMapPage(this.reportPeriod==='all'?'service':this.reportPeriod,true):'')+s13Appendix(this.reportPeriod==='all'?'service':this.reportPeriod):'');},
  reportMapPage(mode,localized=false){const t=key=>localized?ui(key):key,[start,end]=this.periodBounds(mode);return `<section class="report reportScreenMap"><h2>${t('Gennemgåede distrikter')} · ${this.reportTitle(mode,localized)}</h2><p>${fmt(start)} – ${fmt(end)}</p>${ReportMap.html(localized)}</section>`;},
- visitList(){return `<section class="panel"><div class="between"><h2>${ui('KTM-besøg')}</h2><button class="primary" data-action="visit">${ui('Tilføj besøg')}</button></div>${state.visits.slice().sort((a,b)=>cmp(b.date,a.date)).map(v=>`<div class="line"><span><b>${fmt(v.date)}</b><br><small>${esc(v.note)}</small></span><div><button data-action="visit" data-id="${v.id}">${ui('Rediger')}</button> <button class="danger" data-action="delete" data-module="visits" data-id="${v.id}">${ui('Slet')}</button></div></div>`).join('')||empty(ui('Ingen besøg registreret.'))}</section>`;},
+ visitList(){
+  if(state.profile&&!ProfilesUI.has('history.view'))return '';
+  const canEdit=!state.profile||ProfilesUI.canAction('visit.save'),canDelete=!state.profile||ProfilesUI.canAction('delete',{module:'visits'});
+  const rows=(state.visits||[]).slice().sort((a,b)=>Number(!!b.scheduled)-Number(!!a.scheduled)||(a.scheduled?cmp(a.date,b.date):cmp(b.date,a.date)));
+  return `<section class="panel"><div class="between"><h2>${ui('KTM-besøg')}</h2>${canEdit?`<button class="primary" data-action="visit">${ui('Tilføj besøg')}</button>`:''}</div>${rows.map(v=>`<div class="line"><span><b>${fmt(v.date)}</b><br><small>${ui(v.scheduled?(v.date<state.today?'Ikke registreret som gennemført':'Planlagt KTM-besøg'):'Tidligere KTM-besøg')}${v.note?' · '+esc(v.note):''}</small></span><div>${canEdit?`<button data-action="visit" data-id="${esc(v.id)}">${ui('Rediger')}</button>`:''}${canDelete?` <button class="danger" data-action="delete" data-module="visits" data-id="${esc(v.id)}">${ui('Slet')}</button>`:''}</div></div>`).join('')||empty(ui('Ingen besøg registreret.'))}</section>`;
+ },
+ chartVisits(months,start='',end='9999-12-31'){
+  const keys=new Set(months.map(m=>m.key));
+  return (state.visits||[]).filter(v=>typeof v.date==='string'&&v.date>=start&&v.date<=end&&keys.has(v.date.slice(0,7))).slice().sort((a,b)=>cmp(a.date,b.date));
+ },
+ visitLabel(v){return v.scheduled?(v.date<state.today?'Ikke registreret som gennemført':'Planlagt KTM-besøg'):'Tidligere KTM-besøg';},
+ visitMarkers(months,step,left=55,print=false,start,end){
+  const visits=this.chartVisits(months,start,end),last=visits.filter(v=>!v.scheduled).at(-1);
+  const tx=key=>esc(print?key:I18n.text(key));
+  return visits.map(v=>{
+   const i=months.findIndex(m=>m.key===v.date.slice(0,7)),d=new Date(v.date+'T12:00:00Z');
+   if(!Number.isFinite(d.getTime()))return '';
+   const days=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate(),x=left+(i+(d.getUTCDate()-.5)/days)*step,color=v.scheduled?'#42a89c':v===last?'#c69a25':'#d1a534';
+   return `<g data-ktm-marker="${v.scheduled?'scheduled':'previous'}"><title>${tx(v===last?'Sidste KTM besøg':this.visitLabel(v))} · ${fmt(v.date)}</title><line x1="${x}" y1="51" x2="${x}" y2="211" stroke="${color}" stroke-width="2" ${v.scheduled?'stroke-dasharray="5 4"':''}/><path d="M${x-4} 53L${x} 46L${x+4} 53" fill="none" stroke="${color}" stroke-width="2"/>${v===last?`<text x="${Math.min(620,Math.max(140,x))}" y="24" text-anchor="middle" fill="${color}" font-size="11">${tx('Sidste KTM besøg')}</text>`:''}</g>`;
+  }).join('');
+ },
+ visitDates(months,print=false,start,end){
+  const next=(state.visits||[]).filter(v=>v.scheduled&&v.date>=state.today).slice().sort((a,b)=>cmp(a.date,b.date))[0];
+  const visits=this.chartVisits(months,start,end);
+  if(print)return visits.length?`<p>KTM-besøg i perioden</p><ul>${visits.map(v=>`<li>${fmt(v.date)} · ${esc(this.visitLabel(v))}</li>`).join('')}</ul>`:'';
+  return (next?`<p class="hint" data-ktm-next><b>${ui('Næste KTM-besøg')}</b> · ${fmt(next.date)}</p>`:'')+(visits.length?`<details class="chartData"><summary>${ui('KTM-besøg i perioden')}</summary><ul>${visits.map(v=>`<li>${fmt(v.date)} · ${ui(this.visitLabel(v))}</li>`).join('')}</ul></details>`:'');
+ },
  reportChart(start,end){
   const events=this.reportEvents(start,end),first=new Date(start+'T12:00:00Z'),last=new Date(end+'T12:00:00Z'),months=[],names=['jan','feb','mar','apr','maj','jun','jul','aug','sep','okt','nov','dec'];
   for(let date=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth(),1,12));date<=last;date.setUTCMonth(date.getUTCMonth()+1)){
    const key=date.toISOString().slice(0,7);months.push({key,label:names[date.getUTCMonth()]+' {year}',year:String(date.getUTCFullYear()).slice(-2),count:events.filter(e=>e.date.startsWith(key)).length});
   }
-  const max=Math.max(1,...months.map(m=>m.count)),step=660/Math.max(1,months.length),lastVisit=state.visits.filter(v=>v.date>=start&&v.date<=end).sort((a,b)=>cmp(a.date,b.date)).at(-1);
+  const max=Math.max(1,...months.map(m=>m.count)),step=660/Math.max(1,months.length);
   const attrs=(key,params)=>`data-ui="${esc(key)}" data-ui-params="${esc(JSON.stringify(params))}" lang="${I18n.language()}"`;
-  return `<div class="reportchart"><h3>${ui('Gennemgange pr. måned')}</h3><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Gennemgange pr. måned. Tallene findes også i tabellen nedenfor.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#c9d7e1"/>${months.map((m,i)=>{const bar=Math.min(36,step*.6),x=55+i*step+(step-bar)/2,h=m.count/max*145;return `<rect x="${x}" y="${210-h}" width="${bar}" height="${Math.max(1,h)}" rx="5" fill="#628db3"/><text x="${x+bar/2}" y="${201-h}" text-anchor="middle" font-size="12" fill="#54718a">${m.count}</text><text x="${x+bar/2}" y="235" text-anchor="middle" font-size="10" fill="#71889a" ${attrs(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${lastVisit?(()=>{const i=months.findIndex(m=>m.key===lastVisit.date.slice(0,7)),x=55+(i+.5)*step,params={date:fmt(lastVisit.date)};return `<line x1="${x}" y1="51" x2="${x}" y2="212" stroke="#c69a25" stroke-width="2" stroke-dasharray="4 4"/><path d="M${x-5} 53L${x} 46L${x+5} 53" fill="none" stroke="#c69a25" stroke-width="2"/><text x="${Math.max(130,Math.min(630,x))}" y="22" text-anchor="middle" font-size="12" fill="#a17b1c" ${attrs('Sidste KTM besøg',{})}>${ui('Sidste KTM besøg')}</text><text x="${Math.max(130,Math.min(630,x))}" y="39" text-anchor="middle" font-size="10" fill="#a17b1c">${fmt(lastVisit.date)}</text>`;})():''}</svg>${!events.length?`<p class="hint">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Gennemgange')}</th></tr></thead><tbody>${months.map(m=>`<tr><td>${ui(m.label,{year:m.year})}</td><td>${m.count}</td></tr>`).join('')}</tbody></table></div></details></div>`;
+  return `<div class="reportchart"><h3>${ui('Gennemgange pr. måned')}</h3><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Gennemgange pr. måned. Tallene findes også i tabellen nedenfor.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#c9d7e1"/>${months.map((m,i)=>{const bar=Math.min(36,step*.6),x=55+i*step+(step-bar)/2,h=m.count/max*145;return `<rect x="${x}" y="${210-h}" width="${bar}" height="${Math.max(1,h)}" rx="5" fill="#628db3"/><text x="${x+bar/2}" y="${201-h}" text-anchor="middle" font-size="12" fill="#54718a">${m.count}</text><text x="${x+bar/2}" y="235" text-anchor="middle" font-size="10" fill="#71889a" ${attrs(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${this.visitMarkers(months,step,55,false,start,end)}</svg>${this.visitDates(months,false,start,end)}${!events.length?`<p class="hint">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Gennemgange')}</th></tr></thead><tbody>${months.map(m=>`<tr><td>${ui(m.label,{year:m.year})}</td><td>${m.count}</td></tr>`).join('')}</tbody></table></div></details></div>`;
  },
  stats(start,end){
   const events=this.reportEvents(start,end,{includePlanned:true});
@@ -439,11 +512,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return months;
  },
  dashboardChart(start,end){
-  const months=this.monthlyComparison(start,end),max=Math.max(1,...months.flatMap(m=>[m.count||0,m.previousCount||0])),step=660/Math.max(1,months.length),lastVisit=state.visits.filter(v=>v.date>=start&&v.date<=end&&v.date<=state.today).sort((a,b)=>cmp(a.date,b.date)).at(-1);
+  const months=this.monthlyComparison(start,end),max=Math.max(1,...months.flatMap(m=>[m.count||0,m.previousCount||0])),step=660/Math.max(1,months.length);
   const label=(key,params)=>`data-ui="${esc(key)}" data-ui-params="${esc(JSON.stringify(params))}" lang="${I18n.language()}"`;
   const value=(m,previous)=>!previous&&m.future?ui('Ikke begyndt'):previous&&m.previousCount===null?ui('Ingen registreringer'):ui('{count} registreret',{count:previous?m.previousCount:m.count});
   const range=(from,to)=>`${fmt(from)}–${fmt(to)}`;
-  return `<div class="reportchart monthlyComparison"><div class="between"><div><span class="eyebrow">${ui('UDVIKLING')}</span><h3>${ui('Gennemgange pr. måned')}</h3></div><span class="trendPeriod">${esc(yearLabel(serviceYear(start)))} / ${esc(yearLabel(serviceYear(start)-1))}</span></div><p class="comparisonLegend"><span><i class="comparisonCurrent" aria-hidden="true"></i>${ui('Dette tjenesteår')}</span><span><i class="comparisonPrevious" aria-hidden="true"></i>${ui('Samme måned sidste år')}</span></p><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Månedlige gennemgange sammenlignet med sidste år. Datoer og tal findes i tabellen.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#405364"/>${months.map((m,i)=>{const bar=Math.min(19,step*.3),center=55+(i+.5)*step;return [m.count,m.previousCount].map((n,j)=>{const x=center+(j?2:-bar-2),h=(n||0)/max*140,missing=n===null;return `${!missing?`<rect data-comparison="${j?'previous':'current'}" data-month="${m.key}" data-count="${n}" x="${x}" y="${210-h}" width="${bar}" height="${h}" rx="3" fill="${j?'#e1ab71':'#7cb8e4'}"/>`:''}<text x="${x+bar/2}" y="${missing?201:201-h}" text-anchor="middle" font-size="10" fill="${j?'#e1ab71':'#b6cbdd'}">${missing?(!j&&m.future?'–':'?'):n}</text>`;}).join('')+`<text x="${center}" y="235" text-anchor="middle" font-size="10" fill="#9cafbf" ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${lastVisit?(()=>{const i=months.findIndex(m=>m.key===lastVisit.date.slice(0,7)),x=55+(i+.5)*step,params={date:fmt(lastVisit.date)};return `<line x1="${x}" y1="51" x2="${x}" y2="212" stroke="#d9b85f" stroke-width="2" stroke-dasharray="4 4"/><text x="${Math.max(145,Math.min(615,x))}" y="22" text-anchor="middle" font-size="12" fill="#e4c780" ${label('Sidste KTM besøg',{})}>${ui('Sidste KTM besøg')}</text><text x="${Math.max(145,Math.min(615,x))}" y="39" text-anchor="middle" font-size="10" fill="#e4c780">${fmt(lastVisit.date)}</text>`;})():''}</svg>${!months.some(m=>m.count||m.previousCount)?`<p class="hint chartEmpty">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Dette tjenesteår')}</th><th>${ui('Samme måned sidste år')}</th></tr></thead><tbody>${months.map(m=>`<tr data-comparison-row="${m.key}"><td><span ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</span></td><td>${value(m,false)}${!m.future?`<small>${range(m.from,m.to)}</small>`:''}</td><td>${value(m,true)}<small>${range(m.previousFrom,m.previousTo)}</small></td></tr>`).join('')}</tbody></table></div></details></div>`;
+  return `<div class="reportchart monthlyComparison"><div class="between"><div><span class="eyebrow">${ui('UDVIKLING')}</span><h3>${ui('Gennemgange pr. måned')}</h3></div><span class="trendPeriod">${esc(yearLabel(serviceYear(start)))} / ${esc(yearLabel(serviceYear(start)-1))}</span></div><p class="comparisonLegend"><span><i class="comparisonCurrent" aria-hidden="true"></i>${ui('Dette tjenesteår')}</span><span><i class="comparisonPrevious" aria-hidden="true"></i>${ui('Samme måned sidste år')}</span></p><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Månedlige gennemgange sammenlignet med sidste år. Datoer og tal findes i tabellen.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#405364"/>${months.map((m,i)=>{const bar=Math.min(19,step*.3),center=55+(i+.5)*step;return [m.count,m.previousCount].map((n,j)=>{const x=center+(j?2:-bar-2),h=(n||0)/max*140,missing=n===null;return `${!missing?`<rect data-comparison="${j?'previous':'current'}" data-month="${m.key}" data-count="${n}" x="${x}" y="${210-h}" width="${bar}" height="${h}" rx="3" fill="${j?'#e1ab71':'#7cb8e4'}"/>`:''}<text x="${x+bar/2}" y="${missing?201:201-h}" text-anchor="middle" font-size="10" fill="${j?'#e1ab71':'#b6cbdd'}">${missing?(!j&&m.future?'–':'?'):n}</text>`;}).join('')+`<text x="${center}" y="235" text-anchor="middle" font-size="10" fill="#9cafbf" ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${this.visitMarkers(months,step,55,false,start,end)}</svg>${this.visitDates(months,false,start,end)}${!months.some(m=>m.count||m.previousCount)?`<p class="hint chartEmpty">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Dette tjenesteår')}</th><th>${ui('Samme måned sidste år')}</th></tr></thead><tbody>${months.map(m=>`<tr data-comparison-row="${m.key}"><td><span ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</span></td><td>${value(m,false)}${!m.future?`<small>${range(m.from,m.to)}</small>`:''}</td><td>${value(m,true)}<small>${range(m.previousFrom,m.previousTo)}</small></td></tr>`).join('')}</tbody></table></div></details></div>`;
  },
  weekdays:['Mandag','Tirsdag','Onsdag','Torsdag','Fredag','Lørdag','Søndag'],
  recurrenceField(n){
@@ -769,7 +842,21 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const known=queue.filter(c=>this.reportDay(c.last_completed));
   known.sort((a,b)=>a.last_completed.localeCompare(b.last_completed)||cmp(a.number,b.number)||cmp(a.id,b.id));
   const next=known[0];
-  return {value:next?elapsedLabel(next.last_completed):ui(queue.length?'Ukendt':'Ingen kort i køen'),card:next||null,unknown:queue.length-known.length};
+  return {days:next?dayDiff(state.today,next.last_completed):null,value:next?elapsedLabel(next.last_completed):ui(queue.length?'Ukendt':'Ingen kort i køen'),card:next||null,unknown:queue.length-known.length};
+ },
+ dashboardGoal(key,days){
+  const goal=state.settings.dashboard_goal_days?.[key];
+  if(!Number.isInteger(goal)||goal<1)return '';
+  const valid=Number.isFinite(days)&&days>=0,over=valid&&days>goal,value=valid?Math.round(days):null;
+  const label=!valid?ui('Mål: {goal} dage · ingen måling endnu',{goal}):over?ui('{count} dage over målet på {goal} dage',{count:Math.ceil(days-goal),goal}):ui('{count} af {goal} dage',{count:value,goal});
+  const canTask=!!state.profile&&ProfilesUI.has('settings.manage','notes.view','notes.edit','notes.assign');
+  return `<div class="dashboardGoal${over?' dashboardGoalOver':''}" data-dashboard-goal="${key}">${valid?`<progress max="${goal}" value="${Math.min(days,goal)}" aria-label="${esc(I18n.text(key==='queue'?'Mål for ældste ledige kort · dage':'Mål for gennemsnitlig udleveringstid · dage'))}"></progress>`:''}<span>${label}</span>${canTask?`<button type="button" class="link" data-work="dashboard-goal-task" data-value="${key}">${ui('Opret opgave om målet')}</button>`:''}</div>`;
+ },
+ dashboardGoalsForm(){
+  if(state.profile&&!ProfilesUI.canAction('settings.save'))return;
+  const goals=state.settings.dashboard_goal_days||{};
+  const input=(key,label)=>`<label for="dashboardGoal-${key}">${ui(label)}</label><input id="dashboardGoal-${key}" name="${key}" type="number" min="1" max="1095" step="1" value="${Number.isInteger(goals[key])?goals[key]:''}">`;
+  openDialog(`<h2>${ui('Redigér mål på forsiden')}</h2><form data-work-form="dashboard-goals">${input('queue','Mål for ældste ledige kort · dage')}${input('loan','Mål for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Målene er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår målet fra.')}</p>${formEnd()}</form>`,I18n.language());
  },
  dashboard(){
   if(state.dashboard_summary&&!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view'))return this.dashboardSummary(state.dashboard_summary);
@@ -783,11 +870,13 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
       <section class="panel dashboardSpotlight dashboardQueue">
        <small>${ui('Ældste kort i rækken')}</small>
        <strong class="dashboardAverageValue dashboardQueueValue">${oldest.card?`<button class="link" data-action="show-oldest-cards" data-id="${esc(oldest.card.id)}" ${I18n.attribute('aria','Vis ældste ledige kort')}>${oldest.value}</button>`:oldest.value}</strong>
+       ${this.dashboardGoal('queue',oldest.days)}
        <span class="dashboardSpotlightNote">${ui('Tid siden sidste gennemgang af det ældste ledige kort med kendt dato. Tallet hjælper dig med at vurdere, hvor ofte distriktet bliver gennemgået.')}${oldest.unknown?` <br>${ui(oldest.unknown===1?'1 ledigt kort uden kendt gennemgangsdato.':'{count} ledige kort uden kendt gennemgangsdato.',{count:oldest.unknown})}`:''}</span>
       </section>
       <section class="panel dashboardSpotlight dashboardAverage">
        <small>${ui('Hvor længe en forkynder gennemsnitligt har kortet')}</small>
        <strong class="dashboardAverageValue">${avg}</strong>
+       ${this.dashboardGoal('loan',returnAverage)}
        <span class="dashboardSpotlightNote">${ui('Fra udlevering til aflevering med gennemgang · seneste 12 måneder.')}</span>
       </section>
     </div>
@@ -801,6 +890,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     ${!total?`<section class="dashboardStart panel"><div><h3>${ui('Begynd med dit første kort')}</h3><p class="hint">${ui('Et kortnummer er nok til at komme i gang. Adresser og grænser kan tilføjes senere.')}</p></div><button class="primary" data-action="new-card">${ui('Tilføj første kortnummer')}</button></section>`:''}
     <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(start,`${y}-08-31`)}</section>${this.followupsSummary()}</div>
     <div class="dashboardBelow">${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
+    ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér mål på forsiden')}</button></div>`:''}
    </div>`;
  },
 
@@ -866,7 +956,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   return images;
  },
- noteForm(id='',cardId='',followup=null){const n=state.notes.find(n=>n.id===id)||{text:followup?I18n.format(followup.text,followup.params):'',card_id:cardId,task:true,...(followup?{followup_key:followup.key}:{})};openDialog(`<h2>${ui(id?'Rediger opgave':'Ny opgave')}</h2><form data-work-form="note" data-id="${id}"><label>${ui('Tilknytning')}</label><select name="card_id"><option value="" data-ui="Generel · uden distriktskort">${esc(I18n.text('Generel · uden distriktskort'))}</option>${[...state.cards,...(state.archived_cards||[]).filter(c=>c.id===n.card_id)].map(c=>`<option value="${c.id}" ${n.card_id===c.id?'selected':''}>${esc(I18n.text('Kort'))} ${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select><label>${ui('Tekst')}</label><textarea name="text" maxlength="1000" required>${esc(n.text)}</textarea>${this.taskOwnerField(n)}${!n.id&&!n.followup_key&&state.profile&&ProfilesUI.has('notes.edit','notes.assign')?`<label class="check"><input type="checkbox" name="private_task"> ${ui('Privat opgave · kun dig og den ansvarshavende')}</label>`:''}${n.followup_key?`<input type="hidden" name="followup_key" value="${esc(n.followup_key)}"><p class="hint">${ui('Tilknyttet en opfølgning. Opgaven markeres udført særskilt; kort og genprint ændres ikke.')}</p>`:''}${this.recurrenceField(n)}${this.taskHistory(n,false)}${this.taskImages(n,true)}
+ noteForm(id='',cardId='',followup=null,seed=''){const n=state.notes.find(n=>n.id===id)||{text:followup?I18n.format(followup.text,followup.params):seed,card_id:cardId,task:true,...(followup?{followup_key:followup.key}:{})};openDialog(`<h2>${ui(id?'Rediger opgave':'Ny opgave')}</h2><form data-work-form="note" data-id="${id}"><label>${ui('Tilknytning')}</label><select name="card_id"><option value="" data-ui="Generel · uden distriktskort">${esc(I18n.text('Generel · uden distriktskort'))}</option>${[...state.cards,...(state.archived_cards||[]).filter(c=>c.id===n.card_id)].map(c=>`<option value="${c.id}" ${n.card_id===c.id?'selected':''}>${esc(I18n.text('Kort'))} ${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select><label>${ui('Tekst')}</label><textarea name="text" maxlength="1000" required>${esc(n.text)}</textarea>${this.taskOwnerField(n)}${!n.id&&!n.followup_key&&state.profile&&ProfilesUI.has('notes.edit','notes.assign')?`<label class="check"><input type="checkbox" name="private_task"> ${ui('Privat opgave · kun dig og den ansvarshavende')}</label>`:''}${n.followup_key?`<input type="hidden" name="followup_key" value="${esc(n.followup_key)}"><p class="hint">${ui('Tilknyttet en opfølgning. Opgaven markeres udført særskilt; kort og genprint ændres ikke.')}</p>`:''}${this.recurrenceField(n)}${this.taskHistory(n,false)}${this.taskImages(n,true)}
  <label for="taskImages">${ui('Vedhæft billeder')}</label>
  <input id="taskImages" name="taskImages" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" multiple>
  <p class="hint">${ui('Op til 5 billeder pr. opgave. Vælg PNG eller JPEG. Billederne gemmes sammen med opgaven.')}</p>
@@ -1037,12 +1127,33 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return `<div class="followupFilterLayout"><div class="tabs followupTabs">${tabButton(tabs[0])}<button type="button" id="followupMoreButton" data-work="toggle-followup-filters" aria-expanded="${this.followupFiltersExpanded}" aria-controls="followupExtraFilters"><span>${ui('… Mere')}${activeExtra?' · '+ui(activeExtra[1]):''}</span><span aria-hidden="true" class="followupMoreChevron">⌄</span></button><div id="followupExtraFilters" class="followupExtraFilters${this.followupFiltersExpanded?' is-open':''}">${tabs.slice(1).map(tabButton).join('')}</div></div></div><div class="toolbar"><input data-work-input="followups" value="${esc(this.followupQuery||'')}" ${I18n.attribute('placeholder','Søg kort, adresse eller opfølgning')} ${I18n.attribute('aria','Søg opfølgninger')}>${this.followupFilter!=='all'||this.followupQuery?`<button type="button" data-work="reset-followup-filters">${ui('Nulstil filtre')}</button>`:''}</div><section class="panel"><p class="hint">${ui('Hvert punkt tæller for sig. Forside og bagside vises hver for sig; bekræft først print af en side, når den er kontrolleret og printet.')}</p>${['all','checks'].includes(this.followupFilter)&&items.some(r=>r.canIgnore)&&(typeof ProfilesUI==='undefined'||ProfilesUI.canAction('followup.ignore'))?`<div class="actions"><button data-work="followup-ignore-all" ${this.followupBusy?'disabled':''}>${ui('Se bort fra alle overlappende adresser')}</button><span class="hint">${ui('Kun kortoverlap ignoreres; dobbeltregistrerede adresser skal stadig kontrolleres.')}</span></div>`:''}${this.followupFilter==='reprint'?`<div class="actions"><button data-action="print-revisions" data-side="front" ${!items.some(r=>r.side==='front')?'disabled':''}>${ui('Print ændrede forsider')}</button><button data-action="print-revisions" data-side="back" ${!items.some(r=>r.side==='back')?'disabled':''}>${ui('Print ændrede bagsider')}</button></div>`:''}${this.followupFilter==='addresses'?'<div class="actions"><button data-work="reject-outside-preview" '+(!GeoUI.data.main_boundary||!items.some(r=>r.category==='addresses')||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canAction('address.change.outside.preview'))?'disabled':'')+'>'+ui('Afvis alle adresser uden for distriktsgrænsen')+'</button></div>'+(!GeoUI.data.main_boundary?'<p class="hint">'+ui('Gem den samlede distriktsgrænse før du afviser adresseændringer.')+'</p>':''):''}<p data-followup-count>${ui('Til opfølgning: {count}',{count:visible.length})}</p>${visible.slice(0,this.followupLimit).map(r=>this.followupRow(r)).join('')||empty(ui('Ingen punkter i denne visning.'))}${visible.length>this.followupLimit?`<button data-work="more-followups">${ui('Vis flere')}</button>`:''}</section>${!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view')?`<p class="hint">${ui('Kortkontrol ændrer ikke dine kort. Adresseændringer kræver særskilt godkendelse og skal derefter indarbejdes på relevante kort.')}</p><button data-work="missing">${ui('Vis adresser uden kort')}</button>`:''}`;
  },
  async openFollowups(filter='all'){
-  if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed('Opfølgninger'))return;
-  if(!SettingsViewDrafts.canLeave())return;
-  await closeRequested();if(el('dialog').open)return;
+  const allowed=()=>typeof ProfilesUI==='undefined'||ProfilesUI.pageAllowed('Opfølgninger');
+  const geoAllowed=()=>!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view');
+  if(!allowed()||!SettingsViewDrafts.canLeave())return;
+  await closeRequested();if(el('dialog').open||!allowed())return;
   if(page==='Kortopsætning'&&!GeoUI.canLeave())return;
-  const origin=page,generation=openDialog.generation;
-  if(!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view'))await GeoUI.load();if(origin!==page||generation!==openDialog.generation||el('dialog').open)return;
+  const origin=page,generation=openDialog.generation,profile=state.profile?.user?.id;
+  const request={};this.followupOpenRequest=request;
+  const current=()=>this.followupOpenRequest===request&&origin===page&&generation===openDialog.generation&&!el('dialog').open&&profile===state.profile?.user?.id&&allowed();
+  this.followupOpenFeedback?.remove();this.followupOpenFeedback=null;
+  if(geoAllowed()){
+   const feedback=document.createElement('div');this.followupOpenFeedback=feedback;
+   const dismiss=()=>{feedback.remove();if(this.followupOpenFeedback===feedback)this.followupOpenFeedback=null;};
+   feedback.className='dialogSaveProgress';feedback.dataset.followupOpenFeedback='loading';
+   feedback.setAttribute('role','status');feedback.setAttribute('aria-atomic','true');
+   el('app').prepend(feedback);feedback.innerHTML=ui('Indlæser opfølgninger…');
+   try{await GeoUI.load();}
+   catch{
+    if(!current()||!geoAllowed()||!feedback.isConnected){dismiss();return;}
+    feedback.className='panel';feedback.dataset.followupOpenFeedback='error';feedback.removeAttribute('role');
+    feedback.innerHTML=`<p role="alert">${ui('Opfølgninger kunne ikke indlæses.')}</p><button type="button">${ui('Prøv igen')}</button>`;
+    feedback.querySelector('button').addEventListener('click',()=>{if(current())void this.openFollowups(filter);});
+    return;
+   }
+   const stillMounted=feedback.isConnected;dismiss();
+   if(!stillMounted||!geoAllowed())return;
+  }
+  if(!current())return;
   this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);render();
  },
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
@@ -1260,6 +1371,8 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'address-changes':await this.openFollowups('addresses');break;
   case 'missing':if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed('Adresser'))break;closeDialog();page='Adresser';addressTab='Mangler på kort';render();break;
   case 'accept-address':case 'reject-address':if(window.confirm(I18n.text(action==='accept-address'?'Godkend denne ændring i adresseregisteret? Eksisterende kort skal kontrolleres særskilt.':'Afvis denne adresseændring?'))){const generation=openDialog.generation,origin=page;await mutate('address.change.review',{id:d.id,decision:action==='accept-address'?'accept':'reject',expected:d.expected});if(generation===openDialog.generation&&origin===page&&page!=='Opfølgninger')openDialog(this.addressChanges(),I18n.language());}break;
+  case 'dashboard-goals':this.dashboardGoalsForm();break;
+  case 'dashboard-goal-task':if(state.profile&&ProfilesUI.has('settings.manage','notes.view','notes.edit','notes.assign')&&['queue','loan'].includes(d.value))this.noteForm('','',null,I18n.text(d.value==='queue'?'Gennemgå og opdatér målet for det ældste ledige kort.':'Gennemgå og opdatér målet for gennemsnitlig udleveringstid.'));break;
   case 'activity':{const generation=openDialog.generation,origin=page,section=Navigation.settingsSection,result=await(await api('/api/activity')).json();if(openDialog.generation!==generation||page!==origin||Navigation.settingsSection!==section)return;this.activityData=result.items;openDialog(this.activity(),I18n.language());break;}
   case 'split':await this.startSplitEditor(d.id);break;case 'merge':this.restructureForm('merge',d.id||'');break;
   case 'save-view':openDialog(`<h2>${ui('Gem visning')}</h2><form data-work-form="save-view"><label>${ui('Navn')}</label><input name="name" maxlength="60" required>${formEnd('Gem visning')}</form>`,I18n.language());break;
@@ -1284,6 +1397,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    await mutate(due?'note.complete':'note.resolve',{id:n.id,reply:data.reply,...(form.dataset.replyTarget?{reply_target:form.dataset.replyTarget}:{}),...(due?{due}:{resolved:true})});
    if(form.dataset.fromCard==='yes'&&generation===openDialog.generation&&page===origin)detail(n.card_id,'Noter');
    break;
+  }
+  case 'dashboard-goals':{
+   if(state.profile&&!ProfilesUI.canAction('settings.save'))return;
+   const days=value=>value===''?null:Number(value);
+   await mutate('settings.save',{dashboard_goal_days:{queue:days(data.queue),loan:days(data.loan)}});break;
   }
   case 'address-task':await mutate('address.task.configure',{enabled:data.enabled==='on',days:Number(data.days),time:data.time});break;
   case 'note':{

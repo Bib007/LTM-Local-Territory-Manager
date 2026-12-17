@@ -39,6 +39,23 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await p.locator('#splitPreviewZoomIn').click();assert.notEqual(await p.locator('#splitCombinedMap').getAttribute('viewBox'),'0 0 300 300');await p.locator('#splitPreviewZoomFit').click();assert.equal(await p.locator('#splitCombinedMap').getAttribute('viewBox'),'0 0 300 300');
    await p.locator('[data-work=manual-split]').click();await p.locator('#manualSplitMap').waitFor();await p.locator('#manualSplitAngle').fill('0');await p.locator('#manualSplitPosition').fill('500');assert.match(await p.locator('#manualSplitCounts').innerText(),/Selected: 4 visits/);await p.locator('#manualSplitPosition').fill('0');assert.equal(await p.locator('[data-work-form=manual-split] button.primary').isDisabled(),true);await p.locator('#manualSplitPosition').fill('500');await p.locator('[data-work-form=manual-split] button.primary').click();await p.locator('#splitMapPreview').waitFor();assert.equal(requests.length,5);assert.deepEqual(requests[4].data.split_line,{angle:0,position:500});
    await p.locator('[data-work=edit-partition]').click();await editor.waitFor();await p.locator('#partitionOriginal').selectOption('0');const endpoint=p.locator('[data-part-vertex][aria-label="Move endpoint along the outer boundary"]').first(),geometryBefore=await p.locator('[name=geometry]').inputValue();await endpoint.press('ArrowRight');assert.notEqual(await p.locator('[name=geometry]').inputValue(),geometryBefore);await p.locator('#partitionEditUndo').click();assert.equal(await p.locator('[name=geometry]').inputValue(),geometryBefore);await p.locator('[data-part-edge]').first().press('Enter');assert.ok(await p.locator('[data-part-vertex]').count()>=3);await p.locator('[data-part-vertex][aria-label="Move boundary vertex"]').first().press('Delete');assert.equal(await p.locator('[data-part-vertex][aria-label="Move boundary vertex"]').count(),0);await p.locator('[data-part-edge]').first().press('Enter');
+   // With a real automatic split, move both outside endpoints past a
+   // corner onto the side edges; the server must accept the rebuilt outline.
+   const parent=await p.evaluate(id=>card(id).geo_polygon,fixture.cards.source);
+   const screen=point=>p.evaluate(({point,parent})=>{const frame=Workspace.splitMapFrame(parent),svg=document.querySelector('#partitionEditMap'),target=svg.createSVGPoint();target.x=frame.x(point);target.y=frame.y(point);const q=target.matrixTransform(svg.getScreenCTM());return {x:q.x,y:q.y};},{point,parent});
+   const endpointPoints=()=>p.locator('[data-part-vertex][aria-label="Move endpoint along the outer boundary"]').evaluateAll(nodes=>nodes.map(node=>({x:Number(node.getAttribute('cx')),y:Number(node.getAttribute('cy')),rect:node.getBoundingClientRect().toJSON()})));
+   const dragEndpoint=async(side,point)=>{
+    const from=(await endpointPoints()).sort((a,b)=>side==='top'?a.y-b.y:b.y-a.y)[0].rect,to=await screen(point);
+    await p.mouse.move(from.x+from.width/2,from.y+from.height/2);await p.mouse.down();await p.mouse.move(to.x,to.y,{steps:10});await p.mouse.up();
+   };
+   await p.locator('#partitionEditMap').scrollIntoViewIfNeeded();
+   const west=parent[0][0],east=parent[1][0],south=parent[0][1],north=parent[2][1],height=north-south;
+   const sideGeometry=()=>p.locator('[name=geometry]').inputValue().then(JSON.parse);
+   const sharedSide=async(lng)=>{const [a,b]=await sideGeometry();return a.find(q=>q[0]===lng&&q[1]>south&&q[1]<north&&b.some(r=>r.join()===q.join()));};
+   await dragEndpoint('bottom',[west,south+height*.2]);assert.ok(await sharedSide(west),'Bottom endpoint reaches the west edge past the corner');
+   await dragEndpoint('top',[east,north-height*.2]);assert.ok(await sharedSide(east),'Top endpoint reaches the east edge past the corner');
+   assert.ok(await sharedSide(west),'Moving the second endpoint preserves the first');
+   assert.equal(await editor.locator('button.primary').isEnabled(),true);
    await editor.locator('button.primary').click();await p.locator('#splitMapPreview').waitFor();assert.equal(requests.length,6);assert.equal(requests[5].data.edited_polygons.length,2);assert.equal(await p.locator('[data-split-preview-card]').count(),2);
    assert.equal(await p.evaluate(()=>JSON.stringify([state.cards,state.loans,state.completions,state.notes])),before);assert.ok(requests.every(r=>r.action==='card.restructure.preview'));
    // Alternating addresses on a straight street cannot be separated by one

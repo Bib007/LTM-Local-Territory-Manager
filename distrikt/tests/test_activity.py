@@ -27,6 +27,7 @@ class ActivityTests(unittest.TestCase):
             'card_id':self.card,'publisher_id':self.person,'assigned':self.day(30)})['id']
         old = self.store.activity()[0]
         self.assertEqual(old['action'], 'history.grid.add')
+        self.assertEqual(old['result_status'],'recorded')
         entry = next(r for r in old['details'] if r['module']=='loans')
         self.assertEqual(entry['id'],loan)
         self.assertEqual(entry['card_number'],'FIK-27')
