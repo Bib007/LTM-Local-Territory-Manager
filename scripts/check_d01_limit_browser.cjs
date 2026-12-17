@@ -1,0 +1,22 @@
+'use strict';
+// Actual server and fictional accounts; no external traffic or real data.
+const assert=require('node:assert/strict'),path=require('node:path'),{spawn}=require('node:child_process'),{createInterface}=require('node:readline');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+(async()=>{const child=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'fixtures/d01_settings_server.py')],{stdio:['ignore','pipe','inherit']});let browser;
+ try{
+  const fixture=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Fixture timeout')),15000);createInterface({input:child.stdout}).once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line));});child.once('exit',code=>reject(Error('Fixture exited '+code)));});
+  browser=await chromium.launch({args:['--no-sandbox']});
+  async function session(cookie){const c=await browser.newContext({viewport:{width:1440,height:900}});await c.addCookies([cookie]);await c.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());const p=await c.newPage();await p.goto(fixture.origin);await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');return {c,p};}
+  const {c,p}=await session(fixture.admin),writes=[];p.on('request',r=>{if(r.url().endsWith('/api/mutate')&&r.method()==='POST')writes.push(r.postDataJSON());});
+  async function open(){await p.evaluate(()=>Navigation.go('1:0'));await p.locator('[data-split-suggestions=open]').click();await p.locator('#splitTarget').waitFor();}
+  await open();const target=p.locator('#splitTarget'),save=p.locator('[data-split-suggestions=save-limit]');assert.equal(await target.inputValue(),'73');
+  await target.fill('47');await p.locator('#dialog .dialogClose').click();await open();assert.equal(await target.inputValue(),'73');assert.equal(writes.filter(w=>w.action==='settings.save').length,0,'A trial does not save');
+  for(const invalid of ['','0','1001','1.5']){await target.fill(invalid);assert.equal(await p.locator('#splitSuggestionResults [role=alert]').count(),1);await save.click();assert.equal(writes.filter(w=>w.action==='settings.save').length,0,`Invalid ${invalid} must not reach the server`);assert.equal(await p.evaluate(()=>state.settings.split_visit_limit),73);}
+  for(const value of [1,1000,62]){await target.fill(String(value));await save.click();await p.waitForFunction(v=>state.settings.split_visit_limit===v&&SaveStatus.kind==='saved',value);assert.equal(writes.at(-1).data.split_visit_limit,value);}
+  await p.locator('#dialog .dialogClose').click();await p.reload();await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');await open();assert.equal(await target.inputValue(),'62');await p.locator('#dialog .dialogClose').click();
+  await p.evaluate(()=>Navigation.go('2:2'));await p.locator('#settingsCongregation').fill('Fiktiv R1');await p.locator('#settingsForm button.primary').click();await p.waitForFunction(()=>state.settings.congregation==='Fiktiv R1'&&SaveStatus.kind==='saved');assert.equal('split_visit_limit' in writes.at(-1).data,false);await p.reload();await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');await open();assert.equal(await target.inputValue(),'62');await c.close();
+  const reader=await session(fixture.reader);await reader.p.evaluate(()=>Navigation.go('1:0'));await reader.p.locator('[data-split-suggestions=open]').click();assert.equal(await reader.p.locator('[data-split-suggestions=save-limit]').count(),0);assert.equal(await reader.p.locator('#splitTarget').inputValue(),'62');
+  const status=await reader.p.evaluate(async()=>{const token=document.querySelector('meta[name=app-token]').content;return (await fetch('/api/mutate',{method:'POST',headers:{'Content-Type':'application/json','X-Distrikt-Token':token},body:JSON.stringify({action:'settings.save',data:{split_visit_limit:25}})})).status;});assert.equal(status,403,'Server must reject an unauthorized direct write');await reader.c.close();
+  const verify=await session(fixture.admin);assert.equal(await verify.p.evaluate(()=>state.settings.split_visit_limit),62);await verify.c.close();console.log('D01-R1: boundaries 1/1000, valid save, invalid/decimal rejection, read-only trial, reload, unrelated settings save, UI and server permission denial passed.');
+ }finally{await browser?.close();child.kill('SIGTERM');}
+})().catch(e=>{console.error(e);process.exitCode=1;});

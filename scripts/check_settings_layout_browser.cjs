@@ -27,20 +27,18 @@ module.exports=async(chromium,out)=>{
       const geometry=await heading.evaluate(n=>{const p=n.closest('.panel'),r=p.getBoundingClientRect(),main=document.getElementById('app').getBoundingClientRect();return {left:r.left,right:r.right,mainLeft:main.left,mainRight:main.right,overflow:p.scrollWidth-p.clientWidth};});
       assert.ok(geometry.left>=geometry.mainLeft-1&&geometry.right<=geometry.mainRight+1&&geometry.overflow<=2,engine+' '+width+' '+theme+' '+key+' '+JSON.stringify(geometry));
       if(key==='general'){
-       assert.ok(await tab.locator('#settingsForm [data-overdue="edit-templates"]').isVisible());
+       assert.equal(await tab.locator('#settingsForm [data-overdue="edit-templates"]').count(),0);
        assert.equal(await tab.locator('#overdueTemplate').count(),0);
        assert.ok(await tab.locator('#saveState').isVisible());
        await tab.locator('#settingsCongregation').focus();await tab.keyboard.press('Tab');
-       assert.equal(await tab.evaluate(()=>document.activeElement.id),'settingsFolderEnabled');
+       assert.equal(await tab.evaluate(()=>document.activeElement.id),'publisherSuggestionLimit');
        if(out&&[390,768,1440].includes(width))await tab.locator('#settings-general').evaluate(n=>n.scrollIntoView());
        if(out&&[390,768,1440].includes(width))await tab.screenshot({path:path.join(out,'settings-'+engine+'-'+width+'-'+theme+'.png')});
       }
      }
     }
     await tab.evaluate(()=>{Navigation.settingsSection='general';render();});
-    const limit=tab.locator('#splitVisitLimit'),initial=await limit.inputValue();
-    await limit.fill('1001');assert.equal(await limit.evaluate(n=>n.validity.rangeOverflow),true);
-    await limit.fill(initial);assert.equal(await limit.evaluate(n=>n.validity.valid),true);
+    assert.equal(await tab.locator('#splitVisitLimit').count(),0);
     const folder=tab.locator('#settingsFolderEnabled'),checked=await folder.isChecked();
     await folder.setChecked(false);assert.equal(await tab.locator('#folderWorkflowOptions').isVisible(),false);
     assert.equal(await tab.locator('#settingsFolderMinimum').isDisabled(),true);

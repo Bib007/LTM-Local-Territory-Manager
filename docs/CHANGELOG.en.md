@@ -1,5 +1,11 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.3 · 2026-12-16
+
+- **Change history:** Read events with timestamps, relevant details and links to records you have permission to view.
+- **Since your last login:** The home page shows changes since your previous login, with details limited to your permissions.
+- **Publisher lookup:** The button is now called View a specific publisher’s cards. The home page shows the news to users with access.
+
 ## 1.16.0-beta.2 · 2026-12-11
 
 - **Daily use:** The publisher card lookup now sits alongside Issue and Return and matches their styling. Each card has its own panel showing the issue date and time since issue.
