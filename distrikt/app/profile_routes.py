@@ -6,7 +6,7 @@ import hmac
 import json
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs,urlsplit
 from profile_accounts import PERMISSIONS
 from profile_policy import route,mutation,state_for
 from profile_edits import ReviewedMutation,capture
@@ -268,7 +268,11 @@ class ProfileRoutes:
             runtime.bases.limit_session(token)
             edit=runtime.bases.create(token,'accounts','accounts',{'id':'accounts','data':deepcopy(runtime.accounts.data)})
             self.send({**overview,'permissions':sorted(PERMISSIONS),'edit_snapshot':edit});return True
-        if path=='/api/profiles/online':self.send(self.server.accounts.online(token));return True
+        if path=='/api/profiles/online':
+            q=parse_qs(urlsplit(self.path).query)
+            result=(runtime.accounts.online_with_events(token,q.get('epoch',[''])[0],q.get('after',[''])[0])
+                    if q.get('events')==['1'] else runtime.accounts.online(token))
+            self.send(result);return True
         if path=='/api/profiles/conflicts':
             self.send(runtime.reviews.list(token));return True
         return False

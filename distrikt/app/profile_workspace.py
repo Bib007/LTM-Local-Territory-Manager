@@ -12,12 +12,12 @@ VIEWS = {
     'ib': ('ib.view', ('id','card_id','address_id','road','number','date','date_text')),
     'notes': ('notes.view', ('id','card_id','loan_id','text','date','created','resolved','resolved_at','task','recurrence')),
     'completions': ('history.view', ('id','card_id','loan_id','date','previous_completed')),
-    'visits': ('history.view', ('id','date','note')),
+    'visits': ('history.view', ('id','date','note','scheduled')),
 }
 EDIT = {'cards':'cards.edit','publishers':'publishers.manage','ib':'ib.edit','notes':'notes.edit'}
 # Only fields supported by the reconciliation prototype can be reviewed here.
 CONFLICT_FIELDS = REVIEW_FIELDS
-VIEWS.update(visits=('history.view',('id','date','note')),
+VIEWS.update(visits=('history.view',('id','date','note','scheduled')),
              settings=('settings.manage',('id','name','map_color')),maps=('geo.view',('id','name')))
 EDIT.update(visits='history.edit',loans='loans.manage',settings='settings.manage',maps='geo.edit')
 NOTICE_FIELDS = ('id','module','record_id','field','at','incoming_actor_id',

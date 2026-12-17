@@ -14,7 +14,7 @@ FIELDS = {
     'publishers': ('name', 'group', 'group_role', 'pioneer', 'exclude_from_suggestions'),
     'ib': ('date',),
     'notes': ('date', 'resolved', 'resolved_at'),
-    'visits': ('date',),
+    'visits': ('date','scheduled'),
     'settings': ('folder_enabled', 'folder_minimum', 'rural_mode', 'rural_minimum',
                  'require_revision', 'history_years', 'ib_auto_match_threshold',
                  'external_data_enabled'),
@@ -27,6 +27,7 @@ MARKERS = {
     'notes': ('text', 'assignee_id', 'recurrence', 'task_history'),
     'publishers': ('contact_phone', 'aliases'),
     'visits': ('note',),
+    'settings': ('dashboard_goal_days',),
 }
 RIGHTS = {
     'cards': {'cards.view'}, 'loans': {'cards.view', 'loans.view'},
