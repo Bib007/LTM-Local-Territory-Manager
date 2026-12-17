@@ -135,6 +135,32 @@ class ProfileAccountsTests(unittest.TestCase):
         self.assertEqual([u['id'] for u in self.a.online(self.token)],[self.admin])
         self.a.logout(first)
 
+    def test_presence_history_survives_restart_without_synthetic_events_or_private_credentials(self):
+        _,ident,actor=self.user()
+        self.a.presence_pulse(actor,'a'*32,True)
+        self.a.presence_pulse(actor,'b'*32,True)
+        baseline=self.a.online_with_events(self.token)
+        self.assertEqual(baseline['online_count'],1)
+        self.a.logout(actor)
+        again=self.a.login('Fiktiv bruger','Fiktiv-Password-456','fictional-client-b')
+        self.a.presence_pulse(again,'c'*32,False)
+        self.assertEqual(self.a.online_with_events(self.token)['online_count'],0)
+        self.t+=16
+        incremental=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
+        self.assertEqual([e['kind'] for e in incremental['events']],['logout','login','left'])
+        self.t+=ONLINE_WINDOW+1
+        late=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
+        self.assertEqual([e['kind'] for e in late['events']],['logout','login','left'])
+        self.assertFalse(any(e['recent'] for e in late['events']))
+        raw=self.a.presence_history_path.read_text()
+        self.assertNotIn(actor,raw);self.assertNotIn('a'*32,raw);self.assertNotIn('Fiktiv bruger',raw)
+        if os.name!='nt':self.assertEqual(self.a.presence_history_path.stat().st_mode&0o777,0o600)
+        reopened=ProfileAccounts(self.root,clock=lambda:self.t)
+        admin=reopened.login('Fiktiv Admin','Fiktiv-Password-123','fictional-client-a')
+        audit=reopened.online_with_events(admin,incremental['epoch'],str(incremental['cursor']))
+        self.assertEqual(audit['events'],[])
+        self.assertEqual([e['kind'] for e in audit['history'] if e['id']==ident],['login','logout','login','left'])
+
     def test_unique_names_existing_role_and_short_password_validation(self):
         role,user,_=self.user()
         with self.assertRaises(ValueError):self.a.save_user(self.token,' fiktiv bruger ',[role],password='Fiktiv-Password-789')

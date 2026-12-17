@@ -36,7 +36,7 @@ main{max-width:1500px;padding:30px 34px}.top{margin-bottom:22px}.top h1{font-siz
 @media(max-width:750px){.territories{grid-template-columns:minmax(0,1fr)}}
 #saveState[data-save-kind=review]:before{background:#d1b268}
 /* Shown only for the initial authorized app load, not during normal refreshes. */
-.initialDataLoading{display:grid;justify-items:center;gap:clamp(16px,4vh,30px);max-width:640px;margin:clamp(24px,8vh,84px) auto;padding:clamp(22px,6vw,48px) clamp(14px,5vw,36px);border:1px solid var(--line);border-radius:16px;background:var(--surface);text-align:center}
+.initialDataLoading{display:grid;justify-items:center;gap:clamp(16px,4vh,30px);max-width:740px;margin:clamp(24px,8vh,84px) auto;padding:clamp(22px,6vw,48px) clamp(12px,4vw,36px);border:1px solid var(--line);border-radius:16px;background:var(--surface);text-align:center}
 .initialDataStatus{display:grid;justify-items:center;gap:14px;color:var(--text)}
 .initialDataStatus p{margin:0}
 .initialDataSpinner{inline-size:42px;block-size:42px;border:4px solid var(--line);border-block-start-color:var(--accent,var(--link));border-radius:50%;animation:initialDataSpin 1s linear infinite}
@@ -183,6 +183,7 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
  --dashboard-track:#3a4751;
  --dashboard-target:#ffce33;
  --dashboard-target-edge:#2c2100;
+ --dashboard-progress-height:11px;
  --dashboard-faint:color-mix(in srgb,var(--accent) 11%,var(--surface));
  min-width:0;
 }
@@ -193,7 +194,8 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardPrimary{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
 .dashboardPrimary>.panel{margin:0;padding:22px 23px;min-width:0;min-height:188px;border:1px solid var(--line);border-radius:13px}
 .dashboardPrimarySummary{grid-template-columns:minmax(0,1fr)}
-.dashboardCoverage{display:flex;flex-direction:column;gap:14px;background:linear-gradient(125deg,var(--dashboard-faint),var(--surface) 65%)}
+.dashboardHome .panel:is(.dashboardCoverage,.dashboardSpotlight){background:linear-gradient(125deg,var(--dashboard-faint),var(--surface) 65%)}
+.dashboardCoverage{display:flex;flex-direction:column;gap:14px}
 .dashboardCoverageTop{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
 .dashboardCoverageTop h3{font-size:15px;font-weight:650;line-height:1.3;margin:5px 0 0}
 .dashboardCoverageTag{font-size:10px;line-height:1.4;padding:4px 7px;border-radius:6px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
@@ -204,7 +206,7 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardCoverageVisits strong{font-size:clamp(30px,3vw,44px);line-height:1.05;letter-spacing:-.045em;color:var(--dashboard-accent);font-variant-numeric:tabular-nums}
 .dashboardCoverageAmount strong{font-size:clamp(43px,4.2vw,59px);font-weight:700;line-height:1;letter-spacing:-.055em;font-variant-numeric:tabular-nums;color:var(--dashboard-accent)}
 .dashboardCoverageAmount>span{font-size:12px;line-height:1.5;color:var(--text);max-width:19ch}
-.dashboardProgressTrack{height:11px;border-radius:99px;background:var(--dashboard-track);overflow:hidden;border:1px solid color-mix(in srgb,var(--line) 45%,transparent)}
+.dashboardProgressTrack{height:var(--dashboard-progress-height);border-radius:99px;background:var(--dashboard-track);overflow:hidden;border:1px solid color-mix(in srgb,var(--line) 45%,transparent)}
 .dashboardProgressTrack>span{display:block;height:100%;background:linear-gradient(90deg,#4e92c3,#a1d6d7);border-radius:inherit}
 .dashboardTargetMarker,.dashboardTargetCaption>span::before{width:5px;background:var(--dashboard-target);border:1px solid var(--dashboard-target-edge);border-radius:2px}
 .dashboardTargetMarker{position:absolute;top:0;bottom:0}
@@ -219,7 +221,7 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardAverageValue{display:block;font-size:clamp(29px,2.75vw,39px);letter-spacing:-.04em;line-height:1.18;font-weight:720;color:var(--dashboard-accent);overflow-wrap:break-word}
 .dashboardQueueValue>button.link{font:inherit;letter-spacing:inherit;max-width:100%;white-space:normal;overflow-wrap:inherit}
 .dashboardAverage .dashboardSpotlightNote,.dashboardQueue .dashboardGoal{display:grid;gap:4px;width:100%;font-size:.875rem;overflow-wrap:anywhere}
-.dashboardGoal progress{width:100%;height:.65rem;accent-color:var(--dashboard-accent,#398364)}
+.dashboardGoal progress{width:100%;accent-color:var(--dashboard-accent,#398364)}
 .dashboardGoalOver progress{accent-color:var(--danger,#b83b32)}
 .dashboardGoal .link{justify-self:start;text-align:start}
 .dashboardSpotlightNote{max-width:42ch}
@@ -382,8 +384,11 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
 /* The compact sidebar is a desktop/tablet preference, never a mobile drawer state. */
 #nav .sidebarToggle{display:none}
 @media screen and (min-width:751px){
- #nav .sidebarToggle{display:flex;align-items:center;justify-content:center;width:44px;border:1px solid var(--line);color:var(--text);min-height:44px;margin:0 0 8px auto;padding:0}
- #nav .sidebarToggle .navIcon{font-size:20px;line-height:1;color:inherit}
+ #sidebar:not(:has(#nav .sidebarToggle)) #congregation{padding:5px 4px 14px}
+ body:not(.sidebarCompact) #sidebar:has(#nav .sidebarToggle) #congregation{display:flex;align-items:center;min-height:44px;margin:0 48px 6px 0;padding:4px}
+ #nav .sidebarToggle{position:absolute;inset-block-start:18px;inset-inline-end:12px;display:grid;place-items:center;width:44px;min-height:44px;margin:0;padding:0;border-color:transparent;background:transparent;color:var(--muted)}
+ #nav .sidebarToggle:hover{background:var(--surface);color:var(--text)}
+ #nav .sidebarToggle .navIcon{font-size:17px;line-height:1;color:inherit}
  #nav .sidebarToggle:focus-visible,#nav [data-navigation]:focus-visible,#nav .navExternal:focus-visible{outline:2px solid var(--link);outline-offset:-3px}
  body.sidebarCompact{--compact-sidebar-width:64px}
  body.sidebarCompact #sidebar{width:var(--compact-sidebar-width);padding:12px 6px;overflow-x:hidden}
@@ -589,8 +594,15 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .dashboardSpotlight h3{margin:0;color:var(--text);font-size:clamp(1rem,1.45vw,1.2rem);line-height:1.35;text-wrap:balance}
 .dashboardSpotlight .dashboardAverageValue{min-width:0;margin:0 0 6px}
 .dashboardGoal{display:grid;gap:6px;inline-size:100%;margin-top:auto;font-size:.92rem;color:var(--muted)}
-.dashboardGoalOver strong{color:var(--text)}
-.dashboardGoal progress{height:.5rem}
+.dashboardGoal strong{color:inherit}
+.dashboardGoal progress{height:var(--dashboard-progress-height)}
+@media(forced-colors:none){
+ .dashboardGoal progress{--goal-fill:var(--dashboard-accent);appearance:none;border:0;border-radius:99px;background:var(--dashboard-track);overflow:hidden}
+ .dashboardGoalOver progress{--goal-fill:var(--danger,#b83b32)}
+ .dashboardGoal progress::-webkit-progress-bar{background:var(--dashboard-track)}
+ .dashboardGoal progress::-webkit-progress-value{background:var(--goal-fill);border-radius:99px}
+ .dashboardGoal progress::-moz-progress-bar{background:var(--goal-fill);border-radius:99px}
+}
 .dashboardGoalEdit+.dashboardGoalEdit{margin-top:12px}
 .dashboardGoalEdit>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
 .dashboardGoalEdit input{inline-size:min(100%,9rem)}

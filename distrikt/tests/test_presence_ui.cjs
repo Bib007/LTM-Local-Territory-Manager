@@ -11,7 +11,8 @@ run("PresenceUI.notice=(key,name)=>events.push(key+':'+name)");
 assert.equal(run("ProfilesUI.pageAllowed('Indstillinger')"),true);
 assert.equal(run("ProfilesUI.settingsAllowed('usage')"),true);
 assert.equal(run("ProfilesUI.settingsAllowed('general')"),false);
-assert.match(run('UsageStatsUI.html()'),/usagePresenceResult/);
+assert.match(run('UsageStatsUI.html()'),/data-presence-history/);
+assert.doesNotMatch(run('UsageStatsUI.html()'),/usagePresenceResult/);
 assert.doesNotMatch(run('UsageStatsUI.html()'),/usageStatsResult|data-usage=/);
 run('PresenceUI.accept([{id:"a", name:"A <fiktiv>"}],1000)');
 assert.match(run('PresenceUI.names()'),/A &lt;fiktiv&gt;/);
@@ -33,11 +34,11 @@ run('state.profile.user.id="other";PresenceUI.accept([{id:"a",name:"A"}],1331000
 assert.equal(context.events.length,4,'Account switches reset the baseline');
 run('state.profile.permissions=[];PresenceUI.sync();PresenceUI.accept([{id:"z",name:"Z"}],1361000)');
 assert.equal(run("ProfilesUI.settingsAllowed('usage')"),false);
-assert.doesNotMatch(run('UsageStatsUI.html()'),/usagePresenceResult|data-usage=/);
+assert.doesNotMatch(run('UsageStatsUI.html()'),/data-presence-history|data-usage=/);
 assert.equal(context.events.length,4);
 run('state.profile.permissions=["settings.manage","activity.view"];');
 assert.match(run('UsageStatsUI.html()'),/usageStatsResult/);
-assert.doesNotMatch(run('UsageStatsUI.html()'),/usagePresenceResult/);
+assert.doesNotMatch(run('UsageStatsUI.html()'),/data-presence-history/);
 run(`state.profile.permissions=['presence.view'];events.length=0;PresenceUI.sync();
 PresenceUI.accept({users:[],epoch:'seed',cursor:0,events:[]},1400000);
 PresenceUI.accept({users:[{id:'a',name:'A'}],epoch:'seed',cursor:1,events:[{seq:1,id:'a',name:'A',kind:'login'}]},1430000);`);
@@ -56,4 +57,11 @@ run(`PresenceUI.accept({users:[],epoch:'restart',cursor:2,events:[],history:[
 assert.equal(run('PresenceUI.history.length'),2);
 assert.equal(run('PresenceUI.history[0].at'),20);
 assert.equal(context.events.length,2,'A restored history must not replay old toasts');
+run(`PresenceUI.accept({users:[],epoch:'restart',cursor:3,online_count:2,events:[
+ {seq:3,id:'a',name:'A',kind:'left',at:30,recent:false}]},1560000)`);
+assert.equal(run('PresenceUI.onlineCount'),2);
+assert.equal(run('PresenceUI.history[0].key'),'Forlod LTM','Late incremental entries are kept in history');
+assert.equal(context.events.length,2,'A late incremental entry is not announced');
+run('PresenceUI.invalidate()');
+assert.equal(run('PresenceUI.onlineCount'),null);
 console.log('Presence and analytics are separately authorized; snapshots, stale gaps and transitions passed.');

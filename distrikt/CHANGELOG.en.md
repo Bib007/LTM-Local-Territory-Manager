@@ -1,5 +1,12 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.8 · 2026-12-17
+
+- **Usage statistics:** Open activity history from Settings. The list distinguishes signing in, signing out and leaving LTM, even if you sign in again shortly afterwards. Sign-in and sign-out notices show a countdown, and connection status shows the number of online users.
+- **Since your last visit:** Each event has a short summary, with more details on opening it.
+- **Sign-in, loading and navigation:** More room for the logo and congregation name. The sidebar toggle now sits beside the name. The congregation name is still shown only when already known or when the current load is authenticated.
+- **Home and reports:** Limit cards now better match the service-year progress card, and the printed report cover includes the LTM logo and tagline.
+
 ## 1.16.0-beta.7 · 2026-12-17
 
 - **Online and activity:** LTM tracks each tab. A received close signal leaves a short grace period for a reload. Otherwise, a tab is considered gone after about 15 seconds without contact. Leaving LTM is not signing out. One remaining tab keeps the account online or in the background.
