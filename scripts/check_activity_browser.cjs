@@ -14,12 +14,14 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const engine=process.env.LTM_BROWSER_ENGINE==='webkit'?webkit:chromium;
   browser=await engine.launch({...((engine===chromium)?{args:['--no-sandbox']}:{}),...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});
   const errors=[];
-  async function login(name,viewport,language,theme){
+  async function login(name,viewport,language,theme,cookie){
    const context=await browser.newContext({viewport,hasTouch:viewport.width<500});
    await context.addInitScript(({language,theme})=>{localStorage.setItem('ltm-language',language);localStorage.setItem('ltm-appearance',theme);},{language,theme});
    await context.route('**/*',route=>{assert.equal(new URL(route.request().url()).origin,fixture.origin);return route.continue();});
+   if(cookie)await context.addCookies([{...cookie,url:fixture.origin}]);
    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
-   await page.goto(fixture.origin);await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill('Fiktiv-password-123');await page.locator('#loginForm button').click();
+   await page.goto(fixture.origin);
+   if(!cookie){await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill('Fiktiv-password-123');await page.locator('#loginForm button').click();}
    await page.waitForFunction(()=>typeof state!=='undefined'&&state&&SinceLogin.status==='ready');
    const welcome=page.locator('[data-profile=welcome-done]');if(await welcome.count()){await welcome.click();await welcome.waitFor({state:'hidden'});}
    return page;
@@ -113,6 +115,20 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await empty.locator('[data-recap-retry]').click();
   await empty.waitForFunction(()=>SinceLogin.status==='ready');
   assert.equal(await empty.locator('.sinceLogin, [data-recap-modal]').count(),0);
+  const legacy=await login(null,{width:390,height:844},'en','dark',fixture.legacy_cookie);
+  assert.deepEqual(await legacy.evaluate(()=>[SinceLogin.data.previous_login_at,SinceLogin.data.login_at,SinceLogin.data.events]),[null,null,[]]);
+  assert.match(await legacy.locator('.sinceLogin').innerText(),/Sign out and back in/);
+  assert.equal(await legacy.locator('[data-recap-retry], [data-recap-read], [data-recap-modal]').count(),0);
+  await legacy.evaluate(()=>{I18n.set('da');render();});
+  assert.match(await legacy.locator('.sinceLogin').innerText(),/Log ud og ind igen/);
+  await legacy.evaluate(async()=>{await api('/api/logout',{});});
+  await legacy.reload();
+  await legacy.locator('#loginName').fill('Fiktiv ældre session');
+  await legacy.locator('#loginPassword').fill('Fiktiv-password-123');
+  await legacy.locator('#loginForm button').click();
+  await legacy.waitForFunction(()=>typeof SinceLogin!=='undefined'&&SinceLogin.status==='ready');
+  assert.equal(await legacy.evaluate(()=>!!SinceLogin.data.previous_login_at&&!!SinceLogin.data.login_at),true);
+  assert.equal(await legacy.getByText(/Log ud og ind igen|Sign out and back in/).count(),0);
   const mobileAdmin=await login('Fiktiv admin',{width:390,height:844},'en','dark');
   const mobilePopup=mobileAdmin.locator('dialog[open] [data-recap-modal]');
   assert.equal(await mobilePopup.count(),0,'News alone does not interrupt an empty login window');
