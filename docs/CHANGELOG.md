@@ -1,5 +1,12 @@
 # Ændringslog
 
+## 1.16.0-beta.8 · 2026-12-17
+
+- **Brugsstatistik:** Åbn historikken fra en knap i Indstillinger. Listen skelner mellem login, udlogning og »Forlod LTM«, også når man logger ind igen kort efter. Login- og udlogningsbeskeder viser en nedtælling, og forbindelsesstatus viser antallet af online brugere.
+- **Sket siden sidst:** Hver hændelse har en kort beskrivelse, med flere detaljer når man åbner den.
+- **Login, indlæsning og navigation:** Mere plads til logo og menighedsnavn. Sidemenuknappen er rykket op ved navnet. Menighedsnavnet vises fortsat kun, når det allerede er kendt eller den aktuelle indlæsning er godkendt.
+- **Forside og rapport:** Grænsekortene matcher Årets fremdrift bedre, og rapportens printforside har LTM-logo og slogan.
+
 ## 1.16.0-beta.7 · 2026-12-17
 
 - **Online og aktivitet:** LTM følger hver fane. Et modtaget lukkesignal har en kort frist til genindlæsning. Ellers registreres fravær efter cirka 15 sekunder uden kontakt. »Forlod LTM« er ikke det samme som »Loggede af«. Én tilbageværende fane holder brugeren online eller i baggrunden.

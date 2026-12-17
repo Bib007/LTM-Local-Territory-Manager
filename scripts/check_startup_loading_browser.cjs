@@ -117,11 +117,18 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const nameNode=clean.locator('#initialDataCongregation');
   assert.equal(await nameNode.innerText(),renamed);
   const sideBySide=async page=>page.locator('.startupBrandLine').evaluate(element=>{
-   const logo=element.firstElementChild.getBoundingClientRect();
+   const logo=element.querySelector('img').getBoundingClientRect(),line=element.getBoundingClientRect();
    const name=element.lastElementChild.getBoundingClientRect();
-   return logo.right<=name.left&&document.documentElement.scrollWidth<=innerWidth;
+   return logo.left>=line.left&&logo.right<=name.left&&name.right<=line.right&&
+    Math.abs((logo.top+logo.bottom-name.top-name.bottom)/2)<=1&&
+    logo.width>=Math.min(360,line.width*.55)&&document.documentElement.scrollWidth<=innerWidth;
   });
   assert.equal(await sideBySide(clean),true);
+  for(const width of [390,768,1440]){
+   await clean.setViewportSize({width,height:720});
+   assert.equal(await sideBySide(clean),true);
+  }
+  await clean.setViewportSize({width:320,height:720});
   await clean.context().clearCookies();
   await clean.context().addCookies([fixture.reader]);
   await clean.evaluate(()=>localStorage.clear());
@@ -138,6 +145,11 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await clean.goto(fixture.origin);
   assert.equal(await nameNode.innerText(),renamed,'redacted settings must not clear a learned installation name');
   assert.equal(await sideBySide(clean),true);
+  for(const width of [390,768,1440]){
+   await clean.setViewportSize({width,height:720});
+   assert.equal(await sideBySide(clean),true);
+  }
+  assert.ok((await clean.locator('.loginPage main').boundingBox()).width>=550,'named login leaves room for the full wordmark');
   await clean.context().close();
   await owner.context().close();
 

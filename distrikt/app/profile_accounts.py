@@ -81,6 +81,9 @@ class ProfileAccounts(GuideAccounts):
         self.recap_contacts=RecapContacts(self.root/('login-contacts-beta.json' if os.environ.get('LTM_CHANNEL')=='beta' else 'login-contacts-stable.json'))
         self.presence_tabs={};self.presence_present=set();self.presence_departed=set();self.presence_stale={}
         self.presence_events=deque(maxlen=50);self.presence_sequence=0;self.presence_epoch=uuid.uuid4().hex
+        channel='beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'stable'
+        self.presence_history_path=self.root/f'presence-history-{channel}.json'
+        if load:self._load_presence_history()
         self.data=json.loads(self.path.read_text(encoding='utf-8')) if load and self.path.exists() else {'users':{},'roles':{},'permission_schema':PERMISSION_SCHEMA}
         if self.data['users'] and self.data.get('permission_schema')!=PERMISSION_SCHEMA:self._write(self._copy())
 
@@ -409,6 +412,18 @@ class ProfileAccounts(GuideAccounts):
             self._presence_sweep(now)
             return returned
 
+    def _load_presence_history(self):
+        try:rows=json.loads(self.presence_history_path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):return
+        if not isinstance(rows,list):return
+        now=self.clock()
+        for row in rows[-self.presence_events.maxlen:]:
+            if (not isinstance(row,list) or len(row)!=3 or not isinstance(row[0],str)
+                or row[1] not in ('login','logout','left') or type(row[2]) is not int
+                or not 0<=row[2]<=8640000000000000):continue
+            self.presence_sequence+=1
+            self.presence_events.append((self.presence_sequence,now,row[0],row[1],row[2]))
+
     def _presence_event(self,ident,kind,at=None):
         if kind=='login':
             self.presence_departed.difference_update(key for key,session in self.sessions.items() if session['user']==ident)
@@ -421,21 +436,29 @@ class ProfileAccounts(GuideAccounts):
         now=self.clock()
         at=now if at is None else at
         self.presence_events.append((self.presence_sequence,at,ident,kind,int((self.wall_clock()-max(0,now-at))*1000)))
+        # Save only the bounded audit entries, never credentials, names or tab IDs.
+        # A read-only disk must not prevent login or logout.
+        try:
+            write_private(self.presence_history_path,[(actor,event,wall) for _,_,actor,event,wall in self.presence_events])
+        except OSError:pass
 
     def online_with_events(self,token,epoch='',after=''):
         with self.lock:
             users=self.online(token)  # Existing presence.view authorization.
             cursor=int(after) if isinstance(after,str) and after.isascii() and after.isdigit() and len(after)<=16 else -1
             now=self.clock();states=self._presence_sweep(now);events=[];history=[]
-            incremental=epoch==self.presence_epoch and 0<=cursor<=self.presence_sequence
+            oldest=self.presence_events[0][0] if self.presence_events else 1
+            incremental=epoch==self.presence_epoch and oldest-1<=cursor<=self.presence_sequence
             for sequence,at,ident,kind,wall_time in self.presence_events:
                 user=self.data['users'].get(ident)
                 if not user or user.get('disabled'):continue
-                event={'seq':sequence,'id':ident,'name':user['name'],'kind':kind,'at':wall_time}
+                event={'seq':sequence,'id':ident,'name':user['name'],'kind':kind,'at':wall_time,'recent':0<=now-at<=ONLINE_WINDOW}
                 if not incremental:history.append(event)
-                elif sequence>cursor and 0<=now-at<=ONLINE_WINDOW:events.append(event)
+                elif sequence>cursor:events.append(event)
             signed_in={session['user'] for session in self.sessions.values() if session['expires']>now}
-            payload={'users':users,'events':events,'epoch':self.presence_epoch,'cursor':self.presence_sequence,'signed_in':len(signed_in)}
+            payload={'users':users,'events':events,'epoch':self.presence_epoch,'cursor':self.presence_sequence,'signed_in':len(signed_in),
+                     'online_count':sum(status=='online' and ident in self.data['users'] and not self.data['users'][ident].get('disabled')
+                                        for ident,status in states.items())}
             tracked={ident for _,_,ident,_,_ in self.presence_events}|set(states)
             payload['presence']=[{'id':ident,'name':self.data['users'][ident]['name'],'status':states.get(ident,'offline')}
                                  for ident in sorted(tracked)

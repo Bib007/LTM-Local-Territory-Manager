@@ -92,6 +92,9 @@ const tile=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4
     assert.ok(tileRequests>0,'Real report renders must request the fictional OSM tiles');
     step='rolling full report without background';
     await source.evaluate(()=>{Workspace.reportPeriod='rolling';render();window.originalReport=el('app').firstElementChild;window.job=printReport({withoutBackground:true});});
+    const coverLogo=frame.locator('.reportCover > .reportCoverLogo');
+    await coverLogo.waitFor({state:'visible'});
+    assert.equal(await coverLogo.evaluate(async logo=>{await logo.decode();return logo.src.startsWith('data:image/svg+xml;base64,')&&logo.naturalWidth>0;}),true);
     await printAndReturn('#printReport',true);
     await source.evaluate(()=>window.job);
     assert.equal(await source.evaluate(()=>Workspace.reportPeriod==='rolling'&&window.originalReport===el('app').firstElementChild),true);

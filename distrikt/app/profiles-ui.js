@@ -118,20 +118,38 @@ const ProfilesUI={
 // Presence snapshots do not say why someone became active or inactive.
 // Never infer logout after a failed poll, a permission change or an old snapshot.
 const PresenceUI={
- account:null,generation:0,rows:null,snapshotAt:0,unavailable:false,epoch:null,cursor:null,signedIn:null,history:[],busy:false,statuses:null,tab:null,pulsing:false,pulseAgain:false,
+ account:null,generation:0,rows:null,snapshotAt:0,unavailable:false,epoch:null,cursor:null,signedIn:null,history:[],busy:false,statuses:null,onlineCount:null,tab:null,pulsing:false,pulseAgain:false,
  allowed(){return !!state?.profile?.user?.id&&!state.profile.desk_only&&ProfilesUI.has('presence.view');},
  sync(){
   const account=this.allowed()?state.profile.user.id:null;
   if(account===this.account)return;
-  this.account=account;this.generation++;this.rows=null;this.snapshotAt=0;this.unavailable=false;this.epoch=null;this.cursor=null;this.signedIn=null;this.history=[];this.statuses=null;
+  this.account=account;this.generation++;this.rows=null;this.snapshotAt=0;this.unavailable=false;this.epoch=null;this.cursor=null;this.signedIn=null;this.history=[];this.statuses=null;this.onlineCount=null;
+  this.paintBadge();
   el('presenceNotices')?.remove();
  },
  details(){
-  if(!this.allowed())return '';
+  return this.allowed()?'<div class="actions"><button type="button" data-presence-history>'+ui('Vis login- og aktivitetshistorik')+'</button></div>':'';
+ },
+ async openHistory(){
+  if(!this.allowed())return;
+  await closeRequested();
+  if(!this.allowed()||el('dialog').open)return;
   this.sync();
-  return '<section class="settingsSection" aria-labelledby="usagePresenceHeading"><h3 id="usagePresenceHeading">'+ui('Nyligt aktive')+'</h3>'
+  openDialog('<section aria-labelledby="usagePresenceHeading"><h2 id="usagePresenceHeading">'+ui('Login- og aktivitetshistorik')+'</h2>'
    +'<p class="hint">'+ui('Online betyder, at en synlig fane svarer. Baggrundsfaner tæller særskilt. Efter cirka 15 sekunder uden svar vises brugeren som offline.')+'</p>'
-   +'<div id="usagePresenceResult">'+this.content()+'</div></section>';
+   +'<div id="usagePresenceResult">'+this.content()+'</div></section>',I18n.language());
+  void this.poll();
+ },
+ paintBadge(){
+  const status=el('saveState');if(!status?.querySelector)return;
+  const badge=status.querySelector('[data-presence-online]');
+  if(!this.allowed()||this.onlineCount===null||!['saved','unchanged'].includes(status.dataset.saveKind)){badge?.remove();return;}
+  if(badge?.dataset.count===String(this.onlineCount))return;
+  const node=badge||document.createElement('span');
+  node.dataset.presenceOnline='';node.dataset.count=String(this.onlineCount);
+  node.title=I18n.text('Online: {count}',{count:this.onlineCount});
+  node.innerHTML='<span aria-hidden="true">'+this.onlineCount+'</span><span class="presenceVisuallyHidden">'+ui('Online: {count}',{count:this.onlineCount})+'</span>';
+  if(!badge)status.prepend(node);
  },
  names(){
   if(!this.rows)return '<p class="hint">'+ui(this.unavailable?'Aktivitet kunne ikke kontrolleres':'Kontrollerer nylig aktivitet…')+'</p>';
@@ -143,13 +161,13 @@ const PresenceUI={
   const items=this.history.map(({name,key,at})=>'<li><span class="presenceHistoryIcon" data-kind="'+(key==='Loggede på LTM'?'arrival':'departure')+'" aria-hidden="true">'+(key==='Loggede på LTM'?'↗':'↘')+'</span><strong>'+esc(name)+'</strong> · '+ui(key)+' <time datetime="'+new Date(at).toISOString()+'">'+esc(new Date(at).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'short',timeStyle:'medium'}))+'</time></li>').join('');
   const labels={online:'Online',background:'I baggrunden',offline:'Offline'};
   const persons=this.statuses?.length?'<ul class="presenceNames">'+this.statuses.map(p=>'<li><strong>'+esc(p.name)+'</strong> · '+ui(labels[p.status])+'</li>').join('')+'</ul>':this.names();
-  const online=this.statuses?'<p>'+ui('Online: {count}',{count:this.statuses.filter(p=>p.status==='online').length})+'</p>':'';
-  return online+count+persons+'<h4>'+ui('Seneste login og logout siden serverstart')+'</h4>'+(items?'<ul class="presenceNames presenceTimeline">'+items+'</ul>':'<p class="hint">'+ui('Ingen sessionhændelser siden serverstart.')+'</p>');
+  const online=this.onlineCount===null?'':'<p>'+ui('Online: {count}',{count:this.onlineCount})+'</p>';
+  return online+count+persons+'<h4>'+ui('Seneste login- og aktivitetshændelser')+'</h4>'+(items?'<ul class="presenceNames presenceTimeline">'+items+'</ul>':'<p class="hint">'+ui('Ingen login- eller aktivitetshændelser endnu.')+'</p>');
  },
  updateList(){const node=el('usagePresenceResult');if(node)node.innerHTML=this.allowed()?this.content():'';},
  invalidate(){
   this.sync();
-  this.rows=null;this.snapshotAt=0;this.unavailable=true;this.signedIn=null;this.history=[];this.statuses=null;this.epoch=null;this.cursor=null;
+  this.rows=null;this.snapshotAt=0;this.unavailable=true;this.signedIn=null;this.history=[];this.statuses=null;this.epoch=null;this.cursor=null;this.onlineCount=null;this.paintBadge();
   el('presenceNotices')?.remove();
   this.updateList();
  },
@@ -168,21 +186,24 @@ const PresenceUI={
   this.statuses=structured&&Array.isArray(payload.presence)?payload.presence.filter(p=>p&&typeof p.name==='string'&&['online','background','offline'].includes(p.status)):null;
   const baseline=structured&&Array.isArray(payload.history);
   if(baseline){
-   this.history=[...new Map(payload.history.filter(validEvent).map(e=>[e.seq,eventRow(e)])).values()].sort((a,b)=>b.seq-a.seq).slice(0,50);
+   this.history=[...new Map(payload.history.filter(validEvent).map(e=>[e.seq,eventRow(e)])).values()];
   }else if(structured&&this.epoch!==payload.epoch)this.history=[];
-  if(fresh&&!baseline){
-   if(structured&&this.cursor!==null)for(const e of payload.events){
-    if(!validEvent(e)||e.seq<=this.cursor||this.history.some(row=>row.seq===e.seq))continue;
-    const event=eventRow(e);
-    this.history.unshift(event);this.history.length=Math.min(50,this.history.length);
-    if(e.id!==this.account){explicit.add(e.id);this.notice(event.key,e.name);}
-   }
-   if(!this.statuses)for(const [id,name] of next)if(id!==this.account&&!explicit.has(id)&&!this.rows.has(id))this.notice('{name} er nu aktiv i LTM.',name);
-   if(!this.statuses)for(const [id,name] of this.rows)if(id!==this.account&&!explicit.has(id)&&!next.has(id))this.notice('{name} er ikke længere blandt de nyligt aktive.',name);
+  else if(structured&&this.cursor!==null)for(const e of payload.events){
+   if(!validEvent(e)||e.seq<=this.cursor||this.history.some(row=>row.seq===e.seq))continue;
+   const event=eventRow(e);
+   this.history.push(event);
+   if(fresh&&e.recent!==false&&e.id!==this.account){explicit.add(e.id);this.notice(event.key,e.name);}
   }
+  this.history.sort((a,b)=>b.at-a.at||b.seq-a.seq);
+  this.history.length=Math.min(50,this.history.length);
+  if(fresh&&!baseline&&!this.statuses){
+   for(const [id,name] of next)if(id!==this.account&&!explicit.has(id)&&!this.rows.has(id))this.notice('{name} er nu aktiv i LTM.',name);
+   for(const [id,name] of this.rows)if(id!==this.account&&!explicit.has(id)&&!next.has(id))this.notice('{name} er ikke længere blandt de nyligt aktive.',name);
+  }
+  this.onlineCount=structured&&Number.isSafeInteger(payload.online_count)&&payload.online_count>=0?payload.online_count:null;
   this.epoch=structured?payload.epoch:null;this.cursor=structured?payload.cursor:null;
   this.signedIn=structured&&Number.isSafeInteger(payload.signed_in)&&payload.signed_in>=0?payload.signed_in:null;
-  this.rows=next;this.snapshotAt=now;this.unavailable=false;this.updateList();
+  this.rows=next;this.snapshotAt=now;this.unavailable=false;this.paintBadge();this.updateList();
  },
  notice(key,name){
   let stack=el('presenceNotices');
@@ -197,6 +218,20 @@ const PresenceUI={
   const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='×';dismiss.dataset.uiAria='Luk aktivitetsbesked';dismiss.setAttribute('aria-label',I18n.text('Luk aktivitetsbesked'));
   dismiss.addEventListener('click',()=>row.remove());
   row.append(label,dismiss);stack.append(row);
+  if(key==='Loggede på LTM'||key==='Loggede af en LTM-session'){
+   const countdown=document.createElement('span');
+   countdown.className='presenceCountdown';countdown.setAttribute('aria-hidden','true');
+   row.insertBefore(countdown,dismiss);
+   const expires=Date.now()+10000;
+   const tick=()=>{
+    if(!row.isConnected)return;
+    const remaining=expires-Date.now();
+    if(remaining<=0){row.remove();return;}
+    countdown.textContent=Math.ceil(remaining/1000)+' s';
+    setTimeout(tick,(remaining-1)%1000+1);
+   };
+   tick();
+  }
   while(stack.children.length>3)stack.firstElementChild.remove();
  },
  async pulse(){
@@ -263,4 +298,9 @@ document.addEventListener('input',event=>{
   }
   group.hidden=matches===0;
  }
+});
+
+document.addEventListener('click',e=>{
+ const button=e.target.closest('[data-presence-history]');
+ if(button){e.preventDefault();void PresenceUI.openHistory();}
 });

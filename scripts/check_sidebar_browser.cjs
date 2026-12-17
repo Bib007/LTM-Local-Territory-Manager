@@ -7,7 +7,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  try{
   const fixture=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Fixture timeout')),15000);createInterface({input:child.stdout}).once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line));});});
   for(const [engine,touch] of [[chromium,false],[webkit,true]]){
-   const browser=await engine.launch(touch?{}:{args:['--no-sandbox']});
+   const browser=await engine.launch(touch?{}:{args:['--no-sandbox'],...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});
    try{
     const context=await browser.newContext({viewport:touch?{width:1024,height:1366}:{width:1440,height:1000},hasTouch:touch,isMobile:touch});
     const page=await context.newPage(),errors=[],writes=[];
@@ -28,6 +28,14 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      assert.equal(await toggle.getAttribute('aria-label'),expected?'Fold menu ud':'Fold menu sammen');
      assert.match((await toggle.innerText()).trim(),/^[‹›]$/u);
      assert.equal(await page.locator('#app').evaluate(n=>parseFloat(getComputedStyle(n).marginLeft)),expected?64:205);
+     const name=page.locator('#congregation');
+     assert.equal(await name.isVisible(),!expected);
+     if(!expected){
+      const label=await name.boundingBox();
+      assert.ok(label.x+label.width<=hitArea.x,'the toggle must leave room for the congregation name');
+      assert.ok(Math.abs((label.y+label.height/2)-(hitArea.y+hitArea.height/2))<=2,'the toggle belongs beside the name');
+     }
+     assert.ok(await toggle.locator('.navIcon').evaluate(n=>parseFloat(getComputedStyle(n).fontSize)<20),'the glyph is smaller without shrinking the hit target');
     };
     const assertLabels=async compact=>{
      const labels=await nav.locator('.sidebarNavLabel,.navExternalLabel').evaluateAll(nodes=>nodes.map(n=>{
@@ -57,6 +65,41 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     };
     await assertCompact(false);
     await assertLabels(false);
+    // Render a real dashboard with fictional metrics, without changing fixture data on disk.
+    await page.evaluate(()=>{
+     const avg=Workspace.completedReturnAverage,oldest=Workspace.oldestQueueCard,goals=state.settings.dashboard_goal_days;
+     try{
+      Workspace.completedReturnAverage=()=>50;
+      Workspace.oldestQueueCard=()=>({days:10,value:'10 dage',card:null,unknown:0});
+      state.settings.dashboard_goal_days={queue:30,loan:30};
+      render();
+     } finally {
+      Workspace.completedReturnAverage=avg;Workspace.oldestQueueCard=oldest;state.settings.dashboard_goal_days=goals;
+     }
+    });
+    for(const theme of ['light','dark']){
+     await nav.locator('#appearanceChoice').selectOption(theme);
+     const goalStyles=await page.locator('.dashboardPrimary').evaluate(n=>{
+      const year=n.querySelector('.dashboardProgressTrack');
+      const coverage=n.querySelector('.dashboardCoverage');
+      return {height:getComputedStyle(year).height,background:getComputedStyle(coverage).backgroundImage,
+       goals:[...n.querySelectorAll('.dashboardGoal')].map(goal=>({
+        text:goal.querySelector('strong').textContent,height:getComputedStyle(goal.querySelector('progress')).height,
+        background:getComputedStyle(goal.closest('.dashboardSpotlight')).backgroundImage,
+        caption:getComputedStyle(goal.querySelector('span')).color,color:getComputedStyle(goal.querySelector('strong')).color
+       }))};
+     });
+     assert.equal(goalStyles.goals.length,2);
+     assert.match(goalStyles.goals[0].text,/20 dage til grænsen/);
+     assert.match(goalStyles.goals[1].text,/20 dage over grænsen/);
+     for(const goal of goalStyles.goals){
+      assert.equal(goal.height,goalStyles.height);
+      assert.match(goal.background,/linear-gradient/);
+      assert.equal(goal.background,goalStyles.background);
+      assert.equal(goal.color,goal.caption);
+     }
+     assert.equal(goalStyles.goals[0].color,goalStyles.goals[1].color);
+    }
     const initialOrder=await order();
     await activate(nav.locator('[data-navigation="1:2"]'));await page.waitForFunction(()=>page==='Forkyndere');
     await activate(nav.locator('[data-nav-group="2"] summary'));
