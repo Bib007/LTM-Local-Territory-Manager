@@ -8,6 +8,7 @@ const initial={revision:'fictional-start',today:'2026-10-17',version:'fictional'
   const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage(),state=structuredClone(initial),writes=[],errors=[];let autoProgress=false,holdFinish=false,releaseFinish,rejectFinish=false,holdTask=false,releaseTask,rejectTask=false;
   page.on('pageerror',e=>errors.push(e.message));
   await context.route('**/*',async route=>{const u=new URL(route.request().url());assert.equal(u.hostname,'ltm.onboarding.test','No external service');const json=data=>route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
+   if(u.pathname==='/api/profiles/since-login')return json({events:[],previous_login_at:null,login_at:'2026-12-15T12:00:00+00:00',first_login:true,issued:0,returned:0,extra:{},forced:false});
    if(u.pathname==='/api/state')return json(state);
    if(u.pathname==='/api/geo')return json({addresses:[],buildings:[],roads:[],info:{},status:{},main_boundary:null});
    if(u.pathname==='/api/geo/job')return json({status:'idle'});if(u.pathname==='/api/map')return json({image:''});if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});if(u.pathname==='/api/connections/drive')return json({connected:false,account:''});if(u.pathname==='/api/share/status')return json({connected:false,cards:[]});if(u.pathname==='/api/address-source/status')return json({configured:false});
