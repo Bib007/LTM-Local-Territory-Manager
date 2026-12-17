@@ -24,11 +24,13 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      await page.waitForFunction(expected=>document.body.classList.contains('sidebarCompact')===expected,expected);
      assert.equal(await toggle.getAttribute('aria-expanded'),String(!expected));
      assert.equal(await width(),expected?64:205);
-     if(expected){const hitArea=await toggle.boundingBox();assert.equal(hitArea.width,44);assert.ok(hitArea.height>=44);}
+     const hitArea=await toggle.boundingBox();assert.equal(hitArea.width,44);assert.ok(hitArea.height>=44);
+     assert.equal(await toggle.getAttribute('aria-label'),expected?'Fold menu ud':'Fold menu sammen');
+     assert.match((await toggle.innerText()).trim(),/^[‹›]$/u);
      assert.equal(await page.locator('#app').evaluate(n=>parseFloat(getComputedStyle(n).marginLeft)),expected?64:205);
     };
     const assertLabels=async compact=>{
-     const labels=await nav.locator('.sidebarNavLabel,.navExternalLabel,.sidebarToggleLabel').evaluateAll(nodes=>nodes.map(n=>{
+     const labels=await nav.locator('.sidebarNavLabel,.navExternalLabel').evaluateAll(nodes=>nodes.map(n=>{
       const css=getComputedStyle(n),rect=n.getBoundingClientRect();
       return {text:n.textContent.trim(),position:css.position,width:rect.width,height:rect.height,clip:css.clip,clipPath:css.clipPath,overflow:css.overflow,ariaHidden:n.getAttribute('aria-hidden'),display:css.display,visibility:css.visibility};
      }));

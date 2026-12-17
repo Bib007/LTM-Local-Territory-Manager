@@ -327,9 +327,8 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   state.areas.push({id:'other',name:'Andet fiktivt område'});
   territorySort='number';status='Alle';query='';area='';view='Liste';render();
  });
- if(width<=600){assert.equal(await page.locator('#territorySort').isVisible(),false);await activate(page.locator('[aria-controls=territoryFilterPanel]'));}
   assert.equal(await page.locator('#territorySort').isVisible(),true);
- assert.equal(await page.locator('.territorySortControls').evaluate(n=>{const b=n.getBoundingClientRect();return b.left>=-1&&b.right<=innerWidth+1&&n.scrollWidth<=n.clientWidth+1;}),true,'Sort control fits desktop/mobile');
+ assert.equal(await page.locator('.territoryFilterPanel .pageFilterToolbar').evaluate(n=>{const b=n.getBoundingClientRect();return b.left>=-1&&b.right<=innerWidth+1&&n.scrollWidth<=n.clientWidth+1;}),true,'Sort control fits desktop/mobile');
  const listed=()=>page.locator('.cardRow[data-card-row]').evaluateAll(nodes=>nodes.map(n=>n.dataset.cardRow));
  assert.deepEqual(await listed(),['folder','blocked','box','one','two','three']);
  await assertResponsive('#app','Card inventory');
@@ -352,14 +351,14 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   assert.deepEqual(await page.locator('.cardRow.selected').evaluateAll(rows=>rows.map(n=>n.dataset.cardRow)),[id]);
  }
 
+ assert.ok(await page.locator('#territoryKind').isVisible());
+ assert.ok(await page.locator('#territoryFilterPanel [data-admin=all]').isVisible());
  await page.locator('#territorySort').selectOption('oldest');
  assert.deepEqual(await listed(),['blocked','one','box','two','three','folder'],'Unknown completions first, then oldest');
  await page.locator('#areaFilter').selectOption('a');
  await page.locator('#statusFilter').selectOption('Kort i mappen');
  await page.locator('#search').fill('fiktivt');
  assert.deepEqual(await listed(),['blocked','folder'],'Age sort works with area, status and search');
-  if(width<=600){const done=page.locator('#territoryFilterPanel [data-action=toggle-territory-filters]');assert.match(await done.textContent(),/2/);await activate(done);assert.equal(await page.locator('#territorySort').isVisible(),false);assert.deepEqual(await listed(),['blocked','folder']);assert.ok(await page.locator('.territoryFilterStatus [data-action=clear-territory-filter]').count()>=3);await activate(page.locator('[aria-controls=territoryFilterPanel]'));}
- await activate(page.locator('.territorySortControls .territoryTools > summary'));
  await activate(page.locator('[data-action=reset-territory-sort]'));
  assert.deepEqual(await listed(),['folder','blocked'],'Reset returns to number order without clearing other filters');
  assert.equal(await page.locator('#territorySort').inputValue(),'number');
@@ -370,7 +369,6 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
  assert.equal(await page.locator('.cardRow[data-card-row]').count(),0);
  await page.locator('#territorySort').selectOption('oldest');
  assert.equal(await page.locator('.cardRow[data-card-row]').count(),0,'No cards does not break sorting');
- await activate(page.locator('.territorySortControls .territoryTools > summary'));
  await activate(page.locator('[data-action=reset-territory-sort]'));
  assert.equal(await page.locator('#search').inputValue(),'ingen-fiktive-kort');
  await page.evaluate(()=>{

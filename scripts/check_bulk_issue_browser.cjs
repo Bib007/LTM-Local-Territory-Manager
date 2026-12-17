@@ -22,6 +22,13 @@ try{
   assert.equal(await form.locator('[name=additional_card_id]').inputValue(),'F202');
   assert.equal(await form.locator('[name=card_id]').inputValue(),'F201');
   assert.match(await picker.locator('#issueExtraCard').innerText(),lang==='da'?/Ingen andre ledige kort i mappen/:/No other available cards in the folder/);
+  const remove=picker.getByRole('button',{name:lang==='da'?'Fjern kort F202':'Remove card F202'});
+  await remove.scrollIntoViewIfNeeded();
+  assert.equal(await picker.evaluate(el=>el.querySelector('#issueSelectedCards').getBoundingClientRect().bottom<=el.querySelector('#issueExtraCard').getBoundingClientRect().top),true);
+  await remove.click();
+  assert.equal(await form.locator('[name=additional_card_id]').count(),0);
+  assert.equal(await picker.locator('#issueCardSearch').evaluate(el=>document.activeElement===el),true);
+  assert.equal(await picker.locator('[data-issue-add=F202]').count(),1);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await p.evaluate(()=>{closeDialog();issue('F203');});
   assert.equal(await form.locator('[name=card_id]').inputValue(),'F203');
@@ -31,6 +38,16 @@ try{
   assert.deepEqual(await picker.locator('[data-issue-add]').evaluateAll(nodes=>nodes.map(el=>el.dataset.issueAdd)),['F201','F202','F207']);
   await p.evaluate(()=>{closeDialog();issue('F203',true);});
   assert.equal(await form.locator('.issueBatch').count(),0);
+  await p.keyboard.press('Escape');
+  if(width===1440){
+   const menu=p.locator('[data-sidebar-toggle]');
+   assert.match(await menu.innerText(),/^[‹›]$/u);
+   assert.equal((await menu.boundingBox()).width,44);
+   assert.equal(await menu.getAttribute('aria-label'),'Collapse menu');
+   await menu.click();assert.equal(await menu.getAttribute('aria-label'),'Expand menu');
+   assert.equal(await menu.getAttribute('aria-expanded'),'false');
+   assert.equal(await menu.evaluate(el=>el===document.activeElement),true);
+  }
   await ctx.close();
  }
  console.log('Bulk issue keeps the primary card; folder, box, blocked and issued cards, empty and no-folder flows passed in DA at 320px and EN at 1440px.');

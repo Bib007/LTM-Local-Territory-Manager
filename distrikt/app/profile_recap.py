@@ -54,21 +54,46 @@ def _already(receipt, field, current):
     return marker is not None and marker >= timestamp(current)
 
 
-def claim_popup(runtime, user, current, expected, version, history, news, owner):
+def _unread_start(receipt, previous, current, forced=False):
+    """Retain an offered but unread interval when the next visit starts."""
+    if forced:
+        return previous
+    pending, upper = timestamp(receipt.get('unread_from')), timestamp(current)
+    if pending is None or upper is None or pending >= upper:
+        return previous
+    start = min(pending, timestamp(previous) or pending)
+    read = timestamp(receipt.get('login_at'))
+    if read is not None and read < upper:
+        start = max(start, read)
+    return start.isoformat(timespec='microseconds')
+
+
+def claim_popup(runtime, user, current, expected, version, history, news, owner, previous=None, forced=False):
     # Pending claims are short-lived process state, never durable read receipts.
     with runtime.accounts.lock:
-        _, _, key, last = _principal(runtime, user, current, expected)
+        path, receipts, key, last = _principal(runtime, user, current, expected)
         if not isinstance(owner, str) or len(owner) != 32 or any(c not in '0123456789abcdef' for c in owner):
             raise ValueError('Åbn Sket siden sidst igen.')
         claims = runtime.recap_claims
         now = monotonic()
-        show_history = history and not _already(last, 'popup_at', current) and not _already(last, 'login_at', current)
+        start = _unread_start(last, previous, current, forced)
+        show_history = history and timestamp(start) is not None and (forced or not _already(last, 'login_at', current))
         show_news = news and version == runtime.server.runtime_status.version and version not in _seen(last)
         if not (show_history or show_news):
             return {'history':False,'news':False}
         active = claims.get(key)
-        if active and active['until'] > now and (active['owner'] != owner or active['current'] != current):
+        if active and active['until'] > now and (timestamp(active['current']) > timestamp(current) or
+                active['current'] == current and active['owner'] != owner):
             return {'history':False,'news':False,'busy':True}
+        if show_history and not forced:
+            oldest = timestamp(last.get('unread_from'))
+            latest = timestamp(last.get('unread_through'))
+            if oldest is None or timestamp(start) < oldest:
+                last['unread_from'] = start
+            if latest is None or timestamp(current) > latest:
+                last['unread_through'] = current
+            receipts[key] = last
+            write_private(path, receipts)
         claim = secrets.token_hex(16)
         claims[key] = dict(claim=claim, owner=owner, until=now + 30, current=current, version=version,
                            history=show_history, news=show_news)
@@ -95,7 +120,8 @@ def acknowledge_popup(runtime, user, current, expected, claim):
         last['rendered_claim'] = [current, claim]
         receipts[key] = last
         write_private(path, receipts)
-        del runtime.recap_claims[key]
+        if not active['history']:
+            del runtime.recap_claims[key]
         return True
 
 
@@ -104,8 +130,15 @@ def mark_read(runtime, user, current, expected, token=None):
         path, receipts, key, last = _principal(runtime, user, current, expected)
         if not _already(last, 'login_at', current):
             last['login_at'] = current
+        through = timestamp(last.get('unread_through'))
+        if through is not None and through <= timestamp(current):
+            last.pop('unread_from', None)
+            last.pop('unread_through', None)
         receipts[key] = last
         write_private(path, receipts)
+        active = runtime.recap_claims.get(key)
+        if active and active['current'] == current:
+            del runtime.recap_claims[key]
         if token:
             runtime.accounts.acknowledge_recap(token, current)
 
@@ -147,7 +180,8 @@ def recap(runtime, user, previous, current, forced):
                 result['history_shown'] = True
             if runtime.server.runtime_status.version in _seen(receipt):
                 result['news_read'] = True
-        items = activity_in_window(store, previous, current)
+            result['previous_login_at'] = _unread_start(receipt, previous, current, forced)
+        items = activity_in_window(store, result['previous_login_at'], current)
         for item in runtime.authors(items):
             event = recap_event(item, permissions)
             if event is None:

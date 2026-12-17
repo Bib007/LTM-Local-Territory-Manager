@@ -39,12 +39,9 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const search=p.locator('#search'),list=p.locator('.territoryCompact [data-card-row]');
    const ids=()=>list.evaluateAll(rows=>rows.map(row=>row.dataset.cardRow));
    assert.ok(await search.isVisible(),'Search is visible without expanding filters');
-   if(width<=600){
-    const show=p.locator('[aria-controls=territoryFilterPanel]');
-    assert.equal(await p.locator('#statusFilter').isVisible(),false);
-    assert.ok((await show.boundingBox()).height>=44);
-    await show.tap();
-   }
+   assert.ok(await p.locator('#statusFilter').isVisible(),'All filters stay visible at every width');
+   assert.ok(await p.locator('#territoryKind').isVisible());
+   if(role==='admin')assert.ok(await p.locator('.territoryViewSwitch [data-split-suggestions=open]').isVisible());
    await p.locator('#areaFilter').selectOption(fixture.north);
    await p.locator('#statusFilter').selectOption('Midlertidige');
    await p.locator('#territorySort').selectOption('oldest');

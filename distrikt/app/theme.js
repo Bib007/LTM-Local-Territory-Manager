@@ -12,28 +12,37 @@ Theme.init();
 
 // On-device branding only, seeded from authorized current app state.
 const LocalBrand={
- key:'ltm-local-brand-v1',last:null,
- scope(){return document.querySelector?.('meta[name="ltm-brand-scope"]')?.content||'';},
+ key:'ltm-local-brand-v1',
+ scope(){const scope=document.querySelector?.('meta[name="ltm-brand-scope"]')?.content||'';return /^[0-9a-f]{32}$/.test(scope)?scope:'';},
  paint(value){
   const node=document.getElementById('initialDataCongregation');
   if(node){node.textContent=value;node.hidden=!value;}
  },
  restore(){
+  const authoritative=document.querySelector?.('meta[name="ltm-authorized-brand"]')?.content?.trim();
+  if(authoritative){this.set(authoritative);return;}
   const scope=this.scope();if(!scope)return;
   try{
-   const cached=JSON.parse(localStorage.getItem(this.key));
-   if(cached?.scope===scope&&typeof cached.name==='string')this.paint(cached.name);
+   const cached=localStorage.getItem(this.key+':'+scope);
+   if(cached!==null){this.paint(cached);return;}
+   const legacy=JSON.parse(localStorage.getItem(this.key));
+   if(legacy?.scope===scope&&typeof legacy.name==='string')this.set(legacy.name);
   }catch{}
  },
  set(value){
   const name=typeof value==='string'?value.trim():'',scope=this.scope();
   this.paint(name);
-  if(!scope||this.last===name)return;
-  this.last=name;
+  if(!scope)return;
   try {
-   if(name)localStorage.setItem(this.key,JSON.stringify({scope,name}));
-   else if(JSON.parse(localStorage.getItem(this.key))?.scope===scope)localStorage.removeItem(this.key);
+   // Keep one name per installation (and origin), including switches between
+   // isolated installations served behind the same private host.
+   if(name){if(localStorage.getItem(this.key+':'+scope)!==name)localStorage.setItem(this.key+':'+scope,name);}
+   else localStorage.removeItem(this.key+':'+scope);
+   if(JSON.parse(localStorage.getItem(this.key))?.scope===scope)localStorage.removeItem(this.key);
   }catch{}
  }
 };
 document.addEventListener('DOMContentLoaded',()=>LocalBrand.restore());
+window.addEventListener('storage',event=>{
+ if(event.key===LocalBrand.key+':'+LocalBrand.scope())LocalBrand.paint(event.newValue||'');
+});

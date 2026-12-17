@@ -2,6 +2,7 @@
 """Local desktop or authenticated private LAN server. Only approved PNGs leave it."""
 import argparse
 import hashlib
+from html import escape as escape_html
 import io
 import json
 import os
@@ -43,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.0-beta.6'
+VERSION='1.16.0-beta.7'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -269,6 +270,22 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     if profile:login=login.replace('<label for="loginPassword"', '<label for="loginName" data-ui="Brugernavn">Brugernavn</label><input id="loginName" name="name" autocomplete="username" maxlength="100" required><label for="loginPassword"')
                     return self.send(login.encode(),'text/html')
                 html=(APP/'index.html').read_text().replace('__BRAND_SCOPE__',self.server.brand_scope).replace('__TOKEN__',self.server.profiles.csrf(self.profile_token()) if profile else self.server.token)
+                # The installation label is available to authenticated users
+                # only. This does not grant access to any other settings.
+                name=''
+                try:
+                    if profile:
+                        with self.server.accounts.authorized_session(self.profile_token()),self.server.store.lock:
+                            name=(self.server.store.get('settings','config') or {}).get('congregation','')
+                    else:
+                        with self.server.store.lock:
+                            name=(self.server.store.get('settings','config') or {}).get('congregation','')
+                except PermissionError:pass
+                brand_label=escape_html(name.strip() if isinstance(name,str) else '',quote=True)
+                html=html.replace('__AUTHORIZED_BRAND__',brand_label)
+                if brand_label:
+                    html=html.replace('<p id="initialDataCongregation" hidden></p>',
+                                      '<p id="initialDataCongregation">'+brand_label+'</p>')
                 if self.server.beta and '<b>LTM</b>' in html:html=html.replace('<b>LTM</b>','<b>LTM Beta</b>').replace('<body>','<body class="betaChannel">')
                 if self.server.access or profile:html=html.replace('<button class="stop" data-action="stop" data-ui="Luk den lokale app">Luk den lokale app</button>','<button class="stop" data-action="logout" data-ui="Log ud">Log ud</button>')
                 return self.send(html.encode(),'text/html')

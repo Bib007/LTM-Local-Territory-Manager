@@ -216,14 +216,16 @@ html:has(#dialog[open] [data-upcoming-loans]),body:has(#dialog[open] [data-upcom
 .overdueHeaderButtons,.publisherLookupCounts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .overdueHeaderButtons{justify-content:flex-end}
 .publisherLookupCounts{margin-top:8px}
-.loginPage .loginBrand{margin:0 0 15px}
-.loginPage .loginBrand img{display:block;width:100%;height:auto}
-.loginPage #initialDataCongregation{margin-bottom:20px}
+.startupBrandLine{display:flex;align-items:center;justify-content:center;gap:clamp(8px,2vw,16px);min-width:0;width:100%}
+.startupBrandLine>h1{min-width:0;margin:0}
+.startupBrandLine img{display:block;width:min(100%,360px);height:auto}
+.startupBrandLine:has(#initialDataCongregation:not([hidden]))>:first-child{width:53%;flex:0 0 53%}
+.startupBrandLine #initialDataCongregation{min-width:0;margin:0;padding-inline-start:clamp(8px,2vw,12px);border-inline-start:2px solid var(--accent,var(--link));color:var(--text);font-size:clamp(.875rem,2.4vw,1.3rem);text-align:start;overflow-wrap:anywhere}
+.loginPage .loginBrand{margin:0 0 20px}
 .loginPage .loginSrOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .loginPage .loginLanguages{position:relative;display:grid;place-items:center;width:44px;height:44px;margin:12px 0 0 auto;color:var(--link)}
 .loginPage .loginLanguages select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .loginPage .loginLanguages:focus-within{outline:2px solid var(--link);outline-offset:3px;border-radius:6px}
-.loginPage #initialDataCongregation{padding-inline-start:12px;border-inline-start:3px solid var(--accent,var(--link));color:var(--text);font-size:clamp(1rem,3vw,1.3rem);text-align:start;overflow-wrap:anywhere}
 
 .issueBatchPicker{border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:var(--surface2)}
 .issueBatchPicker>summary{min-height:44px;align-content:center}
@@ -231,3 +233,8 @@ html:has(#dialog[open] [data-upcoming-loans]),body:has(#dialog[open] [data-upcom
 .issueBatchPicker [data-issue-add]{min-height:44px;text-align:start;white-space:normal;overflow-wrap:anywhere;width:100%}
 .issueBatchSelected .actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line)}
 .issueBatchSelected [data-issue-remove]{min-height:44px}
+
+.issueBatchPicker .issueBatchSelected:not(:empty){margin:0 0 12px}
+.issueBatchPicker .issueBatchSelected .actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.issueBatchSelected .actions span{min-width:0;overflow-wrap:anywhere}
+.issueBatchPicker .issueBatchSuggestions{position:static;max-height:min(15rem,30dvh);overscroll-behavior:contain}

@@ -207,8 +207,9 @@ const SplitSuggestions={
  },
  entry(){
   if(!this.available())return '';
-  const limit=this.visitLimit(),report=this.plan(state.cards||[],state.loans||[],limit,false,this.ignored());
-  return `<div class="notice" role="status"><h3>${ui('Opdelingsforslag')}</h3><p>${ui('{count} distriktskort overstiger den fastsatte grænse på {limit} besøg.',{count:report.total,limit})} ${report.ignored?ui('{count} forslag er skjult efter vurdering.',{count:report.ignored}):''}</p><button data-split-suggestions="open">${ui('Se manuelle opdelingsforslag')}</button></div>`;
+  const limit=this.visitLimit(),ignored=this.ignored();
+  const total=(state.cards||[]).filter(card=>!card.archived&&!card.interim_transfer&&this.count(card)>limit&&ignored[card.id]?.fingerprint!==this.fingerprint(card,limit)).length;
+  return `<button type="button" class="territorySplitCount" data-split-suggestions="open" aria-haspopup="dialog" ${I18n.attribute('aria','Opdelingsforslag: {count}',{count:total})}>${ui('Opdelingsforslag')} <span class="badge" aria-hidden="true">${total}</span></button>`;
  },
  async open(){
   if(!this.available())return;await closeRequested();if(el('dialog').open)return;
