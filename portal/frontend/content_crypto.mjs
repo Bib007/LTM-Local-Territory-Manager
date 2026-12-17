@@ -92,7 +92,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
     if (context) require(result.session_id!==context.session_id);
     context={session_id:result.session_id,auth_revision:result.auth_revision,csrf:result.csrf,kind};
   }
-  async function exchange(operation,payload,ids) {
+  async function exchange(operation,payload,ids,signal) {
     require(signing && encryption && phase!=='closed');
     exact(ids,['request_id','operation_id']);
     require(uuid4RE.test(ids.request_id) && uuid4RE.test(ids.operation_id));
@@ -116,7 +116,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
       .setProtectedHeader({alg:'ECDH-ES',enc:'A256GCM',kid:d.encryption_kid}).encrypt(serverEnc);
     require(compact.length<=LIMIT);
     const res=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/jose'},
-      body:compact,credentials:'same-origin',cache:'no-store',redirect:'error'});
+      body:compact,credentials:'same-origin',cache:'no-store',redirect:'error',signal});
     require(res.status===200 && res.headers.get('content-type')==='application/jose'
       && res.headers.get('cache-control')==='no-store');
     // Bound the read, not only the eventual parsed string.
@@ -169,8 +169,11 @@ export async function createContentClient(descriptor, trustedFingerprint) {
         phase='ready';
       } catch (_) { clear(); throw new Error('DENIED'); } finally {busy=false;}
     },
-    async send(operation,payload={},ids=newIds()) {
+    async send(operation,payload={},ids=newIds(),signal=undefined) {
       require(phase==='ready' && !busy && context);
+      // Only this read may be cancelled; never accept a browser cancellation
+      // option for authentication transitions or a mutating operation.
+      require(signal===undefined || (operation==='cards.mine' && signal instanceof AbortSignal));
       const kind=context.kind;
       require(operation==='session.logout'
         || (kind==='authenticated' && (domain.has(operation)||operation==='session.rotate'))
@@ -179,7 +182,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
       busy=true;
       const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout'].includes(operation);
       try {
-        const out=await exchange(operation,payload,ids);
+        const out=await exchange(operation,payload,ids,signal);
         if(out.status==='rejected')return out;
         if(operation==='auth.complete'||operation==='session.rotate') {
           exact(out,['session_id','auth_revision','kind','csrf']);applyContext(out,'authenticated');
