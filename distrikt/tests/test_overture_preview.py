@@ -45,10 +45,10 @@ class OverturePreviewTests(unittest.TestCase):
         self.assertEqual(result['database_writes'],0)
         backoff.assert_called_once_with(2)
 
-    def test_permanent_failure_is_not_retried_and_second_transient_still_fails(self):
+    def test_permanent_failure_is_not_retried_and_transient_can_still_exhaust_attempts(self):
         for raw,code,attempts in [(b'AccessDenied private','OV-SOURCE',1),
                                   (b'certificate private','OV-TLS',1),
-                                  (b'HTTP Error 429: private','OV-SOURCE-TEMP',2)]:
+                                  (b'HTTP Error 429: private','OV-SOURCE-TEMP',3)]:
             with self.subTest(code=code):
                 def process(args, **kw):
                     kw['stderr'].write(raw)
@@ -58,6 +58,19 @@ class OverturePreviewTests(unittest.TestCase):
                         download_preview('4.885,52.365,4.895,52.375')
                 self.assertEqual(run.call_count,attempts)
                 self.assertNotIn('private',str(failed.exception))
+
+    def test_boundary_job_classifies_source_failure_as_retryable_not_validation(self):
+        from geodata import Downloads
+        from ui_errors import error_payload
+        downloads=Downloads(None,address_source=object())
+        downloads.jobs['fictional']={}
+        failure=worker_failure('OV-SOURCE-TEMP')
+        self.assertEqual(error_payload(failure)['ui_error']['params']['code'],'OV-SOURCE-TEMP')
+        with patch('overture_download.download',side_effect=failure):
+            downloads.run('fictional','boundary',{'_provider':'overture'})
+        self.assertEqual(downloads.jobs['fictional']['reason'],'source')
+        self.assertTrue(downloads.jobs['fictional']['retryable'])
+        self.assertGreaterEqual(downloads.jobs['fictional']['retry_after'],15)
 
     def test_native_s3_uses_only_configured_https_proxy_and_honors_no_proxy(self):
         proxy='http://proxy.example.invalid:8080'

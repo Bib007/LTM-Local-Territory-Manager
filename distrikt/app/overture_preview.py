@@ -14,10 +14,13 @@ import urllib.parse
 import urllib.request
 
 from overture_licenses import REGISTRY_VERSION, REVIEWED_RELEASE, notices
+from postcode import SourceTransient
+from ui_errors import UIError
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RECORDS = 20000
 WORKER_BUDGET = 120
+WORKER_BACKOFF = (2, 8)
 TRANSIENT_FAILURES = {'OV-NET', 'OV-TIMEOUT', 'OV-SOURCE-TEMP'}
 
 
@@ -219,10 +222,17 @@ def failure_code(returncode,diagnostic):
     if returncode is not None and returncode<0:return 'OV-WORKER-SIGNAL'
     return 'OV-WORKER'
 
+class OvertureTransient(UIError,SourceTransient):
+    def __init__(self,key,**params):
+        super().__init__(key,**params)
+        self.retry_after=15
+
+
 def worker_failure(code):
-    # Only fixed codes leave the worker; never expose paths, credentials or provider payloads.
-    from ui_errors import UIError
-    return UIError('Overture-hentningen mislykkedes ({code}). Ingen lokale data er ændret.',code=code)
+    # Preserve the structured UI error and tell a boundary job that source
+    # trouble can be retried later, rather than mislabeling it as invalid data.
+    error_type=OvertureTransient if code in TRANSIENT_FAILURES else UIError
+    return error_type('Overture-hentningen mislykkedes ({code}). Ingen lokale data er ændret.',code=code)
 
 def download_preview(raw_bbox):
     if not isinstance(raw_bbox,str) or len(raw_bbox)>160:
@@ -239,7 +249,7 @@ def download_preview(raw_bbox):
             if getattr(sys,'frozen',False):env['PYINSTALLER_RESET_ENVIRONMENT']='1'
             args=cmd+[','.join(map(str,bbox)),str(path)]
             deadline=time.monotonic()+WORKER_BUDGET
-            for attempt in range(2):
+            for attempt in range(len(WORKER_BACKOFF)+1):
                 path.unlink(missing_ok=True)
                 # Diagnostics are private; only controlled reason codes leave the worker.
                 with tempfile.TemporaryFile() as diagnostic:
@@ -253,11 +263,13 @@ def download_preview(raw_bbox):
                         return parse_preview(path,bbox)
                     diagnostic.seek(max(0,diagnostic.tell()-16384))
                     code=failure_code(result.returncode,diagnostic.read(16384).decode('utf-8','replace'))
-                # Retry a read-only public fetch once in a fresh worker, within the
-                # original budget. Never retry denied access, TLS, packages or invalid data.
-                if attempt or code not in TRANSIENT_FAILURES or deadline-time.monotonic()<5:
+                # Retry only temporary read failures and allow the public source
+                # time to recover. Keep the original overall deadline.
+                if attempt>=len(WORKER_BACKOFF) or code not in TRANSIENT_FAILURES:
                     raise worker_failure(code) from None
-                time.sleep(2)
+                delay=WORKER_BACKOFF[attempt]
+                if deadline-time.monotonic()<delay+3:raise worker_failure(code) from None
+                time.sleep(delay)
     finally:LOCK.release()
 
 if __name__=='__main__':
