@@ -98,6 +98,7 @@ const Navigation={
   const restoreFocus=document.activeElement?.id==='navigationLanguage';
   if(typeof GeoUI!=='undefined'&&typeof GeoUI.localize==='function')GeoUI.localize();
   I18n.applyShell();
+  if(page==='Kortoversigt'&&typeof OverviewMap!=='undefined')OverviewMap.updateStatusOptions();
   if(typeof ProfilesUI!=='undefined')ProfilesUI.localize();
   
   if(typeof GuidedTour!=='undefined')GuidedTour.localize();
@@ -122,7 +123,8 @@ const Navigation={
    const origin=page,generation=openDialog.generation;
    if(!GeoUI.loaded)await GeoUI.load();
    if(page!==origin||openDialog.generation!==generation||el('dialog').open)return;
-   MapBackground.mode='road';page='Kortoversigt';render();return;
+   if(origin==='Kortoversigt')return;
+   MapBackground.mode='road';page='Kortoversigt';Workspace.restore(page);render();return;
   }
   if((item[1]==='Adresser'||item[1]==='Rapporter'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view')))&&!GeoUI.loaded)await GeoUI.load();
   GeoUI.dirty=false;page=item[1];Workspace.restore(page);render();
