@@ -11,6 +11,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.addInitScript(()=>localStorage.setItem('ltm-language','da'));
    await page.route('**/*',route=>{if(new URL(route.request().url()).hostname==='tile.openstreetmap.org')return route.abort();assert.equal(new URL(route.request().url()).origin,fixture.origin);return route.continue();});
    await page.goto(fixture.origin);await page.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');
+   // Join the actual Home dashboard, acknowledge product news if present,
+   // then exercise the boundary approval dialog, without racing startup.
+   await page.waitForFunction(()=>SinceLogin.status==='ready'&&!SinceLogin.opening);
+   const recap=page.locator('[data-recap-read]');
+   if(await recap.isVisible()){await recap.click();await recap.waitFor({state:'hidden'});}
    // Restore the fictional broad neighbour on the second viewport only.
    if(width===390)await page.evaluate(async id=>{const scale=111320*Math.cos(55*Math.PI/180),p=(x,y)=>[Number((10+x/scale).toFixed(7)),Number((55+y/111320).toFixed(7))];await api('/api/mutate',{action:'geo.boundary',data:{card_id:id,polygon:[p(-10,-500),p(10,-500),p(10,500),p(-10,500)]}});await refresh();},fixture.neighbor);
    const before=await page.evaluate(id=>JSON.stringify(card(id)),fixture.neighbor);

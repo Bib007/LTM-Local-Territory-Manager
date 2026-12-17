@@ -496,7 +496,13 @@ class ProfilesIntegrationTests(unittest.TestCase):
                 self.assertEqual(result.headers.get_content_type(),
                                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 self.assertIn('LTM-historik-5-perioder.xlsx', result.headers['Content-Disposition'])
-                self.assertEqual(result.read(), template_xlsx())
+                # Match every part of the workbook, not the time at which
+                # the ZIP writer generated its metadata.
+                with zipfile.ZipFile(io.BytesIO(result.read())) as actual, \
+                     zipfile.ZipFile(io.BytesIO(template_xlsx())) as expected:
+                    self.assertEqual(actual.namelist(), expected.namelist())
+                    for name in expected.namelist():
+                        self.assertEqual(actual.read(name), expected.read(name), name)
 
     def create_fictional_ib_review(self):
         from datetime import date
