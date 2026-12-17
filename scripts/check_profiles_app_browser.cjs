@@ -147,7 +147,11 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const timeline=admin.locator('#usagePresenceResult .presenceTimeline');
   assert.match(await timeline.innerText(),/Fiktiv redaktør · Loggede af en LTM-session/);
   assert.match(await timeline.innerText(),/Fiktiv redaktør · Tilbage i LTM/);
-  assert.ok(await timeline.evaluate(el=>parseFloat(getComputedStyle(el).rowGap)>0));
+  await admin.waitForFunction(()=>{
+    const list=document.querySelector('#usagePresenceResult .presenceTimeline');
+    const [first,second]=list?.children||[];
+    return first&&second&&second.getBoundingClientRect().top-first.getBoundingClientRect().bottom>=3;
+  },null,{timeout:5000}); // Wait for live updates and measure actual space in both engines.
   await admin.keyboard.press('Escape');
   await admin.locator('dialog').waitFor({state:'hidden'});
   await admin.setViewportSize({width:1440,height:900});
