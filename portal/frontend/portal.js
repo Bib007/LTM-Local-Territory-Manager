@@ -2,7 +2,7 @@ const copy = {
   da: {
     title: 'Portalens udviklingsmiljø', skip: 'Gå til indhold', language: 'Sprog',
     navigation: 'Portalnavigation', overview: 'Overblik', help: 'Hjælp', eyebrow: 'LTM 2.0.0 · TESTMILJØ',
-    intro: 'Her kan du afprøve portalens ramme med fiktive testdata. Der er endnu ingen loginvisning eller adgang til distriktskort.',
+    intro: 'Her kan du afprøve portalens ramme med fiktive testdata. Testlogin kræver en særskilt, godkendt lokal opsætning.',
     service: 'Servicestatus', loading: 'Kontrollerer lokal service…',
     ready: 'Lokal testservice klar · IB deaktiveret',
     unavailable: 'Testservicen er ikke klar. Ingen data er ændret.', retry: 'Prøv igen',
@@ -13,7 +13,7 @@ const copy = {
   en: {
     title: 'Portal development environment', skip: 'Skip to content', language: 'Language',
     navigation: 'Portal navigation', overview: 'Overview', help: 'Help', eyebrow: 'LTM 2.0.0 · TEST ENVIRONMENT',
-    intro: 'Try the portal layout with fictional data. The sign-in screen and access to territory cards are not available yet.',
+    intro: 'Try the portal layout with fictional data. Test sign-in requires a separate, approved local setup.',
     service: 'Service status', loading: 'Checking the local service…',
     ready: 'Local test service ready · Do-not-call records disabled',
     unavailable: 'The test service is not ready. No data has been changed.', retry: 'Try again',
@@ -68,6 +68,7 @@ selector.addEventListener('change', () => {
   language = selector.value;
   try { localStorage.setItem(preference, language); } catch { /* Language remains set for this page. */ }
   paint();
+  document.dispatchEvent(new Event('portal-language-change'));
 });
 retry.addEventListener('click', () => {
   status.tabIndex = -1;

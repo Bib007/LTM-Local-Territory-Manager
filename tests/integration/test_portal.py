@@ -128,7 +128,10 @@ class HTTP(unittest.TestCase):
                     time.sleep(.05)
             else:
                 self.fail('Portal startup timed out')
-            for path, marker in (('/', b'Portalens udviklingsmilj'), ('/portal.css', b'color-scheme'), ('/portal.js', b"credentials: 'omit'")):
+            for path, marker in (('/', b'Portalens udviklingsmilj'), ('/portal.css', b'color-scheme'),
+                                 ('/portal.js', b"credentials: 'omit'"),
+                                 ('/portal-login.mjs', b'export function mountPortalLogin'),
+                                 ('/passkey.mjs', b'export async function collectPasskey')):
                 with OPENER.open(base + path, timeout=2) as response:
                     self.assertIn(marker, response.read())
                     self.assertIn("default-src 'none'", response.headers['Content-Security-Policy'])
