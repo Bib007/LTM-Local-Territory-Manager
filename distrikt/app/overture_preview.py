@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import urllib.parse
+import urllib.request
 
 from overture_licenses import REGISTRY_VERSION, REVIEWED_RELEASE, notices
 
@@ -149,6 +151,18 @@ def check_client():
     print('Overture client and CA bundle available.')
 
 
+def s3_proxy():
+    # The Arrow native client does not inherit urllib's HTTPS proxy. Use the
+    # same configured HTTPS proxy as the STAC request, but honor NO_PROXY.
+    host='overturemaps-us-west-2.s3.us-west-2.amazonaws.com'
+    if urllib.request.proxy_bypass(host):return None
+    proxy=urllib.request.getproxies().get('https')
+    if not proxy:return None
+    try:parts=urllib.parse.urlsplit(proxy)
+    except ValueError:return None
+    return proxy if parts.scheme in ('http','https') and parts.hostname else None
+
+
 def worker(args):
     if len(args)!=2:raise ValueError('Invalid Overture worker arguments.')
     bbox=bbox_value(args[0])
@@ -167,11 +181,13 @@ def worker(args):
     from overturemaps import core
     from overturemaps.cli import cli
     native_fs=core.fs
+    proxy=s3_proxy()
     class TrustedFilesystem:
         def __getattr__(self,name):
             return getattr(native_fs,name)
         def S3FileSystem(self,*args,**kwargs):
             kwargs['tls_ca_file_path']=ca
+            if proxy and kwargs.get('proxy_options') is None:kwargs['proxy_options']=proxy
             return native_fs.S3FileSystem(*args,**kwargs)
     # Scope the adapter to this dedicated worker and Overture's filesystem usage.
     core.fs=TrustedFilesystem()

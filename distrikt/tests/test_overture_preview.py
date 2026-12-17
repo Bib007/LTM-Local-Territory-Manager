@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from overture_preview import bbox_value,parse_preview,failure_code,worker_failure,download_preview
+from overture_preview import bbox_value,parse_preview,failure_code,worker_failure,download_preview,s3_proxy
 
 class OverturePreviewTests(unittest.TestCase):
     def test_diagnostic_codes_never_include_private_content(self):
@@ -58,6 +58,17 @@ class OverturePreviewTests(unittest.TestCase):
                         download_preview('4.885,52.365,4.895,52.375')
                 self.assertEqual(run.call_count,attempts)
                 self.assertNotIn('private',str(failed.exception))
+
+    def test_native_s3_uses_only_configured_https_proxy_and_honors_no_proxy(self):
+        proxy='http://proxy.example.invalid:8080'
+        with patch('overture_preview.urllib.request.getproxies',return_value={'https':proxy}), patch('overture_preview.urllib.request.proxy_bypass',return_value=False) as bypass:
+            self.assertEqual(s3_proxy(),proxy)
+            bypass.assert_called_once_with('overturemaps-us-west-2.s3.us-west-2.amazonaws.com')
+        with patch('overture_preview.urllib.request.getproxies',return_value={'https':proxy}), patch('overture_preview.urllib.request.proxy_bypass',return_value=True):
+            self.assertIsNone(s3_proxy())
+        for config in ({'http':proxy},{'https':'socks5://proxy.example.invalid:8080'}):
+            with patch('overture_preview.urllib.request.getproxies',return_value=config), patch('overture_preview.urllib.request.proxy_bypass',return_value=False):
+                self.assertIsNone(s3_proxy())
 
     def test_native_smoke_reports_controlled_reason_without_private_response(self):
         path=Path(__file__).resolve().parents[2]/'scripts/check_native_desktop.py'
