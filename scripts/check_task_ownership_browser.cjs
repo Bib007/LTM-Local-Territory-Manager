@@ -18,6 +18,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await admin.locator('#navigationLanguage').selectOption('da');assert.equal(await form.locator('[name=assignee_id]').inputValue(),fixture.reader_id);assert.equal(await form.locator('[name=text]').inputValue(),'Fictional responsibility <safe>');assert.equal(await form.locator('label[for=taskAssignee]').innerText(),'Ansvarshavende (valgfri)');
   await admin.locator('#navigationLanguage').selectOption('en');assert.equal(await form.locator('label[for=taskAssignee]').innerText(),'Responsible person (optional)');await form.locator('button.primary').click();await admin.waitForFunction(()=>state.notes.some(n=>n.assigned)&&SaveStatus.kind==='saved');assert.ok((await admin.locator('.taskOwner').first().innerText()).includes('Fictional reader <test>'));assert.equal(await admin.locator('.taskOwner test').count(),0);
   const reader=await page(fixture.reader,390);await navigate(reader,'1:3');await reader.locator('[data-work-select=task-owner-filter]').selectOption('mine');assert.equal(await reader.locator('.taskRow').count(),1);assert.ok((await reader.locator('.taskOwner').innerText()).includes('Assigned to you'));assert.equal(await reader.evaluate(()=>state.task_users),undefined);
+  const owner=reader.locator('[data-work-select=task-owner-filter]');
+  assert.ok(await owner.evaluate(n=>document.activeElement===n));
+  const all=reader.locator('[data-work=task-filter][data-value=all]');
+  await all.focus();await all.press('Enter');
+  assert.equal(await all.getAttribute('aria-pressed'),'true');
+  assert.ok(await all.evaluate(n=>document.activeElement===n));
+  await reader.locator('[data-work=reset-task-filters]').click();
+  assert.ok(await reader.locator('[data-work-input=tasks]').evaluate(n=>document.activeElement===n));
+  await owner.selectOption('mine');
+  for(const name of ['[data-work-input=tasks]','[data-work=new-task]','[data-work=task-filter]','[data-work-select=task-owner-filter]']){
+   assert.ok((await reader.locator(name).first().boundingBox()).height>=44,name+' has a 44px touch target');
+  }
   const thumbnail=reader.locator('.taskRow .taskImages img');
   await thumbnail.scrollIntoViewIfNeeded();
   await thumbnail.evaluate(img=>img.decode());
