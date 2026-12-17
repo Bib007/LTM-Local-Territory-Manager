@@ -1169,8 +1169,15 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'address-task':this.addressTaskForm();break;
   case 'runtime-test':await this.runtimeTest();break;
   case 'card-note':this.noteForm('',d.id);break;
-  case 'reset-task-filters':this.taskFilter='open';this.taskOwnerFilter='all';this.taskQuery='';render();break;
-  case 'task-filter':this.taskFilter=d.value;if(d.value==='replies')this.taskOwnerFilter='all';render();break;case 'task-owner-filter':this.taskOwnerFilter=d.value;render();break;
+  case 'reset-task-filters':
+   this.taskFilter='open';this.taskOwnerFilter='all';this.taskQuery='';render();
+   document.querySelector('[data-work-input="tasks"]')?.focus?.({preventScroll:true});break;
+  case 'task-filter':
+   this.taskFilter=d.value;if(d.value==='replies')this.taskOwnerFilter='all';render();
+   document.querySelector('[data-work="task-filter"][aria-pressed="true"]')?.focus?.({preventScroll:true});break;
+  case 'task-owner-filter':
+   this.taskOwnerFilter=d.value;render();
+   document.querySelector('[data-work-select="task-owner-filter"]')?.focus?.({preventScroll:true});break;
   case 'followup-task':{const item=this.followupItems().find(r=>r.key===d.key);if(item){const task=state.notes.find(n=>n.followup_key===item.key);this.noteForm(task?.id||'',item.card?.id||'',item);}break;}case 'new-task':this.noteForm();break;case 'edit-note':this.noteForm(d.id);break;
   case 'resolve':await this.resolveTask(d.id,d.due);break;
   case 'delete-task-reply':{
@@ -1246,7 +1253,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   case 'reject-outside-preview':await this.previewOutsideChanges();break;
   case 'reject-outside-apply':await this.rejectOutsideChanges();break;
-  case 'reset-followup-filters':this.followupFilter='all';this.followupQuery='';this.followupLimit=100;render();break;
+  case 'reset-followup-filters':this.followupFilter='all';this.followupQuery='';this.followupLimit=100;render();document.querySelector('[data-work-input="followups"]')?.focus?.({preventScroll:true});break;
   case 'toggle-followup-filters':this.toggleFollowupFilters();break;
   case 'followup-filter':this.followupFilter=d.value;this.followupLimit=100;render();document.querySelector('[data-work="followup-filter"][aria-pressed="true"]')?.focus?.({preventScroll:true});break;
   case 'more-followups':this.followupLimit+=100;render();break;
@@ -1302,7 +1309,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
 };
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-work]');if(!b)return;e.preventDefault();const generation=openDialog.generation,origin=page;try{await Workspace.handle(b.dataset.work,b.dataset);}catch(error){toast(error);const node=el('formError');if(node&&generation===openDialog.generation&&page===origin)I18n.errorContent(node,error);}});
 document.addEventListener('submit',async e=>{const f=e.target;if(!f.dataset?.workForm)return;e.preventDefault();e.stopImmediatePropagation();if(f.dataset.busy==='yes'||!f.reportValidity())return;if(!['manual-split','partition-edit'].includes(f.dataset.workForm)&&FormDrafts.unchanged(f)){FormDrafts.idle();if(!WriteGuard.uncertain&&!WriteGuard.needsReview&&!WriteGuard.loginExpired)closeDialog();return;}const generation=openDialog.generation,origin=page;f.dataset.busy='yes';try{await Workspace.submit(f);}catch(error){const n=el('formError');if(n&&generation===openDialog.generation&&page===origin&&f.isConnected!==false)I18n.errorContent(n,error);toast(error);}finally{f.dataset.busy='no';}});
-document.addEventListener('input',e=>{const kind=e.target.dataset?.workInput;if(!kind)return;const q=e.target.value;if(kind==='global-search'){Workspace.searchResults(q);return;}if(kind==='split-search'){document.querySelectorAll('[data-split-label]').forEach(n=>n.hidden=!n.textContent.toLowerCase().includes(q.toLowerCase()));return;}if(kind==='followups'){Workspace.followupQuery=q;Workspace.followupLimit=100;}if(kind==='tasks')Workspace.taskQuery=q;if(kind==='history')Workspace.historyQuery=q;const pos=e.target.selectionStart;render();const n=document.querySelector('[data-work-input="'+kind+'"]');n?.focus();n?.setSelectionRange(pos,pos);});
+document.addEventListener('input',e=>{const kind=e.target.dataset?.workInput;if(!kind)return;const q=e.target.value;if(kind==='global-search'){Workspace.searchResults(q);return;}if(kind==='split-search'){document.querySelectorAll('[data-split-label]').forEach(n=>n.hidden=!n.textContent.toLowerCase().includes(q.toLowerCase()));return;}if(kind==='followups'){Workspace.followupQuery=q;Workspace.followupLimit=100;}if(kind==='tasks')Workspace.taskQuery=q;if(kind==='history')Workspace.historyQuery=q;const {selectionStart,selectionEnd}=e.target;render();const n=document.querySelector('[data-work-input="'+kind+'"]');n?.focus({preventScroll:true});n?.setSelectionRange(selectionStart,selectionEnd);});
 document.addEventListener('change',e=>{
  const form=e.target.form;if(e.target.id==='multiSplitCount'&&form?.dataset.workForm==='multi-split'){for(const f of form.querySelectorAll('[data-multi-card]'))f.disabled=f.hidden=Number(f.dataset.multiCard)>=Number(e.target.value)-1;}
  if(form?.dataset.workForm==='restructure'&&form.dataset.mode==='split'&&e.target.name==='address_ids'){

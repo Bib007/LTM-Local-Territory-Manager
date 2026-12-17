@@ -164,3 +164,13 @@
  .territoryFilterPanel .pageFilterToolbar>label,.overviewFilters>label{flex:1 1 100%;width:100%}
  .overviewPage .overviewAdvanced .toolbar>label{flex:1 1 100%}
 }
+
+/* Daily task controls fit narrow screens without sacrificing touch targets. */
+.taskSearchRow{flex-wrap:wrap}
+.taskSearchRow input{flex:1 1 11rem;min-height:44px}
+.taskSearchRow .primary{white-space:normal;max-width:100%;min-height:44px}
+.taskStatusFilters button,.taskOwnerPicker select,[data-work=reset-task-filters]{min-height:44px}
+.taskStatusFilters button[aria-pressed=true]{border-color:var(--link)}
+@media screen and (any-pointer:coarse){
+ #dialog .dialogClose{min-width:44px;min-height:44px}
+}
