@@ -1,8 +1,8 @@
 {
-  "version": "1.16.0-beta.8",
+  "version": "1.16.0-beta.9",
   "files": {
-    "shared/style.css": "1a3ea6a3b7f541ca64c367db668be41f30b34d25e0763fb8aa7b5cd4ccaaf803",
-    "shared/workspace.css": "c5c61db1005b773a60dc741fc13fadd350c78f4d3c197b434c5e6553ae89bbaf",
+    "shared/style.css": "6626c1778605848b7f3cc092f1ebdf37dee0c0981b20b975c696ecbd579daa58",
+    "shared/workspace.css": "c10f3e60e6cd620070ec4140dfb2442a4d653f0058d8e19fbb9f556178491c44",
     "shared/theme.css": "ef265c8771ac8493296ab6651bb1598ce455b38f924a9f50632d75b98438dcff",
     "shared/theme.js": "b051ba9d12b9f18fd493273016e8889be8961aa1f16f1f7970c31ee1083c4a21",
     "brand-logo.svg": "e33702dce7d1d8ee8769d1673ccf029fe4489fb354a74175ee57da6c0605d233",

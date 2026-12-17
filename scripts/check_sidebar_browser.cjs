@@ -34,6 +34,10 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
       const label=await name.boundingBox();
       assert.ok(label.x+label.width<=hitArea.x,'the toggle must leave room for the congregation name');
       assert.ok(Math.abs((label.y+label.height/2)-(hitArea.y+hitArea.height/2))<=2,'the toggle belongs beside the name');
+     }else{
+      const rail=await sidebar.boundingBox();
+      assert.ok(Math.abs(hitArea.x+hitArea.width/2-rail.x-rail.width/2)<=1,'collapsed toggle is centered inside the rail');
+      assert.ok(hitArea.y-rail.y<=10,'collapsed toggle is closer to the top');
      }
      assert.ok(await toggle.locator('.navIcon').evaluate(n=>parseFloat(getComputedStyle(n).fontSize)<20),'the glyph is smaller without shrinking the hit target');
     };
@@ -65,6 +69,9 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     };
     await assertCompact(false);
     await assertLabels(false);
+    const settingsIcon=nav.getByRole('button',{name:'Indstillinger',exact:true}).locator('.navIcon svg');
+    assert.match(await settingsIcon.locator('path').getAttribute('d'),/^M10 2\.8h4.*z$/);
+    assert.equal(await settingsIcon.locator('circle').getAttribute('r'),'3');
     // Render a real dashboard with fictional metrics, without changing fixture data on disk.
     await page.evaluate(()=>{
      const avg=Workspace.completedReturnAverage,oldest=Workspace.oldestQueueCard,goals=state.settings.dashboard_goal_days;
@@ -82,10 +89,16 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      const goalStyles=await page.locator('.dashboardPrimary').evaluate(n=>{
       const year=n.querySelector('.dashboardProgressTrack');
       const coverage=n.querySelector('.dashboardCoverage');
+      const headingStyle=heading=>{
+       const style=getComputedStyle(heading);
+       return [style.fontSize,style.fontWeight,style.lineHeight,style.color];
+      };
       return {height:getComputedStyle(year).height,background:getComputedStyle(coverage).backgroundImage,
+       coverageHeading:headingStyle(coverage.querySelector('h3')),
        goals:[...n.querySelectorAll('.dashboardGoal')].map(goal=>({
         text:goal.querySelector('strong').textContent,height:getComputedStyle(goal.querySelector('progress')).height,
         background:getComputedStyle(goal.closest('.dashboardSpotlight')).backgroundImage,
+        heading:headingStyle(goal.closest('.dashboardSpotlight').querySelector('h3')),
         caption:getComputedStyle(goal.querySelector('span')).color,color:getComputedStyle(goal.querySelector('strong')).color
        }))};
      });
@@ -96,6 +109,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
       assert.equal(goal.height,goalStyles.height);
       assert.match(goal.background,/linear-gradient/);
       assert.equal(goal.background,goalStyles.background);
+      assert.deepEqual(goal.heading,goalStyles.coverageHeading,'the two limit titles match the coverage heading');
       assert.equal(goal.color,goal.caption);
      }
      assert.equal(goalStyles.goals[0].color,goalStyles.goals[1].color);

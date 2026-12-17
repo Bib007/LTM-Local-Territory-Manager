@@ -12,6 +12,16 @@ run(`const esc=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;'),ui=(key,p
  {card_id:'archived-fictional',date:'2025-09-30'},{card_id:'fictional',date:'2025-10-19'},
  {card_id:'fictional',date:'2025-10-20'},{card_id:'fictional',date:'2025-08-31'}]};`);
 const original=run('JSON.stringify(state)');
+for(const [today,mode,start,end] of [
+ ['2026-08-31','service','2025-09-01','2026-08-31'],
+ ['2026-09-01','invalid','2026-09-01','2027-08-31'],
+ ['2026-12-31','calendar','2026-01-01','2026-12-31'],
+ ['2027-01-01','calendar','2027-01-01','2027-12-31'],
+]){
+ const value=plain(run(`Workspace.dashboardChartPeriod('${today}','${mode}')`));
+ assert.equal(value.start,start);assert.equal(value.end,end);assert.equal(value.mode,mode==='calendar'?'calendar':'service');
+}
+assert.match(run("Workspace.dashboardChart('2026-01-01','2026-12-31','calendar')"),/2026 \/ 2025.*This calendar year/);
 let months=plain(run("Workspace.monthlyComparison('2026-09-01','2027-08-31')"));
 assert.equal(months.length,12);assert.deepEqual(months.slice(0,2).map(m=>[m.count,m.previousCount]),[[2,1],[1,1]]);
 assert.equal(months[1].to,'2026-10-19');assert.equal(months[1].previousTo,'2025-10-19');assert.equal(months[2].future,true);assert.equal(months[2].count,null);assert.equal(months[2].previousCount,null);

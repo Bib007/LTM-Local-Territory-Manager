@@ -27,7 +27,7 @@ MARKERS = {
     'notes': ('text', 'assignee_id', 'recurrence', 'task_history'),
     'publishers': ('contact_phone', 'aliases'),
     'visits': ('note',),
-    'settings': ('dashboard_goal_days',),
+    'settings': ('dashboard_goal_days', 'dashboard_chart_period'),
 }
 RIGHTS = {
     'cards': {'cards.view'}, 'loans': {'cards.view', 'loans.view'},

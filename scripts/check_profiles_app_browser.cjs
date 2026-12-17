@@ -125,12 +125,29 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await login(editor,'Fiktiv redaktør','Fiktiv-password-456');
   await admin.evaluate(()=>PresenceUI.poll());
   await admin.waitForFunction(()=>PresenceUI.history.some(e=>e.name==='Fiktiv redaktør'&&e.key==='Loggede af en LTM-session'));
+  // Navigating away and back reuses the cookie. Only the observer receives the
+  // explicit, correctly labelled session notice, and genuine login stays separate.
+  await editor.evaluate(()=>PresenceUI.pulse());
+  await editor.route(fixture.origin+'/presence-away',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Fictional page outside LTM</title>'}));
+  await editor.goto(fixture.origin+'/presence-away');
+  const leftToast=admin.locator('.presenceNotice').filter({hasText:'Fiktiv redaktør'}).filter({hasText:'Forlod LTM'});
+  await leftToast.waitFor({timeout:26000});
+  assert.match(await leftToast.locator('.presenceCountdown').innerText(),/^(?:10|[1-9]) s$/);
+  await editor.goto(fixture.origin);await ready(editor);
+  const returnToast=admin.locator('.presenceNotice').filter({hasText:'Fiktiv redaktør'}).filter({hasText:'Tilbage i LTM'});
+  await returnToast.waitFor();
+  assert.equal(await returnToast.getAttribute('data-kind'),'signin');
+  await admin.evaluate(()=>PresenceUI.poll());
+  assert.equal(await returnToast.count(),1);
+
   await admin.locator('.mobileMenu').click();
   await admin.locator('[data-navigation="2:2"]').click();
   await admin.locator('[data-work=settings-tab][data-value=usage]').click();
   await admin.locator('[data-presence-history]').click();
   const timeline=admin.locator('#usagePresenceResult .presenceTimeline');
   assert.match(await timeline.innerText(),/Fiktiv redaktør · Loggede af en LTM-session/);
+  assert.match(await timeline.innerText(),/Fiktiv redaktør · Tilbage i LTM/);
+  assert.ok(await timeline.evaluate(el=>parseFloat(getComputedStyle(el).rowGap)>0));
   await admin.keyboard.press('Escape');
   await admin.locator('dialog').waitFor({state:'hidden'});
   await admin.setViewportSize({width:1440,height:900});

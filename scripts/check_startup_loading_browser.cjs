@@ -123,11 +123,25 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     Math.abs((logo.top+logo.bottom-name.top-name.bottom)/2)<=1&&
     logo.width>=Math.min(360,line.width*.55)&&document.documentElement.scrollWidth<=innerWidth;
   });
-  assert.equal(await sideBySide(clean),true);
-  for(const width of [390,768,1440]){
-   await clean.setViewportSize({width,height:720});
+  const brandStyle=()=>nameNode.evaluate(n=>{
+   const style=getComputedStyle(n),logo=n.parentElement.querySelector('img');
+   return {type:Number.parseFloat(style.fontSize),weight:Number(style.fontWeight),
+    divider:Number.parseFloat(style.borderInlineStartWidth),logoWidth:logo.getBoundingClientRect().width};
+  });
+  const assertBrandScale=async()=>{
+   await clean.setViewportSize({width:320,height:720});
    assert.equal(await sideBySide(clean),true);
-  }
+   const compact=await brandStyle();
+   assert.ok(compact.type<22&&compact.weight===650&&compact.divider>=2,'phone keeps the compact name treatment');
+   for(const width of [390,768,1440]){
+    await clean.setViewportSize({width,height:720});
+    assert.equal(await sideBySide(clean),true);
+    const w=await brandStyle();
+    assert.ok(w.divider>=2,'name and logo keep a separator');
+    if(width>=768)assert.ok(w.type>compact.type&&w.weight===750&&w.logoWidth>compact.logoWidth,'wide screens use a larger bolder name and logo');
+   }
+  };
+  await assertBrandScale();
   await clean.setViewportSize({width:320,height:720});
   await clean.context().clearCookies();
   await clean.context().addCookies([fixture.reader]);
@@ -144,11 +158,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await clean.context().clearCookies();
   await clean.goto(fixture.origin);
   assert.equal(await nameNode.innerText(),renamed,'redacted settings must not clear a learned installation name');
-  assert.equal(await sideBySide(clean),true);
-  for(const width of [390,768,1440]){
-   await clean.setViewportSize({width,height:720});
-   assert.equal(await sideBySide(clean),true);
-  }
+  await assertBrandScale();
   assert.ok((await clean.locator('.loginPage main').boundingBox()).width>=550,'named login leaves room for the full wordmark');
   await clean.context().close();
   await owner.context().close();

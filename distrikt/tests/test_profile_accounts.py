@@ -146,6 +146,9 @@ class ProfileAccountsTests(unittest.TestCase):
         self.a.presence_pulse(again,'c'*32,False)
         self.assertEqual(self.a.online_with_events(self.token)['online_count'],0)
         self.t+=16
+        background=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
+        self.assertEqual([e['kind'] for e in background['events']],['logout','login'])
+        self.t+=105
         incremental=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
         self.assertEqual([e['kind'] for e in incremental['events']],['logout','login','left'])
         self.t+=ONLINE_WINDOW+1
@@ -160,6 +163,22 @@ class ProfileAccountsTests(unittest.TestCase):
         audit=reopened.online_with_events(admin,incremental['epoch'],str(incremental['cursor']))
         self.assertEqual(audit['events'],[])
         self.assertEqual([e['kind'] for e in audit['history'] if e['id']==ident],['login','logout','login','left'])
+
+    def test_presence_return_notifications_and_bounded_history(self):
+        _,ident,actor=self.user()
+        self.a.presence_pulse(actor,'a'*32,True)
+        for i in range(103):
+            self.a.presence_pulse(actor,'a'*32,False,True)
+            self.t+=4
+            self.a.online_with_events(self.token)
+            self.a.presence_pulse(actor,'a'*32,True)
+            self.a.presence_pulse(actor,'a'*32,True)
+        rows=[e for e in self.a.online_with_events(self.token)['history'] if e['id']==ident]
+        self.assertEqual([e['kind'] for e in rows],['left','returned']*100)
+        self.assertEqual(len(json.loads(self.a.presence_history_path.read_text())),200)
+        reloaded=ProfileAccounts(self.root,clock=lambda:self.t)
+        self.assertEqual(len(reloaded.presence_events),200)
+        self.assertEqual(reloaded.presence_events[-1][3],'returned')
 
     def test_unique_names_existing_role_and_short_password_validation(self):
         role,user,_=self.user()
