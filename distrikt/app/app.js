@@ -1210,16 +1210,15 @@ const SinceLogin={
   const lang=I18n.language(),t=(da,en)=>lang==='en'?en:da;
   const data=this.current(),status=this.key===this.context()?this.status:'idle';
   const events=this.events(data),news=this.news(lang);
-  if(data?.read&&!news)return '';
+  if(data?.login_at&&(data.read||!events.length)&&!news)return '';
   let body='';
   if(status==='error'||(data&&!data.login_at))body=`<p class="hint" role="status">${t('Historikken for dette login er ikke tilgængelig.','History for this login is unavailable.')}</p><button type="button" data-recap-retry>${t('Prøv igen','Try again')}</button>`;
   else if(!data)body=`<p class="hint" role="status">${t('Henter ændringer…','Loading changes…')}</p>`;
   else if(data.first_login)body=`<p class="hint">${t('Dette er dit første login. Fremover vises ændringer siden dit forrige login her.','This is your first login. Changes since your previous login will appear here.')}</p>`;
-  else if(!data.read){
+  else if(!data.read&&events.length){
    const fmt=at=>new Date(at).toLocaleString(lang==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'short'});
    const period=`<p class="hint">${esc(fmt(data.previous_login_at))} – ${esc(fmt(data.login_at))}</p>`;
-   if(!events.length)body=period+`<p>${t('Ingen ændringer siden sidste login.','No changes since your previous login.')}</p>`;
-   else body=period+`<p><strong>${events.length}</strong> ${t(events.length===1?'handling':'handlinger',events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret',data.issued===1?'territory assigned':'territories assigned')} · ${data.returned} ${t('kort indleveret',data.returned===1?'territory returned':'territories returned')}`:''}</p><details class="recapTimeline" ${modal?'open':''}><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
+   body=period+`<p><strong>${events.length}</strong> ${t(events.length===1?'handling':'handlinger',events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret',data.issued===1?'territory assigned':'territories assigned')} · ${data.returned} ${t('kort indleveret',data.returned===1?'territory returned':'territories returned')}`:''}</p><details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
   }
   const actions=data?.login_at?`<div class="actions">${!modal&&(events.length||news)?`<button type="button" data-recap-open>${ui('Åbn Sket siden sidst')}</button>`:''}<button type="button" ${modal?'class="primary" ':''}data-recap-read>${ui('Markér som læst')}</button></div>`:'';
   const heading=`<h2>${ui('Sket siden sidst')}</h2>`;
