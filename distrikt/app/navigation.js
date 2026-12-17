@@ -98,8 +98,7 @@ const Navigation={
   const restoreFocus=document.activeElement?.id==='navigationLanguage';
   if(typeof GeoUI!=='undefined'&&typeof GeoUI.localize==='function')GeoUI.localize();
   I18n.applyShell();
-  const mapStatus=document.querySelector('[data-overview-field="status"]');
-  if(mapStatus&&typeof OverviewMap!=='undefined')mapStatus.innerHTML=OverviewMap.statusOptions();
+  if(page==='Kortoversigt'&&typeof OverviewMap!=='undefined')OverviewMap.updateStatusOptions();
   if(typeof ProfilesUI!=='undefined')ProfilesUI.localize();
   
   if(typeof GuidedTour!=='undefined')GuidedTour.localize();
