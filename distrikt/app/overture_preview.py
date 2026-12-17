@@ -3,6 +3,7 @@ import importlib.util
 import os
 import sys
 import threading
+import time
 import json
 import math
 from pathlib import Path
@@ -14,6 +15,8 @@ from overture_licenses import REGISTRY_VERSION, REVIEWED_RELEASE, notices
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RECORDS = 20000
+WORKER_BUDGET = 120
+TRANSIENT_FAILURES = {'OV-NET', 'OV-TIMEOUT', 'OV-SOURCE-TEMP'}
 
 
 def bbox_value(raw):
@@ -191,8 +194,12 @@ def failure_code(returncode,diagnostic):
         return 'OV-NET'
     if any(word in message for word in ('timed out','timeout','curlcode: 28')):
         return 'OV-TIMEOUT'
-    if any(word in message for word in ('accessdenied','access denied','403 forbidden','429','throttl','503','service unavailable')):
+    if any(word in message for word in ('accessdenied','access_denied','access denied','403 forbidden')):
         return 'OV-SOURCE'
+    if (re.search(r'\bhttp(?: error| status(?: code)?| response code)?[ :=]+(?:429|500|502|503|504)\b',message)
+            or any(word in message for word in ('throttling','slowdown','slow_down','slow down','service unavailable',
+                                                'service_unavailable','internal_failure'))):
+        return 'OV-SOURCE-TEMP'
     if returncode is not None and returncode<0:return 'OV-WORKER-SIGNAL'
     return 'OV-WORKER'
 
@@ -214,18 +221,27 @@ def download_preview(raw_bbox):
             cmd=[sys.executable,'--ltm-overture-download'] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve()),'--worker']
             env=os.environ.copy()
             if getattr(sys,'frozen',False):env['PYINSTALLER_RESET_ENVIRONMENT']='1'
-            # Capture diagnostics in a private temporary file, never in the user's logs.
-            with tempfile.TemporaryFile() as diagnostic:
-                try:
-                    result=subprocess.run(cmd+[','.join(map(str,bbox)),str(path)],check=False,timeout=120,
-                                          stdin=subprocess.DEVNULL,stdout=diagnostic,stderr=diagnostic,env=env)
-                except subprocess.TimeoutExpired:raise worker_failure('OV-TIMEOUT') from None
-                except OSError:raise worker_failure('OV-START') from None
-                if result.returncode:
+            args=cmd+[','.join(map(str,bbox)),str(path)]
+            deadline=time.monotonic()+WORKER_BUDGET
+            for attempt in range(2):
+                path.unlink(missing_ok=True)
+                # Diagnostics are private; only controlled reason codes leave the worker.
+                with tempfile.TemporaryFile() as diagnostic:
+                    try:
+                        result=subprocess.run(args,check=False,timeout=max(0.1,deadline-time.monotonic()),
+                                              stdin=subprocess.DEVNULL,stdout=diagnostic,stderr=diagnostic,env=env)
+                    except subprocess.TimeoutExpired:raise worker_failure('OV-TIMEOUT') from None
+                    except OSError:raise worker_failure('OV-START') from None
+                    if not result.returncode:
+                        if not path.is_file():raise worker_failure('OV-NO-RESULT')
+                        return parse_preview(path,bbox)
                     diagnostic.seek(max(0,diagnostic.tell()-16384))
-                    raise worker_failure(failure_code(result.returncode,diagnostic.read(16384).decode('utf-8','replace'))) from None
-            if not path.is_file():raise worker_failure('OV-NO-RESULT')
-            return parse_preview(path,bbox)
+                    code=failure_code(result.returncode,diagnostic.read(16384).decode('utf-8','replace'))
+                # Retry a read-only public fetch once in a fresh worker, within the
+                # original budget. Never retry denied access, TLS, packages or invalid data.
+                if attempt or code not in TRANSIENT_FAILURES or deadline-time.monotonic()<5:
+                    raise worker_failure(code) from None
+                time.sleep(2)
     finally:LOCK.release()
 
 if __name__=='__main__':

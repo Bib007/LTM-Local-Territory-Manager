@@ -6,9 +6,11 @@ import struct
 import zlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -21,8 +23,19 @@ def request(base, url, token=None, body=None, timeout=8):
         headers["Content-Type"] = "application/json"
     payload = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + url, data=payload, headers=headers)
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
-        return json.load(response)
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if url!='/api/address-source/overture-preview':raise
+        with error:
+            try:
+                details=json.loads(error.read(4096)).get('ui_error',{})
+                code=details.get('params',{}).get('code','')
+            except (ValueError,TypeError,AttributeError):code=''
+        # Never echo the upstream response or credentials in a public CI log.
+        if not isinstance(code,str) or not re.fullmatch(r'OV-[A-Z-]{1,24}',code):code='unclassified'
+        raise AssertionError(f'Native Overture preview: HTTP {error.code}, {code}') from None
 
 
 def check(executable):
