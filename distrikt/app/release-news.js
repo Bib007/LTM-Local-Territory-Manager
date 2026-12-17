@@ -4,11 +4,10 @@
 const ReleaseNews=(()=>{
  const items=Object.freeze([{
   id:'specific-publisher',version:'1.16.0',firstBeta:3,
-  rights:['cards.view','loans.view','publishers.view'],action:'publisher-cards',
+  rights:['cards.view','loans.view','publishers.view'],
   title:{da:'Søg efter specifik forkynder',en:'Search for a specific publisher'},
   body:{da:'Under Daglig brug kan du vælge en bestemt forkynder og se, hvilke distriktskort vedkommende har fået udleveret.',
-        en:'In Territory desk, you can select a specific publisher and see which territory cards they currently have on loan.'},
-  link:{da:'Se specifik forkynders kort',en:'View a specific publisher’s cards'}
+        en:'In Territory desk, you can select a specific publisher and see which territory cards they currently have on loan.'}
  },{
   id:'dashboard-goals',version:'1.16.0',firstBeta:5,
   rights:['cards.view','loans.view','history.view','publishers.view','notes.view','geo.view'],
@@ -30,9 +29,7 @@ const ReleaseNews=(()=>{
   return visible(version,has,records).map(item=>{
    const src=localImage(item,l);
    const image=src?`<button type="button" class="recapNewsPreview" data-release-news-image="${safe(item.id)}" aria-label="${safe(t('Vis billede i stor størrelse','View larger image'))}"><img loading="lazy" src="${safe(src)}" alt="${safe(item.image.alt[l])}"></button>`:'';
-   // Only existing explicitly supported application actions may be linked.
-   const link=item.action==='publisher-cards'&&item.link?`<button type="button" data-action="publisher-cards">${safe(item.link[l])}</button>`:'';
-   return `<div class="recapNews" role="complementary"><strong>${t('Nyhed','What’s new')} · ${safe(item.title[l])}</strong><p>${safe(item.body[l])}</p>${image}${link}</div>`;
+   return `<div class="recapNews" role="complementary"><strong>${t('Nyhed','What’s new')} · ${safe(item.title[l])}</strong><p>${safe(item.body[l])}</p>${image}</div>`;
   }).join('');
  }
  function open(id,version,{lang='da',has=()=>false,records=items}={}){

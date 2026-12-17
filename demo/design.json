@@ -1,10 +1,10 @@
 {
-  "version": "1.16.0-beta.6",
+  "version": "1.16.0-beta.7",
   "files": {
-    "shared/style.css": "0c27d54ffe399a0e5f210e83ac3eec157409b4daea87362f7d0f94059b9b46ee",
-    "shared/workspace.css": "55a0b71e0e1e16d4889cd3cbd8b581f2bb5823e7e7d7da55d69899a3c160563e",
+    "shared/style.css": "4e999e2745c1e04dd11c753fd7e2334bea046819d2099331c9d80809d8f7a67d",
+    "shared/workspace.css": "fee78fb50d90169621b7e53d7e337bd5198ecfc01126394666c21d6ac35971ce",
     "shared/theme.css": "ef265c8771ac8493296ab6651bb1598ce455b38f924a9f50632d75b98438dcff",
-    "shared/theme.js": "d102f28fffa07e3c85554312c563f5329e1babc99c8a3be47bf5c42555d46fc0",
+    "shared/theme.js": "b051ba9d12b9f18fd493273016e8889be8961aa1f16f1f7970c31ee1083c4a21",
     "brand-logo.svg": "e33702dce7d1d8ee8769d1673ccf029fe4489fb354a74175ee57da6c0605d233",
     "brand-logo-light.svg": "9b812545600ab392b3c0760e148f93746b23c4df41c36f531e4849bf23ed9b51"
   }

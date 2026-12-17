@@ -105,6 +105,51 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertTrue(all(isinstance(e['at'],int) for e in reopened['history']))
         self.assertIsInstance(self.value('/api/profiles/online',session=self.admin),list)
 
+    def test_presence_tab_expiry_is_not_logout_and_keeps_other_tabs(self):
+        actor,_,_=self.reader(['cards.view'])
+        server=self.server.accounts
+        t=server.clock();server.clock=lambda:t
+        feed='/api/profiles/online?events=1'
+        def pulse(tab,visible=True,session=actor):
+            return self.value('/api/profiles/heartbeat',{'presence_tab':tab*32,'presence_visible':visible},session)
+        def status():
+            payload=self.value(feed,session=self.admin)
+            return next(row['status'] for row in payload['presence'] if row['name']=='Fiktiv bruger')
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.request('/api/profiles/heartbeat',{'presence_tab':'a'*32,'presence_visible':True},
+                         actor,extra={'X-Distrikt-Token':'wrong'})
+        self.assertIn(denied.exception.code,(401,403))
+        self.assertTrue(pulse('a')['ok'])
+        self.assertTrue(pulse('b',False)['ok'])
+        self.assertEqual(status(),'online')
+        t+=10
+        self.assertTrue(pulse('b',False)['ok'])
+        t+=6
+        self.assertEqual(status(),'background')
+        t+=10
+        self.assertEqual(status(),'offline')
+        self.assertEqual(status(),'offline')
+        events=[e['kind'] for e in self.value(feed,session=self.admin)['history'] if e['name']=='Fiktiv bruger']
+        self.assertEqual(events.count('left'),1)
+        self.assertNotIn('logout',events)
+        self.assertTrue(pulse('c')['ok'])
+        self.assertEqual(status(),'online')
+        self.assertIs(server.presence_pulse(actor['token'],'c'*32,False,True),False)
+        t+=2
+        self.assertTrue(pulse('d')['ok'])
+        t+=2
+        self.assertEqual(status(),'online','Reload inside the grace interval is not a departure')
+        self.assertIs(server.presence_pulse(actor['token'],'d'*32,False,True),False)
+        t+=4
+        self.assertEqual(status(),'offline')
+        self.assertIs(server.presence_pulse(actor['token'],'e'*32,True),True)
+        self.assertIs(server.presence_pulse(actor['token'],'e'*32,True),False)
+        t+=16
+        self.assertEqual(status(),'offline')
+        self.assertIs(server.presence_pulse(actor['token'],'e'*32,True),False,'A suspended tab resuming with its original identity is not a new visit')
+        self.assertEqual(status(),'online')
+
+
     def test_dashboard_targets_are_optional_validated_and_not_global_loan_rules(self):
         baseline=self.state(self.admin)
         wanted={'queue':180,'loan':120}

@@ -30,6 +30,7 @@ function node(value=''){
 }
 const primary=node('a'),search=node(),picker=node(),selected=node(),count=node(),warning=node();
 const nodes={issueExtraCard:picker,issueSelectedCards:selected,issueSelectedCount:count,issueTaskWarning:warning};
+selected.querySelectorAll=()=>[];
 const form={elements:{namedItem:()=>primary}};
 const fixture={state,areaName:()=> 'Fiktiv område',loanFor:id=>state.loans.find(l=>l.card_id===id),
  folderEnabled:()=>state.settings.folder_enabled!==false,el:id=>nodes[id],
@@ -42,7 +43,7 @@ const includes=id=>picker.innerHTML.includes('data-issue-add="'+id+'"');
 const extras=()=>[...selected.innerHTML.matchAll(/name="additional_card_id" value="([^"]+)"/g)].map(m=>m[1]);
 const pick=id=>picker.fire('click',{target:{closest:()=>({dataset:{issueAdd:id}})}});
 const find=s=>{search.value=s;search.fire('input');};
-const remove=id=>selected.fire('click',{target:{closest:()=>({dataset:{issueRemove:id}})}});
+const remove=id=>selected.fire('click',{target:{closest:()=>({dataset:{issueRemove:id},parentElement:{}})}});
 assert.equal(count.textContent,'1 af 5 kort valgt');
 assert(!picker.hidden&&includes('b')&&includes('f')&&!includes('h'),'Offers other eligible folder cards when opened');
 find('   ');assert(!picker.hidden&&includes('b')&&!includes('h'));

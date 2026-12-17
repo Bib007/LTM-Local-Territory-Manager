@@ -89,24 +89,35 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await multiEdit.locator('[name=new_number_0]').inputValue(),'');
   const synthetic=await multiPage.evaluate(id=>{
    const source=card(id),P=source.geo_polygon,point=(x,y)=>[Number((P[0][0]+(P[1][0]-P[0][0])*x).toFixed(7)),Number((P[0][1]+(P[2][1]-P[0][1])*y).toFixed(7))];
-   const S=point(.25,1),E=point(.52,1),T=point(.45,.62),V=point(.9,0),B=point(.3,0),Q=point(.2625,.75);
-   const spec=[[E,T,V,B,S],[P[0],B,S,P[3]],[E,P[2],P[1],V,T]];
-   Workspace.restructure=Workspace.partitionEdit.draft;Workspace.restructureContext={page,generation:openDialog.generation,revision:state.revision};Workspace.splitPreviewResult.parts=spec.map((polygon,i)=>({polygon,number:i?'':source.number}));
+   const S=point(.25,1),E=point(.52,1),T=point(.45,.62),V=point(.9,0),B=point(.3,0),K=point(.29,.83),Q=point(.292,.664),Q1=point(.27,.915),L=point(.1,0),U=point(.1,1);
+   const spec=[[E,T,V,B,K,S],[L,B,K,S,U],[E,P[2],P[1],V,T],[P[0],L,U,P[3]]];
+   Workspace.restructure={...Workspace.partitionEdit.draft,new_cards:[{},{},{}]};Workspace.restructureContext={page,generation:openDialog.generation,revision:state.revision};Workspace.splitPreviewResult.parts=spec.map((polygon,i)=>({polygon,number:i?'':source.number}));
    Workspace.partitionEditForm();
    const svg=document.querySelector('#partitionEditMap'),frame=Workspace.splitMapFrame(P);
    const grab=Array.from(svg.querySelectorAll('[data-part-vertex]')).find(el=>Math.abs(Number(el.getAttribute('cx'))-frame.x(E))<.01&&Math.abs(Number(el.getAttribute('cy'))-frame.y(E))<.01);
    const rect=grab.getBoundingClientRect(),target=svg.createSVGPoint();target.x=frame.x(Q);target.y=frame.y(Q);
-   const q=target.matrixTransform(svg.getScreenCTM());return {from:[rect.x+rect.width/2,rect.y+rect.height/2],to:[q.x,q.y],E,S,Q};
+   const project=p=>{target.x=frame.x(p);target.y=frame.y(p);const q=target.matrixTransform(svg.getScreenCTM());return [q.x,q.y];};return {from:[rect.x+rect.width/2,rect.y+rect.height/2],to:project(Q),to1:project(Q1),invalid:project(point(.8,.5)),Q,Q1};
   },fixture.cards.source);
-  await multiPage.mouse.move(...synthetic.from);await multiPage.mouse.down();await multiPage.mouse.move(...synthetic.to);await multiPage.mouse.up();
-  const movedRings=await multiPage.evaluate(()=>Workspace.partitionEdit.rings);
-  assert.ok(movedRings.every(r=>r.some(q=>Math.hypot(q[0]-synthetic.Q[0],q[1]-synthetic.Q[1])<.000005)),'All three regions share the new T point on the divider');
+  const dragTo=async point=>{await multiPage.mouse.move(...synthetic.from);await multiPage.mouse.down();await multiPage.mouse.move(...point);await multiPage.mouse.up();};
+  const geometry=()=>multiPage.evaluate(()=>Workspace.partitionEdit.rings);
+  const oldGeometry=await geometry();
+  await dragTo(synthetic.invalid);
+  assert.match(await multiPage.locator('#partitionEditError').innerText(),/valid shared boundary|bryde de fælles/);
+  assert.deepEqual(await geometry(),oldGeometry);
+  for(const [target,world] of [[synthetic.to1,synthetic.Q1],[synthetic.to,synthetic.Q]]){
+   await dragTo(target);
+   const moved=await geometry();
+   const shared=moved.slice(0,3).flat().find(q=>moved.slice(0,3).every(r=>r.some(p=>p.join()===q.join()))&&Math.hypot(q[0]-world[0],q[1]-world[1])<.00006);
+   assert.ok(shared,'A common T point is accepted on each side of the bend');
+   assert.deepEqual(moved[3],oldGeometry[3],'An unrelated fourth region is untouched');
+   if(target===synthetic.to1){await multiPage.locator('#partitionEditUndo').click();assert.deepEqual(await geometry(),oldGeometry);}
+  }
   const symbol=multiPage.locator('[data-part-vertex]').first();
   const symbolWidth=async()=>await symbol.evaluate(x=>x.getBoundingClientRect().width);
   const oldWidth=await symbolWidth();await multiPage.locator('#partitionZoomIn').click();assert.ok(Math.abs((await symbolWidth())-oldWidth)<.8);
   await multiPage.locator('#partitionZoomFit').click();
   await multiEdit.locator('button.primary').click();assert.equal(await multiEdit.count(),1,'Cannot commit without numbers');
-  await multiEdit.locator('[name=new_number_0]').fill('103');await multiEdit.locator('[name=new_number_1]').fill('105');
+  await multiEdit.locator('[name=new_number_0]').fill('103');await multiEdit.locator('[name=new_number_1]').fill('105');await multiEdit.locator('[name=new_number_2]').fill('106');
   await multiEdit.locator('button.primary').click();await multiPage.locator('#restructureConfirm').waitFor();
   assert.equal(await multiPage.evaluate(()=>state.cards.length),3,'No cards are written in previews');
   const largeId=await multiPage.evaluate(async()=>{

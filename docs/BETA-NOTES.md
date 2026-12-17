@@ -1,19 +1,17 @@
-# LTM 1.16.0-beta.6
+# LTM 1.16.0-beta.7
 
-- **Login og Sket siden sidst:** Oversigten åbner kun som popup. Se ændringer siden sidste bekræftede session med præcise tidspunkter. Udgivelsesnyheder vises højst én gang pr. konto og version; en læst nyhed vender ikke tilbage.
-- **Historik og aktivitet:** Ændringshistorikken har korte rækker med åbnebare detaljer og præcise links. Brugsstatistik viser, hvor mange unikke brugere der er logget ind, og de seneste registrerede login og udlogninger. Notifikationer er nemmere at læse.
-- **Rapporter og mål:** KTM-rapporten starter med de seneste 12 måneder. Besøg placeres efter dato. Forsiden viser de to mål med større overskrifter og færre detaljer; opgaver om målene oprettes i redigeringen.
-- **Daglig brug:** Mere luft og retning i knapperne. Se aktive og for gamle kort hver for sig, åbn lånekøen ved siden af Print liste, og rul i den uden at flytte siden bagved. Oftest valgte forkyndere er nemmere at få øje på.
-- **Kortopdeling:** Se en opdeling i 3–20 kort inden navngivning. Håndtag forbliver læsbare ved zoom, og en ydre skillelinje kan tilsluttes en fælles skillelinje i en gyldig opdeling.
-- **Login og indlæsning:** Vis LTM-logo og den sidst autoriserede menighed på den samme browser og installation. Skift sprog fra globussen ved login. Login kan ikke længere gemmes i syv dage.
-- **Samlet udlevering:** Vælg flere kort til samme forkynder i et overskueligt panel. Med mappefunktionen slået til foreslås kun andre egnede kort i mappen.
+- **Online og aktivitet:** LTM følger hver fane. Et modtaget lukkesignal har en kort frist til genindlæsning. Ellers registreres fravær efter cirka 15 sekunder uden kontakt. »Forlod LTM« er ikke det samme som »Loggede af«. Én tilbageværende fane holder brugeren online eller i baggrunden.
+- **Sket siden sidst:** Genåbning kan vise ændringer også uden nyt login. Oversigten bevarer ulæste hændelser og fjerner knappen fra nyheden om forkynderopslag.
+- **Login og indlæsning:** Den godkendte indlæsningsside viser menighedens navn før resten af data. En kendt browser husker navnet på loginsiden; en ny, anonym browser viser kun LTM. Logo og navn står side om side.
+- **Ændringshistorik og fortryd:** Ikoner og blå aktør er tilbage, og detaljer og links findes bag pilen. Fortryd handling er flyttet til Indstillinger med de eksisterende adgangskrav.
+- **Kort og samlet udlevering:** Synlige filtre, samlet valg i filterrækken, tæller ved Opdelingsforslag og mere fleksible skillelinjer. Valgte udleveringskort holder sig fri af forslag, så Fjern kan bruges. Sidepanelknappen er et kompakt ikon.
+- **Forsiden:** Udlåns- og gennemgangsgrænser viser dage til eller over grænsen. Flere statistikker og Popularitet er flyttet ned under Opfølgninger.
 
 ## English
 
-- **Sign-in and Since your last sign-in:** The recap now opens only as a dialog. Changes refer to the last verified session with precise timestamps. Release news appears at most once per account and version; read news never returns.
-- **History and activity:** Change history uses compact rows with expandable details and specific links. Usage statistics show the distinct signed-in count and recent recorded sign-ins and sign-outs. Notifications are easier to read.
-- **Reports and targets:** The CO report starts with the last 12 months. Visits are placed according to their date. The two home-page targets have larger headings and less clutter; create follow-up tasks while editing the targets.
-- **Daily use:** More space and alignment for controls. See active and overdue territory counts separately, open the loan queue beside Print list, and scroll it without moving the page behind it. Frequently selected publishers are easier to spot.
-- **Splitting territories:** Preview a split into 3–20 territories before naming them. Handles stay readable while zooming, and an outer dividing line can join a shared divider in a valid split.
-- **Sign-in and loading:** Show the LTM logo and the last authorized congregation on the same browser and installation. Change language from the globe on the sign-in screen. The seven-day sign-in option has been removed.
-- **Batch assignments:** Choose multiple territories for one publisher in a clearer panel. With the folder enabled, suggestions only include other eligible territories in the folder.
+- **Online and activity:** LTM tracks each tab. A received close signal leaves a short grace period for a reload. Otherwise, a tab is considered gone after about 15 seconds without contact. Leaving LTM is not signing out. One remaining tab keeps the account online or in the background.
+- **Since your last visit:** Returning can show changes even without a new sign-in. Unread activity is preserved, and publisher lookup news has no action button.
+- **Sign-in and loading:** The authenticated loading screen shows the congregation name before bulk data loads. A known browser remembers it on the sign-in screen; a new anonymous browser shows only LTM. The logo and name sit side by side.
+- **Change history and undo:** Icons and the blue actor label are back, with details and links under the disclosure arrow. Undo is now in Settings with existing permission checks.
+- **Territories and batch assignments:** Visible filters, selection in the filter row, a split suggestion count, and more flexible dividers. Selected cards stay clear of suggestions, so Remove remains usable. The sidebar toggle is a compact icon.
+- **Home:** Loan and completion limits show days remaining or overdue. More statistics and Popularity sit below Follow-ups.

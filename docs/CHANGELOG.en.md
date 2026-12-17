@@ -1,5 +1,14 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.7 · 2026-12-17
+
+- **Online and activity:** LTM tracks each tab. A received close signal leaves a short grace period for a reload. Otherwise, a tab is considered gone after about 15 seconds without contact. Leaving LTM is not signing out. One remaining tab keeps the account online or in the background.
+- **Since your last visit:** Returning can show changes even without a new sign-in. Unread activity is preserved, and publisher lookup news has no action button.
+- **Sign-in and loading:** The authenticated loading screen shows the congregation name before bulk data loads. A known browser remembers it on the sign-in screen; a new anonymous browser shows only LTM. The logo and name sit side by side.
+- **Change history and undo:** Icons and the blue actor label are back, with details and links under the disclosure arrow. Undo is now in Settings with existing permission checks.
+- **Territories and batch assignments:** Visible filters, selection in the filter row, a split suggestion count, and more flexible dividers. Selected cards stay clear of suggestions, so Remove remains usable. The sidebar toggle is a compact icon.
+- **Home:** Loan and completion limits show days remaining or overdue. More statistics and Popularity sit below Follow-ups.
+
 ## 1.16.0-beta.6 · 2026-12-17
 
 - **Sign-in and Since your last sign-in:** The recap now opens only as a dialog. Changes refer to the last verified session with precise timestamps. Release news appears at most once per account and version; read news never returns.

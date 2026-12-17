@@ -1,5 +1,14 @@
 # Ændringslog
 
+## 1.16.0-beta.7 · 2026-12-17
+
+- **Online og aktivitet:** LTM følger hver fane. Et modtaget lukkesignal har en kort frist til genindlæsning. Ellers registreres fravær efter cirka 15 sekunder uden kontakt. »Forlod LTM« er ikke det samme som »Loggede af«. Én tilbageværende fane holder brugeren online eller i baggrunden.
+- **Sket siden sidst:** Genåbning kan vise ændringer også uden nyt login. Oversigten bevarer ulæste hændelser og fjerner knappen fra nyheden om forkynderopslag.
+- **Login og indlæsning:** Den godkendte indlæsningsside viser menighedens navn før resten af data. En kendt browser husker navnet på loginsiden; en ny, anonym browser viser kun LTM. Logo og navn står side om side.
+- **Ændringshistorik og fortryd:** Ikoner og blå aktør er tilbage, og detaljer og links findes bag pilen. Fortryd handling er flyttet til Indstillinger med de eksisterende adgangskrav.
+- **Kort og samlet udlevering:** Synlige filtre, samlet valg i filterrækken, tæller ved Opdelingsforslag og mere fleksible skillelinjer. Valgte udleveringskort holder sig fri af forslag, så Fjern kan bruges. Sidepanelknappen er et kompakt ikon.
+- **Forsiden:** Udlåns- og gennemgangsgrænser viser dage til eller over grænsen. Flere statistikker og Popularitet er flyttet ned under Opfølgninger.
+
 ## 1.16.0-beta.6 · 2026-12-17
 
 - **Login og Sket siden sidst:** Oversigten åbner kun som popup. Se ændringer siden sidste bekræftede session med præcise tidspunkter. Udgivelsesnyheder vises højst én gang pr. konto og version; en læst nyhed vender ikke tilbage.

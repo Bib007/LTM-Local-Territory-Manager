@@ -218,10 +218,11 @@ const ActivityView=(()=>{
    const extra=model.omitted?'<p class="hint">'+safe(model.omitted+' '+tr(['yderligere poster ikke vist','additional records not shown'],lang))+'</p>':'';
    if(compact){
     const time='<time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>';
-    const meta=[model.actor,model.result].filter(Boolean).map(safe).join(' · ');
+    const meta=[model.actor?'<span class="activityActor">'+safe(model.actor)+'</span>':'',safe(model.result)].filter(Boolean).join(' · ');
+    const headline=model.title+(model.cardNumbers.length?' · '+tr(['Distrikt','Territory'],lang)+' '+model.cardNumbers.join(', '):'');
     const legacy=model.legacy.map(c=>'<div>'+safe(c)+'</div>').join('');
     return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
-     '<article class="activityEvent activityEventCompact"><details><summary><span class="activitySummaryLines"><strong>'+safe(title)+'</strong><small>'+time+(meta?' · '+meta:'')+'</small></span><span class="activityDetailsLabel">'+safe(tr(['Detaljer','Details'],lang))+'</span></summary>'+
+     '<article class="activityEvent activityEventCompact"><details><summary><span class="activityDot" aria-hidden="true">'+safe(model.icon)+'</span><span class="activitySummaryLines"><strong>'+safe(headline)+'</strong><small>'+(meta?meta+' · ':'')+time+'</small></span><span class="activityDetailsLabel">'+safe(tr(['Detaljer','Details'],lang))+'</span></summary>'+
      '<div class="activityCompactBody"><strong>'+safe(title)+'</strong><p class="hint">'+time+(meta?' · '+meta:'')+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</p>'+legacy+body+extra+'</div></details></article>';
    }
    const details=body?(model.rows.length>3?'<details><summary>'+safe(tr(['Vis ændringer','Show changes'],lang))+' ('+model.rows.length+')</summary>'+body+extra+'</details>':body+extra):extra;

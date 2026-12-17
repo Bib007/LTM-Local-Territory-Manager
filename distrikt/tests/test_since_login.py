@@ -113,6 +113,51 @@ class LoginWindowTests(unittest.TestCase):
         active=self.accounts.data['users'][self.admin_id]['last_login']
         self.assertEqual(self.accounts.login_window(self.login())[0],active)
 
+    def test_last_contact_survives_abandoned_tab_and_restart_but_never_becomes_logout(self):
+        old = self.accounts.login_window(self.first)[1]
+        self.now[0] += 12.5
+        self.accounts.record_recap_contact(self.first, flush=True)
+        self.now[0] += 2
+        restarted = self.new_accounts()
+        self.accounts = restarted
+        token = self.login()
+        lower, current, _ = restarted.login_window(token)
+        self.assertEqual((timestamp(lower)-timestamp(old)).total_seconds(),12.5)
+        self.assertEqual((timestamp(current)-timestamp(lower)).total_seconds(),2)
+        self.assertNotIn('last_logout',restarted.data['users'][self.admin_id])
+        self.now[0] += 0.75
+        restarted.record_recap_contact(token)
+        self.now[0] += 1
+        restarted.logout(token)
+        self.now[0] += 1
+        following = self.login()
+        self.assertEqual((timestamp(restarted.login_window(following)[0])-timestamp(current)).total_seconds(),1.75)
+
+    def test_same_authenticated_lease_gets_new_recap_visit_only_on_confirmed_return(self):
+        token=self.login(remember=True)
+        auth_window=self.accounts.login_window(token)
+        self.now[0]+=10.25
+        self.accounts.record_recap_contact(token,flush=True)
+        self.assertEqual(self.accounts.login_window(token),auth_window,'Ordinary contact is not a new visit')
+        self.now[0]+=18.5
+        presence_sequence=self.accounts.presence_sequence
+        self.assertTrue(self.accounts.record_recap_return(token))
+        lower,upper,_=self.accounts.login_window(token)
+        self.assertEqual((timestamp(lower)-timestamp(auth_window[1])).total_seconds(),10.25)
+        self.assertEqual((timestamp(upper)-timestamp(lower)).total_seconds(),18.5)
+        self.assertEqual(self.accounts.presence_sequence,presence_sequence,'No auth event from recap visit')
+        self.assertEqual(self.accounts.data['users'][self.admin_id]['last_login'],auth_window[1])
+        self.assertNotIn('last_logout',self.accounts.data['users'][self.admin_id])
+        self.now[0]+=3
+        self.accounts.record_recap_contact(token,flush=True)
+        self.accounts=self.new_accounts()
+        self.assertEqual(self.accounts.login_window(token),(lower,upper,False))
+        self.now[0]+=20
+        self.assertTrue(self.accounts.record_recap_return(token))
+        later=self.accounts.login_window(token)
+        self.assertEqual((timestamp(later[0])-timestamp(upper)).total_seconds(),3)
+        self.assertEqual((timestamp(later[1])-timestamp(later[0])).total_seconds(),20)
+
     def test_portable_account_backup_omits_authentication_timestamps(self):
         from profile_recovery import backup_value, parsed_backup
         self.now[0]+=2.25
@@ -139,7 +184,8 @@ class LoginWindowTests(unittest.TestCase):
         a=self.accounts.login_window(token)[1]
         def claim(version,token,current,owner='a'):
             with self.accounts.authorized_session(token) as user:
-                return claim_popup(runtime(version),user,current,current,version,True,True,owner*32)
+                previous=self.accounts.login_window(token)[0]
+                return claim_popup(runtime(version),user,current,current,version,True,True,owner*32,previous)
         def ack(version,token,current,receipt):
             with self.accounts.authorized_session(token) as user:
                 return acknowledge_popup(runtime(version),user,current,current,receipt)
@@ -157,6 +203,10 @@ class LoginWindowTests(unittest.TestCase):
         self.assertFalse(ack(v1,token,a,old),'The old response must not consume the recovered lease')
         self.assertTrue(ack(v1,token,a,reloaded['claim']))
         self.assertTrue(ack(v1,token,a,reloaded['claim']),'Confirm is idempotent when its response was lost')
+        with self.accounts.authorized_session(token) as user:
+            unread=recap(runtime(v1),user,self.accounts.login_window(token)[0],a,False)
+            self.assertNotIn('read',unread,'Painting the dialog does not mark its history read')
+            mark_read(runtime(v1),user,a,a,token)
         self.accounts=self.new_accounts()
         after=claim(v2,token,a)
         self.assertEqual((after['history'],after['news']),(False,True),'A new version may show news only')
@@ -174,7 +224,21 @@ class LoginWindowTests(unittest.TestCase):
         self.assertIn('claim',replacement,'Abandoned tabs do not block another tab indefinitely')
         self.assertFalse(ack(v2,following,upper,after['claim']))
         other=claim(v2,reader,br)
-        self.assertEqual((other['history'],other['news']),(True,True),'Another user has independent receipts')
+        self.assertEqual((other['history'],other['news']),(False,True),'A first login can see news, not invented history')
+        self.now[0]+=30
+        next_login=self.login()
+        prev,newest,_=self.accounts.login_window(next_login)
+        with self.accounts.authorized_session(next_login) as user:
+            combined=recap(runtime(v2),user,prev,newest,False)
+            self.assertEqual(combined['previous_login_at'],a,'Unread earlier activity carries to the new login')
+            self.assertNotIn('read',combined)
+            claim_popup(runtime(v2),user,newest,newest,v2,True,False,'c'*32,prev)
+        with self.accounts.authorized_session(following) as user:
+            mark_read(runtime(v2),user,upper,upper,following)
+        with self.accounts.authorized_session(next_login) as user:
+            pending=recap(runtime(v2),user,prev,newest,False)
+            self.assertEqual(pending['previous_login_at'],upper,'An older tab cannot clear the newer unread interval')
+            self.assertNotIn('read',pending)
 
     def test_shared_login_records_explicit_logout_but_not_expired_token(self):
         from access import Access

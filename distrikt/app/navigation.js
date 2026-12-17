@@ -40,7 +40,7 @@ const Navigation={
  },
  sidebarToggle(){
   const compact=this.compact(),label=compact?'Fold menu ud':'Fold menu sammen';
-  return `<button type="button" class="sidebarToggle" data-sidebar-toggle aria-controls="sidebar" aria-expanded="${!compact}" title="${I18n.escape(I18n.text(label))}"><span class="navIcon" aria-hidden="true">${compact?'›':'‹'}</span><span class="sidebarToggleLabel">${esc(I18n.text(label))}</span></button>`;
+  return `<button type="button" class="sidebarToggle" data-sidebar-toggle aria-controls="sidebar" aria-expanded="${!compact}" ${I18n.attribute('aria',label)} title="${I18n.escape(I18n.text(label))}"><span class="navIcon" aria-hidden="true">${compact?'›':'‹'}</span></button>`;
  },
  guideLink(){
   const lang=I18n.language();

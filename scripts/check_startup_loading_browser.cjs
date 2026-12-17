@@ -7,7 +7,7 @@ const {createInterface}=require('node:readline');
 const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 
 (async()=>{
- const child=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'fixtures/d01_settings_server.py')],{stdio:['ignore','pipe','inherit']});
+ const child=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'fixtures/d01_settings_server.py')],{stdio:['ignore','pipe','inherit'],env:{...process.env,DISTRIKT_HOME_ASSISTANT:'1'}});
  let browser;
  try{
   const fixture=await new Promise((resolve,reject)=>{
@@ -96,6 +96,50 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 
    await page.context().close();
   }
+
+  // Persist a rename through the real HA-mode named-profile server, not a
+  // synthetic intercepted state. A clean browser must not receive it at login.
+  const owner=await pageFor({language:'da',width:320,reducedMotion:'reduce'});
+  await owner.goto(fixture.origin);
+  await owner.waitForFunction(()=>document.querySelector('#nav')?.childElementCount>0);
+  const renamed='Fiktiv <Omnavngivet> & menighed';
+  await owner.evaluate(()=>{page='Indstillinger';Navigation.settingsSection='general';render();});
+  await owner.locator('#settingsCongregation').fill(renamed);
+  await owner.locator('#settingsForm button.primary').click();
+  await owner.waitForFunction(name=>state.settings.congregation===name,renamed,{timeout:5000});
+  const clean=await pageFor({language:'da',width:320,reducedMotion:'reduce',authenticated:false});
+  assert.doesNotMatch(await (await clean.goto(fixture.origin)).text(),/Omnavngivet/);
+  await clean.context().addCookies([fixture.admin]);
+  await clean.route('**/app.js',route=>route.abort(),{times:1});
+  await clean.route('**/theme.js',route=>route.abort(),{times:1});
+  const html=await (await clean.goto(fixture.origin)).text();
+  assert.match(html,/<p id="initialDataCongregation">Fiktiv &lt;Omnavngivet&gt; &amp; menighed<\/p>/);
+  const nameNode=clean.locator('#initialDataCongregation');
+  assert.equal(await nameNode.innerText(),renamed);
+  const sideBySide=async page=>page.locator('.startupBrandLine').evaluate(element=>{
+   const logo=element.firstElementChild.getBoundingClientRect();
+   const name=element.lastElementChild.getBoundingClientRect();
+   return logo.right<=name.left&&document.documentElement.scrollWidth<=innerWidth;
+  });
+  assert.equal(await sideBySide(clean),true);
+  await clean.context().clearCookies();
+  await clean.context().addCookies([fixture.reader]);
+  await clean.evaluate(()=>localStorage.clear());
+  await clean.route('**/app.js',route=>route.abort(),{times:1});
+  assert.match(await (await clean.goto(fixture.origin)).text(),/Fiktiv &lt;Omnavngivet&gt; &amp; menighed/);
+  assert.equal(await nameNode.innerText(),renamed,'authenticated restricted role gets just the loader label even with no cache');
+  const restrictedState=await clean.evaluate(async()=>await (await fetch('/api/state',{headers:{'X-Distrikt-Token':document.querySelector('meta[name=app-token]').content}})).json());
+  assert.equal(restrictedState.settings.congregation,'','the restricted API projection is unchanged');
+  assert.equal(Object.hasOwn(restrictedState.settings,'overdue_message_templates'),false);
+  assert.equal(restrictedState.profile.permissions.includes('settings.manage'),false);
+  await clean.reload();
+  await clean.waitForFunction(()=>document.querySelector('#nav')?.childElementCount>0);
+  await clean.context().clearCookies();
+  await clean.goto(fixture.origin);
+  assert.equal(await nameNode.innerText(),renamed,'redacted settings must not clear a learned installation name');
+  assert.equal(await sideBySide(clean),true);
+  await clean.context().close();
+  await owner.context().close();
 
   const failed=await pageFor({language:'en',width:320,reducedMotion:'reduce'});
   await failed.route('**/api/state',route=>route.fulfill({status:503,json:{error:'Fictional connection failure'}}),{times:1});
