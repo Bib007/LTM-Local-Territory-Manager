@@ -7,12 +7,17 @@ const ReleaseNews=(()=>{
   rights:['cards.view','loans.view','publishers.view'],
   title:{da:'Søg efter specifik forkynder',en:'Search for a specific publisher'},
   body:{da:'Under Daglig brug kan du vælge en bestemt forkynder og se, hvilke distriktskort vedkommende har fået udleveret.',
-        en:'In Territory desk, you can select a specific publisher and see which territory cards they currently have on loan.'}
+        en:'In Territory desk, you can select a specific publisher and see which territory cards they currently have on loan.'},
+  image:{src:'/recap-news/publisher-button-da.png',srcEn:'/recap-news/publisher-button-en.png',
+         alt:{da:'Daglig brug med knappen Se specifik forkynders kort fremhævet.',en:'Territory desk with the View a specific publisher’s cards button highlighted.'}}
  },{
   id:'dashboard-goals',version:'1.16.0',firstBeta:5,
   rights:['cards.view','loans.view','history.view','publishers.view','notes.view','geo.view'],
-  title:{da:'Vejledende mål på forsiden',en:'Dashboard targets'},
-  body:{da:'Du kan nu sammenligne det ældste ledige kort og den gennemsnitlige udleveringstid med hver sit mål. Målene ændrer ikke eksisterende udlånsregler.',en:'Compare the oldest available territory and average time on loan against separate targets. Targets do not change the existing loan rules.'}
+  title:{da:'To grænser på forsiden',en:'Two dashboard limits'},
+  body:{da:'Sæt en vejledende grænse for det ældste ledige kort og en anden for den gennemsnitlige udlånstid. Eksemplet viser 12 og 4 måneder. Grænserne ændrer ikke udlånsreglerne.',
+        en:'Set one advisory limit for the oldest available territory and another for the average time on loan. The example uses 12 and 4 months. Limits do not change the loan rules.'},
+  image:{src:'/recap-news/dashboard-limits-da.png',srcEn:'/recap-news/dashboard-limits-en.png',
+         alt:{da:'Ældste kort i rækken med en grænse på 12 måneder og gennemsnitlig udlånstid med en grænse på 4 måneder.',en:'Oldest territory in the queue with a 12-month limit and average time on loan with a 4-month limit.'}}
  }]);
  const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
  const localImage=(item,lang)=>{
@@ -26,23 +31,13 @@ const ReleaseNews=(()=>{
  const visible=(version,has,records=items)=>records.filter(item=>matching(item,version)&&has(...item.rights));
  function render(version,{lang='da',has=()=>false,records=items}={}){
   const l=lang==='en'?'en':'da',t=(da,en)=>l==='en'?en:da;
-  return visible(version,has,records).map(item=>{
+  const highlights=visible(version,has,records).map(item=>{
    const src=localImage(item,l);
-   const image=src?`<button type="button" class="recapNewsPreview" data-release-news-image="${safe(item.id)}" aria-label="${safe(t('Vis billede i stor størrelse','View larger image'))}"><img loading="lazy" src="${safe(src)}" alt="${safe(item.image.alt[l])}"></button>`:'';
-   return `<div class="recapNews" role="complementary"><strong>${t('Nyhed','What’s new')} · ${safe(item.title[l])}</strong><p>${safe(item.body[l])}</p>${image}</div>`;
+   const image=src?`<figure class="recapNewsPreview"><img src="${safe(src)}" alt="${safe(item.image.alt[l])}"><figcaption>${t('Eksempel med fiktive data','Example with fictional data')}</figcaption></figure>`:'';
+   return `<article class="recapNews"><h4>${safe(item.title[l])}</h4><p>${safe(item.body[l])}</p>${image}</article>`;
   }).join('');
+  return highlights?`<section class="recapReleaseHighlights" aria-labelledby="recapReleaseHeading"><div class="recapReleaseHeading"><span class="recapReleaseVersion">LTM 1.16</span><h3 id="recapReleaseHeading">${t('Nyt i 1.16','New in 1.16')}</h3></div><div class="recapReleaseGrid">${highlights}</div></section>`:'';
  }
- function open(id,version,{lang='da',has=()=>false,records=items}={}){
-  const item=visible(version,has,records).find(n=>n.id===id);
-  const l=lang==='en'?'en':'da',src=item&&localImage(item,l);
-  if(!src)return null;
-  return `<h2>${safe(item.title[l])}</h2><img class="recapNewsLarge" src="${safe(src)}" alt="${safe(item.image.alt[l])}">`;
- }
- if(typeof document!=='undefined')document.addEventListener('click',e=>{
-  const button=e.target.closest('[data-release-news-image]');if(!button)return;
-  const lang=I18n.language(),html=open(button.dataset.releaseNewsImage,state.version,{lang,has:(...rights)=>ProfilesUI.has(...rights)});
-  if(html)openDialog(html,lang);
- });
- return {items,render,open,matching};
+ return {items,render,matching};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=ReleaseNews;

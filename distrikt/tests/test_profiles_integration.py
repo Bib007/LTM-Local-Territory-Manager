@@ -126,7 +126,9 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertTrue(pulse('b',False)['ok'])
         t+=6
         self.assertEqual(status(),'background')
-        t+=10
+        t+=65
+        self.assertEqual(status(),'background','A throttled background tab gets time to answer')
+        t+=50
         self.assertEqual(status(),'offline')
         self.assertEqual(status(),'offline')
         events=[e['kind'] for e in self.value(feed,session=self.admin)['history'] if e['name']=='Fiktiv bruger']
@@ -148,6 +150,8 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(status(),'offline')
         self.assertIs(server.presence_pulse(actor['token'],'e'*32,True),False,'A suspended tab resuming with its original identity is not a new visit')
         self.assertEqual(status(),'online')
+        events=[e['kind'] for e in self.value(feed,session=self.admin)['history'] if e['name']=='Fiktiv bruger']
+        self.assertEqual(events,['login','left','returned','left','returned','left','returned'])
 
 
     def test_dashboard_targets_are_optional_validated_and_not_global_loan_rules(self):
@@ -168,6 +172,24 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertNotIn('dashboard_goal_days',self.state(separate)['settings'])
         self.change(self.admin,data,'settings.save',{'dashboard_goal_days':{'queue':None,'loan':120}})
         self.assertIsNone(self.state(self.admin)['settings']['dashboard_goal_days']['queue'])
+
+    def test_home_chart_period_settings_validation_and_permissions(self):
+        reader=self.reader(['cards.view','loans.view','history.view'])[0]
+        role=self.value('/api/profiles/roles/save',{'name':'Fiktiv kortlæser','permissions':['cards.view']},self.admin)['id']
+        self.value('/api/profiles/users/save',{'name':'Fiktiv kortlæser','password':'Fiktiv-password-789','roles':[role]},self.admin)
+        limited=self.login('Fiktiv kortlæser','Fiktiv-password-789')
+        self.assertNotIn('dashboard_chart_period',self.state(self.admin)['settings'])
+        self.change(self.admin,self.state(self.admin),'settings.save',{'dashboard_chart_period':'calendar'})
+        for period in ('monthly',None,False,[]):
+            with self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.change(self.admin,self.state(self.admin),'settings.save',{'dashboard_chart_period':period})
+            self.assertEqual(invalid.exception.code,400)
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(reader,self.state(reader),'settings.save',{'dashboard_chart_period':'calendar'})
+        self.assertEqual(denied.exception.code,403)
+        self.assertEqual(self.state(self.admin)['settings']['dashboard_chart_period'],'calendar')
+        self.assertEqual(self.state(reader)['settings']['dashboard_chart_period'],'calendar')
+        self.assertNotIn('dashboard_chart_period',self.state(limited)['settings'])
 
     def test_scheduled_ktm_visit_keeps_future_records_separate_and_access_controlled(self):
         today=date.today()

@@ -429,17 +429,21 @@ function canSeePublisherCards(){
 }
 function publisherCardsLookup(){
  if(!canSeePublisherCards())return;
- openDialog(`<h2>${ui('Se specifik forkynders kort')}</h2>${PublisherSearch.field('lookupPublisher')}<div id="publisherCardsResults" role="region" ${I18n.attribute('aria','Udleverede distriktskort')}></div>`,I18n.language());
- const input=el('lookupPublisherName');
- PublisherSearch.attach(input,state.publishers,null,value=>{
+ openDialog(`<h2>${ui('Se specifik forkynders kort')}</h2>${PublisherSearch.field('lookupPublisher')}<div class="publisherLookupSort" id="publisherLookupSort" hidden><label for="publisherLookupSortMode">${ui('Sortér efter')}</label><div><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h11M3 10h8M3 15h5M19 5v13m-4-4 4 4 4-4"/></svg><select id="publisherLookupSortMode"><option value="oldest">${esc(I18n.text('Udleveret længst tid siden'))}</option><option value="number">${esc(I18n.text('Kortnummer'))}</option></select></div></div><div id="publisherCardsResults" role="region" ${I18n.attribute('aria','Udleverede distriktskort')}></div>`,I18n.language());
+ const input=el('lookupPublisherName'),sort=el('publisherLookupSortMode'),sortRow=el('publisherLookupSort');
+ let selectedName='';
+ const showCards=value=>{
+  selectedName=value;
   const query=PublisherSearch.normalize(value);
   const exact=state.publishers.find(person=>person.name===value);
   const matches=query?state.publishers.filter(person=>[person.name,...(person.aliases||[])].some(name=>PublisherSearch.normalize(name)===query)):[];
   const person=exact||(matches.length===1?matches[0]:null),results=el('publisherCardsResults');
-  if(!person){results.innerHTML='';return;}
+  if(!person){sortRow.hidden=true;results.innerHTML='';return;}
+  const knownDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'9999-99-99';
   const cards=state.cards.map(card=>({card,loan:loanFor(card.id)}))
    .filter(({loan})=>loan?.publisher_id===person.id)
-   .sort((a,b)=>cmp(a.card.number,b.card.number));
+   .sort((a,b)=>(sort.value==='oldest'?knownDate(a.loan.assigned).localeCompare(knownDate(b.loan.assigned)):0)||cmp(a.card.number,b.card.number)||cmp(a.card.id,b.card.id));
+  sortRow.hidden=cards.length<2;
   const mapAllowed=!state.profile||ProfilesUI.pageAllowed('Kortoversigt');
   const cardList=cards.map(({card,loan})=>`<li class="publisherLookupCard">
    <div><h4>${ui('Kort')} ${esc(card.number)}</h4>${OverdueLoans.cardDetailsMarkup(card)}</div>
@@ -454,14 +458,16 @@ function publisherCardsLookup(){
    ${cards.length?`<span class="badge statusBadge ${overdue?'issued':'box'}">${ui('Heraf {count} kort over 4 måneder',{count:overdue})}</span>`:''}</div></div>
    ${mapAllowed&&cards.length?`<button type="button" class="primary" data-action="publisher-cards-map" data-id="${esc(person.id)}">${ui('Se på vejkort')}</button>`:''}</div>
    ${cards.length?`<ul class="publisherLookupCards" role="list">${cardList}</ul>`:empty(ui('Ingen kort er udleveret til denne forkynder.'))}`;
- });
+ };
+ PublisherSearch.attach(input,state.publishers,null,showCards);
+ sort.addEventListener('change',()=>showCards(selectedName));
 }
 function home(){
  const desk=state.profile?.desk_only,withFolder=folderEnabled(),p=folderPlan(),needle=query.toLowerCase(),ds=state.cards.filter(c=>!c.planned&&(desk||!withFolder||c.in_folder)&&!loanFor(c.id)&&matches(c)).sort((a,b)=>cardSearchRank(a,needle)-cardSearchRank(b,needle)||age(b)-age(a)||cmp(a.number,b.number));
  if(deskTab==='Udlever'&&!ds.some(c=>c.id===selected)&&ds.length)selected=ds[0].id;
  if(desk&&!state.cards.length)return empty(ui('Ingen distriktskort endnu.'));
  if(!state.cards.length)return `<section class="panel welcome"><h2><span data-ui="Begynd med dine kortnumre">Begynd med dine kortnumre</span></h2><p><span data-ui="Et kortnummer er nok. Vejlisten og korttegningen kan du tilføje senere på samme kort.">Et kortnummer er nok. Vejlisten og korttegningen kan du tilføje senere på samme kort.</span></p><button class="primary" data-action="go" data-page="Distrikter"><span data-ui="Gå til Distriktskort og opret kort">Gå til Distriktskort og opret kort</span></button><p class="hint"><span data-ui="Opret derefter forkynderne og registrer de kort, der allerede er udleveret.">Opret derefter forkynderne og registrer de kort, der allerede er udleveret.</span></p><div class="actions"><button data-action="go" data-page="Forkyndere"><span data-ui="Forkyndere">Forkyndere</span></button><button data-action="initial-loan"><span data-ui="Registrer eksisterende udlevering">Registrer eksisterende udlevering</span></button></div></section>`;
- const counts=[...(withFolder?[['Kort i mappen',state.cards.filter(c=>c.in_folder&&!loanFor(c.id)).length,'Kort i mappen']]:[]),['Udleverede distriktskort',state.loans.filter(l=>!l.returned).length,'Udleverede distriktskort'],['Kort i kassen',state.cards.filter(c=>!c.planned&&(!withFolder||!c.in_folder)&&!loanFor(c.id)).length,'Kort i kassen']];
+ const counts=[...(withFolder?[['Kort i mappen',state.cards.filter(c=>c.in_folder&&!loanFor(c.id)).length,'Kort i mappen']]:[]),...((!state.profile||ProfilesUI.pageAllowed('Distrikter'))?[['Udleverede distriktskort',state.loans.filter(l=>!l.returned).length,'Udleverede distriktskort']]:[]),['Kort i kassen',state.cards.filter(c=>!c.planned&&(!withFolder||!c.in_folder)&&!loanFor(c.id)).length,'Kort i kassen']];
  return `${desk?'':`<div class="deskCounts">${counts.map(([name,count,filter])=>`<button data-action="stock" data-status="${filter}"><strong>${count}</strong><span>${ui(name)}</span></button>`).join('')}</div>`}<div class="deskActions"><div class="tabs deskTabs"><button data-action="desk-tab" data-tab="Udlever" class="${deskTab==='Udlever'?'active':''}" aria-pressed="${deskTab==='Udlever'}"><span aria-hidden="true">↗</span> ${ui('Udlever')}</button><button data-action="desk-tab" data-tab="Aflever" class="${deskTab!=='Udlever'?'active':''}" aria-pressed="${deskTab!=='Udlever'}"><span aria-hidden="true">↙</span> ${ui('Aflever')}</button></div>${canSeePublisherCards()?`<button type="button" class="deskLookupButton" data-action="publisher-cards"><span aria-hidden="true">⌕</span> ${ui('Se specifik forkynders kort')}</button>`:''}</div>${deskTab!=='Udlever'?`<div class="deskReturnOrder" role="group" ${I18n.attribute('aria','Vis efter')}><button data-action="desk-tab" data-tab="Forkyndere" aria-pressed="${deskTab==='Forkyndere'}">${ui('Pr. forkynder')}</button><button data-action="desk-tab" data-tab="Kortorden" aria-pressed="${deskTab==='Aflever'}">${ui('Kortrækkefølge')}</button></div>`:''}${deskTab==='Forkyndere'?`<div class="toolbar"><input id="search" ${I18n.attribute('aria','Søg forkynder')} ${I18n.attribute('placeholder','Søg forkynderens navn')} value="${esc(query)}"></div>${publisherReturns()}`:deskTab==='Aflever'?`<div class="toolbar"><input id="search" ${I18n.attribute('aria','Søg udleveret kort')} ${I18n.attribute('placeholder','Søg kortnummer eller forkynder')} value="${esc(query)}"></div>${deskReturns()}`:`${controls('','deskFilters')}<div class="workspace"><section class="panel"><div class="between"><h2>${ui(desk||!withFolder?'Ledige kort':'Kort i mappen')}</h2><small>${ui('{count} ledige kort',{count:ds.length})}</small></div>${ds.length?table(ds):empty(ui(desk||!withFolder?'Ingen ledige kort matcher.':'Ingen ledige kort matcher. Fyld mappen fra kassen nedenfor.'))}</section>${details(ds.find(c=>c.id===selected))}</div>`}${desk||!withFolder?'':`<section class="panel folderSummary" data-desk-tab="${esc(deskTab)}"><div class="between"><div><h2>${ui('{count} kort skal i mappen',{count:p.need})}</h2><p class="hint">${ui('Minimum {count}',{count:state.settings.folder_minimum})}${p.typed||state.settings.rural_mode==='manual'?` · ${ui('ca. {urban} by / {rural} land',{urban:p.urban,rural:p.rural})}`:''}</p></div><button data-action="folder-card-picker"><span data-ui="Læg specifikt kort i mappen">Læg specifikt kort i mappen</span></button></div>${p.need?`<details ${p.picked.length?'open':''}><summary><span data-ui="Se forslag fra kassen">Se forslag fra kassen</span></summary><div class="picks">${FolderSuggestions.buttons(p.picked)}</div>${p.shortfall?`<p class="hint">${ui('Der mangler {count} yderligere ledige kort.',{count:p.shortfall})}</p>`:''}${p.picked.length?'<button class="primary" data-action="replenish"><span data-ui="Kortene er lagt i mappen">Kortene er lagt i mappen</span></button>':''}</details>`:'<p class="hint"><span data-ui="Mappen er fyldt til det valgte minimum.">Mappen er fyldt til det valgte minimum.</span></p>'}</section>`}`;
 }
 function elapsedParts(day,today=state.today){
@@ -1087,7 +1093,11 @@ case 'desk-tab':{
 case 'desk-return-mark-visible':if(deskReturnAllowed()){deskReturnNodes().forEach(node=>{if(state.loans.some(l=>l.id===node.dataset.returnMark&&!l.returned))deskReturnSelected.add(node.dataset.returnMark);});render();}break;
 case 'desk-return-clear':deskReturnSelected.clear();render();break;
 case 'desk-return-next':{if(!deskReturnAllowed()||el('dialog').open)break;const marked=deskReturnNodes().find(node=>node.checked&&deskReturnSelected.has(node.dataset.returnMark)&&state.loans.some(l=>l.id===node.dataset.returnMark&&!l.returned));if(marked)finish(marked.dataset.returnMark,false);break;}
-case 'stock':query='';area='';if(d.status==='Udleverede distriktskort'){page=d.status;loanTab='Aktive';}else{page='Distrikter';status=d.status;}render();break;
+case 'stock':
+ if((state.profile&&!ProfilesUI.pageAllowed('Distrikter'))||!territoryStatuses().includes(d.status))break;
+ query='';area='';page='Distrikter';status=d.status;
+ if(status==='Udleverede distriktskort'){territoryKind='';view='Liste';}
+ render();break;
 case 'print-revisions':printRevisions(d.side);break;
 case 'approve-printed':PrintApprovals.open();break;
 case 'confirm-printed':await PrintApprovals.confirm();break;
@@ -1244,7 +1254,7 @@ const SinceLogin={
    const metrics=ProfilesUI.has('cards.view','loans.view')?`<div class="recapCounts"><div data-direction="out"><strong>${data.issued}</strong><span>${t('Kort udleveret',data.issued===1?'Territory assigned':'Territories assigned')}</span></div><div data-direction="in"><strong>${data.returned}</strong><span>${t('Kort indleveret',data.returned===1?'Territory returned':'Territories returned')}</span></div></div>`:'';
    body=period+`<p><strong>${events.length}</strong> ${t(events.length===1?'handling':'handlinger',events.length===1?'action':'actions')}</p>${metrics}<details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights),compact:true})}</details>`;
   }
-  return `<div class="recap" data-recap-modal><h2>${ui('Sket siden sidst')}</h2>${body}${news}<div class="actions"><button type="button" class="primary" data-recap-read>${ui('Markér som læst')}</button></div></div>`;
+  return `<div class="recap" data-recap-modal><h2>${ui('Sket siden sidst')}</h2>${news}${body}<div class="actions"><button type="button" class="primary" data-recap-read>${ui('Markér som læst')}</button></div></div>`;
  },
  async open(){
   const data=this.current(),dialog=el('dialog'),version=state?.version;

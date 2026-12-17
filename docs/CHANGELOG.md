@@ -1,5 +1,13 @@
 # Ændringslog
 
+## 1.16.0-beta.9 · 2026-12-17
+
+- **Aktivitet:** En tilbagevenden efter »Forlod LTM« vises og meddeles uden at blive forvekslet med et nyt login. »Forlod LTM« har også 10 sekunders nedtælling. Brugsstatistik viser de seneste 200 hændelser med mere luft i listen.
+- **Daglig brug:** »Kort ude« åbner de udleverede distriktskort. I forkynderopslaget kan du sortere efter ældste udlevering eller kortnummer.
+- **Forsiden:** Månedsgrafen kan følge tjenesteåret eller kalenderåret. De to grænsekort har tydeligere titler.
+- **1.16-nyheder:** Se eksempler på forkynderopslaget og de to forsidegrænser øverst i popupvinduet.
+- **Navigation og opstart:** Tydeligere tandhjul og et centreret ikon i den foldede menu. Logo og menighedsnavn har bedre plads, hvor skærmen er bred nok.
+
 ## 1.16.0-beta.8 · 2026-12-17
 
 - **Brugsstatistik:** Åbn historikken fra en knap i Indstillinger. Listen skelner mellem login, udlogning og »Forlod LTM«, også når man logger ind igen kort efter. Login- og udlogningsbeskeder viser en nedtælling, og forbindelsesstatus viser antallet af online brugere.

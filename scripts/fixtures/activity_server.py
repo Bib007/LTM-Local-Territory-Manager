@@ -11,7 +11,7 @@ import server as app_server
 PASSWORD='Fiktiv-password-123'
 with tempfile.TemporaryDirectory(prefix='ltm-fictional-activity-') as root:
     # Exercise the upcoming version's news without bumping the actual release.
-    app_server.VERSION='1.16.0-beta.3'
+    app_server.VERSION='1.16.0-beta.9'
     store=Store(root)
     server=app_server.Server(('127.0.0.1',0),store)
     server.update_checker.fetcher=lambda:[]

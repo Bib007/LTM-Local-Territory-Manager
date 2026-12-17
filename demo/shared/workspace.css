@@ -391,12 +391,12 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
  #nav .sidebarToggle .navIcon{font-size:17px;line-height:1;color:inherit}
  #nav .sidebarToggle:focus-visible,#nav [data-navigation]:focus-visible,#nav .navExternal:focus-visible{outline:2px solid var(--link);outline-offset:-3px}
  body.sidebarCompact{--compact-sidebar-width:64px}
- body.sidebarCompact #sidebar{width:var(--compact-sidebar-width);padding:12px 6px;overflow-x:hidden}
+ body.sidebarCompact #sidebar{width:var(--compact-sidebar-width);padding:7px 6px 12px;overflow-x:hidden}
  body.sidebarCompact #app{margin-left:var(--compact-sidebar-width)}
  body.sidebarCompact #sidebar :is(#congregation,.localnote,.navcaption,.languageChoice,.navExternalMark){display:none}
  body.sidebarCompact #nav .navGroup{padding:4px 0}
  body.sidebarCompact #nav :is([data-navigation],.navExternal,.sidebarToggle){position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:4px;min-height:56px;padding:7px 2px;white-space:normal}
- body.sidebarCompact #nav .sidebarToggle{width:44px;min-height:44px;margin:0 auto 8px;padding:0}
+ body.sidebarCompact #nav .sidebarToggle{inset:auto;width:44px;min-height:44px;margin:0 auto 13px;padding:0}
  /* Keep names in the accessibility tree while displaying only navigation icons. */
  body.sidebarCompact #nav :is(.sidebarNavLabel,.navExternalLabel){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
  body.sidebarCompact #nav :is(.navTaskCount,.navFollowupCount){position:absolute;top:2px;right:1px;margin:0;padding:1px 4px;font-size:9px;max-width:100%}
@@ -570,6 +570,7 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .deskLookupButton [data-ui]{min-width:0;text-align:start}
 .publisherLookupHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 12px}
 .publisherLookupHeader h3,.publisherLookupCard h4{margin:0;overflow-wrap:anywhere}
+.publisherLookupSort{margin-top:12px;max-width:100%}.publisherLookupSort label{display:block;color:var(--muted);font-size:.875rem}.publisherLookupSort div{display:flex;align-items:center;gap:8px}.publisherLookupSort svg{flex:none}.publisherLookupSort select{max-width:100%;min-width:0;min-height:44px}
 .publisherLookupCards{display:grid;gap:10px;margin:0;padding:0;list-style:none}
 .publisherLookupCard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));align-items:start;gap:12px;padding:14px;border:1px solid var(--line);border-radius:8px}
 .publisherLookupCard h4{margin-bottom:4px;color:var(--link)}
@@ -583,15 +584,24 @@ html[data-theme=light] .recap{--recap-in:#216346}
 /* Recap uses the same timeline component as activity history. */
 .sinceLogin{margin-bottom:16px;min-width:0;overflow-wrap:anywhere}
 .sinceLogin h2{margin-top:0}.recapTimeline{margin-top:8px}.recapTimeline>summary{cursor:pointer;font-weight:600}
-.recapNews{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
-.recapNews p{margin:6px 0 10px}.recapNews button{max-width:100%;white-space:normal}
-.recapNewsPreview{display:block;width:min(100%,320px);padding:4px;margin:6px 0 10px}.recapNewsPreview img,.recapNewsLarge{display:block;width:100%;height:auto}.recapNewsLarge{max-width:100%;max-height:75vh;object-fit:contain}
+/* Release highlights come first, but the activity timeline remains separate. */
+.recapReleaseHighlights{margin:0 0 18px;padding:clamp(10px,2.6vw,16px);border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--link) 14%,var(--surface2)),var(--surface2) 70%);overflow-wrap:anywhere}
+.recapReleaseHeading{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-bottom:12px}
+.recapReleaseVersion{border:1px solid color-mix(in srgb,var(--link) 44%,var(--line));border-radius:20px;padding:2px 9px;color:var(--link);font-size:.77rem;font-weight:800;letter-spacing:.04em}
+.recapReleaseHeading h3{margin:0;font-size:clamp(1.15rem,4vw,1.42rem)}
+.recapReleaseGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+.recapNews{padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}
+.recapNews h4{margin:0;color:var(--text);font-size:1rem}
+.recapNews p{margin:6px 0 10px;font-size:.92rem;line-height:1.45}
+.recapNewsPreview{margin:0}
+.recapNewsPreview img{display:block;width:100%;height:auto;border-radius:8px;border:1px solid var(--line)}
+.recapNewsPreview figcaption{margin-top:5px;color:var(--muted);font-size:.76rem}
 
 @media screen and (any-pointer:coarse){.cardActionMenu>summary{min-width:44px;min-height:44px}}
 
 /* Quiet, matching metric cards and clear desktop/touch tool rows. */
 .dashboardSpotlight{justify-content:flex-start;gap:12px;padding:clamp(16px,2vw,24px)}
-.dashboardSpotlight h3{margin:0;color:var(--text);font-size:clamp(1rem,1.45vw,1.2rem);line-height:1.35;text-wrap:balance}
+.dashboardSpotlight h3{margin:0;color:var(--text);font-size:15px;font-weight:650;line-height:1.3;text-wrap:balance}
 .dashboardSpotlight .dashboardAverageValue{min-width:0;margin:0 0 6px}
 .dashboardGoal{display:grid;gap:6px;inline-size:100%;margin-top:auto;font-size:.92rem;color:var(--muted)}
 .dashboardGoal strong{color:inherit}

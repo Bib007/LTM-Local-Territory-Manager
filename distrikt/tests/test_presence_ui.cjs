@@ -62,6 +62,13 @@ run(`PresenceUI.accept({users:[],epoch:'restart',cursor:3,online_count:2,events:
 assert.equal(run('PresenceUI.onlineCount'),2);
 assert.equal(run('PresenceUI.history[0].key'),'Forlod LTM','Late incremental entries are kept in history');
 assert.equal(context.events.length,2,'A late incremental entry is not announced');
+run(`PresenceUI.accept({users:[{id:'a',name:'A'}],epoch:'restart',cursor:4,events:[
+ {seq:4,id:'a',name:'A',kind:'returned',at:31,recent:true}]},1570000)`);
+assert.equal(run('PresenceUI.history[0].key'),'Tilbage i LTM');
+assert.equal(context.events.at(-1),'Tilbage i LTM:A');
+run(`PresenceUI.accept({users:[],epoch:'capacity',cursor:202,events:[],history:Array.from({length:202},(_,i)=>({seq:i+1,id:'a',name:'A',kind:'returned',at:i}))},1580000)`);
+assert.equal(run('PresenceUI.history.length'),200);
+assert.equal(run('PresenceUI.history.at(-1).seq'),3);
 run('PresenceUI.invalidate()');
 assert.equal(run('PresenceUI.onlineCount'),null);
 console.log('Presence and analytics are separately authorized; snapshots, stale gaps and transitions passed.');
