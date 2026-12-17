@@ -5,12 +5,14 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from threading import RLock
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from login_window import timestamp, window_at, restore_window
 from profile_accounts import ProfileAccounts
-from profile_recap import activity_in_window
+from profile_recap import activity_in_window, mark_read, recap
 
 PASSWORD='Fiktiv-password-123'
 
@@ -59,6 +61,29 @@ class LoginWindowTests(unittest.TestCase):
         self.assertEqual(restarted.login_window(a2),a2_window)
         self.assertEqual(restarted.data['users'][self.admin_id]['last_login'],self.accounts.login_window(a3)[1])
         with self.assertRaises(PermissionError):restarted.login_window(a3)
+
+    def test_read_receipt_survives_restart_without_consuming_the_window(self):
+        def runtime(accounts, version):
+            store=SimpleNamespace(root=self.temp.name,lock=RLock(),activity=lambda **_:[])
+            server=SimpleNamespace(beta=True,access=None,store=store,
+                                   runtime_status=SimpleNamespace(version=version))
+            return SimpleNamespace(server=server,accounts=accounts,authors=lambda rows:rows)
+
+        version='1.16.0-beta.3'
+        self.now[0]+=60
+        session=self.login(remember=True)
+        window=self.accounts.login_window(session)
+        with self.accounts.authorized_session(session) as user:
+            mark_read(runtime(self.accounts,version),user,window[1],window[1],session)
+        restarted=self.new_accounts()
+        with restarted.authorized_session(session) as user:
+            self.assertEqual(restarted.login_window(session),window)
+            receipt=recap(runtime(restarted,version),user,*window)
+            self.assertTrue(receipt['read'])
+            self.assertTrue(receipt['news_read'])
+            updated=recap(runtime(restarted,'1.16.0-beta.4'),user,*window)
+            self.assertTrue(updated['read'])
+            self.assertFalse(updated.get('news_read',False))
 
     def test_simultaneous_logins_are_serialized(self):
         baseline=self.accounts.login_window(self.first)[1]

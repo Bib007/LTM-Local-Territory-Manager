@@ -195,6 +195,24 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.value('/api/profiles/since-login/ack',{'login_at':recap['login_at']},first)
         self.assertEqual(self.value('/api/profiles/since-login',session=later),current)
 
+    def test_recap_mark_read_is_account_scoped_and_window_bound(self):
+        reader,_,_=self.reader(['activity.recap'])
+        path='/api/profiles/since-login'
+        first=self.value(path,session=reader)
+        admin=self.value(path,session=self.admin)
+        self.assertNotEqual(first['login_at'],admin['login_at'])
+        with self.assertRaises(urllib.error.HTTPError) as wrong:
+            self.value(path+'/ack',{'mark_read':True,'login_at':admin['login_at']},reader)
+        self.assertEqual(wrong.exception.code,400)
+        self.value(path+'/ack',{'mark_read':True,'login_at':first['login_at']},reader)
+        self.assertEqual(self.value(path,session=reader),{**first,'read':True,'news_read':True})
+        self.assertEqual(self.value(path,session=self.admin),admin)
+        later=self.login('Fiktiv bruger','Fiktiv-password-456')
+        reopened=self.value(path,session=later)
+        self.assertEqual(reopened['previous_login_at'],first['login_at'])
+        self.assertFalse(reopened.get('read',False))
+        self.assertTrue(reopened.get('news_read',False))
+
     def test_task_assignment_and_completion_do_not_grant_account_admin_or_deletion(self):
         editor,_,owner=self.reader(['notes.view','notes.edit','notes.assign','notes.complete'])
         self.change(editor,self.state(editor),'note.save',{'id':self.note,'text':'Fiktiv opgave','assignee_id':owner,'assignee_before':None})
