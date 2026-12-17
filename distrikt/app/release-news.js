@@ -8,10 +8,7 @@ const ReleaseNews=(()=>{
   title:{da:'Søg efter specifik forkynder',en:'Search for a specific publisher'},
   body:{da:'Under Daglig brug kan du vælge en bestemt forkynder og se, hvilke distriktskort vedkommende har fået udleveret.',
         en:'In Territory desk, you can select a specific publisher and see which territory cards they currently have on loan.'},
-  link:{da:'Se specifik forkynders kort',en:'View a specific publisher’s cards'},
-  image:{src:'/recap-news/publisher-lookup-da.png',srcEn:'/recap-news/publisher-lookup-en.png',
-         alt:{da:'Forkyndersøgning og et udleveret distriktskort med fiktive testdata',
-              en:'Publisher lookup and an assigned territory card with fictional test data'}}
+  link:{da:'Se specifik forkynders kort',en:'View a specific publisher’s cards'}
  },{
   id:'dashboard-goals',version:'1.16.0',firstBeta:5,
   rights:['cards.view','loans.view','history.view','publishers.view','notes.view','geo.view'],

@@ -3,6 +3,8 @@
 Use the shared history projection and exact per-session interval.
 """
 import json
+import secrets
+from time import monotonic
 from pathlib import Path
 
 from access import write_private
@@ -27,24 +29,86 @@ def _receipt_key(runtime, user):
     return ('profile:' + user['id']) if user['id'] else ('shared' if runtime.server.access else 'local')
 
 
-def mark_read(runtime, user, current, expected, token=None):
+def _seen(receipt):
+    versions = receipt.get('seen_versions', [])
+    result = [value for value in versions if isinstance(value, str)] if isinstance(versions, list) else []
+    if isinstance(receipt.get('version'), str) and receipt['version'] not in result:
+        result.append(receipt['version'])  # Migrate the old single-version read receipt.
+    return result
+
+
+def _principal(runtime, user, current, expected):
     if not can_see_recap(user['permissions']):
         raise PermissionError()
     if timestamp(current) is None or expected != current:
         raise ValueError('Åbn Sket siden sidst igen.')
+    path, receipts = _receipts(runtime)
+    keys = {'local', 'shared'} | {'profile:' + ident for ident in runtime.accounts.data['users']}
+    receipts = {key: value for key, value in receipts.items() if key in keys and isinstance(value, dict)}
+    key = _receipt_key(runtime, user)
+    return path, receipts, key, receipts.get(key, {}).copy()
+
+
+def _already(receipt, field, current):
+    marker = timestamp(receipt.get(field))
+    return marker is not None and marker >= timestamp(current)
+
+
+def claim_popup(runtime, user, current, expected, version, history, news, owner):
+    # Pending claims are short-lived process state, never durable read receipts.
     with runtime.accounts.lock:
-        path, receipts = _receipts(runtime)
-        keys = {'local', 'shared'} | {'profile:' + ident for ident in runtime.accounts.data['users']}
-        receipts = {key: value for key, value in receipts.items()
-                    if key in keys and isinstance(value, dict)}
-        key = _receipt_key(runtime, user)
-        last = receipts.get(key, {})
-        read_at, now = timestamp(last.get('login_at')), timestamp(current)
-        receipts[key] = {'login_at': last['login_at'] if read_at and read_at > now else current,
-                         'version': runtime.server.runtime_status.version}
+        _, _, key, last = _principal(runtime, user, current, expected)
+        if not isinstance(owner, str) or len(owner) != 32 or any(c not in '0123456789abcdef' for c in owner):
+            raise ValueError('Åbn Sket siden sidst igen.')
+        claims = runtime.recap_claims
+        now = monotonic()
+        show_history = history and not _already(last, 'popup_at', current) and not _already(last, 'login_at', current)
+        show_news = news and version == runtime.server.runtime_status.version and version not in _seen(last)
+        if not (show_history or show_news):
+            return {'history':False,'news':False}
+        active = claims.get(key)
+        if active and active['until'] > now and (active['owner'] != owner or active['current'] != current):
+            return {'history':False,'news':False,'busy':True}
+        claim = secrets.token_hex(16)
+        claims[key] = dict(claim=claim, owner=owner, until=now + 30, current=current, version=version,
+                           history=show_history, news=show_news)
+        return {'history':show_history,'news':show_news,'claim':claim}
+
+
+def acknowledge_popup(runtime, user, current, expected, claim):
+    with runtime.accounts.lock:
+        path, receipts, key, last = _principal(runtime, user, current, expected)
+        if not isinstance(claim, str):
+            return False
+        if last.get('rendered_claim') == [current, claim]:
+            return True  # The durable write succeeded; a retry may be recovering a lost response.
+        active = runtime.recap_claims.get(key)
+        if not active or active['current'] != current or active['claim'] != claim:
+            return False
+        if active['history'] and not _already(last, 'popup_at', current):
+            last['popup_at'] = current
+        version = active['version']
+        if active['news'] and version == runtime.server.runtime_status.version:
+            seen = _seen(last)
+            if version not in seen:
+                last['seen_versions'] = seen + [version]
+        last['rendered_claim'] = [current, claim]
+        receipts[key] = last
+        write_private(path, receipts)
+        del runtime.recap_claims[key]
+        return True
+
+
+def mark_read(runtime, user, current, expected, token=None):
+    with runtime.accounts.lock:
+        path, receipts, key, last = _principal(runtime, user, current, expected)
+        if not _already(last, 'login_at', current):
+            last['login_at'] = current
+        receipts[key] = last
         write_private(path, receipts)
         if token:
             runtime.accounts.acknowledge_recap(token, current)
+
 
 def activity_in_window(store, previous, current):
     since, until = timestamp(previous), timestamp(current)
@@ -79,7 +143,9 @@ def recap(runtime, user, previous, current, forced):
             read_at, now = timestamp(receipt.get('login_at')), timestamp(current)
             if read_at is not None and now is not None and read_at >= now and not forced:
                 result['read'] = True
-            if receipt.get('version') == runtime.server.runtime_status.version and not forced:
+            if now is not None and _already(receipt, 'popup_at', current):
+                result['history_shown'] = True
+            if runtime.server.runtime_status.version in _seen(receipt):
                 result['news_read'] = True
         items = activity_in_window(store, previous, current)
         for item in runtime.authors(items):

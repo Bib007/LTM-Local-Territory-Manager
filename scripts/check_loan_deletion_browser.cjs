@@ -120,6 +120,8 @@ const {chromium, webkit} = require(process.env.PLAYWRIGHT_MODULE || 'playwright'
     }
     assert.deepEqual(await a.evaluate(() => ({completions: state.completions, notes: state.notes})), before);
     await a.locator('[data-work="report-tab"][data-value="Rapport"]').click();
+    assert.equal(await a.locator('#reportPrintPeriod').inputValue(), 'rolling');
+    await a.locator('#reportPrintPeriod').selectOption('service');
     await a.locator('#serviceYear').selectOption('2026');
     await a.locator('[data-work=report-view]').click();
     const s13 = a.locator('.s13Original');

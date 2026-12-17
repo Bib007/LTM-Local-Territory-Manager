@@ -110,20 +110,20 @@ const ProfilesUI={
 
  },
  dialog(){if(el('profileActivate')||el('profileAccountApply')||document.querySelector('.profileReviewIntro'))el('dialog').lang=I18n.language();if(!state?.profile)return;this.afterRender();for(const [tab,right] of Object.entries({'IB-bagside':'ib.view',Historik:'history.view',Noter:'notes.view',Adresser:'geo.view'})){if(!this.has(right))document.querySelectorAll('#dialog [data-tab="'+tab+'"]').forEach(n=>n.hidden=true);}document.querySelectorAll('#dialog [data-side=back]').forEach(n=>{if(!this.has('ib.view'))n.hidden=true;});},
- async poll(){if(!state?.profile||this.polling||(document.hidden&&!EditorBases.current&&!EditorBases.page?.form))return;this.polling=true;const reviewVersion=this.reviewVersion||0,deskCover=state.desk_cover;try{const status=await(await api('/api/profiles/heartbeat',{edit_bases:[state.profile.snapshot,EditorBases.current?.base,EditorBases.page?.form?EditorBases.page.base:null].filter(Boolean)})).json();if((status.language||'')!==(state.profile.language||'')||!!status.desk_only!==!!state.profile.desk_only||JSON.stringify(status.permissions)!==JSON.stringify(state.profile.permissions)){clearTimeout(autosaveTimer);if(typeof GuidedTour!=='undefined'&&GuidedTour.index>=0)GuidedTour.stop();closeDialog();this.admin=null;GeoUI.loadSequence++;GeoUI.session++;GeoUI.previewSequence++;clearTimeout(GeoUI.jobTimer);GeoUI.job=null;GeoUI.busy=false;GeoUI.dirty=false;GeoUI.ids=new Set();GeoUI.polygon=[];GeoUI.focus=[];GeoUI.data={addresses:[],buildings:[],roads:[],dividers:[],info:{}};GeoUI.loaded=false;ShareUI.pending=null;ShareUI.data=null;ShareUI.connection=null;ShareUI.loadSequence++;ShareUI.connectionSequence=(ShareUI.connectionSequence||0)+1;mapImage='';page='Forside';await refresh();toast('Dine rettigheder er ændret. Oversigten er opdateret.');}if(reviewVersion===(this.reviewVersion||0)&&Number.isInteger(status.conflicts)&&state.profile.conflicts!==status.conflicts){state.profile.conflicts=status.conflicts;const notice=el('profileConflictNotice');if(notice)notice.outerHTML=this.notice();}if(Number.isInteger(status.my_open_tasks)&&this.has('notes.view')){this.myOpenTaskCount=status.my_open_tasks;this.myOpenTaskRevision=state.revision;this.myOpenTaskAccount=state.profile.user.id;if(page==='Forside'){const slot=el('myTasksWelcomeSlot');if(slot)slot.innerHTML=Workspace.myTasksWelcome(status.my_open_tasks);}}if(typeof DeskScheduleUI!=='undefined'&&state.desk_cover===deskCover&&Object.hasOwn(status,'desk_cover'))DeskScheduleUI.updateCover(status.desk_cover);await PresenceUI.poll();}catch(e){PresenceUI.invalidate();}finally{this.polling=false;}},
+ async poll(){if(!state?.profile||this.polling||(document.hidden&&!EditorBases.current&&!EditorBases.page?.form))return;this.polling=true;const reviewVersion=this.reviewVersion||0,deskCover=state.desk_cover;try{const status=await(await api('/api/profiles/heartbeat',{edit_bases:[state.profile.snapshot,EditorBases.current?.base,EditorBases.page?.form?EditorBases.page.base:null].filter(Boolean)})).json();if((status.language||'')!==(state.profile.language||'')||!!status.desk_only!==!!state.profile.desk_only||JSON.stringify(status.permissions)!==JSON.stringify(state.profile.permissions)){clearTimeout(autosaveTimer);if(typeof GuidedTour!=='undefined'&&GuidedTour.index>=0)GuidedTour.stop();closeDialog();this.admin=null;GeoUI.loadSequence++;GeoUI.session++;GeoUI.previewSequence++;clearTimeout(GeoUI.jobTimer);GeoUI.job=null;GeoUI.busy=false;GeoUI.dirty=false;GeoUI.ids=new Set();GeoUI.polygon=[];GeoUI.focus=[];GeoUI.data={addresses:[],buildings:[],roads:[],dividers:[],info:{}};GeoUI.loaded=false;ShareUI.pending=null;ShareUI.data=null;ShareUI.connection=null;ShareUI.loadSequence++;ShareUI.connectionSequence=(ShareUI.connectionSequence||0)+1;mapImage='';page='Forside';await refresh();toast('Dine rettigheder er ændret. Oversigten er opdateret.');}if(reviewVersion===(this.reviewVersion||0)&&Number.isInteger(status.conflicts)&&state.profile.conflicts!==status.conflicts){state.profile.conflicts=status.conflicts;const notice=el('profileConflictNotice');if(notice)notice.outerHTML=this.notice();}if(Number.isInteger(status.my_open_tasks)&&this.has('notes.view')){this.myOpenTaskCount=status.my_open_tasks;this.myOpenTaskRevision=state.revision;this.myOpenTaskAccount=state.profile.user.id;if(page==='Forside'){const slot=el('myTasksWelcomeSlot');if(slot)slot.innerHTML=Workspace.myTasksWelcome(status.my_open_tasks);}}if(typeof DeskScheduleUI!=='undefined'&&state.desk_cover===deskCover&&Object.hasOwn(status,'desk_cover'))DeskScheduleUI.updateCover(status.desk_cover);}catch(e){PresenceUI.invalidate();}finally{this.polling=false;}},
  intro(){openDialog(`<h2>${ui("Velkommen, {name}",{name:state.profile.user.name})}</h2><p>${ui("Menuen viser de sider, din administrator har givet dig adgang til. Administratoren kan ændre dine rettigheder.")}</p><p>${ui("Flere kan arbejde samtidig. Hvis I retter samme oplysning forskelligt, bevares forslagene til gennemgang, og forsiden viser en påmindelse.")}</p><p>${ui("Nylig aktivitet viser brug af appen inden for 90 sekunder. Den fortæller ikke med sikkerhed, hvem der er til stede lige nu.")}</p><p>${ui("Hvis en gemning ikke bliver bekræftet, skal du bruge Opdater og kontrollere resultatet før et nyt forsøg.")}</p><button class="primary" data-profile="welcome-done">${ui("Forstået · åbn min oversigt")}</button>`);},
  localize(){document.querySelectorAll('[data-profile-number]').forEach(n=>n.textContent=Number(n.dataset.profileNumber).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK'));document.querySelectorAll('[data-profile-user]').forEach(n=>{const r=this.admin?.users.find(x=>x.id===n.dataset.profileUser);if(r)n.textContent=r.disabled?I18n.format('{name} · deaktiveret',{name:r.name}):r.name;});document.querySelectorAll('[data-profile-date]').forEach(n=>n.textContent=new Date(n.dataset.profileDate).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK'));},
- boot(){if(state?.profile&&!this.timer){this.poll();this.timer=setInterval(()=>this.poll(),30000);}},
+ boot(){if(state?.profile&&!this.timer){this.poll();this.timer=setInterval(()=>this.poll(),30000);PresenceUI.poll();setInterval(()=>PresenceUI.poll(),10000);}},
 };
 // Presence snapshots do not say why someone became active or inactive.
 // Never infer logout after a failed poll, a permission change or an old snapshot.
 const PresenceUI={
- account:null,generation:0,rows:null,snapshotAt:0,unavailable:false,epoch:null,cursor:null,
+ account:null,generation:0,rows:null,snapshotAt:0,unavailable:false,epoch:null,cursor:null,signedIn:null,history:[],busy:false,
  allowed(){return !!state?.profile?.user?.id&&!state.profile.desk_only&&ProfilesUI.has('presence.view');},
  sync(){
   const account=this.allowed()?state.profile.user.id:null;
   if(account===this.account)return;
-  this.account=account;this.generation++;this.rows=null;this.snapshotAt=0;this.unavailable=false;this.epoch=null;this.cursor=null;
+  this.account=account;this.generation++;this.rows=null;this.snapshotAt=0;this.unavailable=false;this.epoch=null;this.cursor=null;this.signedIn=null;this.history=[];
   el('presenceNotices')?.remove();
  },
  details(){
@@ -131,17 +131,22 @@ const PresenceUI={
   this.sync();
   return '<section class="settingsSection" aria-labelledby="usagePresenceHeading"><h3 id="usagePresenceHeading">'+ui('Nyligt aktive')+'</h3>'
    +'<p class="hint">'+ui('Nylig aktivitet viser brug af appen inden for 90 sekunder. Den fortæller ikke med sikkerhed, hvem der er til stede lige nu.')+'</p>'
-   +'<div id="usagePresenceResult">'+this.names()+'</div></section>';
+   +'<div id="usagePresenceResult">'+this.content()+'</div></section>';
  },
  names(){
   if(!this.rows)return '<p class="hint">'+ui(this.unavailable?'Aktivitet kunne ikke kontrolleres':'Kontrollerer nylig aktivitet…')+'</p>';
   if(!this.rows.size)return '<p class="hint">'+ui('Ingen nyligt aktive brugere.')+'</p>';
   return '<ul class="presenceNames">'+[...this.rows.values()].map(name=>'<li>'+esc(name)+'</li>').join('')+'</ul>';
  },
- updateList(){const node=el('usagePresenceResult');if(node)node.innerHTML=this.allowed()?this.names():'';},
+ content(){
+  const count=this.signedIn===null?'':'<p>'+ui('Brugere med gyldig session: {count}',{count:this.signedIn})+'</p>';
+  const items=this.history.map(({name,key,at})=>'<li><strong>'+esc(name)+'</strong> · '+ui(key)+' <time datetime="'+new Date(at).toISOString()+'">'+esc(new Date(at).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'short',timeStyle:'medium'}))+'</time></li>').join('');
+  return count+this.names()+'<h4>'+ui('Seneste login og logout siden serverstart')+'</h4>'+(items?'<ul class="presenceNames presenceTimeline">'+items+'</ul>':'<p class="hint">'+ui('Ingen sessionhændelser siden serverstart.')+'</p>');
+ },
+ updateList(){const node=el('usagePresenceResult');if(node)node.innerHTML=this.allowed()?this.content():'';},
  invalidate(){
   this.sync();
-  this.rows=null;this.snapshotAt=0;this.unavailable=true;this.epoch=null;this.cursor=null;
+  this.rows=null;this.snapshotAt=0;this.unavailable=true;this.signedIn=null;this.history=[];this.epoch=null;this.cursor=null;
   el('presenceNotices')?.remove();
   this.updateList();
  },
@@ -155,22 +160,36 @@ const PresenceUI={
   if(structured&&(typeof payload.epoch!=='string'||!Number.isSafeInteger(payload.cursor)||!Array.isArray(payload.events))){this.invalidate();return;}
   const next=new Map(rows.map(row=>[row.id,row.name])),explicit=new Set();
   const fresh=this.rows&&now>=this.snapshotAt&&now-this.snapshotAt<=75000&&(!structured||this.epoch===payload.epoch);
-  if(fresh){
+  const validEvent=e=>!!e&&Number.isSafeInteger(e.seq)&&e.seq>0&&e.seq<=payload.cursor&&typeof e.id==='string'&&typeof e.name==='string'&&['login','logout'].includes(e.kind);
+  const eventRow=e=>({seq:e.seq,key:e.kind==='login'?'Loggede på LTM':'Loggede af en LTM-session',name:e.name,at:Number.isSafeInteger(e.at)&&e.at>=0&&e.at<=8640000000000000?e.at:now});
+  const baseline=structured&&Array.isArray(payload.history);
+  if(baseline){
+   this.history=[...new Map(payload.history.filter(validEvent).map(e=>[e.seq,eventRow(e)])).values()].sort((a,b)=>b.seq-a.seq).slice(0,50);
+  }else if(structured&&this.epoch!==payload.epoch)this.history=[];
+  if(fresh&&!baseline){
    if(structured&&this.cursor!==null)for(const e of payload.events){
-    if(!e||!Number.isSafeInteger(e.seq)||e.seq<=this.cursor||e.seq>payload.cursor||typeof e.id!=='string'||e.id===this.account||typeof e.name!=='string'||!['login','logout'].includes(e.kind))continue;
-    explicit.add(e.id);this.notice(e.kind==='login'?'{name} loggede på LTM.':'{name} loggede ud af en LTM-session.',e.name);
+    if(!validEvent(e)||e.seq<=this.cursor||this.history.some(row=>row.seq===e.seq))continue;
+    const event=eventRow(e);
+    this.history.unshift(event);this.history.length=Math.min(50,this.history.length);
+    if(e.id!==this.account){explicit.add(e.id);this.notice(event.key,e.name);}
    }
    for(const [id,name] of next)if(id!==this.account&&!explicit.has(id)&&!this.rows.has(id))this.notice('{name} er nu aktiv i LTM.',name);
    for(const [id,name] of this.rows)if(id!==this.account&&!explicit.has(id)&&!next.has(id))this.notice('{name} er ikke længere blandt de nyligt aktive.',name);
   }
   this.epoch=structured?payload.epoch:null;this.cursor=structured?payload.cursor:null;
+  this.signedIn=structured&&Number.isSafeInteger(payload.signed_in)&&payload.signed_in>=0?payload.signed_in:null;
   this.rows=next;this.snapshotAt=now;this.unavailable=false;this.updateList();
  },
  notice(key,name){
   let stack=el('presenceNotices');
   if(!stack){stack=document.createElement('div');stack.id='presenceNotices';document.body.append(stack);}
-  const row=document.createElement('div');row.className='presenceNotice';
-  const label=document.createElement('span');label.setAttribute('role','status');I18n.content(label,key,{name});
+  const row=document.createElement('div');row.className='presenceNotice';row.dataset.kind=key.startsWith('Loggede af')?'signout':key.startsWith('Loggede på')?'signin':key.startsWith('{name} er ikke')?'inactive':'active';
+  const label=document.createElement('div');label.setAttribute('role','status');
+  const person=document.createElement('strong');person.textContent=name;
+  const action=document.createElement('span');
+  if(key.includes('{name}')){const shortKey=key.startsWith('{name} er nu')?'Er nu aktiv i LTM':'Ikke længere nyligt aktiv';I18n.content(action,shortKey);}
+  else I18n.content(action,key);
+  label.append(person,action);
   const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='×';dismiss.dataset.uiAria='Luk aktivitetsbesked';dismiss.setAttribute('aria-label',I18n.text('Luk aktivitetsbesked'));
   dismiss.addEventListener('click',()=>row.remove());
   row.append(label,dismiss);stack.append(row);
@@ -179,13 +198,15 @@ const PresenceUI={
  async poll(){
   this.sync();
   const account=this.account,generation=this.generation;
-  if(!account)return;
+  if(!account||document.hidden||this.busy)return;
+  this.busy=true;
   try{
-   const cursor=this.epoch&&this.cursor!==null?'&epoch='+encodeURIComponent(this.epoch)+'&after='+this.cursor:'';
+   const cursor=this.epoch&&this.cursor!==null&&Date.now()-this.snapshotAt<=75000?'&epoch='+encodeURIComponent(this.epoch)+'&after='+this.cursor:'';
    const rows=await(await api('/api/profiles/online?events=1'+cursor)).json();
    this.sync();
    if(this.account===account&&this.generation===generation)this.accept(rows);
   }catch(e){this.sync();if(this.account===account&&this.generation===generation)this.invalidate();}
+  finally{this.busy=false;}
  }
 };
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-profile]');if(!b)return;e.preventDefault();try{switch(b.dataset.profile){case 'reset-recap':{

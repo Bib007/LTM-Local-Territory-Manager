@@ -1,5 +1,15 @@
 # Ændringslog
 
+## 1.16.0-beta.6 · 2026-12-17
+
+- **Login og Sket siden sidst:** Oversigten åbner kun som popup. Se ændringer siden sidste bekræftede session med præcise tidspunkter. Udgivelsesnyheder vises højst én gang pr. konto og version; en læst nyhed vender ikke tilbage.
+- **Historik og aktivitet:** Ændringshistorikken har korte rækker med åbnebare detaljer og præcise links. Brugsstatistik viser, hvor mange unikke brugere der er logget ind, og de seneste registrerede login og udlogninger. Notifikationer er nemmere at læse.
+- **Rapporter og mål:** KTM-rapporten starter med de seneste 12 måneder. Besøg placeres efter dato. Forsiden viser de to mål med større overskrifter og færre detaljer; opgaver om målene oprettes i redigeringen.
+- **Daglig brug:** Mere luft og retning i knapperne. Se aktive og for gamle kort hver for sig, åbn lånekøen ved siden af Print liste, og rul i den uden at flytte siden bagved. Oftest valgte forkyndere er nemmere at få øje på.
+- **Kortopdeling:** Se en opdeling i 3–20 kort inden navngivning. Håndtag forbliver læsbare ved zoom, og en ydre skillelinje kan tilsluttes en fælles skillelinje i en gyldig opdeling.
+- **Login og indlæsning:** Vis LTM-logo og den sidst autoriserede menighed på den samme browser og installation. Skift sprog fra globussen ved login. Login kan ikke længere gemmes i syv dage.
+- **Samlet udlevering:** Vælg flere kort til samme forkynder i et overskueligt panel. Med mappefunktionen slået til foreslås kun andre egnede kort i mappen.
+
 ## 1.16.0-beta.5 · 2026-12-17
 
 - **Forløb efter login:** Vis kun relevant aktivitet eller nye funktioner. Opsummeringen har separate tællere, detaljer åbner ved valg, og ældre huskede login får vejledning, hvis deres interval ikke blev gemt.

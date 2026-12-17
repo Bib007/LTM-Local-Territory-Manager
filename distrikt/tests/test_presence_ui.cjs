@@ -41,10 +41,19 @@ assert.doesNotMatch(run('UsageStatsUI.html()'),/usagePresenceResult/);
 run(`state.profile.permissions=['presence.view'];events.length=0;PresenceUI.sync();
 PresenceUI.accept({users:[],epoch:'seed',cursor:0,events:[]},1400000);
 PresenceUI.accept({users:[{id:'a',name:'A'}],epoch:'seed',cursor:1,events:[{seq:1,id:'a',name:'A',kind:'login'}]},1430000);`);
-assert.deepEqual(context.events,['{name} loggede på LTM.:A'],'Authenticated login suppresses the generic active notification');
+assert.deepEqual(context.events,['Loggede på LTM:A'],'Authenticated login suppresses the generic active notification');
 run(`PresenceUI.accept({users:[{id:'a',name:'A'}],epoch:'seed',cursor:1,events:[{seq:1,id:'a',name:'A',kind:'login'}]},1460000);
-PresenceUI.accept({users:[],epoch:'seed',cursor:2,events:[{seq:2,id:'a',name:'A',kind:'logout'}]},1490000);`);
-assert.deepEqual(context.events,['{name} loggede på LTM.:A','{name} loggede ud af en LTM-session.:A']);
+PresenceUI.accept({users:[],epoch:'seed',cursor:2,signed_in:2,events:[{seq:2,id:'a',name:'A',kind:'logout'}]},1490000);`);
+assert.deepEqual(context.events,['Loggede på LTM:A','Loggede af en LTM-session:A']);
+assert.equal(run('PresenceUI.signedIn'),2);
+assert.equal(run('PresenceUI.history.length'),2);
+assert.equal(run('PresenceUI.history[0].key'),'Loggede af en LTM-session');
 run(`PresenceUI.accept({users:[{id:'a',name:'A'}],epoch:'restart',cursor:1,events:[{seq:1,id:'a',name:'A',kind:'login'}]},1520000);`);
 assert.equal(context.events.length,2,'A restarted server does not replay login notifications');
+run(`PresenceUI.accept({users:[],epoch:'restart',cursor:2,events:[],history:[
+ {seq:1,id:'a',name:'A',kind:'login',at:10},{seq:2,id:'a',name:'A',kind:'logout',at:20},
+ {seq:2,id:'a',name:'A',kind:'logout',at:20}]},1550000)`);
+assert.equal(run('PresenceUI.history.length'),2);
+assert.equal(run('PresenceUI.history[0].at'),20);
+assert.equal(context.events.length,2,'A restored history must not replay old toasts');
 console.log('Presence and analytics are separately authorized; snapshots, stale gaps and transitions passed.');

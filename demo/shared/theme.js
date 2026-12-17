@@ -9,3 +9,31 @@ const Theme={key:'ltm-appearance',choice:'dark',media:null,
  init(){try{const value=localStorage.getItem(this.key);if(this.valid(value))this.choice=value;}catch{}this.media=window.matchMedia?.('(prefers-color-scheme: light)');this.media?.addEventListener?.('change',()=>{if(this.choice==='system')this.apply();});this.apply();document.addEventListener('DOMContentLoaded',()=>this.apply());document.addEventListener('change',event=>{if(event.target.id==='appearanceChoice')this.set(event.target.value);});window.addEventListener('storage',event=>{if(event.key===this.key){this.choice=this.valid(event.newValue)?event.newValue:'dark';this.apply();}});}
 };
 Theme.init();
+
+// On-device branding only, seeded from authorized current app state.
+const LocalBrand={
+ key:'ltm-local-brand-v1',last:null,
+ scope(){return document.querySelector?.('meta[name="ltm-brand-scope"]')?.content||'';},
+ paint(value){
+  const node=document.getElementById('initialDataCongregation');
+  if(node){node.textContent=value;node.hidden=!value;}
+ },
+ restore(){
+  const scope=this.scope();if(!scope)return;
+  try{
+   const cached=JSON.parse(localStorage.getItem(this.key));
+   if(cached?.scope===scope&&typeof cached.name==='string')this.paint(cached.name);
+  }catch{}
+ },
+ set(value){
+  const name=typeof value==='string'?value.trim():'',scope=this.scope();
+  this.paint(name);
+  if(!scope||this.last===name)return;
+  this.last=name;
+  try {
+   if(name)localStorage.setItem(this.key,JSON.stringify({scope,name}));
+   else if(JSON.parse(localStorage.getItem(this.key))?.scope===scope)localStorage.removeItem(this.key);
+  }catch{}
+ }
+};
+document.addEventListener('DOMContentLoaded',()=>LocalBrand.restore());

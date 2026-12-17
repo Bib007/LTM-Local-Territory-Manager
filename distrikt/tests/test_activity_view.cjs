@@ -33,6 +33,16 @@ assert.match(html,/Fiktiv &lt;Person&gt;/);
 assert.doesNotMatch(html,/unknown\.field|secret2|history\.grid\.edit/);
 assert.match(html,/Open related record/);
 assert.doesNotMatch(A.render([event],{lang:'en',current,has:()=>false}),/Open related record/);
+const compact=A.render([event],{lang:'en',current,has:all,compact:true});
+assert.match(compact,/<details><summary>[\s\S]*Details<\/span><\/summary>/);
+assert.doesNotMatch(compact.split('</summary>')[0],/Open assignment|data-activity-target|Assignment date/);
+assert.match(compact.split('</summary>')[1],/Assignment date[\s\S]*Open assignment/);
+assert.doesNotMatch(A.render([event],{lang:'en',current,has:()=>false,compact:true}),/data-activity-target/);
+assert.match(A.render([event],{lang:'da',compact:true}),/Detaljer/);
+const repeated=A.render([{...event,details:[event.details[0],event.details[0]]}],{lang:'en',current,has:all,compact:true});
+assert.equal((repeated.match(/data-activity-target/g)||[]).length,1);
+assert.doesNotMatch(A.render([{action:'history.grid.edit',cards:['27']}],{current,has:all,compact:true}),/data-activity-target/);
+
 assert.equal(A.actionLabel({action:'loan.finish',assignments:[{complete:true,position:'Udleveret'}]},'da'),'Gennemgået – kort beholdt');
 assert.equal(A.actionLabel({action:'loan.finish',assignments:[{complete:true,position:'Kort i kassen'}]},'en'),'Returned and completed');
 assert.equal(A.actionLabel({action:'loan.finish',assignments:[{complete:false,position:'Kort i kassen'}]},'en'),'Returned without completion');

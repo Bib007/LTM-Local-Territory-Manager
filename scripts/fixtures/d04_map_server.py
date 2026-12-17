@@ -33,6 +33,8 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-d04-') as root:
     accounts = server.accounts
     accounts.bootstrap('Fiktiv administrator', 'Fictional-password-123')
     admin = accounts.login('Fiktiv administrator', 'Fictional-password-123', 'd04-admin')
+    from browser_state import returning_admin
+    returning_admin(server, admin)
     def reader(name, rights, *, desk_only=False):
         role = accounts.save_role(admin, name, rights, desk_only=desk_only)
         accounts.save_user(admin, name, [role], password='Fictional-password-456')

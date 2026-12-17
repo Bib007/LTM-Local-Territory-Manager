@@ -7,7 +7,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   browser=await chromium.launch({args:['--no-sandbox'],...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});const out=process.env.LTM_BROWSER_OUTPUT||'/tmp/ltm-split-suggestions';fs.mkdirSync(out,{recursive:true});
   for(const width of [1440,390]){
    const context=await browser.newContext({viewport:{width,height:1000}});await context.addCookies([fixture.cookie]);await context.route('**/*',r=>{assert.equal(new URL(r.request().url()).origin,fixture.origin);return r.continue();});const p=await context.newPage(),errors=[],requests=[];p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(r.url().endsWith('/api/mutate')&&r.method()==='POST')requests.push(r.postDataJSON());});
-   await p.goto(fixture.origin);await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');if(await p.locator('[data-profile=welcome-done]').count())await p.locator('[data-profile=welcome-done]').click();
+   await p.goto(fixture.origin);await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');if(await p.locator('[data-profile=welcome-done]').count())await p.locator('[data-profile=welcome-done]').click();await p.waitForFunction(()=>['ready','error'].includes(SinceLogin.status)&&!SinceLogin.opening);if(await p.locator('[data-recap-read]').isVisible())await p.locator('[data-recap-read]').click();
    if(width<800)await p.locator('.mobileMenu').click();await p.locator('[data-navigation="1:0"]').click();assert.equal(await p.evaluate(()=>Onboarding.plan().some(t=>t.action==='split-suggestions')),true);
    const before=await p.evaluate(()=>JSON.stringify([state.cards,state.loans,state.completions,state.notes]));requests.length=0;
    await p.locator('[data-split-suggestions=open]').click();await p.locator('#splitTarget').fill('4');const source=p.locator(`[data-split-card="${fixture.cards.source}"]`);assert.equal(await p.locator('[data-split-card]').count(),1);assert.match(await source.innerText(),/Possible new card: 4/);assert.doesNotMatch(await source.innerText(),/card 102: 2/);assert.equal(await source.locator('[data-split-suggestions=transfer]').count(),0);assert.equal(await source.locator('card').count(),0);
@@ -69,6 +69,59 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await p.locator('#dialog .dialogClose').click();await p.locator('[data-split-suggestions=open]').click();assert.equal(await p.locator('#splitTarget').inputValue(),'50','Temporary trial target resets to congregation limit when reopening');assert.equal(await p.locator('#splitBoxOnly').isChecked(),true);if(width===1440){await p.locator('#splitTarget').fill('51');await p.locator('[data-split-suggestions=save-limit]').click();await p.waitForFunction(()=>state.settings.split_visit_limit===51&&SaveStatus.kind==='saved');await p.locator('#dialog .dialogClose').click();await p.reload();await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');await p.locator('[data-navigation=\"1:0\"]').click();await p.locator('[data-split-suggestions=open]').click();assert.equal(await p.locator('#splitTarget').inputValue(),'51');await p.locator('#splitTarget').fill('50');await p.locator('[data-split-suggestions=save-limit]').click();await p.waitForFunction(()=>state.settings.split_visit_limit===50&&SaveStatus.kind==='saved');}assert.deepEqual(errors,[]);await context.close();
    console.log('PASS actual split planner '+width+'px: local-only calculation, language and preferences, box/issued guard, exact proposed addresses and explicit server preview without apply.');
   }
+
+  const multiContext=await browser.newContext({viewport:{width:1440,height:1000}});
+  await multiContext.addCookies([fixture.cookie]);
+  await multiContext.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());
+  const multiPage=await multiContext.newPage();
+  await multiPage.goto(fixture.origin);await multiPage.waitForFunction(()=>typeof state!=='undefined'&&state);
+  await multiPage.evaluate(id=>Workspace.multiSplitForm(id),fixture.cards.source);
+  const count=multiPage.locator('#multiSplitCount');
+  assert.equal(await count.locator('option').count(),18);
+  assert.equal(await multiPage.locator('[data-work-form=multi-split] details').evaluate(el=>el.open),false,'Card settings are collapsed before preview');
+  await count.selectOption('20');
+  assert.equal(await multiPage.locator('[data-multi-card]:not([disabled])').count(),19);
+  assert.deepEqual(await multiPage.evaluate(()=>[Workspace.splitPalette(20).length,Workspace.splitPalette(20)[8]===Workspace.splitPalette(20)[0]]),[20,true]);
+  await count.selectOption('3');
+  await multiPage.locator('[data-work-form=multi-split] button.primary').click();
+  const multiEdit=multiPage.locator('[data-work-form=partition-edit]');await multiEdit.waitFor();
+  assert.equal(await multiEdit.locator('[name^=new_number_]').count(),2);
+  assert.equal(await multiEdit.locator('[name=new_number_0]').inputValue(),'');
+  const synthetic=await multiPage.evaluate(id=>{
+   const source=card(id),P=source.geo_polygon,point=(x,y)=>[Number((P[0][0]+(P[1][0]-P[0][0])*x).toFixed(7)),Number((P[0][1]+(P[2][1]-P[0][1])*y).toFixed(7))];
+   const S=point(.25,1),E=point(.52,1),T=point(.45,.62),V=point(.9,0),B=point(.3,0),Q=point(.2625,.75);
+   const spec=[[E,T,V,B,S],[P[0],B,S,P[3]],[E,P[2],P[1],V,T]];
+   Workspace.restructure=Workspace.partitionEdit.draft;Workspace.restructureContext={page,generation:openDialog.generation,revision:state.revision};Workspace.splitPreviewResult.parts=spec.map((polygon,i)=>({polygon,number:i?'':source.number}));
+   Workspace.partitionEditForm();
+   const svg=document.querySelector('#partitionEditMap'),frame=Workspace.splitMapFrame(P);
+   const grab=Array.from(svg.querySelectorAll('[data-part-vertex]')).find(el=>Math.abs(Number(el.getAttribute('cx'))-frame.x(E))<.01&&Math.abs(Number(el.getAttribute('cy'))-frame.y(E))<.01);
+   const rect=grab.getBoundingClientRect(),target=svg.createSVGPoint();target.x=frame.x(Q);target.y=frame.y(Q);
+   const q=target.matrixTransform(svg.getScreenCTM());return {from:[rect.x+rect.width/2,rect.y+rect.height/2],to:[q.x,q.y],E,S,Q};
+  },fixture.cards.source);
+  await multiPage.mouse.move(...synthetic.from);await multiPage.mouse.down();await multiPage.mouse.move(...synthetic.to);await multiPage.mouse.up();
+  const movedRings=await multiPage.evaluate(()=>Workspace.partitionEdit.rings);
+  assert.ok(movedRings.every(r=>r.some(q=>Math.hypot(q[0]-synthetic.Q[0],q[1]-synthetic.Q[1])<.000005)),'All three regions share the new T point on the divider');
+  const symbol=multiPage.locator('[data-part-vertex]').first();
+  const symbolWidth=async()=>await symbol.evaluate(x=>x.getBoundingClientRect().width);
+  const oldWidth=await symbolWidth();await multiPage.locator('#partitionZoomIn').click();assert.ok(Math.abs((await symbolWidth())-oldWidth)<.8);
+  await multiPage.locator('#partitionZoomFit').click();
+  await multiEdit.locator('button.primary').click();assert.equal(await multiEdit.count(),1,'Cannot commit without numbers');
+  await multiEdit.locator('[name=new_number_0]').fill('103');await multiEdit.locator('[name=new_number_1]').fill('105');
+  await multiEdit.locator('button.primary').click();await multiPage.locator('#restructureConfirm').waitFor();
+  assert.equal(await multiPage.evaluate(()=>state.cards.length),3,'No cards are written in previews');
+  const largeId=await multiPage.evaluate(async()=>{
+   closeDialog();
+   const records=Array.from({length:20},(_,i)=>({entity:'address',id:'large-fixture-'+i,road:'Fictional large split road',number:String(i+1),postcode:'9999',lng:10+i*.001,lat:55.1,count:1,type:'Hus'}));
+   await mutate('geo.import',{records,source:'Fictional local test',label:'Large fictional split'},{close:false});
+   const card=await mutate('geo.assign',{number:'901',address_ids:records.map(x=>x.id)},{close:false});return card.id;
+  });
+  await multiPage.evaluate(id=>Workspace.multiSplitForm(id),largeId);
+  await count.selectOption('20');
+  await multiPage.locator('[data-work-form=multi-split] button.primary').click();await multiEdit.waitFor();
+  assert.equal(await multiEdit.locator('[name^=new_number_]').count(),19);
+  assert.equal(await multiPage.locator('#partitionEditOverlay text').count(),20);
+  assert.equal(await multiPage.evaluate(()=>state.cards.length),4,'Twenty-way preview creates no cards');
+  await multiContext.close();
 
   // Existing transfer/finalization regression through internal form helper and real SQLite server; no public transfer suggestion button.
   const context=await browser.newContext({viewport:{width:1440,height:1000}});await context.addCookies([fixture.cookie]);await context.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());

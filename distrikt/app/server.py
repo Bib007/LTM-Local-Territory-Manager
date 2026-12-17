@@ -43,7 +43,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.0-beta.5'
+VERSION='1.16.0-beta.6'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -71,14 +71,25 @@ class Server(ThreadingHTTPServer):
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()
         self.beta=os.environ.get('LTM_CHANNEL')=='beta'
+        # Public, opaque cache scope; never embed congregation data or a credential.
+        self.brand_scope=''
+        scope_path=Path(store.root)/('brand-scope-beta.json' if self.beta else 'brand-scope-stable.json')
+        try:
+            try: scope=json.loads(scope_path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                scope=secrets.token_hex(16)
+                write_private(scope_path,scope)
+            if isinstance(scope,str) and len(scope)==32 and all(c in '0123456789abcdef' for c in scope):
+                self.brand_scope=scope
+        except (OSError,ValueError):pass
         self.address_source=Datafordeler(store.root)
         self.downloads=Downloads(store,self.address_source)
         self.token=secrets.token_urlsafe(32)
-        self.accounts=ProfileAccounts(store.root)
+        self.accounts=ProfileAccounts(store.root,allow_remembered=False)
         self.profiles=ProfileRuntime(self,self.accounts)
         # A listener bound to one LAN interface cannot be reached through loopback.
         self.origin='http://%s:%s'%('127.0.0.1' if self.server_name=='0.0.0.0' else self.server_name,self.server_port)
-        self.access=Access(store.root,password) if access_host else None
+        self.access=Access(store.root,password,allow_remembered=False) if access_host else None
         self.hosts={'127.0.0.1:%s'%self.server_port}
         self.public_url=self.origin
         if access_host:
@@ -234,7 +245,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
 
     def _get(self):
         parsed=urlsplit(self.path);path=parsed.path;q=parse_qs(parsed.query)
-        public=path in ('/','/login.js','/style.css','/theme.js','/theme.css','/brand-mark.svg','/apple-touch-icon.png','/api/ping')
+        public=path in ('/','/login.js','/style.css','/theme.js','/theme.css','/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg','/apple-touch-icon.png','/api/ping')
         if not self.allowed(public=public):return
         try:
             if self.profile_get(path):return
@@ -254,10 +265,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 profile=self.server.profiles.enabled
                 valid=self.server.profiles.valid(self.headers.get('Cookie')) if profile else not self.server.access or self.server.access.valid(self.headers.get('Cookie'))
                 if not valid:
-                    login=LOGIN
+                    login=LOGIN.replace("__BRAND_SCOPE__",self.server.brand_scope)
                     if profile:login=login.replace('<label for="loginPassword"', '<label for="loginName" data-ui="Brugernavn">Brugernavn</label><input id="loginName" name="name" autocomplete="username" maxlength="100" required><label for="loginPassword"')
                     return self.send(login.encode(),'text/html')
-                html=(APP/'index.html').read_text().replace('__TOKEN__',self.server.profiles.csrf(self.profile_token()) if profile else self.server.token)
+                html=(APP/'index.html').read_text().replace('__BRAND_SCOPE__',self.server.brand_scope).replace('__TOKEN__',self.server.profiles.csrf(self.profile_token()) if profile else self.server.token)
                 if self.server.beta and '<b>LTM</b>' in html:html=html.replace('<b>LTM</b>','<b>LTM Beta</b>').replace('<body>','<body class="betaChannel">')
                 if self.server.access or profile:html=html.replace('<button class="stop" data-action="stop" data-ui="Luk den lokale app">Luk den lokale app</button>','<button class="stop" data-action="logout" data-ui="Log ud">Log ud</button>')
                 return self.send(html.encode(),'text/html')
@@ -406,9 +417,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('Ugyldigt format.')
                 length=int(self.headers.get('Content-Length',0))
                 if not 0<length<4096:raise ValueError('Ugyldigt login.')
-                data=json.loads(self.rfile.read(length));remember=data.get('remember',False)
-                session=self.server.access.login(data.get('password'),self.client_address[0],remember=remember)
-                return self.send({'ok':True},headers={'Set-Cookie':self.server.access.cookie_name+'='+session+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+('604800' if remember else '43200')})
+                data=json.loads(self.rfile.read(length))
+                session=self.server.access.login(data.get('password'),self.client_address[0])
+                return self.send({'ok':True},headers={'Set-Cookie':self.server.access.cookie_name+'='+session+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'})
             except (ValueError,TypeError,AttributeError):return self.send({'error':'Forkert adgangskode eller for mange forsøg. Vent fem minutter efter gentagne forsøg.'},status=401)
         if not self.allowed(token=True):return
         if self.path=='/api/restore/preview':

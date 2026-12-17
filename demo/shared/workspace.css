@@ -585,3 +585,36 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .recapNewsPreview{display:block;width:min(100%,320px);padding:4px;margin:6px 0 10px}.recapNewsPreview img,.recapNewsLarge{display:block;width:100%;height:auto}.recapNewsLarge{max-width:100%;max-height:75vh;object-fit:contain}
 
 @media screen and (any-pointer:coarse){.cardActionMenu>summary{min-width:44px;min-height:44px}}
+
+/* Quiet, matching metric cards and clear desktop/touch tool rows. */
+.dashboardSpotlight{justify-content:flex-start;gap:12px;padding:clamp(16px,2vw,24px)}
+.dashboardSpotlight h3{margin:0;color:var(--text);font-size:clamp(1rem,1.45vw,1.2rem);line-height:1.35;text-wrap:balance}
+.dashboardSpotlight .dashboardAverageValue{min-width:0;margin:0 0 6px}
+.dashboardGoal{display:grid;gap:6px;inline-size:100%;margin-top:auto;font-size:.92rem;color:var(--muted)}
+.dashboardGoalOver strong{color:var(--text)}
+.dashboardGoal progress{height:.5rem}
+.dashboardGoalEdit+.dashboardGoalEdit{margin-top:12px}
+.dashboardGoalEdit>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.dashboardGoalEdit input{inline-size:min(100%,9rem)}
+.deskActions{margin-block:12px 16px}
+.deskActions+.toolbar,.deskActions+.deskReturnOrder,.deskReturnOrder+.toolbar{margin-top:0;margin-bottom:16px}
+.deskActions .deskTabs,.deskReturnOrder,.deskFilters{gap:10px}
+#issueForm .issueQuickPublishers button{min-height:44px;background:color-mix(in srgb,var(--accent) 16%,var(--surface));color:var(--text);border-color:color-mix(in srgb,var(--accent) 55%,var(--line));font-weight:600}
+#issueForm .issueQuickPublishers button:hover,#issueForm .issueQuickPublishers button:focus-visible{background:color-mix(in srgb,var(--accent) 32%,var(--surface));border-color:var(--link)}
+.overviewPage .overviewNav{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-bottom:14px}
+.overviewNav #overviewActiveFilters:empty{display:none}
+.overviewPage .overviewFilters,.overviewPage .overviewAdvanced .toolbar{gap:12px;align-items:end}
+.overviewPage .overviewFilters>label{flex:1 1 11rem}
+.overviewPage .mapBackground{align-items:flex-end;column-gap:8px;row-gap:10px}
+.overviewPage .mapBackground label{margin:0;min-width:0;inline-size:min(100%,15rem)}
+.overviewPage .mapBackground select{display:block;width:100%}
+.overviewPage .mapBackground button{margin:0}
+.activityEventCompact>details{min-width:0;width:100%}
+.activityEventCompact summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;min-height:44px;list-style:none}
+.activityEventCompact summary::-webkit-details-marker{display:none}
+.activitySummaryLines{min-width:0}
+.activitySummaryLines>strong,.activitySummaryLines>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.activityDetailsLabel{flex:none}
+.activityDetailsLabel::before{content:'▸';margin-inline-end:.3em}
+.activityEventCompact details[open] .activityDetailsLabel::before{content:'▾'}
+.activityCompactBody{padding:.35rem 0 0 .75rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}

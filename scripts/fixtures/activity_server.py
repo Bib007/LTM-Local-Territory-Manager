@@ -21,14 +21,13 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-activity-') as root:
     server.accounts.save_user(admin,'Fiktiv læser',[role],password=PASSWORD)
     server.accounts.login('Fiktiv læser',PASSWORD,'fixture')
     server.accounts.save_user(admin,'Fiktiv ny',[role],password=PASSWORD)
+    news_role=server.accounts.save_role(admin,'Fiktiv nyhedslæser',['activity.recap','cards.view','loans.view','publishers.view'])
+    server.accounts.save_user(admin,'Fiktiv nyhedslæser',[news_role],password=PASSWORD)
     server.accounts.save_user(admin,'Fiktiv ældre session',[role],password=PASSWORD)
-    legacy=server.accounts.login('Fiktiv ældre session',PASSWORD,'fixture',remember=True)
-    # Model a genuine pre-upgrade remembered session lacking a recorded interval.
-    legacy_records=server.accounts.remembered.records
-    for record in legacy_records.values():
-        record.pop('login_window',None)
-    server.accounts.remembered._replace(legacy_records)
-    server.accounts.sessions.pop(legacy)
+    legacy=server.accounts.login('Fiktiv ældre session',PASSWORD,'fixture')
+    # Model a missing interval on an already authenticated fictional session.
+    # Production no longer accepts a persistent cookie from before the upgrade.
+    server.accounts.sessions[legacy].pop('login_window',None)
     card=store.mutate('card.save',{'number':'F101','name':'Fiktivt kort','temporary':True})['id']
     person=store.mutate('publisher.save',{'name':'Fiktiv Person'})['id']
     store.mutate('loan.issue',{'card_id':card,'publisher_id':person,'date':store.state()['today'],'initial':True})

@@ -10,8 +10,8 @@ for(const version of ['1.16.0-beta.3','1.16.0-beta.10','1.16.0']){
  assert.doesNotMatch(danish,/<aside/);
  assert.match(english,/Search for a specific publisher/);
  assert.match(english,/Territory desk/);
- assert.match(danish,/recap-news\/publisher-lookup-da\.png/);
- assert.match(english,/recap-news\/publisher-lookup-en\.png/);
+ assert.doesNotMatch(danish,/<img|publisher-lookup-da\.png/);
+ assert.doesNotMatch(english,/<img|publisher-lookup-en\.png/);
  assert.equal(news.render(version,{has:(...rights)=>!rights.includes('publishers.view')}),'');
 }
 assert.doesNotMatch(news.render('1.16.0-beta.4',{has:all}),/Vejledende mål/);
