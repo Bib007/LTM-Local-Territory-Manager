@@ -13,6 +13,7 @@ from portal import content_profile as p
 from portal.account_administration import AccountCommand
 from portal.passkey_auth import create_passkey_transport, CHALLENGE_TTL, TOKEN_LIMIT
 from portal.session_security import VerifiedBinding
+from portal.invitations import Decision, Invitations, PURPOSE, TTL
 from test_portal_content_encryption import Client, Fixture
 
 ORIGIN = "https://localhost:8799"
@@ -31,9 +32,15 @@ class PasskeyFixture(Fixture):
             revision INTEGER NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL
         ) STRICT""")
 
+        self.invites = Invitations(self.db, self.authority(),
+                                   verify_admin=lambda d: d == getattr(self, "approved_ui_invitation", None),
+                                   clock=self.clock)
+
         def grant(ctx, evidence):
             p.require(self.db.in_transaction and type(evidence.body) is bytes)
             data = p.loads(evidence.body)
+            if set(data)=={"invitation_token"}:
+                return self.invites.verify_grant(ctx, evidence)
             p.require(set(data)=={"grant_id"})
             row=self.db.execute("SELECT * FROM test_b12_grants WHERE grant_id=?",
                                 (p.uuid(data["grant_id"]),)).fetchone()
@@ -144,7 +151,7 @@ class PasskeyChromium(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         self.pw=sync_playwright().start()
         self.addCleanup(self.pw.stop)
-        self.browser=self.pw.chromium.launch()
+        self.browser=self.pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
         self.addCleanup(self.browser.close)
         self.context=self.browser.new_context()
         self.page=self.context.new_page()
@@ -472,7 +479,11 @@ class PasskeyWireBrowser(unittest.TestCase):
 
             @app.get("/")
             def index():
-                return HTMLResponse("<html><title>Synthetic</title></html>",headers={"Cache-Control":"no-store"})
+                return HTMLResponse('<html lang="en"><title>Synthetic</title><main><section id="portal-login" hidden></section></main></html>',headers={"Cache-Control":"no-store"})
+
+            @app.get("/portal-login.mjs")
+            def login_view():
+                return FileResponse(helper.with_name("portal-login.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
 
             @app.get("/content.js")
             def bundle():
@@ -496,7 +507,8 @@ class PasskeyWireBrowser(unittest.TestCase):
                 der=subprocess.check_output(["openssl","pkey","-pubin","-outform","DER"],input=pem)
                 pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
                 with sync_playwright() as pw:
-                    browser=pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+pin])
+                    browser=pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+pin],
+                                               executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
                     try:
                         context=browser.new_context()
                         page=context.new_page();page.goto(origin)
@@ -516,6 +528,47 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
                         self.assertEqual(f.count("b12_credentials"),1)
                         self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                        # Drive the actual E26 buttons using the existing C13
+                        # invitation authority and independently pinned fixture.
+                        second, publisher = f.second_account()
+                        now = int(f.clock().timestamp())
+                        f.approved_ui_invitation = Decision(second, publisher, f.i, f.e, 1, PURPOSE, 1, now, now+TTL)
+                        invitation = f.invites.issue(f.approved_ui_invitation)
+                        page.evaluate("""async ([d,p,accountId])=>{
+                          const {mountPortalLogin}=await import('/portal-login.mjs');
+                          window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
+                            accountId,createReadyClient:async()=>{
+                              const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
+                            },
+                          });
+                        }""",[descriptor,p.digest(descriptor),second])
+                        self.assertFalse(page.get_by_label("Invitation code").is_visible())
+                        page.get_by_role("button",name="I have an invitation").click()
+                        page.get_by_label("Invitation code").fill("0"*64)
+                        page.get_by_role("button",name="Verify invitation").click()
+                        page.get_by_text("Access could not be verified. The code may be incorrect or expired. Ask for a new invitation.").wait_for()
+                        self.assertFalse(page.get_by_role("button",name="Continue on this device").is_visible())
+                        page.get_by_role("button",name="I have an invitation").click()
+                        page.get_by_label("Invitation code").fill(invitation)
+                        page.get_by_role("button",name="Verify invitation").click()
+                        page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
+                        self.assertEqual(page.get_by_label("Invitation code").input_value(),"")
+                        page.get_by_role("button",name="Continue on this device").click()
+                        page.get_by_text("Sign-in confirmed. This test does not display territory data.").wait_for()
+                        self.assertEqual(f.count("b12_credentials"),2)
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        page.get_by_role("button",name="Sign in with a passkey").click()
+                        page.get_by_text("Ready to open the passkey prompt on this device.").wait_for()
+                        page.get_by_role("button",name="Continue on this device").click()
+                        page.get_by_text("Sign-in confirmed. This test does not display territory data.").wait_for()
+                        self.assertNotIn(invitation, page.content())
+                        self.assertNotIn(invitation, page.url)
+                        self.assertIsNone(page.evaluate("localStorage.getItem('invitation')"))
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        page.evaluate("()=>unmountLogin()")
+                        self.assertFalse(page.locator("#portal-login").is_visible())
                     finally:
                         browser.close()
             finally:

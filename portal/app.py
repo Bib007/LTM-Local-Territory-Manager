@@ -80,4 +80,12 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None):
     async def js():
         return FileResponse(FRONTEND / "portal.js", media_type="text/javascript")
 
+    @app.get("/portal-login.mjs")
+    async def login_view():
+        return FileResponse(FRONTEND / "portal-login.mjs", media_type="text/javascript")
+
+    @app.get("/passkey.mjs")
+    async def passkey_view():
+        return FileResponse(FRONTEND / "passkey.mjs", media_type="text/javascript")
+
     return app
