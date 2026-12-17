@@ -110,6 +110,19 @@ class LoginWindowTests(unittest.TestCase):
         active=self.accounts.data['users'][self.admin_id]['last_login']
         self.assertEqual(self.accounts.login_window(self.login())[0],active)
 
+    def test_portable_account_backup_omits_authentication_timestamps(self):
+        from profile_recovery import backup_value, parsed_backup
+        self.now[0]+=2.25
+        self.accounts.logout(self.first)
+        original=self.accounts.data['users'][self.admin_id]
+        self.assertIn('last_logout',original)
+        portable=backup_value(self.accounts)
+        copied=parsed_backup(portable)['users'][self.admin_id]
+        self.assertNotIn('last_login',copied)
+        self.assertNotIn('last_logout',copied)
+        self.assertIn('last_logout',original)
+        self.assertEqual(copied['name'],original['name'])
+
     def test_atomic_popup_claims_isolate_users_and_remain_stable_across_version_changes(self):
         def runtime(version):
             store=SimpleNamespace(root=self.temp.name,lock=RLock(),activity=lambda **_:[])
