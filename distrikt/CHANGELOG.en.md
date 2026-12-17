@@ -1,5 +1,13 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.4 · 2026-12-17
+
+- **Settings:** Connections, exports and backups are easier to find. Saved settings are unchanged.
+- **Daily use:** Card and follow-up actions are clearer. Filters, keyboard focus and touch targets work better on small screens.
+- **Maps and navigation:** Search, filters, the selected card and the list position are preserved when returning from the map.
+- **Since your last login:** Relevant changes open in a recap you can mark as read. Read status is saved per account, and the publisher lookup news includes a screenshot with fictional data.
+- **History and drafts:** Publisher history is sorted by return date. Restoring old loans preserves the card’s correct status, and the app warns before discarding unsaved front text and task replies.
+
 ## 1.16.0-beta.3 · 2026-12-16
 
 - **Change history:** Read events with timestamps, relevant details and links to records you have permission to view.

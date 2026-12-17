@@ -1,5 +1,13 @@
 # Ændringslog
 
+## 1.16.0-beta.4 · 2026-12-17
+
+- **Indstillinger:** Find forbindelser, eksport og backup lettere. Oprydningen ændrer ikke dine gemte indstillinger.
+- **Daglig brug:** De vigtigste kort- og opfølgningshandlinger er tydeligere. Filtre, tastaturfokus og trykflader fungerer bedre på små skærme.
+- **Kort og navigation:** Søgning, filtre, valgt kort og listeposition bevares, når du går tilbage fra kortvisningen.
+- **Sket siden sidst:** Relevante ændringer åbner i en oversigt, der kan markeres som læst. Læsestatus gemmes pr. konto, og nyheden om forkyndersøgningen har et eksempelbillede med fiktive data.
+- **Historik og kladder:** Forkynderhistorik sorteres efter indleveringsdato. Gendannelse af gamle udlån bevarer kortets korrekte status, og appen advarer før ugemt forsidetekst og opgavesvar kasseres.
+
 ## 1.16.0-beta.3 · 2026-12-16
 
 - **Ændringshistorik:** Se læsbare hændelser med tidspunkt, relevante detaljer og links til de poster, du har adgang til.
