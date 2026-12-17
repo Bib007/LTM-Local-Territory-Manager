@@ -302,6 +302,12 @@ def verify_schema(db):
                     expected.add(name)
                     sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name=?", (name,)).fetchone()
                     require(sql is not None and sql[0] == schema.rstrip(";").replace("main." + name, name))
+                import desktop_ib_sync as ib
+                if ib.enabled(db):
+                    for name, schema in ib.TABLES.items():
+                        expected.add(name)
+                        sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name=?",(name,)).fetchone()
+                        require(sql is not None and sql[0] == schema.rstrip(";").replace("main." + name,name))
             from desktop_directory import enabled, SCHEMA as DIRECTORY_SCHEMA, ADMIN_SCHEMA
             if enabled(db):
                 require(d24_enabled(db))
@@ -355,6 +361,9 @@ def registry_hash(db):
             require(len(front) == 1 and front[0][0] == 1
                     and type(front[0][1]) is bytes and 0 < len(front[0][1]) <= 2*1024*1024)
             values.extend((["D66-IB",hashlib.sha256(front[0][1]).hexdigest()], rows(db,"main.d66_ib_cases")))
+            import desktop_ib_sync as ib
+            if ib.enabled(db):
+                values.append(["D66-IB-R2",*[rows(db,"main."+name) for name in ib.TABLES]])
         from desktop_directory import enabled
         if enabled(db):
             values.append(["D66-directory",rows(db,"main.d66_directory_groups"),rows(db,"main.d66_directory_admin")])
@@ -541,7 +550,8 @@ class DesktopOutbox:
                 if not ticket.denied and self.db.in_transaction:
                     if (ticket.phase == "persisting" and self.internal and database == "main"
                             and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits",
-                                         "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin")):
+                                         "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin",
+                                         "d66_ib_entries", "d66_ib_scopes", "d66_ib_updates")):
                         return ok
                     if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
                         return ok
@@ -792,6 +802,7 @@ class _Ticket:
         self.inbound_result = None
         self.inbound_rejection = None
         self.ib_decision = None
+        self.ib_scope = None
         self.directory = None
         self.external_ids = {}
         self.global_change = False
@@ -1152,11 +1163,13 @@ class _Ticket:
             self._append_event(current,"reservation.freeze",freeze)
             binding = {k:v for k,v in freeze.items() if k != "paper_removed"}
             if ib_enabled(self.db):
-                # This fixture has no IB catalogue. Only an actually empty local
-                # catalogue can be represented by its authoritative empty list.
                 require(self.db.execute("""SELECT 1 FROM ib.records WHERE deleted_at IS NULL
                     AND json_extract(payload,'$.card_id')=?""", (local_id,)).fetchone() is None)
-                common.update(ib_entries=[],ib_count=0)
+                import desktop_ib_sync as ib
+                entries = ib.entries(self.db,card) if ib.enabled(self.db) else []
+                if ib.enabled(self.db):
+                    detail["addresses"] = ib.addresses(self.db,local_id)
+                common.update(ib_entries=entries,ib_count=len(entries))
             self._append_event(current,"card.projection.upsert",
                 dict(common,scope="digital_reservation",generation=generation,handover_id=freeze["handover_id"]))
             self._append_event(current,"reservation.grant",dict(binding,projection_revision=projection+1))

@@ -26,7 +26,7 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
 
 def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None,
               inbound=False, contract_version='1.0.0', reconciliation=False, ib_front=None,
-              directory_groups=(), publisher_ids=None):
+              directory_groups=(), publisher_ids=None, ib_addresses=()):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     if delivery is not None:
@@ -76,6 +76,11 @@ def provision(store, cards, projected=(), *, identity=None, account_mappings=Non
                          (card, new_uuid(), ownership, 1, int(loan is not None),
                           bindings[("loans",loan["id"])] if loan else None,
                           accounts[loan["publisher_id"]] if loan else None))
+    if ib_addresses:
+        from desktop_ib_sync import TABLES
+        assert ib_front is not None
+        store.db.executescript("".join(TABLES.values()))
+        store.db.executemany("INSERT INTO d66_ib_addresses VALUES(?,?,?,?)",ib_addresses)
     first = initial_state(store.db, *(identity if identity is not None else
                                       (new_uuid() for _ in range(4))),contract_version=contract_version)
     store.db.execute("INSERT INTO main.d20_state VALUES(1,?)", (canonical(first).decode(),))

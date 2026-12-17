@@ -189,13 +189,32 @@ def _verify_ib_case(db, event):
     row = db.execute("SELECT sequence,actor_id,result_event_id FROM main.d66_ib_cases WHERE case_id=?",
                      (payload["case_id"],)).fetchone()
     require(row is not None and row[0] == event["stream_sequence"])
+    import desktop_ib_sync as ib
+    upgraded = ib.enabled(db)
+    if upgraded:
+        scope = ib.scope_for_case(db,payload["case_id"])
+        ib.verify_scope(db,event,scope)
     if row[2] is not None:
         result = db.execute("SELECT body FROM main.d20_events WHERE event_id=?", (row[2],)).fetchone()
-        require(bool(row[1]) and result is not None and event["event_type"] == "ib.note.request")
+        require(bool(row[1]) and result is not None)
         result = json.loads(result[0])
-        require(result["event_type"] == "ib.case.result" and result["payload"] == {
-            "case_id": payload["case_id"], "case_revision": 2, "status": "rejected",
-        })
+        decision = result["payload"]
+        require(result["event_type"] == "ib.case.result" and decision["case_id"] == payload["case_id"]
+                and decision["case_revision"] == 2)
+        if upgraded:
+            automatic = event["event_type"] == "ib.address.report"
+            require((row[1] == ib.AUTOMATIC) == automatic)
+            require(decision["status"] in ({"new_in_desktop","conflict"} if automatic else {"approved","conflict","rejected"}))
+            revision = db.execute("SELECT card_id,revision,body FROM main.d66_ib_updates WHERE event_id=?",(row[2],)).fetchone()
+            require((revision is not None) == (decision["status"] in ("approved","new_in_desktop")))
+            if revision is not None:
+                snapshot = json.loads(revision[2])
+                require(snapshot["card_id"] == scope["card_id"] == revision[0]
+                        and snapshot["ib_revision"] == revision[1] == snapshot["previous_ib_revision"]+1
+                        and snapshot["result_event_id"] == row[2] and snapshot["result_envelope_sha256"] == digest(result)
+                        and snapshot["result_sequence"] == result["stream_sequence"] and snapshot["case_id"] == payload["case_id"])
+        else:
+            require(event["event_type"] == "ib.note.request" and decision["status"] == "rejected")
 
 
 def _check_ib_submission(db, event):
@@ -217,8 +236,15 @@ def _check_ib_submission(db, event):
 
 
 def reject_ib_note(store, accounts, token, *, case_id, request_event_id, request_payload_sha256):
-    """Private fixture action under a current local Desktop administrator."""
+    return decide_ib_case(store,accounts,token,case_id=case_id,request_event_id=request_event_id,
+                          request_payload_sha256=request_payload_sha256,approve=False,note_only=True)
+
+
+def decide_ib_case(store, accounts, token, *, case_id, request_event_id, request_payload_sha256, approve, note_only=False):
+    """Decide an exact existing case under a current local Desktop administrator."""
     from profile_accounts import ProfileAccounts
+    import desktop_ib_sync as ib
+    require(type(approve) is bool)
     require(type(accounts) is ProfileAccounts and accounts.root.resolve() == store.root.resolve())
     checked_uuid(case_id)
     checked_uuid(request_event_id)
@@ -235,14 +261,17 @@ def reject_ib_note(store, accounts, token, *, case_id, request_event_id, request
             """, (case_id,)).fetchone()
             require(row is not None)
             original = json.loads(row[0])
-            require((original["event_type"], original["event_id"], original["payload_sha256"]) ==
-                    ("ib.note.request", request_event_id, request_payload_sha256))
+            supported = IB_REQUESTS - {"ib.address.report"} if ib.enabled(owner.db) and not note_only else {"ib.note.request"}
+            require(original["event_type"] in supported and (original["event_id"],original["payload_sha256"]) ==
+                    (request_event_id,request_payload_sha256) and (ib.enabled(owner.db) or not approve))
             if row[2] is not None:
                 require(row[1] == actor["id"])
+                prior = json.loads(owner.db.execute("SELECT body FROM main.d20_events WHERE event_id=?",(row[2],)).fetchone()[0])
+                require((prior["payload"]["status"] != "rejected") == approve)
                 return row[2]
             with store.transaction():
                 require(owner.active is not None and owner.active.previous == current)
-                owner.active.ib_decision = (case_id, actor["id"])
+                owner.active.ib_decision = (original, actor["id"], approve)
             owner.verify()
             result = owner.db.execute("SELECT result_event_id FROM main.d66_ib_cases WHERE case_id=?",
                                       (case_id,)).fetchone()
@@ -251,7 +280,12 @@ def reject_ib_note(store, accounts, token, *, case_id, request_event_id, request
 
 
 def persist_ib_decision(ticket, current):
-    case, actor = ticket.ib_decision
+    import desktop_ib_sync as ib
+    original, actor, approve = ticket.ib_decision
+    if ib.enabled(ticket.db):
+        ib.persist_decision(ticket,current,original,actor,approve)
+        return
+    case = original["payload"]["case_id"]
     ticket._append_event(current, "ib.case.result", dict(case_id=case, case_revision=2, status="rejected"))
     event_id = ticket.db.execute("SELECT event_id FROM main.d20_events WHERE sequence=?",
                                  (current["stream_sequence"],)).fetchone()[0]
@@ -363,7 +397,9 @@ def _validated(owner,current,evidence):
     revision = _integer(remote["guard"]["guard_revision"],1)
     require(_integer(remote["guard"]["commit_watermark"]) == revision-1)
     remote_high = _integer(remote["outbound"]["sequence"])
-    require(witness.keys() == {"desktop_id","portal_id","epoch_id","contract_version","credential_id",
+    submissions = witness.get("ib_submissions",{})
+    require(type(submissions) is dict)
+    require(witness.keys() - {"ib_submissions"} == {"desktop_id","portal_id","epoch_id","contract_version","credential_id",
             "desktop_pin","portal_pin","request_sha256","response_sha256","batch_sha256",
             "guard_db_sha256","guard_revision"}
             and tuple(witness[k] for k in ("desktop_id","portal_id","epoch_id","contract_version",
@@ -376,9 +412,9 @@ def _validated(owner,current,evidence):
             and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
     if batch is None:
-        require(remote_high == request["body"]["receive_after"]["sequence"]
+        require(not submissions and remote_high == request["body"]["receive_after"]["sequence"]
                 and result["more_available"] is False)
-        return [],remote["inbound"]["sequence"]
+        return [],remote["inbound"]["sequence"],submissions
     require(tuple(batch[k] for k in ("installation_id","peer_id","security_epoch_id",
                                      "contract_version","stream_id")) == _identity(current,stream))
     events = batch["events"]
@@ -392,6 +428,9 @@ def _validated(owner,current,evidence):
         _event(event,owner.contracts,current,stream,seq)
         if event["event_type"] in IB_REQUESTS:
             require(current["contract_version"] == "2.0.0" and ib_enabled(owner.db))
+    import desktop_ib_sync as ib
+    cases = {event["event_id"] for event in events if event["event_type"] in IB_REQUESTS}
+    require(submissions.keys() == cases if ib.enabled(owner.db) else submissions.keys() <= cases)
     if last <= high(owner.db):
         # A committed historical response is a receipt, never new authority.
         # Both remote high-waters may predate later local journal progress.
@@ -399,7 +438,7 @@ def _validated(owner,current,evidence):
     else:
         require(remote_high >= high(owner.db)
                 and remote["inbound"]["sequence"] >= delivery_high(owner.db))
-    return events,remote["inbound"]["sequence"]
+    return events,remote["inbound"]["sequence"],submissions
 
 
 def _check_prefix(db, events):
@@ -430,7 +469,7 @@ def adopt_portal_poll(poll, response_raw, receipt):
     with owner.lock:
         poll.final_check()
         current = owner.verify()
-        events,_ = _validated(owner,current,evidence)
+        events,_,_ = _validated(owner,current,evidence)
         saved = _check_prefix(owner.db,events)
         last = events[-1]["stream_sequence"] if events else 0
         for seq in range(saved+1,last+1):
@@ -543,7 +582,7 @@ def stage_inbound(owner,evidence,sequence):
                 and not ticket.denied and ticket.assignment is None and ticket.delivery is None
                 and ticket.inbound is None and not ticket.changes and not ticket.retained)
         evidence.poll.final_check()
-        events,seen = _validated(owner,ticket.previous,evidence)
+        events,seen,submissions = _validated(owner,ticket.previous,evidence)
         require(sequence == _check_prefix(owner.db,events)+1 <= events[-1]["stream_sequence"])
         event = events[sequence-events[0]["stream_sequence"]]
         p,kind = event["payload"],event["event_type"]
@@ -573,7 +612,13 @@ def stage_inbound(owner,evidence,sequence):
                                (event["request_id"],event["operation_id"])).fetchall()
         require(not duplicate)
         if kind in IB_REQUESTS:
-            _check_ib_submission(db, event)
+            import desktop_ib_sync as ib
+            if ib.enabled(db):
+                ticket.ib_scope = submissions[event["event_id"]]
+                require(type(ticket.ib_scope) is dict and _integer(ticket.ib_scope.get("desktop_sequence"),1) <= seen)
+                ib.verify_scope(db,event,ticket.ib_scope)
+            else:
+                _check_ib_submission(db, event)
             require(db.execute("SELECT 1 FROM main.d66_ib_cases WHERE case_id=?",
                                (p["case_id"],)).fetchone() is None)
             ticket.inbound = evidence
@@ -694,6 +739,11 @@ def persist_inbound(ticket,current):
         _persist_receipt(ticket,current,event,local_loan,completion)
         db.execute("INSERT INTO main.d66_ib_cases(case_id,sequence) VALUES (?,?)",
                    (p["case_id"], event["stream_sequence"]))
+        if ticket.ib_scope is not None:
+            import desktop_ib_sync as ib
+            db.execute("INSERT INTO main.d66_ib_scopes VALUES (?,?)",(p["case_id"],canonical(ticket.ib_scope).decode()))
+            if kind == "ib.address.report":
+                ib.persist_decision(ticket,current,event,ib.AUTOMATIC,True)
         return
     mapped = db.execute("SELECT object_id,revision,cycle_revision FROM main.d20_objects "
                         "WHERE module='loans' AND local_id=?",(local_loan,)).fetchone()

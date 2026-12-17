@@ -25,6 +25,9 @@ OPS = {
 }
 OPEN = frozenset(("pending_desktop", "pending_admin"))
 TERMINAL = frozenset(("approved", "rejected", "conflict", "new_in_desktop"))
+SNAPSHOT_BINDING = ("card_id", "generation", "handover_id", "projection_revision", "card_revision")
+SNAPSHOT_FIELDS = frozenset(SNAPSHOT_BINDING) | {"snapshot_version","previous_ib_revision","ib_revision",
+    "result_event_id","result_envelope_sha256","result_sequence","case_id","ib_entries"}
 
 
 def _note(value):
@@ -45,15 +48,18 @@ class IBResultApproval:
     request_payload_sha256: str
     admin_authorized: bool
     freshness: object
+    snapshot: bytes | None = None
 
 
 class IBChanges(ProtectedCardDelivery):
     _event_types = ProtectedCardDelivery._event_types | {"ib.case.result"}
 
     def __init__(self, db, accounts, *, authority, stream_id, clock=None,
-                 synthetic_ib_enabled=False):
+                 synthetic_ib_enabled=False, authoritative_snapshots=False):
         super().__init__(db, accounts, authority=authority, stream_id=stream_id, clock=clock)
         require(type(synthetic_ib_enabled) is bool)
+        require(type(authoritative_snapshots) is bool and (not authoritative_snapshots or synthetic_ib_enabled))
+        self._authoritative_snapshots = authoritative_snapshots
         # Keep the existing instance/config/B09/B10/B11 production IB gate
         # closed. This separate trusted service opt-in is for synthetic
         # fixtures ONLY and is never read from a browser or environment.
@@ -116,8 +122,8 @@ class IBChanges(ProtectedCardDelivery):
         # s12_ib_back is deliberately NOT accepted by this service.
         return extras
 
-    def _validate_entries(self, data):
-        addresses = {entry["address_id"] for entry in data["card"]["addresses"]}
+    def _validate_entries(self, data, *, require_known_addresses=True):
+        addresses = {entry["address_id"] for entry in data["card"]["addresses"]} if require_known_addresses else None
         ids, seen_addresses, entries = set(), set(), []
         for entry in sequence(data["ib_entries"], 10000):
             require(type(entry) is dict and entry.keys() in (
@@ -130,7 +136,7 @@ class IBChanges(ProtectedCardDelivery):
             self._date(entry["ib_date"])
             if "address_id" in entry:
                 aid = uuid(entry["address_id"])
-                require(aid in addresses and aid not in seen_addresses)
+                require((addresses is None or aid in addresses) and aid not in seen_addresses)
                 seen_addresses.add(aid)
             else:
                 _note(entry["approved_note"])
@@ -162,7 +168,17 @@ class IBChanges(ProtectedCardDelivery):
         if not material:
             return before
         # Extend C17's receipt snapshot slot, also checked by its claim guard.
-        return (*before[:9], (before[9], self._ib_projection(data["card_id"])))
+        return (*before[:9], (before[9], self._ib_projection(data["card_id"]), self._refreshed(data)))
+
+    def _refreshed(self, binding):
+        if not self._authoritative_snapshots or binding.get("generation") is None:
+            return None
+        row = self._db.execute("SELECT envelope FROM d66_ib_snapshots WHERE card_id=?",(binding["card_id"],)).fetchone()
+        if row is not None:
+            data = _load(row[0])
+            if all(data[key] == binding[key] for key in ("generation","projection_revision","card_revision")):
+                return row[0]
+        return None
 
     def _material(self, data, material):
         extra = self._ib_projection(data["card_id"])
@@ -255,7 +271,13 @@ class IBChanges(ProtectedCardDelivery):
         full, _ = self._material(data, before[8])
         # Absence of an authoritative IB projection is not an empty list.
         require("ib_entries" in full)
-        entries = self._validate_entries(full)
+        current = full
+        refreshed = self._refreshed(binding)
+        if refreshed is not None:
+            snapshot = _load(refreshed)
+            require(snapshot["handover_id"] == full["handover_id"])
+            current = dict(full,ib_entries=snapshot["ib_entries"],ib_count=len(snapshot["ib_entries"]))
+        entries = self._validate_entries(current)
         addresses = _details(full)[1]
         return before, (actor.freshness, *proofs), entries, addresses
 
@@ -298,6 +320,9 @@ class IBChanges(ProtectedCardDelivery):
             (binding["card_id"],binding["projection_revision"],i,epoch)).fetchall()
         require(len(rows) == 1)
         peer, stream, seq = rows[0]
+        refreshed = self._refreshed(binding)
+        if refreshed:
+            seq = max(seq,_load(refreshed)["result_sequence"])
         return self._db.execute("""SELECT c.kind,c.ib_id,c.expected_ib_revision,c.address_id,c.note_sha256
             FROM c65_cases c JOIN c65_results r ON r.case_id=c.case_id AND r.case_revision=c.case_revision
             JOIN c65_events e ON e.event_id=r.event_id
@@ -431,6 +456,10 @@ class IBChanges(ProtectedCardDelivery):
                 (case,card,loan,binding["generation"],binding["projection_revision"],session.account_id,
                  session.epoch_id,session.auth_revision,evidence.request_id,evidence.operation_id,
                  data["idempotency_key"],evidence.payload_sha256,event["event_id"],kind,iid,aid,expected,notehash,1,status))
+            if self._authoritative_snapshots:
+                source = self._db.execute("SELECT last_sequence FROM c16_source WHERE singleton=1").fetchone()
+                require(source is not None)
+                self._db.execute("INSERT INTO d66_ib_submission_contexts VALUES (?,?)",(case,source[0]))
             return self._finish(policy,session,binding,before,proofs,self._accepted(case),evidence)
 
     def case_status(self, policy, session, evidence):
@@ -527,9 +556,15 @@ class IBChanges(ProtectedCardDelivery):
                 and proof.request_event_id == original["event_id"]
                 and proof.request_payload_sha256 == original["payload_sha256"]
                 and type(proof.admin_authorized) is bool)
-        if kind != "ib.address.report" and status in ("approved","rejected","new_in_desktop"):
+        if kind != "ib.address.report" and (status in ("approved","rejected","new_in_desktop")
+                                            or self._authoritative_snapshots and status == "conflict"):
             require(proof.admin_authorized is True)
         fresh = self._fresh(proof.freshness)
+        if self._authoritative_snapshots:
+            if status in ("approved","new_in_desktop"):
+                self._accept_snapshot(event,original,proof.snapshot)
+            else:
+                require(proof.snapshot is None)
         self._result_identity(event,original)
         require(self._db.execute("SELECT kind,ib_id,case_revision,status,event_id FROM c65_cases WHERE case_id=?",(case,)).fetchone() == row)
         require(self._db.execute("""UPDATE c65_cases SET case_revision=?,status=?,ib_id=?
@@ -539,3 +574,51 @@ class IBChanges(ProtectedCardDelivery):
                          (case,revision,event["event_id"],status,iid))
         self._ib_gate()
         return (fresh,)
+
+    def _accept_snapshot(self, event, original, raw):
+        require(type(raw) is bytes and 0 < len(raw) <= 1024*1024)
+        snapshot = _load(raw)
+        require(type(snapshot) is dict and snapshot.keys() == SNAPSHOT_FIELDS and _pack(snapshot) == raw
+                and snapshot["snapshot_version"] == "1.0.0" and snapshot["result_event_id"] == event["event_id"]
+                and snapshot["result_envelope_sha256"] == _digest(_pack(event))
+                and snapshot["result_sequence"] == event["stream_sequence"]
+                and snapshot["case_id"] == event["payload"]["case_id"])
+        card = self._db.execute("SELECT card_id FROM c65_cases WHERE case_id=?",(snapshot["case_id"],)).fetchone()
+        require(card == (uuid(snapshot["card_id"]),))
+        generation, projection, revision = (_revision(snapshot[k]) for k in ("generation","projection_revision","card_revision"))
+        handover = uuid(snapshot["handover_id"])
+        freeze = self._db.execute("""SELECT generation,handover_id,card_revision,projection_revision,grant_event_id
+            FROM d21_freezes WHERE card_id=?""",card).fetchone()
+        require(freeze is not None and freeze[:4] == (generation,handover,revision,projection) and freeze[4] is not None)
+        prior = self._db.execute("SELECT revision,envelope FROM d66_ib_snapshots WHERE card_id=?",card).fetchone()
+        previous = prior[0] if prior else 0
+        require(type(snapshot["previous_ib_revision"]) is int and snapshot["previous_ib_revision"] == previous
+                and _revision(snapshot["ib_revision"]) == previous+1)
+        material = self._db.execute("SELECT detail FROM c17_material WHERE card_id=? AND projection_revision=?",
+                                    (card[0],projection)).fetchone()
+        subject = dict(snapshot,card=_load(material[0])) if material else snapshot
+        entries = self._validate_entries(subject,require_known_addresses=material is not None)
+        kind, payload = original["event_type"], original["payload"]
+        target = uuid(event["payload"].get("ib_id"))
+        # A fresh synthetic catalogue starts empty. Every subsequent change
+        # has an independently committed previous complete snapshot.
+        before = {entry["ib_id"]:entry for entry in (_load(prior[1])["ib_entries"] if prior else [])}
+        after = {entry["ib_id"]:entry for entry in entries}
+        old, row = before.pop(target,None), after.pop(target,None)
+        require(before == after)
+        if kind == "ib.delete.request":
+            require(old is not None and row is None and old["ib_revision"] == payload["expected_ib_revision"])
+        else:
+            require(row is not None)
+            if kind == "ib.date.request":
+                require(old is not None and old["ib_revision"] == payload["expected_ib_revision"]
+                        and row == dict(old,ib_revision=old["ib_revision"]+1,ib_date=payload["new_date"]))
+            elif kind == "ib.note.request":
+                require(old is None and row["ib_revision"] == 1 and row.get("approved_note") == payload["note"]
+                        and row["ib_date"] == payload["ib_date"])
+            else:
+                require(kind == "ib.address.report" and old is None and row["ib_revision"] == 1
+                        and row.get("address_id") == payload["address_id"] and row["ib_date"] == payload["ib_date"])
+        self._db.execute("""INSERT INTO d66_ib_snapshots VALUES(?,?,?,?) ON CONFLICT(card_id)
+            DO UPDATE SET revision=excluded.revision,event_id=excluded.event_id,envelope=excluded.envelope""",
+            (card[0],snapshot["ib_revision"],event["event_id"],raw))

@@ -203,7 +203,7 @@ class SyntheticInbox:
             require(fixture_contract(db) == self.binding.contract_version)
             if self.binding.contract_version == V2:
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                require(version in (21,SCHEMA_VERSION))
+                require(21 <= version <= SCHEMA_VERSION)
                 _validate(db,_scripts(V2),version)
             yield db
 
@@ -431,7 +431,7 @@ class SyntheticInbox:
                         self._transport(db,connection)
                         self._proof(source,window)
                         checks = []
-                        accounts = AccountAdministration(db,freshness_for=source.account_freshness)
+                        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
                         api = self._api(db,accounts,source)
                         result = {}
                         local_ready = False
@@ -531,7 +531,7 @@ class SyntheticInbox:
 
     def _domain(self, operation, *, connection, source, session, evidence=None, group_id=None):
         """Shared D21 transaction/guard path; no caller SQL or callback."""
-        ib_operation = operation in IB_OPERATIONS or operation == "ib.cases"
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
         require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain")
                 or (operation == "group_status" and self.binding.contract_version == V2 and connection is not None)
                 or (ib_operation and self._synthetic_ib_enabled and connection is not None))
@@ -563,7 +563,7 @@ class SyntheticInbox:
                 try:
                     db.execute("BEGIN IMMEDIATE")
                     with _verified_scope(db,self,connection,source,window,original,old,commit_id):
-                        accounts = AccountAdministration(db,freshness_for=source.account_freshness)
+                        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
                         api = self._api(db,accounts,source,
                             material=operation in ("detail","s12","retain","return","physical_retain"))
                         policy = AccessPolicy(db,api,clock=self.clock)
@@ -579,6 +579,8 @@ class SyntheticInbox:
                         elif operation in ("retain","physical_retain"):
                             result = api.retain_loan(policy,session,evidence,
                                 physical=operation=="physical_retain",final_checks=checks)
+                        elif operation == "ib_list":
+                            result = api.list_entries(policy,session,evidence,final_checks=checks)
                         elif ib_operation:
                             require(evidence is not None and evidence.operation == operation)
                             handler = api.case_status if operation == "ib.cases" else api.submit
@@ -626,7 +628,9 @@ class SyntheticInbox:
     def _api(self, db, accounts, source, *, material=False):
         kwargs = dict(authority=source,stream_id=self.portal_stream,clock=self.clock)
         if self._synthetic_ib_enabled or db.execute("SELECT 1 FROM c65_projection_ib LIMIT 1").fetchone():
-            return IBChanges(db,accounts,synthetic_ib_enabled=self._synthetic_ib_enabled,**kwargs)
+            return IBChanges(db,accounts,synthetic_ib_enabled=self._synthetic_ib_enabled,
+                authoritative_snapshots=self._synthetic_ib_enabled and db.execute("PRAGMA user_version").fetchone()[0] >= 23,
+                **kwargs)
         cls = ProtectedCardDelivery if material else Reservations
         return cls(db,accounts,**kwargs)
 
@@ -708,6 +712,7 @@ class SyntheticInbox:
                         (request["request_id"],)).fetchone() == (_digest(request),response_raw))
                     result = response["result"]
                     batch = result.get("batch")
+                    ib_submissions = {}
                     require("ack" not in result and result["state"]["outbound"]["stream_id"] == self.portal_stream
                             and result["state"]["outbound"]["sequence"] <= portal_high)
                     if batch is not None:
@@ -722,7 +727,7 @@ class SyntheticInbox:
                                 (event["event_id"],event["event_id"])).fetchall()
                             require(rows == [(seq,_pack(event))])
                             if event["event_type"] in _IB_REQUESTS:
-                                self._check_ib_case(db,event)
+                                ib_submissions[event["event_id"]] = self._check_ib_case(db,event)
                     else:
                         require(result["state"]["outbound"]["sequence"] == request["body"]["receive_after"]["sequence"])
                     self._transport(db,connection)
@@ -731,6 +736,8 @@ class SyntheticInbox:
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
                         request_sha256=_digest(request),response_sha256=_digest(response),
                         batch_sha256=_digest(batch),guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
+                    if ib_submissions:
+                        witness["ib_submissions"] = ib_submissions
                 finally:
                     db.rollback()
                 require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark and _mark(db) == mark)
@@ -742,14 +749,22 @@ class SyntheticInbox:
         payload = event["payload"]
         row = db.execute("""
             SELECT c.case_id,c.kind,c.epoch_id,c.request_id,c.operation_id,c.card_id,c.loan_id,
-                   c.ib_id,c.expected_ib_revision,c.address_id,c.note_sha256
+                   c.ib_id,c.expected_ib_revision,c.address_id,c.note_sha256,c.account_id,l.publisher_id,
+                   c.generation,r.handover_id,c.projection_revision,r.card_revision,c.auth_revision,claim.event_id
             FROM c65_cases c JOIN c64_loans l ON l.loan_id=c.loan_id AND l.card_id=c.card_id
             AND l.generation=c.generation AND l.account_id=c.account_id AND l.auth_revision=c.auth_revision
             JOIN c64_reservations r ON r.card_id=c.card_id AND r.generation=c.generation
             AND r.projection_revision=c.projection_revision
             JOIN c64_receipts q ON q.loan_id=c.loan_id AND q.account_id=c.account_id AND q.epoch_id=c.epoch_id
-            WHERE c.event_id=?
-        """, (event["event_id"],)).fetchone()
+            JOIN events claim ON claim.request_id=q.request_id AND claim.operation_id=q.operation_id
+            AND claim.event_type='digital.claim' AND claim.installation_id=? AND claim.peer_id=?
+            AND claim.stream_id=? AND claim.security_epoch_id=c.epoch_id AND claim.stream_sequence<?
+            LEFT JOIN events returned ON returned.event_id=l.return_event_id
+            WHERE c.event_id=? AND (l.return_event_id IS NULL OR returned.stream_sequence>?)
+        """, (event["installation_id"],event["peer_id"],event["stream_id"],event["stream_sequence"],
+              event["event_id"],event["stream_sequence"])).fetchall()
+        require(len(row) == 1)
+        row = row[0]
         require(row is not None and row[:5] == (payload["case_id"],event["event_type"],
                 event["security_epoch_id"],event["request_id"],event["operation_id"]))
         for field,value in zip(("card_id","loan_id","ib_id","expected_ib_revision","address_id"),row[5:10]):
@@ -757,6 +772,15 @@ class SyntheticInbox:
                 require(payload[field] == value)
         if "note" in payload:
             require(hashlib.sha256(payload["note"].encode()).hexdigest() == row[10])
+        keys = ("account_id","publisher_id","generation","handover_id","projection_revision",
+                "card_revision","auth_revision","claim_event_id")
+        scope = dict(zip(keys,row[11:]),scope_version="1.0.0",card_id=row[5],loan_id=row[6],
+                     event_id=event["event_id"],envelope_sha256=_digest(event),payload_sha256=event["payload_sha256"])
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 23:
+            cursor = db.execute("SELECT desktop_sequence FROM d66_ib_submission_contexts WHERE case_id=?",(row[0],)).fetchone()
+            if cursor is not None:
+                scope["desktop_sequence"] = cursor[0]
+        return scope
 
     @staticmethod
     def _desktop_receipt(db, sequence):

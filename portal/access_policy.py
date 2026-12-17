@@ -469,8 +469,12 @@ class AccessPolicy:
     def group_status(self, session, group_id):
         auth, instance, data = self._group(session, group_id)
         as_of = day(data["as_of"])
-        members = self._rows("SELECT publisher_id FROM publishers WHERE group_id=?", (auth.group_id,))
-        expected = {r["publisher_id"] for r in members}
+        bound_members = getattr(self._authority, "group_members", None)
+        if callable(bound_members):
+            expected = bound_members(auth,data)
+        else:
+            members = self._rows("SELECT publisher_id FROM publishers WHERE group_id=?", (auth.group_id,))
+            expected = {r["publisher_id"] for r in members}
         result, seen, cards = [], set(), set()
 
         def status(publisher_id, card_id, card_number, issued_date, loan_type, cycle_start=None):

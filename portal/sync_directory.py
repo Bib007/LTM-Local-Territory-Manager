@@ -1,7 +1,9 @@
 """D66 synthetic account and group projections under the D21 writer guard."""
 import hashlib
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
-from .access_policy import AccessPolicy, OverdueDeadline, Projection, day, require, uuid
+from .access_policy import AccessPolicy, Freshness, OverdueDeadline, Projection, day, require, uuid
 from .account_administration import AccountAdministration, AccountCommand
 from .card_assignments import DesktopEvidence, _load, _pack, _revision, _time
 from .domain_guard import require_sync_domain
@@ -9,6 +11,28 @@ from .domain_guard import require_sync_domain
 GROUP = "group.status.project"
 ACCOUNT_EVENTS = frozenset(("authorization.snapshot", "authorization.revoke", "account.disable"))
 EVENTS = ACCOUNT_EVENTS | {GROUP}
+
+
+def account_freshness(db, source, clock):
+    """Apply the persisted lease even when a fresh transport witness arrives."""
+    if db.execute("PRAGMA user_version").fetchone()[0] < 23:
+        return source.account_freshness
+
+    def checked(state, installation, epoch):
+        row = db.execute("SELECT revision,issued_at,expires_at FROM d66_authorization_windows WHERE account_id=?",
+                         (state.account_id,)).fetchone()
+        if row is None:
+            return source.account_freshness(state,installation,epoch)
+        revision, issued, expiry = row[0], _time(row[1]), _time(row[2])
+        if revision != state.revision or not issued <= clock() < expiry:
+            return None
+        proof = source.account_freshness(state,installation,epoch)
+        if (type(proof) is not Freshness or type(proof.issued_at) is not datetime or type(proof.expires_at) is not datetime
+                or proof.issued_at.tzinfo is not timezone.utc or proof.expires_at.tzinfo is not timezone.utc):
+            return None
+        return replace(proof,issued_at=max(issued,proof.issued_at),expires_at=min(expiry,proof.expires_at))
+
+    return checked
 
 
 def apply_event(db, api, event, checks):
@@ -20,7 +44,7 @@ def apply_event(db, api, event, checks):
     require(type(evidence) is DesktopEvidence)
     fresh = api._fresh(evidence.freshness)
     api._record_incoming(event,hashlib.sha256(raw).hexdigest())
-    expiry = None
+    original_deadline = None
     if kind == GROUP:
         _apply_group(db, event, raw)
     else:
@@ -30,8 +54,12 @@ def apply_event(db, api, event, checks):
         revision = _revision(data["auth_revision"])
         if kind == "authorization.snapshot":
             issued, expiry = _time(data["issued_at"]), _time(data["expires_at"])
-            require(issued <= api._clock() < expiry and issued < expiry
+            require(issued <= api._clock() and timedelta(0) < expiry-issued <= timedelta(seconds=60)
                     and data["publisher_id"] == publisher_id and revision > previous)
+            if db.execute("PRAGMA user_version").fetchone()[0] < 23:
+                # The pre-R2 fixture has no durable lease table.
+                original_deadline = expiry
+                require(api._clock() < expiry)
             command = AccountCommand("snapshot",account_id,publisher_id,previous,revision,
                 role=data["role"],group_id=data["group_id"],enabled=data["enabled"])
         else:
@@ -43,10 +71,15 @@ def apply_event(db, api, event, checks):
         administration = AccountAdministration(db,verify_desktop=lambda observed, installation, epoch: (
             observed == command and verify(raw, observed, installation, epoch) is True))
         administration.apply(command)
+        if kind == "authorization.snapshot" and original_deadline is None:
+            db.execute("""INSERT INTO d66_authorization_windows VALUES (?,?,?,?,?) ON CONFLICT(account_id)
+                DO UPDATE SET revision=excluded.revision,event_id=excluded.event_id,
+                              issued_at=excluded.issued_at,expires_at=excluded.expires_at""",
+                (account_id,revision,event["event_id"],data["issued_at"],data["expires_at"]))
     db.execute("""INSERT INTO c16_source VALUES(1,?,?,?) ON CONFLICT(singleton)
         DO UPDATE SET last_sequence=excluded.last_sequence""",
         (event["installation_id"],event["stream_id"],event["stream_sequence"]))
-    checks.append(lambda: api._fresh_all((fresh,), expiry=expiry))
+    checks.append(lambda: api._fresh_all((fresh,),expiry=original_deadline))
 
 
 def _apply_group(db, event, raw):
@@ -59,8 +92,8 @@ def _apply_group(db, event, raw):
     seen, cards = set(), set()
     for member in data["members"]:
         publisher = uuid(member["publisher_id"])
-        require(publisher not in seen and db.execute("SELECT 1 FROM publishers WHERE publisher_id=? AND group_id=?",
-                                                    (publisher,group)).fetchone() is not None)
+        require(publisher not in seen and db.execute("SELECT 1 FROM publishers WHERE publisher_id=?",
+                                                    (publisher,)).fetchone() is not None)
         seen.add(publisher)
         for loan in member["physical_loans"]:
             card = uuid(loan["card_id"])
@@ -112,6 +145,22 @@ class _GroupAuthority:
         require(type(evidence) is DesktopEvidence and event["event_type"] == GROUP
                 and (event["payload"]["group_id"],event["payload"]["group_revision"]) == (group_id,revision))
         return self._record(Projection(event["payload"],revision,self.api._fresh(evidence.freshness),True))
+
+    def group_members(self, auth, projection):
+        db = self.api._db
+        expected = {member["publisher_id"] for member in projection["members"]}
+        require(auth.publisher_id in expected)
+        # A move may arrive in either roster first. Suppress both views while
+        # the member appears in both committed rosters.
+        for (raw,) in db.execute("SELECT envelope FROM d66_group_projections WHERE group_id<>?",(auth.group_id,)):
+            other = _load(raw)["payload"]["members"]
+            require(expected.isdisjoint(member["publisher_id"] for member in other))
+        # B10 remains authoritative for members with an active account. Paper
+        # members can move solely through the two authenticated replacements.
+        active = db.execute("""SELECT a.publisher_id,p.group_id FROM accounts a
+            JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.enabled=1""").fetchall()
+        require(all((publisher in expected) == (group == auth.group_id) for publisher,group in active))
+        return expected
 
 
 def group_status(api, session, group_id, checks):
