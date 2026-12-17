@@ -479,7 +479,15 @@ class PasskeyWireBrowser(unittest.TestCase):
 
             @app.get("/")
             def index():
-                return HTMLResponse('<html lang="en"><title>Synthetic</title><main><section id="portal-login" hidden></section></main></html>',headers={"Cache-Control":"no-store"})
+                return HTMLResponse('<html lang="en"><title>Synthetic</title>'
+                    '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                    '<link rel="stylesheet" href="/portal.css">'
+                    '<main class="frame"><section id="portal-login" class="panel" hidden></section></main></html>',
+                    headers={"Cache-Control":"no-store"})
+
+            @app.get("/portal.css")
+            def stylesheet():
+                return FileResponse(helper.with_name("portal.css"),media_type="text/css",headers={"Cache-Control":"no-store"})
 
             @app.get("/portal-login.mjs")
             def login_view():
@@ -569,6 +577,108 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_text("Test sign-in ended.").wait_for()
                         page.evaluate("()=>unmountLogin()")
                         self.assertFalse(page.locator("#portal-login").is_visible())
+                        self.assertEqual(page.locator(".mine-territories").count(),0)
+
+                        # E27 continues through the same actual passkey + B62
+                        # client, now with the real C17/C16 cards.mine route.
+                        from test_portal_card_delivery import Setup, ADDRESS, STREET, CANARY
+                        delivery=Setup(f.db,clock=f.clock)
+                        f.transport._b11._authority=delivery.api
+                        f.transport._routes=delivery.api.routes()
+                        own=delivery.projection(physical=True,index=2)
+                        delivery.ingest("physical.loan.project",own)
+                        number=own["card"]["base"]["number"]
+                        mount_mine='''async ([d,p,accountId,mode])=>{
+                          const {mountPortalLogin}=await import('/portal-login.mjs');
+                          window.mineOps=[];
+                          window.releaseMine=null;
+                          window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
+                            accountId,showMine:true,createReadyClient:async()=>{
+                              const client=await mod.createContentClient(d,p);await client.bootstrap();
+                              return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
+                                mineOps.push(op);
+                                if(op==='cards.mine'&&mode==='timeout-once'){
+                                  mode='normal';
+                                  const fetch=window.fetch;
+                                  window.fetch=(_path,options)=>new Promise((_,reject)=>{
+                                    if(options.signal!==signal) return reject(new Error('missing signal'));
+                                    window.observedMineAbort=false;
+                                    signal.addEventListener('abort',()=>{
+                                      window.observedMineAbort=true;reject(new Error('PRIVATE_RAW_ERROR_CANARY'));
+                                    },{once:true});
+                                  });
+                                  try { return await client.send(op,body,ids,signal); }
+                                  finally { window.fetch=fetch; }
+                                }
+                                const result=await client.send(op,body,ids,signal);
+                                if(op==='cards.mine'&&mode==='hold'){
+                                  mode='normal';await new Promise(resolve=>window.releaseMine=resolve);
+                                }
+                                return result;
+                              }};
+                            },
+                          });
+                        }'''
+
+                        def sign_in(account,mode):
+                            page.evaluate(mount_mine,[descriptor,p.digest(descriptor),account,mode])
+                            self.assertFalse(page.get_by_role("heading",name="My territories").is_visible())
+                            self.assertNotIn("cards.mine",page.evaluate("()=>mineOps"))
+                            page.get_by_role("button",name="Sign in with a passkey").click()
+                            page.get_by_role("button",name="Continue on this device").click()
+
+                        page.set_viewport_size({"width":320,"height":700})
+                        sign_in(f.a,"hold")
+                        page.get_by_text("Loading your active territories…").wait_for()
+                        self.assertNotIn(number,page.content())
+                        page.wait_for_function("typeof releaseMine==='function'")
+                        page.evaluate("()=>releaseMine()")
+                        page.get_by_text("Territory "+number,exact=True).wait_for()
+                        page.get_by_text("Active · Paper",exact=True).wait_for()
+                        for protected in (ADDRESS,STREET,CANARY,own["loan_id"],own["card_id"]):
+                            self.assertNotIn(protected,page.content())
+                        self.assertTrue(page.evaluate("()=>document.documentElement.scrollWidth===innerWidth"))
+                        page.evaluate('''()=>{document.documentElement.lang='da';
+                            document.dispatchEvent(new Event('portal-language-change'));}''')
+                        page.get_by_role("heading",name="Mine distrikter").wait_for()
+                        page.get_by_text("Distrikt "+number,exact=True).wait_for()
+                        page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
+                        self.assertNotIn(number,page.content())
+                        page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+                        page.get_by_text("Distrikt "+number,exact=True).wait_for()
+                        page.get_by_role("button",name="Log ud af testen").click()
+                        page.get_by_text("Testlogin er afsluttet.").wait_for()
+                        self.assertNotIn(number,page.content())
+                        page.evaluate("()=>{unmountLogin();document.documentElement.lang='en';}")
+                        # Close while an encrypted result is in flight.
+                        # The latched result must not repaint the signed-out DOM.
+                        sign_in(f.a,"hold")
+                        page.get_by_text("Loading your active territories…").wait_for()
+                        page.wait_for_function("typeof releaseMine==='function'")
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        self.assertFalse(page.get_by_role("heading",name="My territories").is_visible())
+                        page.evaluate("()=>releaseMine()")
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        self.assertNotIn(number,page.content())
+                        page.evaluate("()=>unmountLogin()")
+                        page.evaluate("""() => {
+                            const schedule=window.setTimeout.bind(window);
+                            window.setTimeout=(fn,ms,...a)=>schedule(fn,ms===10000?250:ms,...a);
+                        }""")
+                        sign_in(second,"timeout-once")
+                        page.get_by_text("Your territories could not be loaded securely.").wait_for()
+                        self.assertTrue(page.evaluate("()=>observedMineAbort"))
+                        self.assertNotIn("PRIVATE_RAW_ERROR_CANARY",page.content())
+                        self.assertNotIn(number,page.content())
+                        page.get_by_role("button",name="Try again").click()
+                        page.get_by_text("You have no active territories.").wait_for()
+                        self.assertNotIn(number,page.content())
+                        self.assertFalse(set(page.evaluate("()=>mineOps")) &
+                                         {"cards.detail","cards.s12","cards.available"})
+                        self.assertEqual(page.evaluate("()=>[localStorage.length,sessionStorage.length]"),[0,0])
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        page.evaluate("()=>unmountLogin()")
                     finally:
                         browser.close()
             finally:

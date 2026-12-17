@@ -19,7 +19,10 @@ const words = {
     unavailable:'Denne enhed kan ikke bruge adgangsnøgler i denne visning.',
     uncertain:'Forbindelsen kunne ikke bekræftes. Tjek den lokale forbindelse, og begynd igen.',
     confirmed:'Login er bekræftet. Denne test viser ikke distriktsdata.',
-    closed:'Testlogin er afsluttet.'
+    closed:'Testlogin er afsluttet.',
+    verified:'Login er bekræftet.', mine:'Mine distrikter', mineLoading:'Henter dine aktive distrikter…',
+    mineEmpty:'Du har ingen aktive distrikter.', mineError:'Dine distrikter kunne ikke hentes sikkert.',
+    mineRetry:'Prøv igen', territory:'Distrikt', digital:'Aktivt · Digitalt', physical:'Aktivt · Papir'
   },
   en: {
     title:'Sign in to Portal', login:'Sign in with a passkey', invite:'I have an invitation',
@@ -36,16 +39,19 @@ const words = {
     unavailable:'This device cannot use passkeys in this view.',
     uncertain:'The connection could not be confirmed. Check the local connection and start again.',
     confirmed:'Sign-in confirmed. This test does not display territory data.',
-    closed:'Test sign-in ended.'
+    closed:'Test sign-in ended.',
+    verified:'Sign-in confirmed.', mine:'My territories', mineLoading:'Loading your active territories…',
+    mineEmpty:'You have no active territories.', mineError:'Your territories could not be loaded securely.',
+    mineRetry:'Try again', territory:'Territory', digital:'Active · Digital', physical:'Active · Paper'
   }
 };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[0-9a-f]{64}$/;
 const digits = /^[0-9]{8}$/;
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
-      || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -61,11 +67,20 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     </form>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
-    <p data-auth-status role="status" tabindex="-1"></p>`;
+    <p data-auth-status role="status" tabindex="-1"></p>
+    ${showMine ? `<section class="mine-territories" aria-labelledby="mine-territories-title" hidden>
+      <h2 id="mine-territories-title" data-auth-copy="mine"></h2>
+      <p data-mine-status role="status"></p>
+      <ul data-mine-list hidden></ul>
+      <button type="button" data-mine-retry data-auth-copy="mineRetry" hidden></button>
+    </section>` : ''}`;
   const q = key => root.querySelector(key);
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
+  const mine = q('.mine-territories'), mineStatus = q('[data-mine-status]');
+  const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
+  let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
   let client = null, options = null, expires = 0, timer = null, stage = 'idle', note = '', disposed = false;
 
   function paint() {
@@ -77,13 +92,83 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
+    if (!mine) return;
+    mine.hidden = stage !== 'confirmed' || !mineState;
+    mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
+    mineStatus.textContent = t[mineState] || '';
+    mineRetry.hidden = mineState !== 'mineError';
+    mineRetry.disabled = !!mineRead;
+    mineList.hidden = !mineRows.length;
+    mineList.replaceChildren(...mineRows.map(({number,type}) => {
+      const row=document.createElement('li'), label=document.createElement('strong');
+      const badge=document.createElement('span');
+      label.textContent = `${t.territory} ${number}`; badge.textContent=t[type];
+      row.append(label,badge);
+      return row;
+    }));
+  }
+  function clearMine() {
+    mineVersion++;
+    mineAbort?.abort();
+    mineRows = []; mineState = '';
+    if (mine) {
+      mine.hidden = true;
+      mineList.replaceChildren();
+      mineList.hidden = true;
+      mineStatus.textContent = '';
+    }
+  }
+  async function loadMine() {
+    if (!mine || stage !== 'confirmed' || disposed || mineRead) return;
+    const current = client, version = ++mineVersion;
+    const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
+    mineRows = []; mineState = 'mineLoading'; paint();
+    const controller = new AbortController();
+    mineAbort = controller;
+    const read = Promise.resolve().then(() => current.send('cards.mine', {}, undefined, controller.signal));
+    mineRead = read;
+    const limit = setTimeout(() => controller.abort(), 10000);
+    try {
+      const out = await read;
+      if (!live()) return;
+      if (controller.signal.aborted) throw new Error('Unconfirmed list');
+      if (!Array.isArray(out?.assignments) || Object.keys(out).length !== 1)
+        throw new Error('Unconfirmed list');
+      // B62/C17 authenticate and select the current actor server-side.
+      // Keep only the display fields, not identifiers, revisions or material.
+      mineRows = out.assignments.map(row => {
+        if (row?.status !== 'active' || typeof row.number !== 'string' ||
+            !row.number.trim() || Array.from(row.number).length > 40 ||
+            !['digital', 'physical'].includes(row.loan_type)) throw new Error('Unconfirmed assignment');
+        return {number:row.number,type:row.loan_type};
+      });
+      mineState = mineRows.length ? 'mineReady' : 'mineEmpty';
+    } catch { if (live()) mineState = 'mineError'; }
+    finally {
+      clearTimeout(limit);
+      if (mineRead === read) { mineRead = null; mineAbort = null; }
+      if (!disposed && client === current && stage === 'confirmed') paint();
+    }
+  }
+  function leaving() { clearMine(); }
+  function returned(event) {
+    if (!event.persisted || disposed || stage !== 'confirmed') return;
+    const current = client;
+    if (mineRead) mineRead.catch(() => {}).finally(() => {
+      if (client === current) loadMine();
+    });
+    else loadMine();
   }
   function drop() {
     clearTimeout(timer);
     options = null;
     expires = 0;
-    try { client?.discard(); } catch { /* A busy verified client closes at completion. */ }
-    client = null;
+    clearMine();
+    const current = client, read = mineRead;
+    client = null; mineRead = null; mineAbort = null;
+    const discard = () => { try { current?.discard(); } catch {} };
+    if (read) read.catch(() => {}).finally(discard);
+    else discard();
   }
   function reset(reason) {
     drop();
@@ -139,7 +224,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const result = await current.send('auth.complete', {credential});
       if (disposed) { try { current.discard(); } catch {} return; }
       if (result.kind !== 'authenticated') { reset('denied'); return; }
-      stage = 'confirmed'; note = 'confirmed'; paint(); logout.focus();
+      stage = 'confirmed'; note = showMine ? 'verified' : 'confirmed'; paint(); logout.focus();
+      void loadMine();
     } catch (error) {
       if (!disposed) reset(error?.name === 'NotAllowedError' ? 'cancelled'
         : error?.message === 'WEBAUTHN_UNAVAILABLE' ? 'unavailable' : 'uncertain');
@@ -161,18 +247,34 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   logout.addEventListener('click', async () => {
     if (stage !== 'confirmed') return;
     const current = client;
-    stage = 'checking'; note = ''; paint();
+    stage = 'checking'; note = ''; clearMine(); paint();
+    let wait;
     try {
+      // The B62 client handles one request at a time. Hide rows immediately
+      // and try to close the authenticated transport after the read finishes.
+      if (mineRead) await Promise.race([
+        mineRead.catch(() => {}),
+        new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
+      ]);
+      if (disposed || current !== client) return;
       const result = await current.send('session.logout');
       if (!disposed) reset(result.closed === true ? 'closed' : 'uncertain');
     } catch { if (!disposed) reset('uncertain'); }
+    finally { clearTimeout(wait); }
   });
+  mineRetry?.addEventListener('click', loadMine);
+  if (mine) {
+    window.addEventListener('pagehide', leaving);
+    window.addEventListener('pageshow', returned);
+  }
   document.addEventListener('portal-language-change', paint);
   root.hidden = false;
   paint();
   return () => {
     disposed = true; showForm(false); drop();
     document.removeEventListener('portal-language-change', paint);
+    window.removeEventListener('pagehide', leaving);
+    window.removeEventListener('pageshow', returned);
     root.replaceChildren(); root.hidden = true;
   };
 }
