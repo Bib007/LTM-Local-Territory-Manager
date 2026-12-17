@@ -98,9 +98,30 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await legacy.getByText(/Sign out and back in|History for this login is unavailable/).count(),0);
   assert.equal(await dialog(legacy).count(),0);await noInline(legacy);
   await legacy.evaluate(async()=>{await api('/api/logout',{});});await legacy.reload();
+  let historyAckFailures=0;
+  await legacy.route('**/api/profiles/since-login/ack',route=>{
+   if(route.request().postDataJSON().popup_rendered&&historyAckFailures<2){
+    historyAckFailures++;
+    return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fictional history receipt write failure'})});
+   }
+   return route.continue();
+  });
   await legacy.locator('#loginName').fill('Fiktiv ældre session');await legacy.locator('#loginPassword').fill('Fiktiv-password-123');await legacy.locator('#loginForm button').click();
   await dialog(legacy).waitFor();await noInline(legacy);
   assert.ok((await read(legacy)).previous_login_at,'First real login after a legacy lease has a verified lower bound');
+  const historyPopup=dialog(legacy),markHistory=historyPopup.locator('[data-recap-read]');
+  assert.equal(await historyPopup.locator('.recapNews').count(),0);
+  await legacy.getByText('Fictional history receipt write failure',{exact:true}).waitFor();
+  await markHistory.click();
+  await legacy.waitForFunction(()=>!document.querySelector('[data-recap-read]')?.disabled&&SinceLogin.rendered?.request===null);
+  assert.equal(historyAckFailures,2);
+  assert.ok(await historyPopup.isVisible(),'An unconfirmed history receipt keeps the modal open for retry');
+  assert.equal((await read(legacy)).read,undefined);
+  await markHistory.click();await historyPopup.waitFor({state:'hidden'});
+  const readHistory=await read(legacy);
+  assert.equal(readHistory.history_shown,true);
+  assert.equal(readHistory.read,true);
+
   let acceptLost;
   const lost=new Promise(resolve=>{acceptLost=resolve;});
   const news=await login('Fiktiv nyhedslæser',{width:390,height:844},'en','dark',null,async page=>{

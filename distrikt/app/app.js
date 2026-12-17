@@ -1293,7 +1293,7 @@ const SinceLogin={
    const rendered=this.rendered;
    if(rendered?.data===data&&rendered.node?.isConnected){
     const confirmed=await this.acknowledge(rendered);
-    if(rendered.news&&!confirmed)return;
+    if(!confirmed)return;
    }
    if(this.current()!==data||key!==this.context())return;
    await api('/api/profiles/since-login/ack',{login_at:data.login_at,mark_read:true});
