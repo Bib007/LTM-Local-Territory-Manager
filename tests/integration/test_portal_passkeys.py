@@ -593,7 +593,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,createReadyClient:async()=>{
+                            accountId,showMine:true,showMap:true,createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
                               return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
                                 mineOps.push(op);
@@ -635,6 +635,39 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.evaluate("()=>releaseMine()")
                         page.get_by_text("Territory "+number,exact=True).wait_for()
                         page.get_by_text("Active · Paper",exact=True).wait_for()
+                        # E28 reads C17 details only when the owner opens this card.
+                        self.assertNotIn("cards.detail",page.evaluate("()=>mineOps"))
+                        page.get_by_role("button",name="View map · Territory "+number).click()
+                        page.get_by_role("heading",name="Territory map · "+number).wait_for()
+                        viewport=page.get_by_role("img",name="Geographical territory boundary")
+                        viewport.wait_for()
+                        outline=page.locator("[data-map-outline]")
+                        self.assertTrue(outline.get_attribute("d").startswith("M"))
+                        transform=page.locator("[data-map-transform]")
+                        initial=transform.get_attribute("transform")
+                        page.get_by_role("button",name="Zoom in").click()
+                        self.assertIn("scale(1.25)",transform.get_attribute("transform"))
+                        viewport.press("ArrowRight")
+                        self.assertIn("translate(18 0)",transform.get_attribute("transform"))
+                        page.get_by_role("button",name="Rotate 45°").click()
+                        self.assertIn("rotate(45)",transform.get_attribute("transform"))
+                        page.get_by_role("button",name="Reset view").click()
+                        self.assertEqual(initial,transform.get_attribute("transform"))
+                        box=viewport.bounding_box()
+                        x,y=box["x"]+box["width"]/2,box["y"]+box["height"]/2
+                        page.mouse.move(x,y)
+                        page.mouse.down()
+                        page.mouse.move(x+20,y+12,steps=3)
+                        page.mouse.up()
+                        self.assertNotEqual(initial,transform.get_attribute("transform"))
+                        for size in ({"width":320,"height":700},{"width":700,"height":320}):
+                            page.set_viewport_size(size)
+                            self.assertTrue(page.evaluate("()=>document.documentElement.scrollWidth===innerWidth"))
+                            self.assertGreater(viewport.bounding_box()["height"],185)
+                        page.set_viewport_size({"width":320,"height":700})
+                        page.get_by_role("button",name="Back to My territories").click()
+                        self.assertEqual(outline.get_attribute("d"),"")
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.detail').length"),1)
                         for protected in (ADDRESS,STREET,CANARY,own["loan_id"],own["card_id"]):
                             self.assertNotIn(protected,page.content())
                         self.assertTrue(page.evaluate("()=>document.documentElement.scrollWidth===innerWidth"))
@@ -646,7 +679,10 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertNotIn(number,page.content())
                         page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
                         page.get_by_text("Distrikt "+number,exact=True).wait_for()
+                        page.get_by_role("button",name="Vis kort · Distrikt "+number).click()
+                        page.get_by_role("img",name="Distriktets geografiske afgrænsning").wait_for()
                         page.get_by_role("button",name="Log ud af testen").click()
+                        self.assertEqual(outline.get_attribute("d"),"")
                         page.get_by_text("Testlogin er afsluttet.").wait_for()
                         self.assertNotIn(number,page.content())
                         page.evaluate("()=>{unmountLogin();document.documentElement.lang='en';}")
