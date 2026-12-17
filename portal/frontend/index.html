@@ -3,16 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LTM Portal - udvikling</title>
+  <title>LTM Portal · udvikling</title>
   <link rel="stylesheet" href="/portal.css">
   <script type="module" src="/portal.js"></script>
 </head>
 <body>
-  <main>
-    <p class="tag">LTM 2.0.0 / A06</p>
-    <h1>Portalens udviklingsmiljø</h1>
-    <p>Kun syntetiske testdata. Ingen adgang til LTM Desktop, login, kortudlevering eller IB.</p>
-    <p id="status" role="status">Kontrollerer lokal service...</p>
+  <a class="skip" href="#overview" data-copy="skip">Gå til indhold</a>
+  <header class="shell-header">
+    <div class="frame header-inner">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">L</span>LTM Portal</a>
+      <nav class="navigation" aria-label="Portalnavigation" data-aria="navigation">
+        <a href="#overview" data-copy="overview">Overblik</a>
+        <a href="#help" data-copy="help">Hjælp</a>
+      </nav>
+      <label class="locale"><span data-copy="language">Sprog</span>
+        <select id="language"><option value="da" lang="da">Dansk</option><option value="en" lang="en">English</option></select>
+      </label>
+    </div>
+  </header>
+  <main class="frame content">
+    <section id="overview" tabindex="-1" aria-labelledby="overview-title" class="hero">
+      <p class="eyebrow" data-copy="eyebrow">LTM 2.0.0 · TESTMILJØ</p>
+      <h1 id="overview-title" data-copy="title">Portalens udviklingsmiljø</h1>
+      <p data-copy="intro">Her kan du afprøve portalens ramme med fiktive testdata. Der er endnu ingen loginvisning eller adgang til distriktskort.</p>
+    </section>
+    <div class="panels">
+      <section class="panel" aria-labelledby="status-title">
+        <h2 id="status-title" data-copy="service">Servicestatus</h2>
+        <p id="status" role="status" data-state="loading">Kontrollerer lokal service…</p>
+        <button id="retry" type="button" data-copy="retry" hidden>Prøv igen</button>
+      </section>
+      <section id="help" class="panel" tabindex="-1" aria-labelledby="help-title">
+        <h2 id="help-title" data-copy="helpTitle">Hjælp til testmiljøet</h2>
+        <p data-copy="helpBody">Brug en lokal testinstallation. Indtast ikke rigtige navne eller adresser. Hvis servicen ikke svarer, kan du prøve igen, når den er startet.</p>
+      </section>
+    </div>
   </main>
+  <footer class="frame footer"><p data-copy="footer">Lokal udvikling · Ikke til drift</p></footer>
 </body>
 </html>
