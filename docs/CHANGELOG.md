@@ -1,5 +1,15 @@
 # Ændringslog
 
+## 1.16.0-beta.5 · 2026-12-17
+
+- **Forløb efter login:** Vis kun relevant aktivitet eller nye funktioner. Opsummeringen har separate tællere, detaljer åbner ved valg, og ældre huskede login får vejledning, hvis deres interval ikke blev gemt.
+- **Historik:** Se resultat på nye registreringer, hvor det er kendt. Afsluttede udlån viser, om de er gennemgået, og kan rettes med de eksisterende rettigheder og gendannelsesmuligheder.
+- **KTM og rapporter:** Registrér et kommende besøg som planlagt uden at tælle det som gennemført. Se flere tidligere besøg i rapporter og på forsiden.
+- **Mål på forsiden:** Vælg separate vejledende mål for ældste ledige kort og gennemsnitlig udlånstid, og opret opgaver om at følge op. Målene ændrer ikke udlånsreglerne.
+- **Daglig brug:** Bedre plads til knapper på mobil, synlig indlæsning af opfølgninger og lokale data, og en liste over op til 25 kort tættere på fristen. Afgrænsningshåndtag kan flyttes rundt om hjørnerne.
+- **Aktivitet:** Nyligt aktive findes under Brugsstatistik. Korte beskeder skelner mellem login, udlogning og inaktivitet uden gentagelser ved almindelige statusopdateringer.
+- **Overture:** Brug den konfigurerede HTTPS-proxy til kortdata. Midlertidige kildefejl forsøges igen inden for en fast grænse og vises tydeligere, hvis de fortsætter.
+
 ## 1.16.0-beta.4 · 2026-12-17
 
 - **Indstillinger:** Find forbindelser, eksport og backup lettere. Oprydningen ændrer ikke dine gemte indstillinger.

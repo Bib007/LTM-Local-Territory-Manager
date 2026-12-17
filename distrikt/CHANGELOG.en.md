@@ -1,5 +1,15 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.5 · 2026-12-17
+
+- **After signing in:** Show only relevant activity or product news. The recap has separate counters, details open on request, and older remembered sessions get guidance if their login interval was not saved.
+- **History:** Show the recorded result for new entries when known. Returned assignments show whether the territory was completed and can be corrected with existing permissions and recovery options.
+- **CO visits and reports:** Record a future visit as scheduled without counting it as completed. See more past visits in reports and on the home page.
+- **Dashboard targets:** Set separate guidance targets for the oldest available territory and average time on loan, and create tasks to review them. Targets do not change lending rules.
+- **Daily use:** More room for buttons on phones, visible loading for follow-ups and local data, and a list of up to 25 territories nearing the threshold. Split handles can move around corners.
+- **Activity:** View recently active accounts under Usage statistics. Dismissible notices distinguish sign-in, sign-out and inactivity without repeating routine status updates.
+- **Overture:** Use the configured HTTPS proxy for map data. Temporary source failures are retried within a fixed budget and reported more clearly if they persist.
+
 ## 1.16.0-beta.4 · 2026-12-17
 
 - **Settings:** Connections, exports and backups are easier to find. Saved settings are unchanged.
