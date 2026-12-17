@@ -1212,7 +1212,8 @@ const SinceLogin={
   const events=this.events(data),news=this.news(lang);
   if(data?.login_at&&(data.read||!events.length)&&!news)return '';
   let body='';
-  if(status==='error'||(data&&!data.login_at))body=`<p class="hint" role="status">${t('Historikken for dette login er ikke tilgængelig.','History for this login is unavailable.')}</p><button type="button" data-recap-retry>${t('Prøv igen','Try again')}</button>`;
+  if(status==='ready'&&data?.login_at===null)body=`<p class="hint" role="status">${t('Der er ikke gemt et logininterval for denne session. Log ud og ind igen for at se ændringer fremover.','No login interval was saved for this session. Sign out and back in to see changes going forward.')}</p>`;
+  else if(status==='error'||(data&&!data.login_at))body=`<p class="hint" role="status">${t('Historikken for dette login er ikke tilgængelig.','History for this login is unavailable.')}</p><button type="button" data-recap-retry>${t('Prøv igen','Try again')}</button>`;
   else if(!data)body=`<p class="hint" role="status">${t('Henter ændringer…','Loading changes…')}</p>`;
   else if(data.first_login)body=`<p class="hint">${t('Dette er dit første login. Fremover vises ændringer siden dit forrige login her.','This is your first login. Changes since your previous login will appear here.')}</p>`;
   else if(!data.read&&events.length){
