@@ -586,8 +586,7 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .sinceLogin h2{margin-top:0}.recapTimeline{margin-top:8px}.recapTimeline>summary{cursor:pointer;font-weight:600}
 /* Release highlights come first, but the activity timeline remains separate. */
 .recapReleaseHighlights{margin:0 0 18px;padding:clamp(10px,2.6vw,16px);border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--link) 14%,var(--surface2)),var(--surface2) 70%);overflow-wrap:anywhere}
-.recapReleaseHeading{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-bottom:12px}
-.recapReleaseVersion{border:1px solid color-mix(in srgb,var(--link) 44%,var(--line));border-radius:20px;padding:2px 9px;color:var(--link);font-size:.77rem;font-weight:800;letter-spacing:.04em}
+.recapReleaseHeading{margin-bottom:12px}
 .recapReleaseHeading h3{margin:0;font-size:clamp(1.15rem,4vw,1.42rem)}
 .recapReleaseGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
 .recapNews{padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}

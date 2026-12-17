@@ -7,13 +7,13 @@ for(const version of ['1.16.0-beta.3','1.16.0-beta.10','1.16.0']){
  const danish=news.render(version,{has:all}),english=news.render(version,{lang:'en',has:all});
  assert.match(danish,/Søg efter specifik forkynder/);
  assert.match(danish,/<article class="recapNews">/);
- assert.match(danish,/Nyt i 1\.16/);
- assert.match(english,/New in 1\.16/);
+ assert.match(danish,/<h3 id="recapReleaseHeading">Nyt i version 1\.16<\/h3>/);
+ assert.match(english,/<h3 id="recapReleaseHeading">New in version 1\.16<\/h3>/);
  assert.match(english,/Search for a specific publisher/);
  assert.match(english,/Territory desk/);
  assert.match(danish,/publisher-button-da\.png/);
  assert.match(english,/publisher-button-en\.png/);
- for(const html of [danish,english])assert.doesNotMatch(html,/data-action="publisher-cards"/);
+ for(const html of [danish,english])assert.doesNotMatch(html,/data-action="publisher-cards"|recapReleaseVersion/);
  assert.equal(news.render(version,{has:(...rights)=>!rights.includes('publishers.view')}),'');
 }
 assert.doesNotMatch(news.render('1.16.0-beta.4',{has:all}),/To grænser/);

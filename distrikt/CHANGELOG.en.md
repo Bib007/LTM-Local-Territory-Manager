@@ -1,5 +1,10 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.10 · 2026-12-17
+
+- **Sign-in and loading:** The LTM logo is slightly larger on wide screens. Mobile layout and congregation-name privacy are unchanged.
+- **Highlights:** The pop-up now says “New in version 1.16” without a duplicate version badge.
+
 ## 1.16.0-beta.9 · 2026-12-17
 
 - **Activity:** Reopening after leaving LTM is recorded and announced without being confused with a new sign-in. Leaving LTM notices also show a ten-second countdown. Usage statistics show the latest 200 events with more space between entries.
