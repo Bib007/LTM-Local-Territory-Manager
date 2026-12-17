@@ -26,6 +26,8 @@ jobs:
       - run: python -m pip check
       - name: D24-R1 focused reconciliation regressions
         run: python -m unittest discover -s tests/integration -p test_portal_d21_durable_sync.py -k d24_r1 -v
+      - name: D66 focused synchronization regressions
+        run: python -m unittest discover -s tests/integration -p test_portal_d21_durable_sync.py -k d66 -v
       - run: python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
       - name: A05 exact contract regression
         run: |

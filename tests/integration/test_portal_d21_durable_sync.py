@@ -26,16 +26,20 @@ from zoneinfo import ZoneInfo
 
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
-from desktop_inbox import prepare_portal_poll, adopt_portal_poll, OutboxQuarantined
+from desktop_inbox import prepare_portal_poll, adopt_portal_poll, OutboxQuarantined, reject_ib_note, decide_ib_case
+from desktop_directory import publish as publish_directory
+from profile_accounts import ProfileAccounts
+from profile_recap import overdue_on
 import desktop_outbox as d20_guard
 from distrikt.app.assignment_sync import (capture_synthetic_snapshot, read_synthetic_batch,
                                            prepare_synthetic_exchange, accept_synthetic_ack)
-from portal.access_policy import AccessDenied, AccessPolicy, Freshness, Session
+from portal.access_policy import AccessDenied, AccessPolicy, Freshness, OverdueDeadline, Session, DESKTOP_CALENDAR_RULE
 from portal.account_administration import AccountAdministration, AccountCommand, EmergencyStopCommand
 from portal.assignment_inbox import SyntheticInbox, _read_guard
 from portal.card_assignments import CardAssignments, DesktopEvidence, _load, _pack
-from portal.card_delivery import ProtectedCardDelivery
-from portal.ib import IBChanges
+from portal.card_delivery import ProtectedCardDelivery, FrontApproval
+from portal.ib import IBChanges, IBResultApproval
+from portal.s12_pdf import static_pdf
 from portal.content_transport import VerifiedEnvelope
 from portal.fixtures import fixture_id, generate
 from portal.peer_pairing import Quarantined
@@ -83,8 +87,8 @@ class CommittedSource:
         assert len(self.events) == state["stream_sequence"]
         for index,event in enumerate(snapshot["events"]):
             payload,kind = event["payload"],event["event_type"]
-            card = payload["card_id"]
             if kind == "reservation.freeze":
+                card = payload["card_id"]
                 trio = snapshot["events"][index:index+3]
                 assert len(trio) == 3 and [e["event_type"] for e in trio] == [
                     "reservation.freeze","card.projection.upsert","reservation.grant"]
@@ -102,8 +106,10 @@ class CommittedSource:
                     assert cards[card] == ["reserved",payload["card_revision"],grant["projection_revision"]]
                 self.handover.update((_pack(event),_pack(trio[2])))
             if kind in ("card.projection.upsert","physical.loan.project"):
+                card = payload["card_id"]
                 if cards[card][1:] == [payload["card_revision"],payload["projection_revision"]]:
-                    minimal = dict(payload,card={"base":payload["card"]["base"]})
+                    minimal = {key:value for key,value in payload.items() if key not in ("ib_count","ib_entries")}
+                    minimal["card"] = {"base":payload["card"]["base"]}
                     self.projections[_pack(minimal)] = self.freshness
 
     def check(self):
@@ -131,6 +137,30 @@ class CommittedSource:
         assert all(row[0] == seq for seq,row in enumerate(rows,1))
         return ClosingAckEvidence(self.binding.portal_id,self.binding.desktop_id,self.binding.epoch_id,raw,self.freshness)
 
+    def verify_front(self, raw):
+        self.check()
+        if not self.fixture.ib_enabled:
+            return None
+        for event in self.events.values():
+            if event["event_type"] in ("card.projection.upsert","physical.loan.project") and _pack(event["payload"]) == raw:
+                return FrontApproval(hashlib.sha256(raw).hexdigest(),
+                    event["payload"]["card"]["s12_front"]["content_sha256"],True,self.freshness)
+        return None
+
+    def verify_ib_result(self, raw, original_raw):
+        self.check()
+        if not self.fixture.ib_enabled or raw not in self.events:
+            return None
+        event, original = self.events[raw], _load(original_raw)
+        original_digest = hashlib.sha256(original_raw).hexdigest()
+        for result, submitted, actor in self.snapshot["ib_decisions"]:
+            if (event["event_id"],original_digest) == (result,submitted):
+                update = self.snapshot["ib_updates"].get(result)
+                return IBResultApproval(hashlib.sha256(raw).hexdigest(),original["event_id"],
+                    original["payload_sha256"],actor != "automatic-address",self.freshness,
+                    update.encode() if update is not None else None)
+        return None
+
     def projection_freshness(self, raw):
         self.check()
         return self.projections.get(raw)
@@ -139,9 +169,51 @@ class CommittedSource:
         self.check()
         if ((installation,epoch) == (self.binding.portal_id,self.binding.epoch_id)
                 and (state.account_id,state.publisher_id) in self.fixture.accounts
-                and state.revision == 1 and state.enabled and not state.local_deny):
-            return self.freshness
+                and state.enabled and not state.local_deny):
+            current = [e for e in self.events.values() if e["event_type"] in ("authorization.snapshot","account.disable")
+                       and e["payload"]["account_id"] == state.account_id]
+            if not current and state.revision == 1:
+                return self.freshness
+            if current and current[-1]["event_type"] == "authorization.snapshot":
+                data = current[-1]["payload"]
+                if (state.revision,state.role,state.group_id) == (data["auth_revision"],data["role"],data["group_id"]):
+                    expiry = datetime.fromisoformat(data["expires_at"])
+                    return replace(self.freshness,expires_at=min(expiry,self.freshness.expires_at))
         return None
+
+    def verify_account_event(self,raw,command,installation,epoch):
+        self.check()
+        event = self.events.get(raw)
+        return (event is not None and event["event_id"] in self.snapshot["directory_admin"]
+                and (installation,epoch) == (self.binding.portal_id,self.binding.epoch_id)
+                and event["payload"]["account_id"] == command.account_id
+                and event["payload"]["auth_revision"] == command.revision)
+
+    def verify_group_projection(self,raw):
+        self.check()
+        event = self.events.get(raw)
+        if event is None:
+            return None
+        group = event["payload"]["group_id"]
+        current = [e for e in self.events.values() if e["event_type"] == "group.status.project"
+                   and e["payload"]["group_id"] == group]
+        if current and current[-1] == event and event["event_id"] in self.snapshot["directory_admin"]:
+            return DesktopEvidence(self.freshness)
+        return None
+
+    def overdue_deadline(self,group_id,group_revision,publisher_id,card_id,loan_type,issued_date,as_of,cycle_start):
+        self.check()
+        if loan_type != "physical":
+            return None
+        loans = [e["payload"] for e in self.events.values() if e["event_type"] == "physical.loan.project"
+                 and (e["payload"]["publisher_id"],e["payload"]["card_id"],e["payload"]["issued_date"]) ==
+                     (publisher_id,card_id,issued_date)]
+        if not loans or (cycle_start is not None and loans[-1]["cycle_start"] != cycle_start):
+            return None
+        cycle_start = loans[-1]["cycle_start"]
+        deadline = overdue_on(cycle_start)-timedelta(days=1)
+        return OverdueDeadline(group_id,group_revision,publisher_id,card_id,loan_type,issued_date,
+                               cycle_start,as_of,deadline.isoformat(),DESKTOP_CALENDAR_RULE,1,1,self.freshness)
 
     def verify_state(self,state):
         self.check()
@@ -162,36 +234,28 @@ class CommittedSource:
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
-        self.CONTRACT_VERSION = "2.0.0" if self._testMethodName.startswith(("test_d23_v2_","test_d24_")) else "1.0.0"
+        lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
+        self.ib_enabled = self._testMethodName.startswith("test_d66_c65_")
+        ib_updates = self._testMethodName.startswith("test_d66_c65_r2_")
+        self.directory_enabled = self._testMethodName.startswith("test_d66_directory_")
+        self.CONTRACT_VERSION = "2.0.0" if lifecycle or self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
         if self._testMethodName == "test_d23_v2_service_year_split_return_delayed_sync":
             instant = datetime(date.today().year-1,8,31,21,59,50,tzinfo=timezone.utc)
             self.fixture_now = int(instant.timestamp())
-            self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
             self.pins = d19.fixture.material(self.folder,valid_from=instant-timedelta(days=1))
         super().setUp()
         self.credential = self.pair()
         self.dstream,self.pstream = uid(),uid()
         self.witness_key = secrets.token_bytes(32)
-        listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
-        listener.bind(("127.0.0.1",0))
-        listener.listen(1)
-        listener.settimeout(5)
-        local = self.local_binding(self.credential,listener.getsockname()[1])
+        self.listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
+        self.listener.bind(("127.0.0.1",0))
+        self.listener.listen(1)
+        self.listener.settimeout(5)
+        local = self.local_binding(self.credential,self.listener.getsockname()[1])
         self.desktop.provision(local,**self.signed_local("pair",local))
         self.tls = self.acceptor("portal")
-        def accept():
-            raw,_ = listener.accept()
-            raw.settimeout(5)
-            try:
-                return self.tls.wrap(raw,binding=self.binding,credential_id=self.credential)
-            except BaseException:
-                raw.close()
-                raise
-        pool = self.enterContext(ThreadPoolExecutor(max_workers=1))
-        future = pool.submit(accept)
-        self.client = self.enterContext(self.local_connect(self.credential))
-        self.server = self.enterContext(future.result(timeout=5))
-        self.client.settimeout(5)
+        self.connect_desktop()
         self.accounts = [(fixture_id("account",i),fixture_id("publisher",i)) for i in (1,2)]
         with closing(sqlite3.connect(self.path,isolation_level=None)) as db:
             db.execute("PRAGMA foreign_keys=ON")
@@ -211,10 +275,26 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                                                       "temporary":True,"kind":"By"})["id"]
             self.physical = store.mutate("card.save",{"number":"D21-P","name":"TEST-D21-PHYSICAL",
                                                        "temporary":True,"kind":"By"})["id"]
-            self.publisher = store.mutate("publisher.save",{"name":"TEST-D21-PUBLISHER"})["id"]
+            person = {"name":"TEST-D21-PUBLISHER"}
+            directory_groups, publisher_ids, directory_accounts = (), {}, {}
+            if self.directory_enabled:
+                fixture_data = generate("small")
+                directory_groups = [(group["group_id"],group["label"],120) for group in fixture_data["groups"]]
+                groups = {group[0]:group[1] for group in directory_groups}
+                person.update(group=directory_groups[0][1],group_role="assistant",contact_phone="+4512345678")
+                for publisher in fixture_data["publishers"][1:]:
+                    values = dict(name=publisher["label"],group=groups[publisher["group_id"]])
+                    if publisher["publisher_id"] == self.accounts[1][1]:
+                        values["group_role"] = "overseer"
+                    person_id = store.mutate("publisher.save",values)["id"]
+                    publisher_ids[person_id] = publisher["publisher_id"]
+                    if "group_role" in values:
+                        directory_accounts[person_id] = (publisher["publisher_id"],self.accounts[1][0])
+            self.publisher = store.mutate("publisher.save",person)["id"]
             store.mutate("loan.issue",{"card_id":self.physical,"publisher_id":self.publisher,
                                        "date":date.today().isoformat(),"initial":True})
             account,publisher = self.accounts[0]
+            self.ib_address = uid() if ib_updates else None
             guarded_cards = [(self.digital,"desktop"),(self.physical,"desktop")]
             self.digital_cards = [self.digital]
             if self._testMethodName == "test_d24_r1_three_returns_shared_ack_lost_reply_and_restart":
@@ -225,9 +305,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     guarded_cards.append((local,"desktop"))
             fixture.provision(store,guarded_cards,
                 identity=(*self.binding.identity()[:3],self.dstream),
-                account_mappings={self.publisher:(publisher,account)},delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
-                inbound=self._testMethodName.startswith(('test_d23_','test_d24_')),contract_version=self.CONTRACT_VERSION,
-                reconciliation=self._testMethodName.startswith("test_d24_"))
+                account_mappings={self.publisher:(publisher,account)} | directory_accounts,
+                delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
+                inbound=lifecycle or self._testMethodName.startswith('test_d23_'),
+                contract_version=self.CONTRACT_VERSION,reconciliation=lifecycle,
+                ib_front=static_pdf(b"BT /F1 14 Tf 30 40 Td (TEST-D66) Tj ET\n") if self.ib_enabled else None,
+                directory_groups=directory_groups,publisher_ids=publisher_ids,
+                ib_addresses=[(self.digital,self.ib_address,1,"TEST-D66 Address 1")] if ib_updates else ())
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
@@ -239,9 +323,26 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         return BoundPortalTLS(ca_file=self.folder/"ca.pem",cert_file=self.folder/(name+".pem"),
                               key_file=self.folder/(name+".key"))
 
+    def connect_desktop(self):
+        def accept():
+            raw,_ = self.listener.accept()
+            raw.settimeout(5)
+            try:
+                return self.tls.wrap(raw,binding=self.binding,credential_id=self.credential)
+            except BaseException:
+                raw.close()
+                raise
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(accept)
+            self.client = self.enterContext(self.local_connect(self.credential))
+            self.server = self.enterContext(future.result(timeout=5))
+        self.client.settimeout(5)
+
     def new_inbox(self, *, binding=None, credential=None, tls=None):
         return SyntheticInbox(self.path,self.registry,binding or self.binding,credential or self.credential,
-                              self.dstream,self.pstream,witness_key=self.witness_key,tls=tls or self.tls)
+                              self.dstream,self.pstream,witness_key=self.witness_key,tls=tls or self.tls,
+                              synthetic_ib_enabled=self.ib_enabled)
 
     def extra_socket(self, *, acceptor=None, binding=None, credential=None, client_name="desktop",
                      context=None, return_pair=False):
@@ -1668,7 +1769,16 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.deliver(source,self.exchange(source,4,4))
         self.assertEqual(len(self.store.all("completions")),1)
         loan = self.store.active_loan(self.physical)
-        self.store.mutate("loan.finish",dict(id=loan["id"],date=date.today().isoformat(),complete=False,retain=False))
+
+        class DesktopDay(date):
+            @classmethod
+            def today(cls):
+                return cls.fromisoformat(loan["cycle_start"])
+
+        # Model the paper return on the already committed cycle day, even
+        # when the test worker's local calendar is behind Copenhagen.
+        with patch("store.date",DesktopDay):
+            self.store.mutate("loan.finish",dict(id=loan["id"],date=loan["cycle_start"],complete=False,retain=False))
         source = self.witness()
         self.deliver(source,self.exchange(source,5,5))
         with self.assertRaises(AccessDenied):
@@ -1777,6 +1887,566 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         loan = self.store.active_loan(self.digital)
         external = self.store.db.execute("SELECT object_id FROM d20_objects WHERE module='loans' AND local_id=?",(loan["id"],)).fetchone()[0]
         return dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
+
+    def test_d66_c64_offline_return_interrupted_import_and_lost_ack(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        digital = source.snapshot["events"][1]["payload"]
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        self.client.close()
+        self.server.close()
+        self.store.close()
+
+        def offline(operation,evidence,actor=0):
+            return self.inbox.offline_domain(operation,session=self.session(actor),evidence=evidence)
+
+        claim = self.claim_evidence(source,digital)
+        claimed = offline("claim",claim)
+        self.assertEqual(offline("claim",claim),claimed)
+        with self.assertRaises(AccessDenied):
+            offline("claim",self.claim_evidence(source,digital),actor=1)
+        day = self.d23_v2_day()
+        retain = self.d22_action_evidence(source,digital,"loans.retain",completion_date=day)
+        offline("retain",retain)
+        with self.assertRaises(AccessDenied):
+            offline("return",self.d22_action_evidence(source,digital,"loans.return",complete=True,
+                completion_date=day))
+        returned = self.d22_action_evidence(source,digital,"loans.return",complete=True,
+            loan_revision=2,cycle_revision=2,completion_date=day)
+        closed = offline("return",returned)
+        self.assertEqual(offline("return",returned),closed)
+        loan_id = claimed["loan_id"]
+        with closing(sqlite3.connect(self.path)) as db:
+            history = db.execute("SELECT o.envelope FROM c64_outbox o JOIN events e ON e.event_id=o.event_id "
+                                 "ORDER BY e.stream_sequence").fetchall()
+        events = [_load(row[0]) for row in history]
+        self.assertEqual([e["event_type"] for e in events],
+                         ["digital.claim","digital.retain","digital.return"])
+
+        self.store = d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+        self.tls = self.acceptor("portal")
+        self.inbox = self.new_inbox()
+        self.connect_desktop()
+        source = self.witness()
+        poll,raw,receipt = self.d24_poll(source,0)
+        original = d20_guard._Ticket.before_commit
+
+        def interrupt_return(ticket):
+            if ticket.inbound_result[0]["event_type"] == "digital.return":
+                raise RuntimeError("interrupted before Desktop return commit")
+            original(ticket)
+
+        with patch.object(d20_guard._Ticket,"before_commit",interrupt_return):
+            with self.assertRaisesRegex(RuntimeError,"interrupted before Desktop return commit"):
+                adopt_portal_poll(poll,raw,receipt)
+        prefix = adopt_portal_poll(*self.d24_poll(source,0,maximum=2))
+        self.assertEqual(prefix["contiguous_sequence"],2)
+        self.assertEqual(len(self.store.all("completions")),1)
+        with self.assertRaises(AccessDenied):
+            self.d24_ack(dict(prefix,contiguous_sequence=3,committed_watermark=3))
+        self.d24_ack(prefix)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",
+                                               (self.digital,)).fetchone()[0],"reserved")
+
+        self.d24_r1_reopen()
+        closure = adopt_portal_poll(*self.d24_poll(self.witness(),2))
+        self.assertEqual(closure["contiguous_sequence"],3)
+        self.assertNotEqual(closure["commit_id"],prefix["commit_id"])
+        message,reply = self.d24_ack(closure,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),message),reply)
+        surrender = adopt_portal_poll(*self.d24_poll(self.witness(),3))
+        self.assertEqual(surrender["contiguous_sequence"],4)
+        self.d24_ack(surrender)
+        source = self.witness()
+        release = self.exchange(source,4,4)
+        reply = self.deliver(source,release,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),release),reply)
+
+        self.assertIsNone(self.store.active_loan(self.digital))
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM d20_cards WHERE local_id=?",
+                                               (self.digital,)).fetchone()[0],"desktop")
+        imported = self.store.db.execute("SELECT envelope,completion_id FROM d23_inbox "
+                                         "ORDER BY sequence").fetchall()
+        self.assertEqual([(row[0].encode(),) for row in imported[:3]],history)
+        self.assertEqual([row[1] for row in imported[:3]],
+                         [None]+[e["payload"]["completion_id"] for e in events[1:]])
+        self.assertEqual(len(self.store.all("completions")),2)
+        from pdf_export import allocation_rows
+        service_day = date.fromisoformat(day)
+        report = allocation_rows(self.store.state(),service_day.year+int(service_day.month>=9))
+        number = self.store.require("cards",self.digital)["number"]
+        self.assertEqual([a["completed"] for row in report if row["number"]==number
+                          for a in row["allocations"]],[day,day])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT active,loan_revision,cycle_revision,return_event_id "
+                "FROM c64_loans WHERE loan_id=?",(loan_id,)).fetchall(),[(0,3,2,events[2]["event_id"])])
+            self.assertEqual(db.execute("SELECT state FROM c64_reservations WHERE card_id=?",
+                (digital["card_id"],)).fetchone(),("in_box",))
+            self.assertEqual(db.execute("SELECT envelope FROM c64_outbox o JOIN events e "
+                "ON e.event_id=o.event_id WHERE e.stream_sequence<=3 ORDER BY e.stream_sequence").fetchall(),history)
+            self.assertEqual(db.execute("SELECT count(*) FROM c64_closures WHERE release_event_id IS NOT NULL"
+                ).fetchone(),(1,))
+
+    def test_d66_c65_mixed_journal_and_admin_rejection_after_return(self):
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3),adopt=True)
+        digital = source.snapshot["events"][1]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        material = self.material_evidence(source,digital)
+        day = self.d23_v2_day()
+        note = dict(_load(material.body),note="TEST-D66 note",ib_date=day,idempotency_key=uid())
+        evidence = replace(material,operation="ib.note.requests",body=_pack(note),payload_sha256=digest(note))
+        with self.assertRaises(AccessDenied):
+            self.domain(source,evidence.operation,evidence=evidence,index=1)
+        submitted = self.domain(source,evidence.operation,evidence=evidence)
+        self.assertEqual(self.domain(source,evidence.operation,evidence=evidence),submitted)
+        other = dict(note,note="TEST-D66 conflicting replay")
+        with self.assertRaises(AccessDenied):
+            self.domain(source,evidence.operation,evidence=replace(evidence,body=_pack(other),payload_sha256=digest(other)))
+        for operation, extra in (("ib.delete.requests", {}), ("ib.date.requests", {"new_date":day})):
+            body = dict(_load(material.body),ib_id=uid(),expected_ib_revision=1,idempotency_key=uid(),**extra)
+            with self.assertRaises(AccessDenied):
+                self.domain(source,operation,evidence=replace(material,operation=operation,
+                    body=_pack(body),payload_sha256=digest(body),request_id=uid(),operation_id=uid()))
+
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        poll,raw,receipt = self.d24_poll(source,0)
+        events = _load(raw)["result"]["batch"]["events"]
+        self.assertEqual([e["event_type"] for e in events], ["digital.claim","ib.note.request","digital.return"])
+        original = d20_guard._Ticket.before_commit
+
+        def interrupt_case(ticket):
+            if ticket.inbound_result[0]["event_type"] == "ib.note.request":
+                raise RuntimeError("interrupted before IB intake commit")
+            original(ticket)
+
+        with patch.object(d20_guard._Ticket,"before_commit",interrupt_case):
+            with self.assertRaisesRegex(RuntimeError,"interrupted before IB intake commit"):
+                adopt_portal_poll(poll,raw,receipt)
+        prefix = adopt_portal_poll(*self.d24_poll(source,0,maximum=1))
+        self.assertEqual(prefix["contiguous_sequence"],1)
+        with self.assertRaises(AccessDenied):
+            self.d24_ack(dict(prefix,contiguous_sequence=3,committed_watermark=3))
+        self.d24_ack(prefix)
+        self.d24_r1_reopen()
+        closure = adopt_portal_poll(*self.d24_poll(self.witness(),1))
+        self.assertEqual(closure["contiguous_sequence"],3)
+        self.assertEqual(adopt_portal_poll(*self.d24_poll(self.witness(),1)),closure)
+        self.assertEqual([row[0].encode() for row in self.store.db.execute(
+            "SELECT envelope FROM d23_inbox ORDER BY sequence")], [_pack(event) for event in events])
+        self.assertEqual([tuple(row) for row in self.store.db.execute("SELECT case_id,sequence,result_event_id FROM d66_ib_cases")],
+                         [(submitted["case_id"],2,None)])
+        self.d24_deny_paper()
+
+        acknowledged, ack_reply = self.d24_ack(closure,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),acknowledged),ack_reply)
+        surrender = adopt_portal_poll(*self.d24_poll(self.witness(),3))
+        self.assertEqual(surrender["contiguous_sequence"],4)
+        self.d24_ack(surrender)
+        self.assertIsNone(self.store.active_loan(self.digital))
+
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Admin","Fictional test password 20!")
+        token = accounts.login("TEST-D66 Admin","Fictional test password 20!","TEST-D66")
+        role = accounts.save_role(token,"TEST-D66 Member",["ib.view"])
+        accounts.save_user(token,"TEST-D66 Member",[role],password="Another fixture password 20!")
+        member = accounts.login("TEST-D66 Member","Another fixture password 20!","TEST-D66-member")
+        event = events[1]
+        decision = dict(case_id=submitted["case_id"],request_event_id=event["event_id"],
+                        request_payload_sha256=event["payload_sha256"])
+        with self.assertRaises(OutboxQuarantined):
+            reject_ib_note(self.store,accounts,member,**decision)
+        with self.assertRaises(OutboxQuarantined):
+            reject_ib_note(self.store,accounts,token,**dict(decision,request_event_id=uid()))
+        result_id = reject_ib_note(self.store,accounts,token,**decision)
+        self.d24_r1_reopen()
+        self.assertEqual(reject_ib_note(self.store,accounts,token,**decision),result_id)
+        source = self.witness()
+        result = self.exchange(source,4,5)
+        self.assertEqual([e["event_type"] for e in result["body"]["batch"]["events"]],
+                         ["reservation.release","ib.case.result"])
+        with patch.object(source,"verify_ib_result",return_value=None):
+            with self.assertRaises(AccessDenied):
+                self.deliver(source,result)
+        reply = self.deliver(source,result,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),result,adopt=True),reply)
+        status = dict(_load(material.body),case_id=submitted["case_id"])
+        with self.assertRaises(AccessDenied):
+            self.domain(self.witness(),"ib.cases",evidence=replace(material,operation="ib.cases",
+                body=_pack(status),payload_sha256=digest(status)))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT status,case_revision FROM c65_cases").fetchall(),[("rejected",2)])
+            self.assertEqual(db.execute("SELECT event_id FROM c65_inbound_receipts").fetchall(),[(result_id,)])
+            self.assertEqual(db.execute("SELECT last_sequence FROM c16_source").fetchone(),(5,))
+        self.assertEqual(self.store.all("ib"),[])
+
+    def test_d66_c65_r2_authoritative_updates_and_historical_delete(self):
+        source,digital = self.d23_claim()
+        material = self.material_evidence(source,digital)
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 IB","Fictional test password 20!")
+        token = accounts.login("TEST-D66 IB","Fictional test password 20!","TEST-D66")
+        today = self.d23_v2_day()
+        earlier = (date.fromisoformat(today)-timedelta(days=1)).isoformat()
+
+        def submit(operation, **fields):
+            body = dict(_load(material.body),idempotency_key=uid(),**fields)
+            evidence = replace(material,operation=operation,request_id=uid(),operation_id=uid(),
+                               body=_pack(body),payload_sha256=digest(body))
+            return self.domain(self.witness(),operation,evidence=evidence)
+
+        def entries(binding=material):
+            listed = self.domain(self.witness(),"ib_list",evidence=_load(binding.body))
+            self.assertFalse(listed["requires_refresh"])
+            return listed["entries"]
+
+        def decide(event, approve=True):
+            return decide_ib_case(self.store,accounts,token,case_id=event["payload"]["case_id"],
+                request_event_id=event["event_id"],request_payload_sha256=event["payload_sha256"],approve=approve)
+
+        def last_submission(poll):
+            return _load(poll[1])["result"]["batch"]["events"][-1]
+
+        def deliver_next(*, drop=False):
+            source = self.witness()
+            current = self.snapshot_portal()["c16_source"][0][3]
+            message = self.exchange(source,current+1,len(source.snapshot["events"]))
+            return message,self.deliver(source,message,drop=drop)
+
+        self.assertEqual(entries(),[])
+        address = submit("ib.address.reports",address_id=self.ib_address,address_revision=1,ib_date=today)
+        poll = self.d24_poll(self.witness(),0)
+        address_event = last_submission(poll)
+        bad = copy.deepcopy(poll[2]["proof"])
+        bad["ib_submissions"][address_event["event_id"]]["account_id"] = self.accounts[1][0]
+        bad_proof = {"proof":bad,"signature":hmac.digest(self.witness_key,_pack(bad),"sha256").hex()}
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(poll[0],poll[1],bad_proof)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM d66_ib_entries").fetchone()[0],0)
+        first = adopt_portal_poll(*poll)
+        self.assertEqual(first,adopt_portal_poll(*poll))
+        self.assertEqual(self.witness().snapshot["events"][-1]["payload"]["case_id"],address["case_id"])
+        source = self.witness()
+        verify = source.verify_ib_result
+
+        def foreign_snapshot(raw, original):
+            proof = verify(raw,original)
+            return replace(proof,snapshot=_pack(dict(_load(proof.snapshot),handover_id=uid())))
+
+        message = self.exchange(source,4,4)
+        with patch.object(source,"verify_ib_result",side_effect=foreign_snapshot):
+            with self.assertRaises(AccessDenied):
+                self.deliver(source,message)
+        reply = self.deliver(source,message,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),message),reply)
+        original_entry, = entries()
+        self.assertEqual(original_entry["address_id"],self.ib_address)
+        self.assertEqual(original_entry["ib_revision"],1)
+        with self.assertRaises(AccessDenied):
+            submit("ib.address.reports",address_id=self.ib_address,address_revision=1,ib_date=today)
+
+        note = submit("ib.note.requests",note="TEST-D66 approved note",ib_date=today)
+        poll = self.d24_poll(self.witness(),0)
+        note_event = last_submission(poll)
+        adopt_portal_poll(*poll)
+        self.assertEqual(note_event["payload"]["case_id"],note["case_id"])
+        result = decide(note_event)
+        self.d24_r1_reopen()
+        self.assertEqual(decide(note_event),result)
+        with self.assertRaises(OutboxQuarantined):
+            decide(note_event,approve=False)
+        deliver_next()
+        self.assertIn("TEST-D66 approved note",[entry.get("approved_note") for entry in entries()])
+
+        target = {"ib_id":original_entry["ib_id"],"expected_ib_revision":1}
+        submit("ib.date.requests",new_date=earlier,**target)
+        poll = self.d24_poll(self.witness(),0)
+        date_event = last_submission(poll)
+        self.assertTrue({"card_id","loan_id","account_id"}.isdisjoint(date_event["payload"]))
+        bad = copy.deepcopy(poll[2]["proof"])
+        bad["ib_submissions"][date_event["event_id"]]["desktop_sequence"] = 3
+        rewind = {"proof":bad,"signature":hmac.digest(self.witness_key,_pack(bad),"sha256").hex()}
+        with self.assertRaises(OutboxQuarantined):
+            adopt_portal_poll(poll[0],poll[1],rewind)
+        adopt_portal_poll(*poll)
+        decide(date_event)
+        deliver_next()
+        dated = next(entry for entry in entries() if entry["ib_id"] == target["ib_id"])
+        self.assertEqual((dated["ib_revision"],dated["ib_date"]),(2,earlier))
+        with self.assertRaises(AccessDenied):
+            submit("ib.delete.requests",**target)
+        submit("ib.delete.requests",**dict(target,expected_ib_revision=2))
+        note_entry = next(entry for entry in entries() if "approved_note" in entry)
+        submit("ib.date.requests",new_date=earlier,ib_id=note_entry["ib_id"],expected_ib_revision=note_entry["ib_revision"])
+        source = self.witness()
+        self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        poll = self.d24_poll(self.witness(),0)
+        p_events = _load(poll[1])["result"]["batch"]["events"]
+        deletion = next(event for event in p_events if event["event_type"] == "ib.delete.request")
+        delayed_date = next(event for event in p_events if event["event_type"] == "ib.date.request"
+                            and event["payload"]["ib_id"] == note_entry["ib_id"])
+        ack = adopt_portal_poll(*poll)
+        self.d24_ack(ack)
+        self.d24_deny_paper()
+        surrender = adopt_portal_poll(*self.d24_poll(self.witness(),ack["contiguous_sequence"]))
+        self.d24_ack(surrender)
+        deliver_next()
+        with self.assertRaises(AccessDenied):
+            entries()
+
+        self.stage(self.digital,digital=True)
+        deliver_next()
+        source = self.witness()
+        next_projection = source.snapshot["events"][-2]["payload"]
+        self.domain(source,"claim",evidence=self.claim_evidence(source,next_projection))
+        active = self.material_evidence(source,next_projection)
+        self.assertEqual(next_projection["generation"],2)
+        self.assertEqual(len(entries(active)),2)
+        self.d24_r1_reopen()
+        decide(delayed_date)
+        delete_result = decide(deletion)
+        witness = self.witness()
+        last = len(witness.snapshot["events"])
+        message = self.exchange(witness,last-1,last)
+        verify = witness.verify_ib_result
+
+        def omits_unrelated_entry(raw, original):
+            proof = verify(raw,original)
+            if _load(raw)["event_id"] != delete_result:
+                return proof
+            update = _load(proof.snapshot)
+            return replace(proof,snapshot=_pack(dict(update,ib_entries=[])))
+
+        with patch.object(witness,"verify_ib_result",side_effect=omits_unrelated_entry):
+            with self.assertRaises(AccessDenied):
+                self.deliver(witness,message)
+        self.assertEqual(len(entries(active)),2)
+        self.deliver(witness,message)
+        kept, = entries(active)
+        self.assertEqual((kept["approved_note"],kept["ib_date"],kept["ib_revision"]),
+                         ("TEST-D66 approved note",earlier,2))
+        with self.assertRaises(AccessDenied):
+            entries()
+        self.assertEqual([tuple(row) for row in self.store.db.execute(
+            "SELECT ib_revision,deleted FROM d66_ib_entries WHERE ib_id=?",(target["ib_id"],))],[(3,1)])
+        self.assertEqual(self.store.all("ib"),[])
+
+    def test_d66_directory_group_move_disable_and_least_privilege(self):
+        fixtures = generate("small")
+        first, second = [group["group_id"] for group in fixtures["groups"]]
+        count_first = sum(publisher["group_id"] == first for publisher in fixtures["publishers"])
+        count_second = sum(publisher["group_id"] == second for publisher in fixtures["publishers"])
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+        token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+        account_id = self.accounts[0][0]
+
+        def publish(kind,target):
+            publish_directory(self.store,accounts,token,kind=kind,target_id=target)
+
+        def group(source,group_id,session):
+            return self.inbox.domain("group_status",connection=self.server,source=source,
+                                     session=session,group_id=group_id)
+
+        self.stage(self.physical)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,1),adopt=True)
+        publish("authorization.snapshot",account_id)
+        publish("group.status.project",first)
+        publish("group.status.project",second)
+        self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
+        source = self.witness()
+        initial = self.exchange(source,2,4)
+        with patch.object(source,"verify_account_event",return_value=False):
+            with self.assertRaises(AccessDenied):
+                self.deliver(source,initial)
+        reply = self.deliver(source,initial,drop=True)
+        self.d24_r1_reopen()
+        self.assertEqual(self.deliver(self.witness(),initial,adopt=True),reply)
+
+        source = self.witness()
+        assistant = replace(self.session(),auth_revision=2)
+        with patch.object(source,"verify_group_projection",wraps=source.verify_group_projection) as verify:
+            for group_id, session in ((second,assistant),(first,self.session()),(second,self.session(1))):
+                with self.assertRaises(AccessDenied):
+                    group(source,group_id,session)
+            verify.assert_not_called()
+        roster = group(source,first,assistant)
+        self.assertEqual(len(roster),count_first)
+        own = next(member for member in roster if member["publisher_id"] == assistant.publisher_id)
+        self.assertEqual(set(own),{"publisher_id","display_name","group_id","loans"})
+        self.assertEqual(len(own["loans"]),1)
+        self.assertEqual(set(own["loans"][0]),{"card_id","card_number","issued_date","loan_type","age_days","overdue_boolean"})
+        self.assertEqual(own["loans"][0]["loan_type"],"physical")
+        self.assertEqual(len([member for member in roster if not member["loans"]]),count_first-1)
+        self.assertNotIn(b"4512345678",_pack(source.snapshot["events"]))
+
+        self.store.mutate("publisher.save",dict(id=self.publisher,name="TEST-D21-PUBLISHER",group="TEST-GROUP-02"))
+        publish("authorization.snapshot",account_id)
+        publish("group.status.project",first)
+        publish("group.status.project",second)
+        self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
+        source = self.witness()
+        move = self.exchange(source,5,len(source.snapshot["events"]))
+        self.deliver(source,move,adopt=True)
+        mover = replace(assistant,auth_revision=3)
+        with self.assertRaises(AccessDenied):
+            group(source,first,assistant)
+        with self.assertRaises(AccessDenied):
+            group(source,first,mover)
+        self.assertEqual(len(group(source,second,mover)),count_second+1)
+
+        publish("account.disable",account_id)
+        source = self.witness()
+        last = len(source.snapshot["events"])
+        disable = self.exchange(source,last,last)
+        reply = self.deliver(source,disable,drop=True)
+        self.d24_r1_reopen()
+        source = self.witness()
+        self.assertEqual(self.deliver(source,disable,adopt=True),reply)
+        for session in (mover,replace(mover,auth_revision=4)):
+            with self.assertRaises(AccessDenied):
+                group(source,second,session)
+        with self.assertRaises(OutboxQuarantined):
+            publish("authorization.snapshot",account_id)
+
+    def test_d66_directory_r2_expired_snapshot_drains_through_disable(self):
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+        token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+        account_id = self.accounts[0][0]
+        publish_directory(self.store,accounts,token,kind="authorization.snapshot",target_id=account_id)
+        self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
+        self.d23_v2_advance(61)
+        source = self.witness()
+        snapshot = self.exchange(source,1,1)
+        reply = self.deliver(source,snapshot,drop=True)
+        self.d24_r1_reopen()
+        source = self.witness()
+        self.assertEqual(self.deliver(source,snapshot,adopt=True),reply)
+        self.assertEqual(self.snapshot_portal()["c16_source"][0][3],1)
+        revised = replace(self.session(),auth_revision=2)
+        with patch.object(source,"account_freshness",return_value=source.freshness):
+            for session in (self.session(),revised):
+                with self.assertRaises(AccessDenied):
+                    self.inbox.domain("available",connection=self.server,source=source,session=session)
+
+        publish_directory(self.store,accounts,token,kind="account.disable",target_id=account_id)
+        self.d23_v2_advance(90)
+        source = self.witness()
+        disable = self.exchange(source,2,2)
+        reply = self.deliver(source,disable,drop=True)
+        self.d24_r1_reopen()
+        source = self.witness()
+        self.assertEqual(self.deliver(source,disable,adopt=True),reply)
+        self.assertEqual(self.snapshot_portal()["c16_source"][0][3],2)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT auth_revision,enabled FROM accounts WHERE account_id=?",
+                                        (account_id,)).fetchone(),(3,0))
+        with patch.object(source,"account_freshness",return_value=source.freshness):
+            with self.assertRaises(AccessDenied):
+                self.inbox.domain("available",connection=self.server,source=source,
+                                  session=replace(revised,auth_revision=3))
+
+    def test_d66_directory_r2_paper_and_account_rosters_arrive_first(self):
+        fixtures = generate("small")
+        first, second = [group["group_id"] for group in fixtures["groups"]]
+        paper_member = fixtures["publishers"][2]
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+        token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+        account_id = self.accounts[0][0]
+
+        def publish(kind,target):
+            publish_directory(self.store,accounts,token,kind=kind,target_id=target)
+
+        def sync_next():
+            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
+            source = self.witness()
+            saved = self.snapshot_portal()["c16_source"]
+            current = saved[0][3] if saved else 0
+            self.deliver(source,self.exchange(source,current+1,len(source.snapshot["events"])))
+
+        assistant = replace(self.session(),auth_revision=2)
+        overseer = replace(self.session(1),auth_revision=2)
+
+        def roster(group,session):
+            result = self.inbox.domain("group_status",connection=self.server,source=self.witness(),
+                                       session=session,group_id=group)
+            return {member["publisher_id"] for member in result}
+
+        self.stage(self.physical)
+        sync_next()
+        for account, _ in self.accounts:
+            publish("authorization.snapshot",account)
+        publish("group.status.project",first)
+        publish("group.status.project",second)
+        sync_next()
+        pid = paper_member["publisher_id"]
+        self.assertIn(pid,roster(first,assistant))
+        self.assertNotIn(pid,roster(second,overseer))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertIsNone(db.execute("SELECT account_id FROM accounts WHERE publisher_id=?",(pid,)).fetchone())
+        local = self.store.db.execute("SELECT local_id FROM d20_objects WHERE module='publishers' AND object_id=?",
+                                      (pid,)).fetchone()[0]
+        self.store.mutate("publisher.save",dict(id=local,name=paper_member["label"],group="TEST-GROUP-02"))
+        publish("group.status.project",second)
+        sync_next()
+        self.d24_r1_reopen()
+        for group, session in ((first,assistant),(second,overseer)):
+            with self.assertRaises(AccessDenied):
+                roster(group,session)
+        publish("group.status.project",first)
+        sync_next()
+        self.assertNotIn(pid,roster(first,assistant))
+        self.assertIn(pid,roster(second,overseer))
+
+        # Reverse the paper move and deliver the old group's removal first.
+        self.store.mutate("publisher.save",dict(id=local,name=paper_member["label"],group="TEST-GROUP-01"))
+        publish("group.status.project",second)
+        sync_next()
+        self.assertNotIn(pid,roster(first,assistant))
+        self.assertNotIn(pid,roster(second,overseer))
+        publish("group.status.project",first)
+        sync_next()
+        self.assertIn(pid,roster(first,assistant))
+        self.assertNotIn(pid,roster(second,overseer))
+
+        self.store.mutate("publisher.save",dict(id=self.publisher,name="TEST-D21-PUBLISHER",group="TEST-GROUP-02"))
+        publish("group.status.project",first)
+        publish("group.status.project",second)
+        sync_next()
+        for group, session in ((first,assistant),(second,overseer)):
+            with self.assertRaises(AccessDenied):
+                roster(group,session)
+        publish("authorization.snapshot",account_id)
+        sync_next()
+        mover = replace(assistant,auth_revision=3)
+        for group, session in ((first,assistant),(first,mover),(second,assistant)):
+            with self.assertRaises(AccessDenied):
+                roster(group,session)
+        self.assertIn(mover.publisher_id,roster(second,overseer))
+        self.assertEqual(roster(second,mover),roster(second,overseer))
+
+        self.store.mutate("publisher.save",dict(id=self.publisher,name="TEST-D21-PUBLISHER",group="TEST-GROUP-01"))
+        publish("authorization.snapshot",account_id)
+        sync_next()
+        returned = replace(mover,auth_revision=4)
+        for group, session in ((second,mover),(first,returned),(second,overseer)):
+            with self.assertRaises(AccessDenied):
+                roster(group,session)
+        publish("group.status.project",second)
+        publish("group.status.project",first)
+        sync_next()
+        self.assertIn(returned.publisher_id,roster(first,returned))
+        self.assertNotIn(returned.publisher_id,roster(second,overseer))
 
     def test_d24_r1_three_returns_shared_ack_lost_reply_and_restart(self):
         for card in self.digital_cards:

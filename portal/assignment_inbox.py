@@ -27,16 +27,26 @@ from .peer_listener import _validator
 from .peer_pairing import Binding, PairingRegistry
 from .reservations import Reservations, ClosingAckEvidence
 from .card_delivery import ProtectedCardDelivery
+from .ib import IBChanges, OPS as IB_OPERATIONS
 from .access_policy import AccessPolicy
 from .domain_guard import _verified_scope
 from .peer_tls import BoundPortalTLS
 from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock, _validate, _scripts, SCHEMA_VERSION
 from .sync_identity import journal_peer
+from . import sync_directory
 from .contract_version import directory, fixture_contract, V2
 
 _ZERO = "0"*64
 _STATE = ("desktop_id","portal_id","epoch_id","desktop_stream","portal_stream",
           "watermark","revision","commit_id","journal_head","witness_key_sha256")
+_IB_REQUESTS = frozenset(kind for kind, _ in IB_OPERATIONS.values())
+_DESKTOP_RECEIPTS = """
+    SELECT sequence,event_id,envelope_sha256,commit_id FROM d21_inbox
+    UNION ALL
+    SELECT e.stream_sequence,e.event_id,r.envelope_sha256,b.commit_id FROM c65_inbound_receipts r
+    JOIN c65_events e ON e.event_id=r.event_id AND e.event_type='ib.case.result'
+    JOIN d21_batches b ON e.stream_sequence BETWEEN b.first_sequence AND b.last_sequence
+"""
 
 
 def _digest(obj):
@@ -156,7 +166,8 @@ class SyntheticInbox:
     callbacks are read-only, contain no network I/O, and must retain the
     original proof window. No source or proof is deserialized from a request.
     """
-    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls):
+    def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls,
+                 synthetic_ib_enabled=False):
         self.path = Path(path)
         # persistent_store and any normal product profile cannot opt in.
         require(os.name == "posix" and self.path.name == DB_NAME
@@ -170,6 +181,8 @@ class SyntheticInbox:
         require(self.desktop_stream != self.portal_stream)
         require(type(witness_key) is bytes and len(witness_key) == 32)
         require(type(tls) is BoundPortalTLS)
+        require(type(synthetic_ib_enabled) is bool and (not synthetic_ib_enabled or binding.contract_version == V2))
+        self._synthetic_ib_enabled = synthetic_ib_enabled
         self._tls = tls
         self._witness_key = witness_key
         self._local_window = None
@@ -189,7 +202,9 @@ class SyntheticInbox:
                     and db.execute("PRAGMA user_version").fetchone()[0] >= 19)
             require(fixture_contract(db) == self.binding.contract_version)
             if self.binding.contract_version == V2:
-                _validate(db,_scripts(V2),SCHEMA_VERSION)
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                require(21 <= version <= SCHEMA_VERSION)
+                _validate(db,_scripts(V2),version)
             yield db
 
     def _identity(self, db, state, *, domain=False):
@@ -202,10 +217,11 @@ class SyntheticInbox:
         source = db.execute("SELECT peer_id,stream_id,last_sequence FROM c16_source").fetchone()
         require(source == ((self.binding.desktop_id,self.desktop_stream,state["watermark"])
                            if state["watermark"] else None))
-        require(db.execute("SELECT count(*),coalesce(max(sequence),0) FROM d21_inbox").fetchone()
-                == (state["watermark"],state["watermark"]))
-        require(db.execute("SELECT count(*) FROM c16_receipts").fetchone()[0] == state["watermark"]
-                and db.execute("SELECT count(*) FROM c65_inbound_receipts").fetchone()[0] == 0)
+        high = state["watermark"]
+        require(db.execute("SELECT count(*),count(DISTINCT sequence),count(DISTINCT event_id),"
+                           "coalesce(max(sequence),0) FROM ("+_DESKTOP_RECEIPTS+")").fetchone() == (high,)*4)
+        require(sum(db.execute("SELECT count(*) FROM "+table).fetchone()[0]
+                    for table in ("c16_receipts","c65_inbound_receipts")) == high)
         # D22 reads the common C64/C65 journal without adopting an ACK.
         return portal_outbox_high(db,self.binding,self.portal_stream)
 
@@ -415,8 +431,8 @@ class SyntheticInbox:
                         self._transport(db,connection)
                         self._proof(source,window)
                         checks = []
-                        accounts = AccountAdministration(db,freshness_for=source.account_freshness)
-                        api = Reservations(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
+                        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
+                        api = self._api(db,accounts,source)
                         result = {}
                         local_ready = False
                         if endpoint.endswith("/hello"):
@@ -428,8 +444,8 @@ class SyntheticInbox:
                             # committed D21 envelope identity and hash.
                             if message["body"]["state"]["outbound"]["sequence"] == state["watermark"]:
                                 verify = getattr(source,"verify_applied_prefix",None)
-                                receipts = tuple(db.execute("SELECT sequence,event_id,envelope_sha256 "
-                                                            "FROM d21_inbox ORDER BY sequence"))
+                                receipts = tuple(db.execute("SELECT sequence,event_id,envelope_sha256 FROM ("
+                                                            +_DESKTOP_RECEIPTS+") ORDER BY sequence"))
                                 local_ready = callable(verify) and verify(receipts) is True
                             result["outcome"] = "ready"
                         elif endpoint.endswith("/ack"):
@@ -492,32 +508,37 @@ class SyntheticInbox:
                     self._capture_local_window(db,message,mark,connection,source,window,deadline)
                 return response
 
-    def domain(self, operation, *, connection, source, session, evidence=None):
+    def domain(self, operation, *, connection, source, session, evidence=None, group_id=None):
         """Existing live-TLS synthetic domain dispatcher."""
         require(connection is not None)
         return self._domain(operation,connection=connection,source=source,
-                            session=session,evidence=evidence)
+                            session=session,evidence=evidence,group_id=group_id)
 
     def offline_domain(self, operation, *, session, evidence):
         """Local synthetic actions under a previously verified original window.
 
         No socket or Desktop callback may be provided by the caller. A new
         process has no local window and must contact D before new mutations.
-        No sync reply, browser endpoint, restore recovery or D24/D66 action.
+        A v2 claim still requires the existing authoritative reservation,
+        exact account and projection proofs, and the original local window.
         """
-        require(operation in ("retain","return","physical_retain"))
+        require(operation in ("retain","return","physical_retain")
+                or (operation == "claim" and self.binding.contract_version == V2))
         permit = self._local_window
         require(type(permit) is _LocalDomainWindow)
         return self._domain(operation,connection=None,source=permit.source,
                             session=session,evidence=evidence)
 
-    def _domain(self, operation, *, connection, source, session, evidence=None):
+    def _domain(self, operation, *, connection, source, session, evidence=None, group_id=None):
         """Shared D21 transaction/guard path; no caller SQL or callback."""
-        require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain"))
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
+        require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain")
+                or (operation == "group_status" and self.binding.contract_version == V2 and connection is not None)
+                or (ib_operation and self._synthetic_ib_enabled and connection is not None))
         start = self.registry.clock()
         window = self.registry.deadlines.capture(start,int(start)+5)
         original = self._proof(source,window)
-        write = operation in ("claim","retain","return","physical_retain")
+        write = operation in ("claim","retain","return","physical_retain") or operation in IB_OPERATIONS
         with _slot_lock(self.path.parent):
             if connection is None:
                 permit = self._local_window
@@ -542,9 +563,9 @@ class SyntheticInbox:
                 try:
                     db.execute("BEGIN IMMEDIATE")
                     with _verified_scope(db,self,connection,source,window,original,old,commit_id):
-                        accounts = AccountAdministration(db,freshness_for=source.account_freshness)
-                        cls = ProtectedCardDelivery if operation in ("detail","s12","retain","return","physical_retain") else Reservations
-                        api = cls(db,accounts,authority=source,stream_id=self.portal_stream,clock=self.clock)
+                        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
+                        api = self._api(db,accounts,source,
+                            material=operation in ("detail","s12","retain","return","physical_retain"))
                         policy = AccessPolicy(db,api,clock=self.clock)
                         checks = []
                         if operation == "available":
@@ -558,6 +579,17 @@ class SyntheticInbox:
                         elif operation in ("retain","physical_retain"):
                             result = api.retain_loan(policy,session,evidence,
                                 physical=operation=="physical_retain",final_checks=checks)
+                        elif operation == "ib_list":
+                            result = api.list_entries(policy,session,evidence,final_checks=checks)
+                        elif ib_operation:
+                            require(evidence is not None and evidence.operation == operation)
+                            handler = api.case_status if operation == "ib.cases" else api.submit
+                            protected = handler(policy,session,evidence)
+                            result = protected.result
+                            checks.append(protected.final_check)
+                        elif operation == "group_status":
+                            require(db.execute("PRAGMA user_version").fetchone()[0] >= 22)
+                            result = sync_directory.group_status(api,session,group_id,checks)
                         else:
                             require(evidence is not None and evidence.operation == "cards."+operation)
                             protected = api.deliver(policy,session,evidence)
@@ -593,6 +625,15 @@ class SyntheticInbox:
                 self._publish_check(db,mark,connection,source,window,deadline,domain=True)
                 return result
 
+    def _api(self, db, accounts, source, *, material=False):
+        kwargs = dict(authority=source,stream_id=self.portal_stream,clock=self.clock)
+        if self._synthetic_ib_enabled or db.execute("SELECT 1 FROM c65_projection_ib LIMIT 1").fetchone():
+            return IBChanges(db,accounts,synthetic_ib_enabled=self._synthetic_ib_enabled,
+                authoritative_snapshots=self._synthetic_ib_enabled and db.execute("PRAGMA user_version").fetchone()[0] >= 23,
+                **kwargs)
+        cls = ProtectedCardDelivery if material else Reservations
+        return cls(db,accounts,**kwargs)
+
     def committed_receipt(self, request_raw, response_raw, *, connection):
         """Separate local fixture witness of the exact durable response.
 
@@ -624,8 +665,8 @@ class SyntheticInbox:
                         (batch["from_sequence"],batch["to_sequence"])).fetchone()
                     require(prior == (_digest(batch),ack["commit_id"],_pack(ack)))
                     for event in batch["events"]:
-                        require(db.execute("SELECT event_id,envelope_sha256,commit_id FROM d21_inbox WHERE sequence=?",
-                            (event["stream_sequence"],)).fetchone() == (event["event_id"],_digest(event),ack["commit_id"]))
+                        require(self._desktop_receipt(db,event["stream_sequence"])
+                                == (event["event_id"],_digest(event),ack["commit_id"]))
                     self._transport(db,connection)
                     witness = dict(desktop_id=self.binding.desktop_id,portal_id=self.binding.portal_id,
                         epoch_id=self.binding.epoch_id,contract_version=self.binding.contract_version,
@@ -671,6 +712,7 @@ class SyntheticInbox:
                         (request["request_id"],)).fetchone() == (_digest(request),response_raw))
                     result = response["result"]
                     batch = result.get("batch")
+                    ib_submissions = {}
                     require("ack" not in result and result["state"]["outbound"]["stream_id"] == self.portal_stream
                             and result["state"]["outbound"]["sequence"] <= portal_high)
                     if batch is not None:
@@ -684,6 +726,8 @@ class SyntheticInbox:
                                 "JOIN c65_outbox o ON o.event_id=e.event_id WHERE e.event_id=?",
                                 (event["event_id"],event["event_id"])).fetchall()
                             require(rows == [(seq,_pack(event))])
+                            if event["event_type"] in _IB_REQUESTS:
+                                ib_submissions[event["event_id"]] = self._check_ib_case(db,event)
                     else:
                         require(result["state"]["outbound"]["sequence"] == request["body"]["receive_after"]["sequence"])
                     self._transport(db,connection)
@@ -692,11 +736,58 @@ class SyntheticInbox:
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
                         request_sha256=_digest(request),response_sha256=_digest(response),
                         batch_sha256=_digest(batch),guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
+                    if ib_submissions:
+                        witness["ib_submissions"] = ib_submissions
                 finally:
                     db.rollback()
                 require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark and _mark(db) == mark)
                 self._live_transport(connection)
                 return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
+
+    @staticmethod
+    def _check_ib_case(db,event):
+        payload = event["payload"]
+        row = db.execute("""
+            SELECT c.case_id,c.kind,c.epoch_id,c.request_id,c.operation_id,c.card_id,c.loan_id,
+                   c.ib_id,c.expected_ib_revision,c.address_id,c.note_sha256,c.account_id,l.publisher_id,
+                   c.generation,r.handover_id,c.projection_revision,r.card_revision,c.auth_revision,claim.event_id
+            FROM c65_cases c JOIN c64_loans l ON l.loan_id=c.loan_id AND l.card_id=c.card_id
+            AND l.generation=c.generation AND l.account_id=c.account_id AND l.auth_revision=c.auth_revision
+            JOIN c64_reservations r ON r.card_id=c.card_id AND r.generation=c.generation
+            AND r.projection_revision=c.projection_revision
+            JOIN c64_receipts q ON q.loan_id=c.loan_id AND q.account_id=c.account_id AND q.epoch_id=c.epoch_id
+            JOIN events claim ON claim.request_id=q.request_id AND claim.operation_id=q.operation_id
+            AND claim.event_type='digital.claim' AND claim.installation_id=? AND claim.peer_id=?
+            AND claim.stream_id=? AND claim.security_epoch_id=c.epoch_id AND claim.stream_sequence<?
+            LEFT JOIN events returned ON returned.event_id=l.return_event_id
+            WHERE c.event_id=? AND (l.return_event_id IS NULL OR returned.stream_sequence>?)
+        """, (event["installation_id"],event["peer_id"],event["stream_id"],event["stream_sequence"],
+              event["event_id"],event["stream_sequence"])).fetchall()
+        require(len(row) == 1)
+        row = row[0]
+        require(row is not None and row[:5] == (payload["case_id"],event["event_type"],
+                event["security_epoch_id"],event["request_id"],event["operation_id"]))
+        for field,value in zip(("card_id","loan_id","ib_id","expected_ib_revision","address_id"),row[5:10]):
+            if field in payload:
+                require(payload[field] == value)
+        if "note" in payload:
+            require(hashlib.sha256(payload["note"].encode()).hexdigest() == row[10])
+        keys = ("account_id","publisher_id","generation","handover_id","projection_revision",
+                "card_revision","auth_revision","claim_event_id")
+        scope = dict(zip(keys,row[11:]),scope_version="1.0.0",card_id=row[5],loan_id=row[6],
+                     event_id=event["event_id"],envelope_sha256=_digest(event),payload_sha256=event["payload_sha256"])
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 23:
+            cursor = db.execute("SELECT desktop_sequence FROM d66_ib_submission_contexts WHERE case_id=?",(row[0],)).fetchone()
+            if cursor is not None:
+                scope["desktop_sequence"] = cursor[0]
+        return scope
+
+    @staticmethod
+    def _desktop_receipt(db, sequence):
+        rows = db.execute("SELECT event_id,envelope_sha256,commit_id FROM ("+_DESKTOP_RECEIPTS+
+                          ") WHERE sequence=?", (sequence,)).fetchall()
+        require(len(rows) <= 1)
+        return rows[0] if rows else None
 
     @staticmethod
     def _accepted_acks(db):
@@ -729,10 +820,11 @@ class SyntheticInbox:
             prior = db.execute("""SELECT batch_sha256,ack FROM d21_batches
                 WHERE first_sequence=? AND last_sequence=?""",(first,last)).fetchone()
             require(prior is not None and prior[0] == digest)
+            ack = _load(prior[1])
             for event in batch["events"]:
-                require(db.execute("SELECT event_id,envelope_sha256 FROM d21_inbox WHERE sequence=?",
-                    (event["stream_sequence"],)).fetchone() == (event["event_id"],_digest(event)))
-            return _load(prior[1])
+                receipt = self._desktop_receipt(db,event["stream_sequence"])
+                require(receipt == (event["event_id"],_digest(event),ack["commit_id"]))
+            return ack
         require(first == state["watermark"]+1)
         ack = _ack(state,commit_id,last)
         db.execute("INSERT INTO d21_batches VALUES(?,?,?,?,?)",(first,last,digest,commit_id,_pack(ack)))
@@ -741,8 +833,9 @@ class SyntheticInbox:
             self._operation(db,event)
             self._apply_event(db,api,event,checks)
             envelope_hash = _digest(event)
-            db.execute("INSERT INTO d21_inbox VALUES(?,?,?,?)",
-                (event["stream_sequence"],event["event_id"],envelope_hash,commit_id))
+            if event["event_type"] != "ib.case.result":
+                db.execute("INSERT INTO d21_inbox VALUES(?,?,?,?)",
+                    (event["stream_sequence"],event["event_id"],envelope_hash,commit_id))
             head = _digest([head,envelope_hash,commit_id])
         db.execute("UPDATE d21_state SET watermark=?,journal_head=? WHERE singleton=1",(last,head))
         return ack
@@ -756,14 +849,23 @@ class SyntheticInbox:
             require(db.execute("SELECT 1 FROM d21_operations WHERE request_id=?",(request,)).fetchone() is None)
             db.execute("INSERT INTO d21_operations VALUES(?,?,?)",(operation,request,seq))
         else:
-            require(previous == (request,seq-1))
+            require(previous == (request,seq-1) and event["event_type"] != "ib.case.result"
+                    and db.execute("SELECT 1 FROM c65_events WHERE operation_id=? AND event_type='ib.case.result'",
+                                   (operation,)).fetchone() is None)
             db.execute("UPDATE d21_operations SET last_sequence=? WHERE operation_id=?",(seq,operation))
 
     @staticmethod
     def _apply_event(db,api,event,checks):
         payload,kind = event["payload"],event["event_type"]
-        card = payload["card_id"]
         raw = _pack(event)
+        if kind in sync_directory.EVENTS:
+            require(db.execute("PRAGMA user_version").fetchone()[0] >= 22)
+            sync_directory.apply_event(db,api,event,checks)
+            return
+        if kind == "ib.case.result":
+            require(api.ingest_desktop(raw,final_checks=checks) is True)
+            return
+        card = payload["card_id"]
         freeze = db.execute("""SELECT generation,handover_id,card_revision,operation_id,request_id,
             projection_event_id,projection_revision,grant_event_id FROM d21_freezes WHERE card_id=?""",
             (card,)).fetchone()

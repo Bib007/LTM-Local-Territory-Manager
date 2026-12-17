@@ -37,7 +37,9 @@ MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"),
               MIGRATION.with_name("018_peer_pairing.sql"),
               MIGRATION.with_name("019_assignment_sync.sql"),
               MIGRATION.with_name("020_portal_loan_actions.sql"),
-              MIGRATION.with_name("021_reconciliation.sql"))
+              MIGRATION.with_name("021_reconciliation.sql"),
+              MIGRATION.with_name("022_sync_directory.sql"),
+              MIGRATION.with_name("023_sync_authority.sql"))
 SCHEMA_VERSION = len(MIGRATIONS)
 DB_NAME = "portal.sqlite3"
 LOCK_NAME = ".service.lock"
