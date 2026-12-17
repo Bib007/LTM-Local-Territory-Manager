@@ -286,24 +286,24 @@ class ProfileRoutes:
             self.send({'ok':True,'login_required':True});return True
         if path=='/api/profiles/since-login/ack' and (data.get('mark_read') is True or data.get('claim_popup') is True or 'popup_rendered' in data):
             from profile_recap import acknowledge_popup, claim_popup, mark_read
-            def receipt(user,current,token=None):
+            def receipt(user,previous,current,forced=False,token=None):
                 if data.get('claim_popup') is True:
                     return claim_popup(runtime,user,current,data.get('login_at'),data.get('version'),
-                                       data.get('history') is True,data.get('news') is True,data.get('owner'))
+                                       data.get('history') is True,data.get('news') is True,data.get('owner'),previous,forced)
                 if 'popup_rendered' in data:
                     return {'ok':acknowledge_popup(runtime,user,current,data.get('login_at'),data['popup_rendered'])}
                 mark_read(runtime,user,current,data.get('login_at'),token)
                 return {'ok':True}
             if runtime.enabled:
                 with runtime.accounts.authorized_session(token) as user:
-                    _,current,_=runtime.accounts.login_window(token)
-                    response=receipt(user,current,token)
+                    previous,current,forced=runtime.accounts.login_window(token)
+                    response=receipt(user,previous,current,forced,token)
             else:
                 if self.server.access:
-                    _,current=self.server.access.login_window(self.headers.get('Cookie'))
+                    previous,current=self.server.access.login_window(self.headers.get('Cookie'))
                 else:
-                    _,current=runtime.native_login_window()
-                response=receipt({'permissions':PERMISSIONS,'id':None},current)
+                    previous,current=runtime.native_login_window()
+                response=receipt({'permissions':PERMISSIONS,'id':None},previous,current)
             self.send(response);return True
         if not runtime.enabled:return False
         if path=='/api/profiles/since-login/reset':
@@ -361,6 +361,19 @@ class ProfileRoutes:
         if path=='/api/profiles/guide/progress':
             self.send(self.server.accounts.guide_progress(token,data.get('run_id'),data.get('request_id'),data.get('step_id')));return True
         if path=='/api/profiles/heartbeat':
+            if 'presence_tab' in data:
+                accounts=self.server.accounts
+                closed=data.get('presence_closed',False)
+                response={'ok':False}
+                with accounts.lock:
+                    returned=accounts.presence_pulse(token,data.get('presence_tab'),data.get('presence_visible'),closed)
+                    accepted=returned is not None
+                    if accepted:
+                        changed=returned is True and accounts.record_recap_return(token)
+                        accounts.record_recap_contact(token,flush=closed is True)
+                        response={'ok':True,'recap_changed':changed,'recap_visit_at':accounts.recap_return_at(token)}
+                self.send(response,status=200 if accepted else 400)
+                return True
             self.server.accounts.heartbeat(token)
             runtime.bases.keep_workspace_alive(token,data.get('edit_bases'))
             status={'ok':True,'language':self.profile_user['language'],'desk_only':self.profile_user['desk_only'],'permissions':sorted(self.profile_user['permissions']),'auth_revision':self.server.accounts.generation,

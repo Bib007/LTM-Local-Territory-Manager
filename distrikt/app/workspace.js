@@ -318,13 +318,14 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    const outer=(a,b)=>sides.some(s=>dist(a,s.a,s.b)<=1e-7&&dist(b,s.a,s.b)<=1e-7);
    const screenScale=Math.hypot(svg.getScreenCTM()?.a||0,svg.getScreenCTM()?.b||0);
    if(!screenScale)return false;
-   for(const divider of handles.edges){
+   const candidates=handles.edges.map(divider=>({...divider,distance:dist([x(p),y(p)],[x(divider.a),y(divider.a)],[x(divider.b),y(divider.b)])}));
+   for(const divider of candidates.filter(e=>e.distance*screenScale<=18).sort((a,b)=>a.distance-b.distance)){
     const refs=divider.refs.map(([i])=>i),common=refs.filter(i=>node.rings.has(i));
     if(common.length!==1)continue;
     const a=divider.a,b=divider.b,dx=x(b)-x(a),dy=y(b)-y(a),den=dx*dx+dy*dy;
     if(!den)continue;
     const t=((x(p)-x(a))*dx+(y(p)-y(a))*dy)/den;
-    if(t<=0||t>=1||Math.hypot(x(p)-x(a)-t*dx,y(p)-y(a)-t*dy)*screenScale>12)continue;
+    if(t<=0||t>=1)continue;
     const T=round([a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])]),ik=key(T),i=common[0],j=[...node.rings].find(ri=>ri!==i),m=refs.find(ri=>ri!==i);
     if(fixed(T)||rings.some(r=>r.some(q=>key(q)===ik)))continue;
     const rotate=(r,k)=>{const index=r.findIndex(q=>key(q)===k);return index<0?null:[...r.slice(index),...r.slice(0,index)];};
@@ -332,10 +333,16 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     const reverse=outer(middle[0],middle[1]);
     if(reverse)middle=[middle[0],...middle.slice(1).reverse()];
     if(outer(middle[0],middle[1])||!outer(middle.at(-1),middle[0]))continue;
-    // The target edge must be the first interior divider encountered when
-    // tracing away from the spur along the original outline.
+    // Follow the connected divider, including bends, but never jump
+    // across a junction into an unrelated part.
     let s=middle.length-1;
     while(s>2&&outer(middle[s-1],middle[s]))s--;
+    const touches=(u,v)=>handles.edges.some(e=>e.refs.some(([n])=>n===m)&&[key(e.a),key(e.b)].includes(key(u))&&[key(e.a),key(e.b)].includes(key(v)));
+    while(s>2&&touches(middle[s],middle[s-1])){
+     if([key(a),key(b)].includes(key(middle[s]))&&[key(a),key(b)].includes(key(middle[s-1])))break;
+     if(handles.vertices.find(v=>key(v.p)===key(middle[s-1]))?.rings.size>2){s=2;break;}
+     s--;
+    }
     if(s<=2||![key(a),key(b)].includes(key(middle[s]))||![key(a),key(b)].includes(key(middle[s-1])))continue;
     const adjoining=rotate(rings[j],old),spur=key(middle[1]),arc=middle.slice(s);
     let joined;
@@ -365,9 +372,9 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const viewport=this.splitViewport(svg,frame,el('partitionBackground'),el('partitionEditTiles'),view=>{symbolScale=view[2]/300;scaleSymbols();});this.wireSplitControls('partitionZoom',viewport);
   const coord=e=>{const q=viewport.point(e);return q?frame.unproject(q.x,q.y):null;};
   let drag=null;
-  svg.addEventListener('pointerdown',e=>{if(drag||houseBusy||e.button!==0||tool==='pan'||tool==='houses')return;const v=e.target.closest('[data-part-vertex]'),edge=e.target.closest('[data-part-edge]');if(!v&&!edge)return;let k;if(v){const node=handles.vertices[Number(v.dataset.partVertex)];if(!node)return;k=key(node.p);if(tool==='remove'){e.preventDefault();remove(k);return;}if(tool==='add')return;snapshot();}else{if(tool==='remove')return;k=insert(Number(edge.dataset.partEdge));}if(k===null||k===undefined)return;selectedVertex=k;paint();drag={pointer:e.pointerId,k};svg.setPointerCapture(e.pointerId);e.preventDefault();});
-  svg.addEventListener('pointermove',e=>{if(drag?.pointer===e.pointerId){const p=coord(e);if(p)drag.k=move(drag.k,p);}});
-  for(const type of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(type,e=>{if(drag?.pointer===e.pointerId){const p=type==='pointerup'?coord(e):null;if(p)joinDivider(drag.k,p);drag=null;paint();}});
+  svg.addEventListener('pointerdown',e=>{if(drag||houseBusy||e.button!==0||tool==='pan'||tool==='houses')return;const v=e.target.closest('[data-part-vertex]'),edge=e.target.closest('[data-part-edge]');if(!v&&!edge)return;let k;if(v){const node=handles.vertices[Number(v.dataset.partVertex)];if(!node)return;k=key(node.p);if(tool==='remove'){e.preventDefault();remove(k);return;}if(tool==='add')return;snapshot();}else{if(tool==='remove')return;k=insert(Number(edge.dataset.partEdge));}if(k===null||k===undefined)return;selectedVertex=k;houseError='';paint();drag={pointer:e.pointerId,k,exterior:multi&&fixed(handles.vertices.find(v=>key(v.p)===k)?.p||[Infinity,Infinity])};svg.setPointerCapture(e.pointerId);e.preventDefault();});
+  svg.addEventListener('pointermove',e=>{if(drag?.pointer===e.pointerId){const p=coord(e);if(p&&!drag.exterior)drag.k=move(drag.k,p);else if(p&&drag.exterior){const point=viewport.point(e);let marker=el('partitionDragPoint');if(!marker){marker=document.createElementNS('http://www.w3.org/2000/svg','circle');marker.id='partitionDragPoint';marker.setAttribute('fill','#d64c4c');marker.setAttribute('pointer-events','none');el('partitionEditOverlay').append(marker);}marker.setAttribute('cx',point.x);marker.setAttribute('cy',point.y);marker.setAttribute('r',6*symbolScale);}}});
+  for(const type of ['pointerup','pointercancel','lostpointercapture'])svg.addEventListener(type,e=>{if(drag?.pointer===e.pointerId){const p=type==='pointerup'?coord(e):null;if(p&&drag.exterior&&!joinDivider(drag.k,p)){const candidate=snap(p),screenScale=Math.hypot(svg.getScreenCTM()?.a||0,svg.getScreenCTM()?.b||0);if(!candidate||candidate.d*screenScale>18||move(drag.k,p)===drag.k)houseError=I18n.language()==='en'?'This drop does not create a valid shared boundary. Try a connected divider or the outside edge.':'Punktet kan ikke sættes her uden at bryde de fælles grænser. Prøv en tilstødende skillelinje eller ydergrænsen.';}drag=null;paint();}});
   svg.addEventListener('click',e=>{const h=e.target.closest('[data-split-house]');if(h&&tool==='houses')toggleHouse(Number(h.dataset.splitHouse));});
   svg.addEventListener('keydown',e=>{const h=e.target.closest('[data-split-house]');if(h&&tool==='houses'&&['Enter',' '].includes(e.key)){e.preventDefault();const i=Number(h.dataset.splitHouse);toggleHouse(i);svg.querySelector('[data-split-house="'+i+'"]')?.focus();return;}if(houseBusy)return;const v=e.target.closest('[data-part-vertex]'),edge=e.target.closest('[data-part-edge]');if(edge&&['Enter',' '].includes(e.key)){e.preventDefault();const k=insert(Number(edge.dataset.partEdge));const i=handles.vertices.findIndex(v=>key(v.p)===k);svg.querySelector('[data-part-vertex="'+i+'"]')?.focus();return;}if(v&&['Delete','Backspace'].includes(e.key)){e.preventDefault();const node=handles.vertices[Number(v.dataset.partVertex)];if(node)remove(key(node.p));return;}if(v&&['Enter',' '].includes(e.key)){e.preventDefault();const node=handles.vertices[Number(v.dataset.partVertex)];if(node){selectedVertex=key(node.p);paint();}return;}const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];if(!v||!dir)return;e.preventDefault();const node=handles.vertices[Number(v.dataset.partVertex)];if(!node)return;snapshot();const n=e.shiftKey?10:2,k=move(key(node.p),frame.unproject(x(node.p)+dir[0]*n,y(node.p)-dir[1]*n));const i=handles.vertices.findIndex(v=>key(v.p)===k);svg.querySelector('[data-part-vertex="'+i+'"]')?.focus();});
   for(const button of form.querySelectorAll('[data-part-tool]'))button.addEventListener('click',()=>chooseTool(button.dataset.partTool));
@@ -855,12 +862,12 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     <div class="dashboardPrimary dashboardPrimarySummary">
      ${this.dashboardCoverage(s.completed_territories,s.territories,null,canWork,summary.as_of)}
     </div>
-    <div class="dashboardQuickHeader"><h3>${ui('Kortenes placering')}</h3>${this.dashboardStatsActions()}</div>
     <div class="dashboardQuickFacts">
       ${this.dashboardFact('Udleveret nu',s.assigned)}
       ${this.dashboardFact('Hjemme nu',s.home)}
       ${this.dashboardFact('Aktuelle distrikter',s.territories)}
     </div>
+    ${this.dashboardStatsActions()}
     ${this.backupReminder()}
    </div>`;
  },
@@ -905,15 +912,16 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  dashboardGoal(key,days){
   const goal=state.settings.dashboard_goal_days?.[key];
   if(!Number.isInteger(goal)||goal<1)return '';
-  const valid=Number.isFinite(days)&&days>=0,over=valid&&days>goal;
-  return `<div class="dashboardGoal${over?' dashboardGoalOver':''}" data-dashboard-goal="${key}">${valid?`<progress max="${goal}" value="${Math.min(days,goal)}" aria-label="${esc(I18n.text(key==='queue'?'Mål for ældste ledige kort · dage':'Mål for gennemsnitlig udleveringstid · dage'))}"></progress>`:''}<span>${ui('Mål: {duration}',{duration:this.intervalLabel(goal,true)})}</span>${over?`<strong>${ui('{duration} over målet',{duration:this.intervalLabel(Math.ceil(days-goal),true)})}</strong>`:''}</div>`;
+  const valid=Number.isFinite(days)&&days>=0,over=valid&&days>goal,diff=valid?Math.ceil(Math.abs(goal-days)):null;
+  const label=diff===0?'Grænsen er nået.':over?(diff===1?'{count} dag over grænsen':'{count} dage over grænsen'):(diff===1?'{count} dag til grænsen':'{count} dage til grænsen');
+  return `<div class="dashboardGoal${over?' dashboardGoalOver':''}" data-dashboard-goal="${key}">${valid?`<progress max="${goal}" value="${Math.min(days,goal)}" aria-label="${esc(I18n.text(key==='queue'?'Grænse for ældste ledige kort · dage':'Grænse for gennemsnitlig udleveringstid · dage'))}"></progress>`:''}<span>${ui('Grænse: {duration}',{duration:this.intervalLabel(goal,true)})}</span>${valid?`<strong>${ui(label,{count:diff})}</strong>`:''}</div>`;
  },
  dashboardGoalsForm(){
   if(state.profile&&!ProfilesUI.canAction('settings.save'))return;
   const goals=state.settings.dashboard_goal_days||{};
   const canTask=!!state.profile&&ProfilesUI.has('settings.manage','notes.view','notes.edit','notes.assign');
-  const input=(key,label)=>`<div class="dashboardGoalEdit"><label for="dashboardGoal-${key}">${ui(label)}</label><div><input id="dashboardGoal-${key}" name="${key}" type="number" min="1" max="1095" step="1" value="${Number.isInteger(goals[key])?goals[key]:''}">${canTask&&Number.isInteger(goals[key])?`<button type="button" class="link" data-work="dashboard-goal-task" data-value="${key}">${ui('Opret opgave om målet')}</button>`:''}</div></div>`;
-  openDialog(`<h2>${ui('Redigér mål på forsiden')}</h2><form data-work-form="dashboard-goals">${input('queue','Mål for ældste ledige kort · dage')}${input('loan','Mål for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Målene er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår målet fra.')}</p>${formEnd()}</form>`,I18n.language());
+  const input=(key,label)=>`<div class="dashboardGoalEdit"><label for="dashboardGoal-${key}">${ui(label)}</label><div><input id="dashboardGoal-${key}" name="${key}" type="number" min="1" max="1095" step="1" value="${Number.isInteger(goals[key])?goals[key]:''}">${canTask&&Number.isInteger(goals[key])?`<button type="button" class="link" data-work="dashboard-goal-task" data-value="${key}">${ui('Opret opgave om grænsen')}</button>`:''}</div></div>`;
+  openDialog(`<h2>${ui('Redigér grænser på forsiden')}</h2><form data-work-form="dashboard-goals">${input('queue','Grænse for ældste ledige kort · dage')}${input('loan','Grænse for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Grænserne er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår grænsen fra.')}</p>${formEnd()}</form>`,I18n.language());
  },
  dashboard(){
   if(state.dashboard_summary&&!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view'))return this.dashboardSummary(state.dashboard_summary);
@@ -936,7 +944,6 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
        ${this.dashboardGoal('loan',returnAverage)}
       </section>
     </div>
-    <div class="dashboardQuickHeader"><h3>${ui('Kortenes placering')}</h3>${this.dashboardStatsActions()}</div>
     <div class="dashboardQuickFacts">
       ${this.dashboardFact('Udleveret nu',out)}
       ${state.settings.folder_enabled===false?'':this.dashboardFact('Kort i mappen',folder,{action:'stock',status:'Kort i mappen'})}
@@ -945,8 +952,9 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     </div>
     ${!total?`<section class="dashboardStart panel"><div><h3>${ui('Begynd med dit første kort')}</h3><p class="hint">${ui('Et kortnummer er nok til at komme i gang. Adresser og grænser kan tilføjes senere.')}</p></div><button class="primary" data-action="new-card">${ui('Tilføj første kortnummer')}</button></section>`:''}
     <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(start,`${y}-08-31`)}</section>${this.followupsSummary()}</div>
+    ${this.dashboardStatsActions()}
     <div class="dashboardBelow">${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
-    ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér mål på forsiden')}</button></div>`:''}
+    ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér grænser på forsiden')}</button></div>`:''}
    </div>`;
  },
 
@@ -1286,22 +1294,20 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  runtimePanel(){const n=state.runtime_status;if(!n?.available)return '';const value=n.value,labels={idle:'LTM svarer',working:'Adressekontrol arbejder',waiting:'Planlagt ventetid',error:'Gentagne afbrydelser',unresponsive:'Vedvarende svarproblemer',pressure:'Vedvarende ressourcepres',unknown:'Ressourcemåling ikke tilgængelig',stopped:'Stoppet'};const url='https://github.com/Bib007/LTM-Local-Territory-Manager/blob/v'+encodeURIComponent(state.version)+'/homeassistant/ltm-status.yaml';return `<section id="runtimePanel"><h3><span data-ui="Drift og beskeder i Home Assistant">Drift og beskeder i Home Assistant</span></h3><p><b>${ui(labels[value?.state]||'Afventer første måling')}</b>${n.delivery_failed?' · '+ui('Status kunne ikke afleveres til Home Assistant.'):''}</p><p class="hint"><span data-ui="Målingen dækker LTM&#x27;s svar, automatisk adressekontrol og tilgængeligt Linux-ressourcepres. Den er ikke en fuld kontrol af Home Assistant. Normale pauser udløser ingen fejlbesked.">Målingen dækker LTM&#x27;s svar, automatisk adressekontrol og tilgængeligt Linux-ressourcepres. Den er ikke en fuld kontrol af Home Assistant. Normale pauser udløser ingen fejlbesked.</span></p><p><span data-ui="Driftsoplysning:">Driftsoplysning:</span><code>${esc(n.entity)}</code>${n.last_sent?` · ${ui('Senest afleveret {date}',{date:new Date(n.last_sent).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK')})}`:''}</p><p><a href="https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=${encodeURIComponent(url)}" target="_blank" rel="noopener noreferrer"><span data-ui="Klargør driftsbeskeder i Home Assistant">Klargør driftsbeskeder i Home Assistant</span></a></p><p><span data-ui="Importér opskriften, vælg stabil eller beta, vælg din telefon og tilføj eventuelt egne noter. Gem automationen, og send derefter en prøve herfra. Installation og opdatering ændrer ikke dine eksisterende automationer.">Importér opskriften, vælg stabil eller beta, vælg din telefon og tilføj eventuelt egne noter. Gem automationen, og send derefter en prøve herfra. Installation og opdatering ændrer ikke dine eksisterende automationer.</span></p><button data-work="runtime-test" ${this.runtimeBusy?'disabled':''}><span data-ui="Send én prøvebesked">Send én prøvebesked</span></button><p id="runtimeTestResult" role="status"></p><p class="hint"><span data-ui="Faste driftsbeskeder indeholder ingen distriktsdata. Telefonbeskeder bruger din valgte Home Assistant-beskedtjeneste. Driftsstatus kan slås fra i HA-appens indstillinger med Driftsstatus til Home Assistant.">Faste driftsbeskeder indeholder ingen distriktsdata. Telefonbeskeder bruger din valgte Home Assistant-beskedtjeneste. Driftsstatus kan slås fra i HA-appens indstillinger med Driftsstatus til Home Assistant.</span></p></section>`;},
  async runtimeTest(){if(this.runtimeBusy)return;this.runtimeBusy=true;const button=document.querySelector('[data-work="runtime-test"]'),node=el('runtimeTestResult');if(button)button.disabled=true;try{const result=await(await api('/api/runtime/test',{})).json();if(node?.isConnected)I18n.errorContent(node,result.message);}catch(error){if(node?.isConnected)node.textContent=error.message;else toast(error);}finally{this.runtimeBusy=false;if(button)button.disabled=false;}},
- undoDismissedRevision:null,
- undoNotice(){
-  if(page==='Forside'||!state.undo_available||!state.revision||this.undoDismissedRevision===state.revision)return '';
-  const revision=esc(state.revision);
-  return `<div class="undoBar"><span>${ui('Seneste handling kan fortrydes i op til 2 minutter.')}</span><div class="toolbar"><button type="button" data-work="undo" data-revision="${revision}">${ui(state.undo_action==='card.restructure.apply'?'Fortryd hele opdelingen':state.undo_action==='loan.issue'?'Fortryd udlevering':state.undo_action==='loan.finish'?'Fortryd aflevering eller gennemgang':'Fortryd sidste handling')}</button><button type="button" data-work="dismiss-undo" data-revision="${revision}" ${I18n.attribute('aria','Luk')} ${I18n.attribute('title','Luk')}>×</button></div></div>`;
+ undoSettings(){
+  const available=state.undo_available&&state.revision;
+  const label=state.undo_action==='card.restructure.apply'?'Fortryd hele opdelingen':state.undo_action==='loan.issue'?'Fortryd udlevering':state.undo_action==='loan.finish'?'Fortryd aflevering eller gennemgang':'Fortryd sidste handling';
+  return `<section class="panel undoSettings"><h2>${ui('Fortryd sidste handling')}</h2><p class="hint">${ui('Seneste handling kan fortrydes i op til 2 minutter.')}</p><button type="button" data-work="undo" data-revision="${esc(available?state.revision:'')}" ${available?'':'disabled'}>${ui(available?label:'Fortryd sidste handling')}</button></section>`;
  },
  afterRender(){if(typeof window.requestAnimationFrame!=='function')return;const same=this.lastPage===page,y=same?(window.scrollY||0):this.scroll;this.lastPage=page;this.scroll=0;
   const app=el('app');if(!app)return;
   if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','import','data','sharing','advanced','users']){const n=el('settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections'){AddressSourceUI.load();if(typeof ShareUI.connectionHTML==='function'){el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ShareUI.connectionHTML());ShareUI.loadConnection();}if(typeof ConnectionBackupUI!=='undefined')el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ConnectionBackupUI.html());}if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
-  if(page==='Distrikter'&&typeof SplitSuggestions!=='undefined')app.querySelector('.territories .panel')?.insertAdjacentHTML('afterbegin',SplitSuggestions.entry());
   if(page==='Indstillinger'&&Navigation.settingsSection==='data'&&typeof ProfileBackupUI!=='undefined')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',ProfileBackupUI.html());
   if(page==='Indstillinger'&&Navigation.settingsSection==='data')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',this.runtimePanel());
   if(page==='Kortoversigt')app.insertAdjacentHTML('beforeend',this.filters());
   if(page==='Adresser')app.insertAdjacentHTML('afterbegin',this.tools());
   if(page==='Kortopsætning'&&typeof SetupUI!=='undefined'&&SetupUI.returning)app.insertAdjacentHTML('afterbegin','<button data-setup="return"><span data-ui="← Tilbage til opsætning">← Tilbage til opsætning</span></button>');
-  const undo=this.undoNotice();if(undo)app.insertAdjacentHTML('afterbegin',undo);
+  if(page==='Indstillinger'&&!state.profile?.desk_only)app.insertAdjacentHTML('beforeend',this.undoSettings());
   if(page!=='Forside'&&!state.profile?.desk_only&&!el('globalSearchBar'))app.insertAdjacentHTML('afterbegin',`<div class="globalSearchBar" id="globalSearchBar"><button data-work="search"><span aria-hidden="true">⌕</span> ${ui('Søg på tværs · kort, vej, område, forkynder')} <kbd aria-hidden="true">⌘ / Ctrl K</kbd></button><button data-work="refresh" ${I18n.attribute('aria','Opdater data fra hovedsystemet')}><span aria-hidden="true">↻</span> ${ui('Opdater')}</button></div>`);
   app.insertAdjacentHTML('afterbegin',this.connectionPanel());
 
@@ -1355,12 +1361,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    if(fromCard&&n?.card_id&&generation===openDialog.generation&&page===origin)detail(n.card_id,'Noter');
    break;
   }
-  case 'dismiss-undo':
-   if(!state.undo_available||!d.revision||d.revision!==state.revision)break;
-   this.undoDismissedRevision=d.revision;
-   el('app')?.querySelector('.undoBar')?.remove();
-   break;
-  case 'undo':if(!state.undo_available||!d.revision||d.revision!==state.revision||PendingSaves.count||WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)break;await mutate('workflow.undo',{expected_revision:d.revision});break;
+  case 'undo':if(page!=='Indstillinger'||state.profile?.desk_only||!state.undo_available||!d.revision||d.revision!==state.revision||PendingSaves.count||WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)break;await mutate('workflow.undo',{expected_revision:d.revision});break;
   case 'search':this.searchDialog();break;
   case 'dashboard-stats':if(page==='Forside')this.moreStats();break;
   case 'dashboard-popularity':this.openPopularity();break;
@@ -1428,7 +1429,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'missing':if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed('Adresser'))break;closeDialog();page='Adresser';addressTab='Mangler på kort';render();break;
   case 'accept-address':case 'reject-address':if(window.confirm(I18n.text(action==='accept-address'?'Godkend denne ændring i adresseregisteret? Eksisterende kort skal kontrolleres særskilt.':'Afvis denne adresseændring?'))){const generation=openDialog.generation,origin=page;await mutate('address.change.review',{id:d.id,decision:action==='accept-address'?'accept':'reject',expected:d.expected});if(generation===openDialog.generation&&origin===page&&page!=='Opfølgninger')openDialog(this.addressChanges(),I18n.language());}break;
   case 'dashboard-goals':this.dashboardGoalsForm();break;
-  case 'dashboard-goal-task':if(state.profile&&ProfilesUI.has('settings.manage','notes.view','notes.edit','notes.assign')&&['queue','loan'].includes(d.value))this.noteForm('','',null,I18n.text(d.value==='queue'?'Gennemgå og opdatér målet for det ældste ledige kort.':'Gennemgå og opdatér målet for gennemsnitlig udleveringstid.'));break;
+  case 'dashboard-goal-task':if(state.profile&&ProfilesUI.has('settings.manage','notes.view','notes.edit','notes.assign')&&['queue','loan'].includes(d.value))this.noteForm('','',null,I18n.text(d.value==='queue'?'Gennemgå og opdatér grænsen for det ældste ledige kort.':'Gennemgå og opdatér grænsen for gennemsnitlig udleveringstid.'));break;
   case 'activity':{const generation=openDialog.generation,origin=page,section=Navigation.settingsSection,result=await(await api('/api/activity')).json();if(openDialog.generation!==generation||page!==origin||Navigation.settingsSection!==section)return;this.activityData=result.items;openDialog(this.activity(),I18n.language());break;}
   case 'split':await this.startSplitEditor(d.id);break;case 'merge':this.restructureForm('merge',d.id||'');break;
   case 'save-view':openDialog(`<h2>${ui('Gem visning')}</h2><form data-work-form="save-view"><label>${ui('Navn')}</label><input name="name" maxlength="60" required>${formEnd('Gem visning')}</form>`,I18n.language());break;

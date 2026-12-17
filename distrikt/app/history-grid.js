@@ -118,7 +118,7 @@ const HistoryGrid={
     [['all','Alle kort'],['active','Aktuelt udleverede'],['empty','Uden historik'],['review','Ulogisk rækkefølge']].map(([value,label])=>'<option value="'+value+'" data-ui="'+esc(label)+'"'+(this.filter===value?' selected':'')+'>'+esc(I18n.text(label))+'</option>').join('')+'</select></label>'+
    '<button type="button" id="hg-reset"'+(this.query||this.filter!=='all'?'':' disabled')+'>'+ui('Nulstil filtre')+'</button>'+
    '<div class="hg-toolbar-actions"><button type="button" data-history-import="open">Importér CSV / S-13</button><button type="button" data-action="backup">Sikkerhedskopi</button>'+
-   (state.undo_available&&editable?'<button type="button" data-work="undo">Fortryd sidste ændring</button>':'')+'</div></div>'+
+   '</div></div>'+
    '<div class="hg-list" id="hg-body">'+html+'</div>'+
    '<div class="hg-footer"><p id="hg-count" class="hint" role="status" tabindex="-1">'+esc(this.countText(total))+'</p>'+
    '<button type="button" data-hg-more aria-controls="hg-body"'+(total>this.limit?'':' hidden')+'>'+ui('Vis 100 flere kort')+'</button></div>'+

@@ -23,11 +23,70 @@ def window_at(previous, wall_time):
             current.isoformat(timespec='microseconds'))
 
 
-def preceding_visit(last_login, last_logout):
-    """Use explicit sign-out only after an observed login; never guess expiry."""
-    login, logout = timestamp(last_login), timestamp(last_logout)
-    return last_logout if login is not None and logout is not None and logout >= login else last_login
+def preceding_visit(last_login, last_logout, last_contact=None):
+    """Use sign-out or a confirmed contact, never an inferred closure or expiry."""
+    login, logout, contact = timestamp(last_login), timestamp(last_logout), timestamp(last_contact)
+    if login is not None and logout is not None and logout >= login:
+        return last_logout
+    return last_contact if login is not None and contact is not None and contact >= login else last_login
 
+
+class RecapContacts:
+    """One private, throttled contact timestamp for each current account lease."""
+    def __init__(self, path):
+        self.path = Path(path)
+        try:
+            value = json.loads(self.path.read_text(encoding='utf-8'))
+        except (FileNotFoundError, UnicodeError, ValueError):
+            value = {}
+        self.saved = value if isinstance(value, dict) else {}
+        self.latest = {**self.saved}
+
+    @staticmethod
+    def _time(row, login):
+        return row[1] if isinstance(row, list) and len(row) in (2, 3) and row[0] == login else None
+
+    def last(self, ident, login):
+        return self._time(self.latest.get(ident), login)
+
+    def visit(self, ident, login):
+        row = self.latest.get(ident)
+        if self._time(row, login) is not None and len(row) == 3:
+            return restore_window(row[2])
+        return None, None
+
+    def _save(self, ident, row, users):
+        from access import write_private
+        records = {key: value for key, value in self.saved.items() if key in users}
+        records[ident] = row
+        write_private(self.path, records)
+        self.saved = records
+
+    def reopen(self, ident, login, now, users):
+        contact = self.last(ident, login)
+        if timestamp(contact) is None:
+            return False
+        previous, current = window_at(contact, now)
+        if timestamp(current) <= timestamp(previous):
+            return False
+        row = [login, current, [previous, current]]
+        self._save(ident, row, users)
+        self.latest[ident] = row
+        return True
+
+    def record(self, ident, login, now, users, *, flush=False):
+        previous = timestamp(self.last(ident, login))
+        candidate = window_at(login, now)[1]
+        point = timestamp(candidate)
+        if previous is not None and point < previous:
+            return
+        visit = self.visit(ident, login)
+        row = [login, candidate, list(visit)] if visit[1] is not None else [login, candidate]
+        self.latest[ident] = row
+        saved = timestamp(self._time(self.saved.get(ident), login))
+        if saved is not None and (point <= saved or not flush and (point - saved).total_seconds() < 45):
+            return
+        self._save(ident, row, users)
 
 def restore_window(value):
     """Legacy remembered leases have no reliable session-specific interval."""
