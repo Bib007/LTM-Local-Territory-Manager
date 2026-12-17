@@ -50,6 +50,8 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-loan-deletion-') as root:
     password = 'Fictional-browser-password'
     accounts.bootstrap('Fictional admin', password)
     admin = accounts.login('Fictional admin', password, 'fictional-admin')
+    from browser_state import returning_admin
+    returning_admin(server, admin)
     rights = ['reports.view','cards.view','history.view','loans.view','publishers.view']
     reader_role = accounts.save_role(admin, 'Fictional history reader', rights)
     accounts.save_user(admin, 'Fictional reader', [reader_role], password=password)

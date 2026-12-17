@@ -14,6 +14,8 @@ with tempfile.TemporaryDirectory(prefix='ltm-d01-') as root:
     accounts=server.accounts
     accounts.bootstrap('Fiktiv admin','Fiktiv-password-123')
     admin=accounts.login('Fiktiv admin','Fiktiv-password-123','admin')
+    from browser_state import returning_admin
+    returning_admin(server, admin)
     role=accounts.save_role(admin,'Kun forbindelser',['connections.manage'])
     accounts.save_user(admin,'Fiktiv begrænset',[role],password='Fiktiv-password-456')
     restricted=accounts.login('Fiktiv begrænset','Fiktiv-password-456','restricted')
