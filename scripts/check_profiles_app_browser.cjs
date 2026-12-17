@@ -92,20 +92,26 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await editor.locator('#settings-connections').count(),0);assert.equal(await editor.locator('#profilePermissions').count(),0);
   // The actual mobile settings view shows the authorized projection only.
   await editor.locator('[data-work=settings-tab][data-value=usage]').click();
-  await editor.locator('#usagePresenceResult').getByText('Fiktiv admin',{exact:true}).waitFor();
+  await editor.locator('#usagePresenceResult > .presenceNames:not(.presenceTimeline)').getByText('Fiktiv admin',{exact:true}).waitFor();
   assert.equal(await editor.locator('#usageStatsResult, header #profilePresence').count(),0);
   assert.equal(await editor.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await admin.setViewportSize({width:320,height:844});
   await admin.evaluate(()=>PresenceUI.poll());
   const notice=admin.locator('.presenceNotice').filter({hasText:'Fiktiv redaktør'});
   await notice.waitFor();
-  assert.match(await notice.innerText(),/loggede på LTM/);
+  assert.match(await notice.innerText(),/Loggede på LTM/);
+  assert.equal(await notice.locator('strong').innerText(),'Fiktiv redaktør');
+  assert.equal(await notice.locator('[role=status] span').innerText(),'Loggede på LTM');
+  assert.equal(await notice.getAttribute('data-kind'),'signin');
   const bounds=await notice.boundingBox();
   assert.ok(bounds.x>=0&&bounds.x+bounds.width<=320);
   await admin.evaluate(()=>PresenceUI.poll());
   assert.equal(await notice.count(),1,'Identical online snapshots do not repeat notices');
   await notice.getByRole('button',{name:'Luk aktivitetsbesked'}).click();
   assert.equal(await notice.count(),0);
+  await admin.reload();await ready(admin);
+  await admin.waitForFunction(()=>PresenceUI.history.some(e=>e.name==='Fiktiv redaktør'&&e.key==='Loggede på LTM'));
+  assert.equal(await admin.locator('.presenceNotice').count(),0,'Seeded history must not reopen toasts after reload');
   await admin.setViewportSize({width:1440,height:900});
   // Open two real forms from the same observed card, then autosave different
   // fields. Production state, HTTP authorization and SQLite are all used.

@@ -99,15 +99,19 @@ class Access:
     def logout(self,cookie):
         with self.lock:
             token=self.cookie(cookie)
+            _,current=restore_window(self.login_windows.get(token)) if self.valid(cookie) else (None,None)
             self.remembered.revoke(token)
             self.sessions.pop(token,None)
             self.login_windows.pop(token,None)
+            if current is not None:
+                try:self.visits.logout(current,time.time())
+                except OSError:pass # Recap persistence must not prevent sign-out.
     def cookie(self,value):
         try:
             cookies=SimpleCookie();cookies.load(value or '');return cookies[self.cookie_name].value if self.cookie_name in cookies else ''
         except Exception:return ''
 
-LOGIN='''<!doctype html><html lang="da"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script src="/theme.js"></script><title>LTM · Log ind</title><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/theme.css"><script src="/login.js" defer></script></head><body class="loginPage"><main><section class="panel"><h1>Local Territory Manager</h1><p data-ui="Privat adgang · hjemmenetværk og VPN">Privat adgang · hjemmenetværk og VPN</p><label for="loginLanguage" data-ui="Sprog">Sprog</label><select id="loginLanguage"><option value="da">Dansk</option><option value="en">English</option></select><h2 id="loginHeading" data-ui="Log ind">Log ind</h2><form id="loginForm" aria-labelledby="loginHeading"><label for="loginPassword" data-ui="Adgangskode">Adgangskode</label><input id="loginPassword" aria-describedby="loginError" name="password" type="password" autocomplete="current-password" maxlength="1024" required autofocus><label class="check" for="rememberLogin"><input id="rememberLogin" type="checkbox"> <span data-ui="Forbliv logget på i 7 dage">Forbliv logget på i 7 dage</span></label><p id="loginError" class="formError" role="alert"></p><button class="primary" type="submit" data-ui="Log ind">Log ind</button></form></section></main></body></html>'''
+LOGIN='''<!doctype html><html lang="da"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="ltm-brand-scope" content="__BRAND_SCOPE__"><script src="/theme.js"></script><title>LTM · Log ind</title><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/theme.css"><script src="/login.js" defer></script></head><body class="loginPage"><main><section class="panel"><h1 class="loginBrand"><img class="brandWordmark" src="/brand-logo.svg" width="360" height="66" alt="Local Territory Manager"></h1><p id="initialDataCongregation" hidden></p><h2 class="loginSrOnly" id="loginHeading" data-ui="Log ind">Log ind</h2><form id="loginForm" aria-labelledby="loginHeading"><label for="loginPassword" data-ui="Adgangskode">Adgangskode</label><input id="loginPassword" aria-describedby="loginError" name="password" type="password" autocomplete="current-password" maxlength="1024" required autofocus><label class="check" for="rememberLogin"><input id="rememberLogin" type="checkbox"> <span data-ui="Forbliv logget på i 7 dage">Forbliv logget på i 7 dage</span></label><p id="loginError" class="formError" role="alert"></p><button class="primary" type="submit" data-ui="Log ind">Log ind</button></form><div class="loginLanguages"><label class="loginSrOnly" for="loginLanguage" data-ui="Sprog">Sprog</label><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><select id="loginLanguage"><option value="da">Dansk</option><option value="en">English</option></select></div></section></main></body></html>'''
 
 if os.environ.get('LTM_CHANNEL')=='beta':
-    LOGIN=LOGIN.replace('<script src="/theme.js"></script><title>LTM · Log ind</title>','<title>LTM Beta · Log ind</title>').replace('<h1>Local Territory Manager</h1>','<h1>Local Territory Manager · Beta</h1>')
+    LOGIN=LOGIN.replace('<title>LTM · Log ind</title>','<title>LTM Beta · Log ind</title>')

@@ -195,18 +195,35 @@ const ActivityView=(()=>{
   return null;
  }
  const safe=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
- function render(events,{lang='da',current=null,has=()=>false}={}){
+ function render(events,{lang='da',current=null,has=()=>false,compact=false}={}){
   let day=null;
   return records(events).map(event=>{
    const model=format(event,lang),group=day!==model.day;day=model.day;
    const title=(model.cardNumbers.length?tr(['Distrikt','Territory'],lang)+' '+model.cardNumbers.join(', ')+' – ':'')+model.title;
+   const linked=new Set();
+   const labelFor=(d,row)=>tr(({
+    publisher:['Åbn forkynder','Open publisher'],geo:['Åbn korteditor','Open map editor'],
+    task:['Åbn opgave','Open task'],'task-read':['Åbn opgave','Open task'],
+    ib:['Åbn IB-post','Open do-not-call record'],'ib-read':['Åbn IB-post','Open do-not-call record'],
+   })[d.kind]??(row.module==='loans'?['Åbn udlevering','Open assignment']:row.module==='completions'?['Åbn gennemgang','Open completion']:['Åbn distriktskort','Open territory card']),lang);
    const body=model.rows.map(row=>{
     const dest=destination(row.target,current,has),lines=row.changes.map(c=>'<div>'+safe(c)+'</div>').join('');
     const target={module:row.target.module,id:row.target.id,card_id:row.target.card_id,operation:row.target.operation,changes:records(row.target.changes).filter(c=>own(fields,c.field)).map(c=>({field:c.field}))};
-    const button=dest?'<button type="button" class="link" data-activity-target="'+safe(JSON.stringify(target))+'">'+safe(tr(['Åbn relevant post','Open related record'],lang))+' →</button>':row.target.operation==='deleted'?'<small>'+safe(tr(['Posten blev slettet ved handlingen','The record was deleted at the time of this action'],lang))+'</small>':'';
+    const key=dest?JSON.stringify([dest.kind,dest.id,dest.cardId,dest.module]):null;
+    const showLink=dest&&(!compact||!linked.has(key));
+    if(showLink)linked.add(key);
+    const button=showLink?'<button type="button" class="link" data-activity-target="'+safe(JSON.stringify(target))+'">'+safe(compact?labelFor(dest,row.target):tr(['Åbn relevant post','Open related record'],lang))+' →</button>':row.target.operation==='deleted'?'<small>'+safe(tr(['Posten blev slettet ved handlingen','The record was deleted at the time of this action'],lang))+'</small>':'';
     return '<div class="activityRecord"><b>'+safe(row.title)+'</b>'+(row.context?' <small>'+safe(row.context)+'</small>':'')+lines+button+'</div>';
    }).join('');
    const extra=model.omitted?'<p class="hint">'+safe(model.omitted+' '+tr(['yderligere poster ikke vist','additional records not shown'],lang))+'</p>':'';
+   if(compact){
+    const time='<time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>';
+    const meta=[model.actor,model.result].filter(Boolean).map(safe).join(' · ');
+    const legacy=model.legacy.map(c=>'<div>'+safe(c)+'</div>').join('');
+    return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
+     '<article class="activityEvent activityEventCompact"><details><summary><span class="activitySummaryLines"><strong>'+safe(title)+'</strong><small>'+time+(meta?' · '+meta:'')+'</small></span><span class="activityDetailsLabel">'+safe(tr(['Detaljer','Details'],lang))+'</span></summary>'+
+     '<div class="activityCompactBody"><strong>'+safe(title)+'</strong><p class="hint">'+time+(meta?' · '+meta:'')+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</p>'+legacy+body+extra+'</div></details></article>';
+   }
    const details=body?(model.rows.length>3?'<details><summary>'+safe(tr(['Vis ændringer','Show changes'],lang))+' ('+model.rows.length+')</summary>'+body+extra+'</details>':body+extra):extra;
    return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
     '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+(model.actor?safe(model.actor)+' · ':'')+'<time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.result?' · '+safe(model.result):'')+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</small>'+

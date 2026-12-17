@@ -284,19 +284,25 @@ class ProfileRoutes:
             if data.get('confirmation')!='AKTIVÉR PROFILER':raise ValueError('Skriv AKTIVÉR PROFILER for at bekræfte.')
             self.server.accounts.bootstrap(data.get('name'),data.get('password'))
             self.send({'ok':True,'login_required':True});return True
-        if path=='/api/profiles/since-login/ack' and data.get('mark_read') is True:
-            from profile_recap import mark_read
+        if path=='/api/profiles/since-login/ack' and (data.get('mark_read') is True or data.get('claim_popup') is True):
+            from profile_recap import claim_popup, mark_read
+            def receipt(user,current,token=None):
+                if data.get('claim_popup') is True:
+                    return claim_popup(runtime,user,current,data.get('login_at'),data.get('version'),
+                                       data.get('history') is True,data.get('news') is True)
+                mark_read(runtime,user,current,data.get('login_at'),token)
+                return {'ok':True}
             if runtime.enabled:
                 with runtime.accounts.authorized_session(token) as user:
                     _,current,_=runtime.accounts.login_window(token)
-                    mark_read(runtime,user,current,data.get('login_at'),token)
+                    response=receipt(user,current,token)
             else:
                 if self.server.access:
                     _,current=self.server.access.login_window(self.headers.get('Cookie'))
                 else:
                     _,current=runtime.native_login_window()
-                mark_read(runtime,{'permissions':PERMISSIONS,'id':None},current,data.get('login_at'))
-            self.send({'ok':True});return True
+                response=receipt({'permissions':PERMISSIONS,'id':None},current)
+            self.send(response);return True
         if not runtime.enabled:return False
         if path=='/api/profiles/since-login/reset':
             runtime.accounts.reset_recap(token,data.get('user_id'))

@@ -1,19 +1,17 @@
-# LTM 1.16.0-beta.5
+# LTM 1.16.0-beta.6
 
-- **Forløb efter login:** Vis kun relevant aktivitet eller nye funktioner. Opsummeringen har separate tællere, detaljer åbner ved valg, og ældre huskede login får vejledning, hvis deres interval ikke blev gemt.
-- **Historik:** Se resultat på nye registreringer, hvor det er kendt. Afsluttede udlån viser, om de er gennemgået, og kan rettes med de eksisterende rettigheder og gendannelsesmuligheder.
-- **KTM og rapporter:** Registrér et kommende besøg som planlagt uden at tælle det som gennemført. Se flere tidligere besøg i rapporter og på forsiden.
-- **Mål på forsiden:** Vælg separate vejledende mål for ældste ledige kort og gennemsnitlig udlånstid, og opret opgaver om at følge op. Målene ændrer ikke udlånsreglerne.
-- **Daglig brug:** Bedre plads til knapper på mobil, synlig indlæsning af opfølgninger og lokale data, og en liste over op til 25 kort tættere på fristen. Afgrænsningshåndtag kan flyttes rundt om hjørnerne.
-- **Aktivitet:** Nyligt aktive findes under Brugsstatistik. Korte beskeder skelner mellem login, udlogning og inaktivitet uden gentagelser ved almindelige statusopdateringer.
-- **Overture:** Brug den konfigurerede HTTPS-proxy til kortdata. Midlertidige kildefejl forsøges igen inden for en fast grænse og vises tydeligere, hvis de fortsætter.
+- **Login og Sket siden sidst:** Oversigten åbner kun som popup. Se ændringer siden sidste bekræftede session med præcise tidspunkter. Udgivelsesnyheder vises højst én gang pr. konto og version; en læst nyhed vender ikke tilbage.
+- **Historik og aktivitet:** Ændringshistorikken har korte rækker med åbnebare detaljer og præcise links. Brugsstatistik viser, hvor mange unikke brugere der er logget ind, og de seneste registrerede login og udlogninger. Notifikationer er nemmere at læse.
+- **Rapporter og mål:** KTM-rapporten starter med de seneste 12 måneder. Besøg placeres efter dato. Forsiden viser de to mål med større overskrifter og færre detaljer; opgaver om målene oprettes i redigeringen.
+- **Daglig brug:** Mere luft og retning i knapperne. Se aktive og for gamle kort hver for sig, åbn lånekøen ved siden af Print liste, og rul i den uden at flytte siden bagved. Oftest valgte forkyndere er nemmere at få øje på.
+- **Kortopdeling:** Se en opdeling i 3–8 kort inden navngivning. Håndtag forbliver læsbare ved zoom, og en ydre skillelinje kan tilsluttes en fælles skillelinje i en gyldig opdeling.
+- **Login og indlæsning:** Vis LTM-logo og den sidst autoriserede menighed på den samme browser og installation. Skift sprog fra globussen ved login.
 
 ## English
 
-- **After signing in:** Show only relevant activity or product news. The recap has separate counters, details open on request, and older remembered sessions get guidance if their login interval was not saved.
-- **History:** Show the recorded result for new entries when known. Returned assignments show whether the territory was completed and can be corrected with existing permissions and recovery options.
-- **CO visits and reports:** Record a future visit as scheduled without counting it as completed. See more past visits in reports and on the home page.
-- **Dashboard targets:** Set separate guidance targets for the oldest available territory and average time on loan, and create tasks to review them. Targets do not change lending rules.
-- **Daily use:** More room for buttons on phones, visible loading for follow-ups and local data, and a list of up to 25 territories nearing the threshold. Split handles can move around corners.
-- **Activity:** View recently active accounts under Usage statistics. Dismissible notices distinguish sign-in, sign-out and inactivity without repeating routine status updates.
-- **Overture:** Use the configured HTTPS proxy for map data. Temporary source failures are retried within a fixed budget and reported more clearly if they persist.
+- **Sign-in and Since your last sign-in:** The recap now opens only as a dialog. Changes refer to the last verified session with precise timestamps. Release news appears at most once per account and version; read news never returns.
+- **History and activity:** Change history uses compact rows with expandable details and specific links. Usage statistics show the distinct signed-in count and recent recorded sign-ins and sign-outs. Notifications are easier to read.
+- **Reports and targets:** The CO report starts with the last 12 months. Visits are placed according to their date. The two home-page targets have larger headings and less clutter; create follow-up tasks while editing the targets.
+- **Daily use:** More space and alignment for controls. See active and overdue territory counts separately, open the loan queue beside Print list, and scroll it without moving the page behind it. Frequently selected publishers are easier to spot.
+- **Splitting territories:** Preview a split into 3–8 territories before naming them. Handles stay readable while zooming, and an outer dividing line can join a shared divider in a valid split.
+- **Sign-in and loading:** Show the LTM logo and the last authorized congregation on the same browser and installation. Change language from the globe on the sign-in screen.

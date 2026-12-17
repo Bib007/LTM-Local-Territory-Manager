@@ -15,6 +15,7 @@ def restructure_many(store, action, data):
     from store import clean_text, now
     ids=data.get('ids')
     raw=data.get('new_cards')
+    plan_only=data.get('plan_only') is True and action=='card.restructure.preview'
     if not isinstance(ids,list) or len(ids)!=1 or not isinstance(raw,list) or not 2<=len(raw)<=7 or not all(isinstance(r,dict) for r in raw):
         raise ValueError('Vælg 3–8 kort i alt.')
     source=store.require('cards',ids[0])
@@ -43,9 +44,9 @@ def restructure_many(store, action, data):
     internal_numbers={c.get('internal_number','').casefold() for c in reserved if c.get('internal_number')}
     options=[]
     for r in raw:
-        number=clean_text(r.get('number'),30,True);internal=clean_text(r.get('internal_number'),30)
-        if number.casefold() in numbers:raise ValueError('Det nye kortnummer findes allerede.')
-        numbers.add(number.casefold())
+        number=clean_text(r.get('number'),30,not plan_only);internal=clean_text(r.get('internal_number'),30)
+        if number and number.casefold() in numbers:raise ValueError('Det nye kortnummer findes allerede.')
+        if number:numbers.add(number.casefold())
         if internal:
             if not re.fullmatch(r'[A-Za-z0-9]+',internal) or internal.casefold() in internal_numbers:raise ValueError('Det interne nummer er ugyldigt eller findes allerede.')
             internal_numbers.add(internal.casefold())

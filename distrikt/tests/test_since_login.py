@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from login_window import timestamp, window_at, restore_window
 from profile_accounts import ProfileAccounts
-from profile_recap import activity_in_window, mark_read, recap
+from profile_recap import activity_in_window, claim_popup, mark_read, recap
 
 PASSWORD='Fiktiv-password-123'
 
@@ -84,6 +84,76 @@ class LoginWindowTests(unittest.TestCase):
             updated=recap(runtime(restarted,'1.16.0-beta.4'),user,*window)
             self.assertTrue(updated['read'])
             self.assertFalse(updated.get('news_read',False))
+
+    def test_only_actual_latest_logout_moves_lower_bound_and_it_survives_restart(self):
+        self.now[0]+=5.75
+        newest=self.login(remember=True)
+        newest_upper=self.accounts.login_window(newest)[1]
+        self.now[0]+=1.25
+        self.accounts.logout(self.first)
+        self.assertNotIn('last_logout',self.accounts.data['users'][self.admin_id])
+        self.now[0]+=0.5
+        self.accounts.logout(newest)
+        logout=self.accounts.data['users'][self.admin_id]['last_logout']
+        self.assertEqual((timestamp(logout)-timestamp(newest_upper)).total_seconds(),1.75)
+        self.assertEqual(self.accounts.data['users'][self.admin_id]['last_login'],newest_upper)
+        self.accounts=self.new_accounts()
+        self.now[0]+=2.25
+        a=self.login()
+        self.assertEqual(self.accounts.login_window(a)[0],logout)
+        b=self.login('Fiktiv B')
+        self.assertIsNone(self.accounts.login_window(b)[0])
+        self.accounts.sessions[a]['expires']=999
+        self.now[0]+=600
+        self.accounts.logout(a)
+        self.assertEqual(self.accounts.data['users'][self.admin_id]['last_logout'],logout,'Expiry is not sign-out')
+        active=self.accounts.data['users'][self.admin_id]['last_login']
+        self.assertEqual(self.accounts.login_window(self.login())[0],active)
+
+    def test_atomic_popup_claims_isolate_users_and_remain_stable_across_version_changes(self):
+        def runtime(version):
+            store=SimpleNamespace(root=self.temp.name,lock=RLock(),activity=lambda **_:[])
+            server=SimpleNamespace(beta=True,access=None,store=store,
+                                   runtime_status=SimpleNamespace(version=version))
+            return SimpleNamespace(server=server,accounts=self.accounts,authors=lambda rows:rows)
+        v1='1.16.0-beta.5';v2='1.16.0-beta.6'
+        self.now[0]+=1.125
+        token=self.login(remember=True)
+        a=self.accounts.login_window(token)[1]
+        def claim(version,token,current):
+            with self.accounts.authorized_session(token) as user:
+                return claim_popup(runtime(version),user,current,current,version,True,True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes=list(pool.map(lambda _:claim(v1,token,a),range(2)))
+        self.assertEqual(outcomes.count({'history':True,'news':True}),1)
+        self.assertEqual(outcomes.count({'history':False,'news':False}),1)
+        with self.accounts.authorized_session(token) as user:
+            mark_read(runtime(v1),user,a,a,token)
+        self.accounts=self.new_accounts()
+        self.assertEqual(claim(v2,token,a),{'history':False,'news':True},'A new version may show news only')
+        self.assertEqual(claim(v1,token,a),{'history':False,'news':False},'A downgrade does not replay known news')
+        self.now[0]+=1
+        following=self.login()
+        upper=self.accounts.login_window(following)[1]
+        self.assertEqual(claim(v2,following,upper),{'history':True,'news':False},'New login can have its own recap, not same news')
+        reader=self.login('Fiktiv B');br=self.accounts.login_window(reader)[1]
+        self.assertEqual(claim(v2,reader,br),{'history':True,'news':True},'Another user has independent receipts')
+
+    def test_shared_login_records_explicit_logout_but_not_expired_token(self):
+        from access import Access
+        access=Access(self.temp.name,PASSWORD)
+        with patch('access.time.time', side_effect=lambda:self.now[0]):
+            token=access.login(PASSWORD,'fictional-client')
+            cookie=access.cookie_name+'='+token
+            initial=access.login_window(cookie)[1]
+            self.now[0]+=3.875
+            access.logout(cookie)
+            self.now[0]+=1
+            new=Access(self.temp.name)
+            following=new.login(PASSWORD,'fictional-client')
+            previous,current=new.login_window(new.cookie_name+'='+following)
+            self.assertEqual((timestamp(previous)-timestamp(initial)).total_seconds(),3.875)
+            self.assertEqual((timestamp(current)-timestamp(previous)).total_seconds(),1)
 
     def test_simultaneous_logins_are_serialized(self):
         baseline=self.accounts.login_window(self.first)[1]

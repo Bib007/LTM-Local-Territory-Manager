@@ -47,7 +47,7 @@ const click=(work,revision)=>listeners.click({target:{closest:()=>({dataset:{wor
  await click('undo','fictional-2');assert.equal(writes.length,0);
  ctx.WriteGuard.uncertain=false;
  await click('undo','fictional-2');
- assert.deepEqual(writes,[{action:'workflow.undo',revision:'fictional-2'}]);assert.equal(confirmed,1);
+ assert.deepEqual(writes,[{action:'workflow.undo',revision:'fictional-2'}]);assert.equal(confirmed,0,'Undo runs from the existing explicit button without a second popup');
  state.undo_available=false;assert.equal(render('Udlevering'),'');
  state.undo_available=true;state.revision='fictional-3';state.undo_action='note.save';
  assert.match(render('Opgaver'),/Fortryd sidste handling/);

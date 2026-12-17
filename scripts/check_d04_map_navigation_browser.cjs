@@ -64,6 +64,14 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await mapSearch.waitFor();
    assert.equal(await back.innerText(),lang==='en'?'Back to card list':'Tilbage til kortlisten');
    assert.ok((await back.boundingBox()).height>=44);
+   const backBox=await back.boundingBox(),resetBox=await p.locator('[data-overview=reset]').boundingBox();
+   assert.ok(resetBox.height>=44);
+   assert.ok(Math.abs(backBox.y-resetBox.y)<=1&&resetBox.x>=backBox.x+backBox.width+7,'Back and Reset share a padded command row');
+   const alignment=await p.locator('.overviewPage .mapBackground').evaluate(n=>{
+    const select=n.querySelector('select').getBoundingClientRect(),first=n.querySelector('button').getBoundingClientRect();
+    return first.left>=select.right ? Math.abs(first.bottom-select.bottom)<=1 : first.top>=select.bottom+7;
+   });
+   assert.ok(alignment,'Map controls align on the same baseline or wrap with space');
    assert.equal(await mapSearch.inputValue(),'F101');
    assert.equal(await mapStatus.inputValue(),'Midlertidige');
    assert.equal(await p.locator('[data-overview-field=area]').inputValue(),fixture.north);

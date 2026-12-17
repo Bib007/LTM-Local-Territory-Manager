@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-activity-') as root:
     server.accounts.save_user(admin,'Fiktiv læser',[role],password=PASSWORD)
     server.accounts.login('Fiktiv læser',PASSWORD,'fixture')
     server.accounts.save_user(admin,'Fiktiv ny',[role],password=PASSWORD)
+    news_role=server.accounts.save_role(admin,'Fiktiv nyhedslæser',['activity.recap','cards.view','loans.view','publishers.view'])
+    server.accounts.save_user(admin,'Fiktiv nyhedslæser',[news_role],password=PASSWORD)
     server.accounts.save_user(admin,'Fiktiv ældre session',[role],password=PASSWORD)
     legacy=server.accounts.login('Fiktiv ældre session',PASSWORD,'fixture',remember=True)
     # Model a genuine pre-upgrade remembered session lacking a recorded interval.

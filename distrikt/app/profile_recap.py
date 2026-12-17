@@ -27,24 +27,62 @@ def _receipt_key(runtime, user):
     return ('profile:' + user['id']) if user['id'] else ('shared' if runtime.server.access else 'local')
 
 
-def mark_read(runtime, user, current, expected, token=None):
+def _seen(receipt):
+    versions = receipt.get('seen_versions', [])
+    result = [value for value in versions if isinstance(value, str)] if isinstance(versions, list) else []
+    if isinstance(receipt.get('version'), str) and receipt['version'] not in result:
+        result.append(receipt['version'])  # Migrate the old single-version read receipt.
+    return result
+
+
+def _principal(runtime, user, current, expected):
     if not can_see_recap(user['permissions']):
         raise PermissionError()
     if timestamp(current) is None or expected != current:
         raise ValueError('Åbn Sket siden sidst igen.')
+    path, receipts = _receipts(runtime)
+    keys = {'local', 'shared'} | {'profile:' + ident for ident in runtime.accounts.data['users']}
+    receipts = {key: value for key, value in receipts.items() if key in keys and isinstance(value, dict)}
+    key = _receipt_key(runtime, user)
+    return path, receipts, key, receipts.get(key, {}).copy()
+
+
+def _already(receipt, field, current):
+    marker = timestamp(receipt.get(field))
+    return marker is not None and marker >= timestamp(current)
+
+
+def claim_popup(runtime, user, current, expected, version, history, news):
     with runtime.accounts.lock:
-        path, receipts = _receipts(runtime)
-        keys = {'local', 'shared'} | {'profile:' + ident for ident in runtime.accounts.data['users']}
-        receipts = {key: value for key, value in receipts.items()
-                    if key in keys and isinstance(value, dict)}
-        key = _receipt_key(runtime, user)
-        last = receipts.get(key, {})
-        read_at, now = timestamp(last.get('login_at')), timestamp(current)
-        receipts[key] = {'login_at': last['login_at'] if read_at and read_at > now else current,
-                         'version': runtime.server.runtime_status.version}
+        path, receipts, key, last = _principal(runtime, user, current, expected)
+        seen = _seen(last)
+        show_history = history and not _already(last, 'popup_at', current) and not _already(last, 'login_at', current)
+        show_news = news and version == runtime.server.runtime_status.version and version not in seen
+        if show_history:
+            last['popup_at'] = current
+        if show_news:
+            last['seen_versions'] = seen + [version]
+        if show_history or show_news:
+            receipts[key] = last
+            write_private(path, receipts)
+        return {'history':show_history,'news':show_news}
+
+
+def mark_read(runtime, user, current, expected, token=None):
+    with runtime.accounts.lock:
+        path, receipts, key, last = _principal(runtime, user, current, expected)
+        version = runtime.server.runtime_status.version
+        seen = _seen(last)
+        if version not in seen:
+            seen.append(version)
+        last['seen_versions'] = seen
+        if not _already(last, 'login_at', current):
+            last['login_at'] = current
+        receipts[key] = last
         write_private(path, receipts)
         if token:
             runtime.accounts.acknowledge_recap(token, current)
+
 
 def activity_in_window(store, previous, current):
     since, until = timestamp(previous), timestamp(current)
@@ -79,7 +117,9 @@ def recap(runtime, user, previous, current, forced):
             read_at, now = timestamp(receipt.get('login_at')), timestamp(current)
             if read_at is not None and now is not None and read_at >= now and not forced:
                 result['read'] = True
-            if receipt.get('version') == runtime.server.runtime_status.version and not forced:
+            if now is not None and _already(receipt, 'popup_at', current):
+                result['history_shown'] = True
+            if runtime.server.runtime_status.version in _seen(receipt):
                 result['news_read'] = True
         items = activity_in_window(store, previous, current)
         for item in runtime.authors(items):

@@ -202,6 +202,14 @@ class WorkspaceTests(unittest.TestCase):
   self.s.mutate('ib.save',{'card_id':c,'address_id':records[-1]['id'],'date':'2026-01-01'})
   text_ib=self.s.mutate('ib.save',{'card_id':c,'road':records[1]['road'],'number':records[1]['number'],'date':'2026-01-01'})['id']
   text_before=self.s.get('ib',text_ib)
+  for count in (3,8):
+   unnamed={'mode':'multi_split','ids':[c],'new_cards':[{} for _ in range(count-1)],'plan_only':True}
+   planned=self.s.mutate('card.restructure.preview',unnamed)
+   self.assertEqual(len(planned['parts']),count)
+   self.assertTrue(all(not p['number'] for p in planned['parts'][1:]))
+   for draft in (unnamed,dict(unnamed,plan_only=False)):
+    with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(draft,expected=planned['expected'],confirm='ÆNDR KORT'))
+   self.assertEqual(len(self.s.all('cards')),1)
   payload={'mode':'multi_split','ids':[c],'new_cards':[{'number':'2','kind':'Land'},{'number':'3','internal_number':'T003'}]}
   before=self.s.get('cards',c)
   preview=self.s.mutate('card.restructure.preview',payload)

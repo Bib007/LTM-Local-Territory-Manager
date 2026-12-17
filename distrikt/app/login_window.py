@@ -23,6 +23,12 @@ def window_at(previous, wall_time):
             current.isoformat(timespec='microseconds'))
 
 
+def preceding_visit(last_login, last_logout):
+    """Use explicit sign-out only after an observed login; never guess expiry."""
+    login, logout = timestamp(last_login), timestamp(last_logout)
+    return last_logout if login is not None and logout is not None and logout >= login else last_login
+
+
 def restore_window(value):
     """Legacy remembered leases have no reliable session-specific interval."""
     if not isinstance(value, (tuple, list)) or len(value) != 2:
@@ -47,7 +53,7 @@ class InstallationVisits:
     def prepare(self, wall_time):
         try:
             value = json.loads(self.path.read_text(encoding='utf-8'))
-            previous = value.get('last_login') if isinstance(value, dict) else None
+            previous = preceding_visit(value.get('last_login'), value.get('last_logout')) if isinstance(value, dict) else None
         except (FileNotFoundError, ValueError, UnicodeError):
             previous = None
         return window_at(previous, wall_time)
@@ -55,3 +61,13 @@ class InstallationVisits:
     def commit(self, window):
         from access import write_private
         write_private(self.path, {'last_login': window[1]})
+
+    def logout(self, login_at, wall_time):
+        from access import write_private
+        try:
+            value = json.loads(self.path.read_text(encoding='utf-8'))
+        except (FileNotFoundError, ValueError, UnicodeError):
+            return
+        if isinstance(value, dict) and login_at is not None and login_at == value.get('last_login'):
+            value['last_logout'] = window_at(login_at, wall_time)[1]
+            write_private(self.path, value)

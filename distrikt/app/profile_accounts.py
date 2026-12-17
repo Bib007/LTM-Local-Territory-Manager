@@ -11,7 +11,7 @@ import uuid
 from collections import deque
 from copy import deepcopy
 from datetime import datetime,timezone
-from login_window import window_at, restore_window
+from login_window import window_at, restore_window, preceding_visit
 from concurrent_edits import reconcile
 from pathlib import Path
 from contextlib import contextmanager
@@ -251,7 +251,7 @@ class ProfileAccounts(GuideAccounts):
             if not user or user.get('disabled') or not valid:raise PermissionError('Incorrect login')
             self.attempts.pop(client,None);self.account_attempts.pop(account,None)
             if _verify_only:return user['id']
-            window=window_at(user.get('last_login'),self.wall_clock())
+            window=window_at(preceding_visit(user.get('last_login'),user.get('last_logout')),self.wall_clock())
             data=self._copy()
             data['users'][user['id']]['last_login']=window[1]
             token=secrets.token_urlsafe(40)
@@ -305,27 +305,39 @@ class ProfileAccounts(GuideAccounts):
 
     def logout(self,token):
         with self.lock:
-            try:_,user=self._session(token)
-            except PermissionError:user=None
+            try:session,user=self._session(token)
+            except PermissionError:session,user=None,None
             self.remembered.revoke(token)
             self.sessions.pop(token,None)
-            if user:self._presence_event(user['id'],'logout')
+            if user:
+                _,current=restore_window(session.get('login_window'))
+                if current is not None and current==user.get('last_login'):
+                    data=self._copy()
+                    data['users'][user['id']]['last_logout']=window_at(current,self.wall_clock())[1]
+                    try:self._write(data)
+                    except OSError:pass # Recap persistence must not prevent sign-out.
+                self._presence_event(user['id'],'logout')
 
     def _presence_event(self,ident,kind):
         self.presence_sequence+=1
-        self.presence_events.append((self.presence_sequence,self.clock(),ident,kind))
+        self.presence_events.append((self.presence_sequence,self.clock(),ident,kind,int(self.wall_clock()*1000)))
 
     def online_with_events(self,token,epoch='',after=''):
         with self.lock:
             users=self.online(token)  # Existing presence.view authorization.
             cursor=int(after) if isinstance(after,str) and after.isascii() and after.isdigit() and len(after)<=16 else -1
-            now=self.clock();events=[]
-            if epoch==self.presence_epoch and 0<=cursor<=self.presence_sequence:
-                for sequence,at,ident,kind in self.presence_events:
-                    user=self.data['users'].get(ident)
-                    if sequence>cursor and 0<=now-at<=ONLINE_WINDOW and user and not user.get('disabled'):
-                        events.append({'seq':sequence,'id':ident,'name':user['name'],'kind':kind})
-            return {'users':users,'events':events,'epoch':self.presence_epoch,'cursor':self.presence_sequence}
+            now=self.clock();events=[];history=[]
+            incremental=epoch==self.presence_epoch and 0<=cursor<=self.presence_sequence
+            for sequence,at,ident,kind,wall_time in self.presence_events:
+                user=self.data['users'].get(ident)
+                if not user or user.get('disabled'):continue
+                event={'seq':sequence,'id':ident,'name':user['name'],'kind':kind,'at':wall_time}
+                if not incremental:history.append(event)
+                elif sequence>cursor and 0<=now-at<=ONLINE_WINDOW:events.append(event)
+            signed_in={session['user'] for session in self.sessions.values() if session['expires']>now}
+            payload={'users':users,'events':events,'epoch':self.presence_epoch,'cursor':self.presence_sequence,'signed_in':len(signed_in)}
+            if not incremental:payload['history']=history
+            return payload
 
 
     def _admin(self,token):self.authorize(token,'users.manage')
@@ -415,7 +427,7 @@ class ProfileAccounts(GuideAccounts):
             actor=self.require_user_edit(token,old,roles)
             credential=_credential(password) if password is not None else {k:old[k] for k in ('salt','hash','iterations')}
             proposed={'id':ident,'name':name,'roles':roles,'disabled':disabled,**credential,
-                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','recap_since','recap_last_since','recap_reset_at') if k in old} if old else {})}
+                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','last_logout','recap_since','recap_last_since','recap_reset_at') if k in old} if old else {})}
             if old and base is not None and password is None:
                 # No password field in the form means the editor did not change
                 # the observed credential, even if another admin just reset it.

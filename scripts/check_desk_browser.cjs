@@ -81,6 +81,9 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
  await page.evaluate(()=>{page='Udlevering';deskTab='Udlever';query='';render();});
  const modes=page.locator('.deskTabs'),issueMode=modes.locator('[data-tab=Udlever]'),returnMode=modes.locator('[data-tab=Aflever]');
  const beforeModeWrites=writes.length;
+ assert.equal(await page.locator('[data-ui="Kassen er derhjemme. Mappen er med i rigssalen."]').count(),0);
+ const issueGroupBox=await page.locator('.deskActions').boundingBox(),deskFilterBox=await page.locator('.deskFilters').boundingBox();
+ assert.ok(deskFilterBox.y>=issueGroupBox.y+issueGroupBox.height+11,'Search is visually separated from the action row');
  for(const mode of ['dark','light']){
   await page.evaluate(mode=>Theme.set(mode),mode);
   assert.equal(await modes.locator('button').count(),2);
@@ -447,8 +450,8 @@ await page.locator('#finishForm [name=complete]').selectOption('no');const ibCho
   assert.equal(await page.locator('.dashboardQueue .dashboardQueueValue').count(),1,'Queue age is a separate visible figure');
   assert.equal(await page.locator('.dashboardProgressTrack[role=progressbar]').count(),1);
   assert.match(await page.locator('.dashboardProgressTrack').getAttribute('aria-valuenow'),/^\d+$/);
-  assert.equal(await page.locator('.dashboardAverage .dashboardSpotlightNote').count(),1,'Average explains its issue-to-return definition');
-  assert.equal(await page.locator('.dashboardQueue .dashboardSpotlightNote').count(),1,'Queue age explains the next available card');
+  assert.equal(await page.locator('.dashboardAverage .dashboardSpotlightNote').count(),0,'The average card removes the extra descriptive copy');
+  assert.equal(await page.locator('.dashboardQueue h3').innerText(),language==='da'?'Ældste kort i rækken':'Oldest territory in the queue','Queue age has a clear visible heading');
   const geometry=await page.evaluate(()=>{
    const rect=selector=>{const node=document.querySelector(selector);if(!node)return null;const box=node.getBoundingClientRect();return {top:box.top,bottom:box.bottom,left:box.left,right:box.right};};
    return {primary:rect('.dashboardPrimary'),quick:rect('.dashboardQuickFacts'),chart:rect('.dashboardLower'),below:rect('.dashboardBelow')};
