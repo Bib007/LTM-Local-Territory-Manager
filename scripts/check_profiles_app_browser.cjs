@@ -81,6 +81,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await admin.locator(`#profileRoles input[value="${role}"]`).isChecked(),true);
   await admin.locator('#profileUser > button.primary').click();
   await admin.waitForFunction(()=>[...(document.querySelector('#profileUser select')?.options||[])].some(o=>o.text==='Fiktiv redaktør'));
+  await admin.waitForFunction(()=>PresenceUI.rows?.size>0);
   const editor=await newPage(390);await login(editor,'Fiktiv redaktør','Fiktiv-password-456');await assertNoPersonalGuide(editor);assert.equal(await editor.locator('#nav [data-profile=admin]').count(),0);
   assert.ok((await editor.locator('.profileWelcome').innerText()).includes('Velkommen, Fiktiv redaktør'));
   assert.equal(await editor.locator('#backupReminder').count(),0);
@@ -89,6 +90,23 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await editor.locator('[data-work=settings-tab][data-value=connections]').count(),0);
   assert.equal(await editor.locator('[data-work=settings-tab][data-value=users]').count(),0);
   assert.equal(await editor.locator('#settings-connections').count(),0);assert.equal(await editor.locator('#profilePermissions').count(),0);
+  // The actual mobile settings view shows the authorized projection only.
+  await editor.locator('[data-work=settings-tab][data-value=usage]').click();
+  await editor.locator('#usagePresenceResult').getByText('Fiktiv admin',{exact:true}).waitFor();
+  assert.equal(await editor.locator('#usageStatsResult, header #profilePresence').count(),0);
+  assert.equal(await editor.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await admin.setViewportSize({width:320,height:844});
+  await admin.evaluate(()=>PresenceUI.poll());
+  const notice=admin.locator('.presenceNotice').filter({hasText:'Fiktiv redaktør'});
+  await notice.waitFor();
+  assert.match(await notice.innerText(),/loggede på LTM/);
+  const bounds=await notice.boundingBox();
+  assert.ok(bounds.x>=0&&bounds.x+bounds.width<=320);
+  await admin.evaluate(()=>PresenceUI.poll());
+  assert.equal(await notice.count(),1,'Identical online snapshots do not repeat notices');
+  await notice.getByRole('button',{name:'Luk aktivitetsbesked'}).click();
+  assert.equal(await notice.count(),0);
+  await admin.setViewportSize({width:1440,height:900});
   // Open two real forms from the same observed card, then autosave different
   // fields. Production state, HTTP authorization and SQLite are all used.
   for(const p of [admin,editor]){if(p.viewportSize().width<800)await p.locator('.mobileMenu').click();await p.locator('[data-navigation="1:0"]').click();await p.locator(`[data-action=detail][data-id="${fixture.card}"]`).first().click();await p.locator(`[data-action=edit-card][data-id="${fixture.card}"]`).first().click();}
@@ -412,6 +430,18 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await deskNav.locator('.sidebarNavLabel').innerText(),'Check-in and check-out');
   assert.equal(await deskNav.locator('.navIcon svg').count(),1);
   assert.equal(await desk.locator('.folderSummary').count(),0);
+  await admin.locator('#nav [data-navigation="0:0"]').click();
+  await admin.locator('[data-work="dashboard-goals"]').click();
+  await admin.locator('#dashboardGoal-queue').fill('180');
+  await admin.locator('#dashboardGoal-loan').fill('120');
+  await admin.locator('[data-work-form="dashboard-goals"] button.primary').click();
+  await admin.waitForFunction(()=>state.settings.dashboard_goal_days?.loan===120);
+  await admin.locator('[data-dashboard-goal="queue"] [data-work="dashboard-goal-task"]').click();
+  const goalTask=admin.locator('form[data-work-form="note"]');
+  assert.match(await goalTask.locator('[name="text"]').inputValue(),/ældste ledige kort/);
+  await goalTask.locator('[name="assignee_id"]').selectOption({label:'Fiktiv redaktør'});
+  await goalTask.locator('button.primary').click();
+  await admin.waitForFunction(()=>state.notes.some(n=>n.text.includes('ældste ledige kort')&&n.assigned));
   assert.deepEqual(errors,[]);
 
   console.log('Normal app: profile activation, own settings tabs, hidden connections, backup notification rights, two sessions, merged autosaves, conflict choice/acknowledgement with immediate reminder update, changed access, unknown save result, account backup/confirmed restore, manual intervals/register import, unknown historical counts, later count editing, local Excel group import, group filtering/editing, login and mobile layout passed.');

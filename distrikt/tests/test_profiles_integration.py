@@ -1,5 +1,6 @@
 """The real server, temporary SQLite files, and fictional local accounts only."""
 import concurrent.futures
+from datetime import date,timedelta
 import io
 import json
 import os
@@ -80,6 +81,65 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def change(self,session,base,action,data):
         return self.value('/api/mutate',{'action':action,'data':data,'profile_snapshot':base['profile']['snapshot'],'include_state':True},session)
+    def test_presence_feed_reports_explicit_session_events_not_heartbeats(self):
+        viewer,_,_=self.reader(['cards.view'])
+        url='/api/profiles/online?events=1'
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.value(url,session=viewer)
+        self.assertEqual(denied.exception.code,403)
+        baseline=self.value(url,session=self.admin)
+        self.assertEqual(baseline['events'],[])
+        actor=self.login('Fiktiv bruger','Fiktiv-password-456')
+        self.value('/api/profiles/heartbeat',{},actor)
+        self.value('/api/logout',{},actor)
+        result=self.value(url+'&epoch='+baseline['epoch']+'&after='+str(baseline['cursor']),session=self.admin)
+        self.assertEqual([(e['kind'],e['name']) for e in result['events']],[('login','Fiktiv bruger'),('logout','Fiktiv bruger')])
+        self.assertEqual(self.value(url+'&epoch='+baseline['epoch']+'&after='+str(result['cursor']),session=self.admin)['events'],[])
+        self.assertIsInstance(self.value('/api/profiles/online',session=self.admin),list)
+
+    def test_dashboard_targets_are_optional_validated_and_not_global_loan_rules(self):
+        baseline=self.state(self.admin)
+        wanted={'queue':180,'loan':120}
+        separate=self.reader(['cards.view'])[0]
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(separate,self.state(separate),'settings.save',{'dashboard_goal_days':wanted})
+        self.assertEqual(denied.exception.code,403)
+        for goals in ({'queue':180,'loan':0},{'queue':True,'loan':120},{'queue':180,'fake':120}):
+            with self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.change(self.admin,self.state(self.admin),'settings.save',{'dashboard_goal_days':goals})
+            self.assertEqual(invalid.exception.code,400)
+        self.change(self.admin,self.state(self.admin),'settings.save',{'dashboard_goal_days':wanted})
+        data=self.state(self.admin)
+        self.assertEqual(data['settings']['dashboard_goal_days'],wanted)
+        self.assertEqual(data['settings'].get('folder_minimum'),baseline['settings'].get('folder_minimum'))
+        self.assertNotIn('dashboard_goal_days',self.state(separate)['settings'])
+        self.change(self.admin,data,'settings.save',{'dashboard_goal_days':{'queue':None,'loan':120}})
+        self.assertIsNone(self.state(self.admin)['settings']['dashboard_goal_days']['queue'])
+
+    def test_scheduled_ktm_visit_keeps_future_records_separate_and_access_controlled(self):
+        today=date.today()
+        past=(today-timedelta(days=(today.weekday()-1)%7+7)).isoformat()
+        future=(today+timedelta(days=(1-today.weekday())%7+7)).isoformat()
+        old=self.store.mutate('visit.save',{'date':past,'note':'Fiktiv historik'})['id']
+        reader,_,_=self.reader(['history.view'])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(reader,self.state(reader),'visit.save',{'date':future,'scheduled':True})
+        self.assertEqual(denied.exception.code,403)
+        for data in ({'date':future},{'date':future,'scheduled':'true'},{'date':past,'scheduled':True}):
+            with self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.change(self.admin,self.state(self.admin),'visit.save',data)
+            self.assertEqual(invalid.exception.code,400)
+        new=self.change(self.admin,self.state(self.admin),'visit.save',{'date':future,'scheduled':True})['result']['id']
+        visits={v['id']:v for v in self.state(reader)['visits']}
+        self.assertEqual(visits[old]['note'],'Fiktiv historik')
+        self.assertFalse(visits[old].get('scheduled',False))
+        self.assertTrue(visits[new]['scheduled'])
+        self.assertEqual(visits[new]['date'],future)
+        with self.assertRaises(urllib.error.HTTPError) as too_early:
+            self.change(self.admin,self.state(self.admin),'visit.save',{'id':new,'date':future,'scheduled':False})
+        self.assertEqual(too_early.exception.code,400)
+        self.assertTrue(self.store.get('visits',new)['scheduled'])
+
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
         reader, role, account = self.reader(['cards.view'])
         desk_role = self.value('/api/profiles/roles/save', {

@@ -106,7 +106,35 @@ run("state.settings.overdue_message_template='Kære {navn}\\n{kort}\\nKh {initia
 assert.match(run("OverdueLoans.message('b')"),/Berta <Fiktiv>/);
 assert.match(run("OverdueLoans.message('b')"),/Kort 15/);
 assert.doesNotMatch(run("OverdueLoans.message('b')"),/Kort 13/);
+assert.match(html,/data-overdue="upcoming"/);
+assert.equal(run("OverdueLoans.upcomingItems().map(r=>r.loan.id).join(',')"),'b1,renewed','Use the current cycle for future follow-up priority, even for an old continuous loan');
+run("state.today='2026-07-01'");
+assert.equal(run("OverdueLoans.upcomingItems().some(r=>r.loan.id==='a2')"),false);
+run("state.today='2026-06-01'");
+assert.equal(run("OverdueLoans.upcomingItems().some(r=>r.loan.id==='a2')"),true,'The exact threshold day matches the strict overdue boundary');
+run("state.today='2026-11-23'");
+assert.equal(run('OverdueLoans.count()'),3,'Upcoming loans do not change the overdue badge');
+assert.equal(run(`(()=>{const loans=state.loans,cards=state.cards;
+ try{for(let i=0;i<30;i++){const id='extra'+i; cards.push({id,number:'F'+i});
+ loans.push({id,publisher_id:'a',card_id:id,assigned:'2026-10-01',cycle_start:'2026-10-01'});}
+ return OverdueLoans.upcomingItems().length;
+ }finally{loans.splice(6);cards.splice(5);}})()`),25);
 run("openDialog=html=>{document.getElementById('dialog').innerHTML=html;}");
+run("OverdueLoans.openUpcoming()");
+assert.match(get('dialog').innerHTML,/Næste kort til opfølgning/);
+assert.match(get('dialog').innerHTML,/data-action="detail" data-id="3"/);
+assert.match(get('dialog').innerHTML,/Berta &lt;Fiktiv&gt;/);
+assert.doesNotMatch(get('dialog').innerHTML,/data-action="detail" data-id="1"|message-one/);
+run("I18n.set('en');OverdueLoans.openUpcoming()");
+assert.match(get('dialog').innerHTML,/Upcoming territory follow-ups/);
+run("I18n.set('da');state.profile={permissions:['publishers.view','loans.view']};ProfilesUI={has:(...rights)=>rights.every(r=>state.profile.permissions.includes(r))};OverdueLoans.openUpcoming()");
+assert.doesNotMatch(get('dialog').innerHTML,/data-action="detail"/,'Card links require the existing card permission');
+const noLink=get('dialog').innerHTML;
+run("state.profile.permissions=['loans.view','cards.view'];OverdueLoans.openUpcoming()");
+assert.equal(get('dialog').innerHTML,noLink,'Do not open the view without publisher permission');
+assert.equal(run('OverdueLoans.upcomingItems().length'),0);
+run("state.profile=null;");
+
 run("OverdueLoans.printOptions()");
 assert.match(get('dialog').innerHTML,/id="overduePrintSort"/);
 assert.match(get('dialog').innerHTML,/value="oldest"/);

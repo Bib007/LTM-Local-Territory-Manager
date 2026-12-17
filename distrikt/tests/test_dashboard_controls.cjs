@@ -24,6 +24,17 @@ run(`state={today:'2026-10-16',cards:[
  completions:[{card_id:'c0',date:'2026-09-03',visits:5},{card_id:'c0',date:'2026-10-03',visits:4},{card_id:'c1',date:'2026-10-05',visits:2},{card_id:'old',date:'2026-10-06',visits:3}],
  visits:[{date:'2026-09-20'}],notes:[{text:'Private invented note',task:true,resolved:false}],settings:{saved_views:[{id:'v',name:'Gemte visninger'}]}};`);
 const original=run('JSON.stringify(state)');
+assert.equal(run("Workspace.dashboardGoal('loan',50)"),'');
+run("I18n.set('da');state.settings.dashboard_goal_days={queue:180,loan:120}");
+assert.match(run("Workspace.dashboardGoal('loan',60)"),/<progress max="120" value="60"/);
+assert.match(run("Workspace.dashboardGoal('queue',195)"),/dashboardGoalOver[\s\S]*value="180"[\s\S]*15 dage over målet på 180 dage/);
+assert.doesNotMatch(run("Workspace.dashboardGoal('queue',null)"),/<progress/);
+assert.doesNotMatch(run("Workspace.dashboardGoal('loan',60)"),/data-work="dashboard-goal-task"/);
+run("state.profile={};ProfilesUI={has:()=>true};I18n.set('en')");
+assert.match(run("Workspace.dashboardGoal('loan',135)"),/15 days over the 120-day target/);
+assert.match(run("Workspace.dashboardGoal('loan',135)"),/data-work="dashboard-goal-task"/);
+run("I18n.set('da');state=JSON.parse("+JSON.stringify(original)+");ProfilesUI=undefined");
+
 run("state.settings.last_backup='2026-10-01T23:59:59Z';state.today='2026-10-15'");
 assert.match(run('Workspace.backupReminder()'),/backupReminder/,'Exactly 14 calendar days is due');
 run("state.today='2026-10-14'");assert.equal(run('Workspace.backupReminder()'),'');

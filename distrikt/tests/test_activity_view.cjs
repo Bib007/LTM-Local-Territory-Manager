@@ -13,6 +13,13 @@ for(const action of ['__proto__','constructor','unknown.action'])assert.equal(A.
 const event={action:'history.grid.edit',at:'2026-12-15T12:00:00Z',actor_name:'Fiktiv <Person>',cards:['27'],details:[{module:'loans',id:'loan-id',card_id:'card-id',card_number:'27',operation:'updated',changes:[{field:'assigned',before:'2026-12-01',after:'2026-12-02'},{field:'unknown.field',before:'secret',after:'secret2'}]}]};
 assert.match(A.format(event,'da').rows[0].changes[0],/Udleveringsdato/);
 assert.match(A.format(event,'en').rows[0].changes[0],/Assignment date/);
+assert.match(A.render([{...event,result_status:'recorded'}],{lang:'en'}),/Recorded/);
+assert.match(A.render([{...event,result_status:'recorded'}],{lang:'da'}),/Registreret/);
+const malformed={action:'unrecognized',details:{bad:true},cards:[{unsafe:true}],assignments:'bad',fields:{unsafe:true},changes:[null]};
+assert.doesNotThrow(()=>A.render([null,malformed],{lang:'en'}));
+assert.match(A.render([malformed],{lang:'en'}),/Actor not recorded/);
+assert.doesNotMatch(A.render([malformed],{lang:'en'}),/Recorded|Shared login|\[object Object\]/);
+assert.doesNotMatch(A.render([{...malformed,actor_hidden:true}],{lang:'en'}),/Actor not recorded/);
 const current={cards:[{id:'card-id'}],loans:[{id:'loan-id',card_id:'card-id'}]};
 const all=()=>true;
 assert.equal(A.destination(event.details[0],current,all).id,'loan-id');

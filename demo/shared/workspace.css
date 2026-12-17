@@ -35,6 +35,16 @@ main{max-width:1500px;padding:30px 34px}.top{margin-bottom:22px}.top h1{font-siz
 .territories>*{min-width:0}
 @media(max-width:750px){.territories{grid-template-columns:minmax(0,1fr)}}
 #saveState[data-save-kind=review]:before{background:#d1b268}
+/* Shown only for the initial authorized app load, not during normal refreshes. */
+.initialDataLoading{display:grid;justify-items:center;gap:clamp(16px,4vh,30px);max-width:640px;margin:clamp(24px,8vh,84px) auto;padding:clamp(22px,6vw,48px) clamp(14px,5vw,36px);border:1px solid var(--line);border-radius:16px;background:var(--surface);text-align:center}
+.initialDataLogo{display:block;width:min(100%,360px);height:auto}
+#initialDataCongregation{max-width:100%;margin:0;padding-inline-start:12px;border-inline-start:3px solid var(--accent,var(--link));color:var(--text);font-size:clamp(1rem,3vw,1.3rem);text-align:start;overflow-wrap:anywhere}
+.initialDataStatus{display:grid;justify-items:center;gap:14px;color:var(--text)}
+.initialDataStatus p{margin:0}
+.initialDataSpinner{inline-size:42px;block-size:42px;border:4px solid var(--line);border-block-start-color:var(--accent,var(--link));border-radius:50%;animation:initialDataSpin 1s linear infinite}
+@keyframes initialDataSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.initialDataSpinner{animation:none}}
+
 .startupError{max-width:650px;margin:8vh auto;line-height:1.7}.startupError h1{font-size:25px;line-height:1.3}.startupError button{margin-top:12px;min-height:42px}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid #8fc5ee;outline-offset:3px}
 @media(max-width:1100px){.dashboardLower{grid-template-columns:minmax(0,1fr)}.dashboardHero{padding:26px}.dashboardHero h2{font-size:26px}}
@@ -210,7 +220,11 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardSpotlightNumber{display:block;font-size:clamp(38px,4vw,56px);letter-spacing:-.045em;line-height:1.02;font-weight:680;font-variant-numeric:tabular-nums;color:var(--text)}
 .dashboardAverageValue{display:block;font-size:clamp(29px,2.75vw,39px);letter-spacing:-.04em;line-height:1.18;font-weight:720;color:var(--dashboard-accent);overflow-wrap:break-word}
 .dashboardQueueValue>button.link{font:inherit;letter-spacing:inherit;max-width:100%;white-space:normal;overflow-wrap:inherit}
-.dashboardAverage .dashboardSpotlightNote,.dashboardQueue .dashboardSpotlightNote{max-width:42ch}
+.dashboardAverage .dashboardSpotlightNote,.dashboardQueue .dashboardGoal{display:grid;gap:4px;width:100%;font-size:.875rem;overflow-wrap:anywhere}
+.dashboardGoal progress{width:100%;height:.65rem;accent-color:var(--dashboard-accent,#398364)}
+.dashboardGoalOver progress{accent-color:var(--danger,#b83b32)}
+.dashboardGoal .link{justify-self:start;text-align:start}
+.dashboardSpotlightNote{max-width:42ch}
 .dashboardVisits .dashboardSpotlightNumber{color:var(--dashboard-accent)}
 .dashboardSpotlightNote{font-size:11px;line-height:1.55;color:var(--muted)}
 .dashboardUnknownVisits{font-size:11px;line-height:1.45;color:var(--muted)}
@@ -339,11 +353,13 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
 @media(prefers-reduced-motion:reduce){.dialogSaveProgress::before{animation:none}}
 
 .tabs.deskTabs{display:flex;justify-content:flex-start;flex-wrap:wrap;gap:8px;border-bottom:0}
-.tabs.deskTabs>button,.deskLookupButton{min-height:48px;min-width:0;padding:10px 16px;font-weight:700;border:1px solid var(--muted);border-radius:6px}
+.tabs.deskTabs>button,.deskLookupButton{min-height:48px;min-width:0;padding:10px 16px;font-size:.875rem;font-weight:700;border:1px solid var(--muted);border-radius:6px}
+:is(.deskTabs,.deskReturnOrder,.deskReturnSelect) button,.deskLookupButton{max-width:100%;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
 .tabs.deskTabs>button.active{border-color:var(--link);border-radius:6px}
 .tabs.deskTabs>button:focus-visible,.deskLookupButton:focus-visible{outline:2px solid var(--link);outline-offset:2px}
-.deskTabs button span,.deskLookupButton span{font-size:1.2em}
-.deskReturnOrder{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.deskTabs button [aria-hidden=true],.deskLookupButton [aria-hidden=true]{font-size:1.2em;line-height:1}
+.deskReturnOrder button,.deskReturnSelect button{min-width:0;min-height:44px}
+.deskReturnOrder{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .deskReturnOrder button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
 #app [id^="settings-"]>label:not(.check){margin-top:14px}
 #app [id^="settings-"] .actions{gap:8px;flex-wrap:wrap}
@@ -544,10 +560,11 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .recapStatus{font-size:.78rem;color:var(--recap-color);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
 
 .deskActions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
-.deskActions .deskTabs{margin:0}
+.deskActions .deskTabs{min-width:0;max-width:100%;margin:0}
 .deskLookupButton{display:inline-flex;align-items:center;gap:7px;max-width:100%;background:transparent;color:var(--muted)}
 .deskLookupButton:hover{background:var(--surface);border-color:var(--link);color:var(--link)}
-.deskLookupButton span{line-height:1}
+.deskLookupButton [aria-hidden=true]{flex:none}
+.deskLookupButton [data-ui]{min-width:0;text-align:start}
 .publisherLookupHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 12px}
 .publisherLookupHeader h3,.publisherLookupCard h4{margin:0;overflow-wrap:anywhere}
 .publisherLookupCards{display:grid;gap:10px;margin:0;padding:0;list-style:none}

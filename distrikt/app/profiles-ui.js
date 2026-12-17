@@ -6,7 +6,7 @@ const ProfilesUI={
  pageAllowed(name){if(name==='Vagtplan')return !!state?.desk_schedule?.enabled;if(state?.profile?.desk_only)return ['Forside','Udlevering','Forkyndere'].includes(name);if(name==='Indstillinger'&&state?.profile)return ['general','areas','printing','import','usage','users','connections','sharing','data'].some(k=>this.settingsAllowed(k));return !state?.profile||this.has(...({Forside:[],Udlevering:['cards.view','loans.view'],Distrikter:['cards.view'],Kortoversigt:['cards.view','geo.view'],Forkyndere:['publishers.view'],Opgaver:['notes.view'],Opfølgninger:['cards.view',...(this.has('geo.view')||this.has('ib.view')?[]:['geo.view'])],Rapporter:['reports.view'],Adresser:['cards.view','geo.view'],Kortopsætning:['cards.view','geo.view','cards.edit','geo.edit'],Indstillinger:['settings.manage'],Opstart:['settings.manage'],Brugere:['users.manage']}[name]||['unknown']));},
  settingsAllowed(key){
   if(!state?.profile)return true;
-  if(key==='usage')return this.has('settings.manage','activity.view');
+  if(key==='usage')return this.has('settings.manage','activity.view')||PresenceUI.allowed();
   if(key==='users')return this.has('users.manage')||this.has('roles.manage');
   if(key==='areas')return this.has('areas.manage');
   if(key==='printing')return this.has('print.profiles');
@@ -89,9 +89,8 @@ const ProfilesUI={
   }finally{this.reviewBusy=false;document.querySelectorAll('.profileConflict button').forEach(n=>n.disabled=false);}
  },
  afterRender(){
+  PresenceUI.sync();
   if(!state?.profile)return;document.body.classList.add('profileMode');
-  if(!el('profilePresence')){const n=document.createElement('span');n.id='profilePresence';n.setAttribute('role','status');document.querySelector('header').append(n);}
-  if(!this.has('presence.view')){el('profilePresence').textContent=state.profile.user.name;delete el('profilePresence').dataset.ui;delete el('profilePresence').dataset.uiParams;}
   // Buttons reflect rights for convenience; every request is checked again by
   // the server. Never use DOM visibility as the data access boundary.
   document.querySelectorAll('[data-share=prepare],[data-share=update],[data-share=publish]').forEach(n=>{if(!this.has('sharing.manage','cards.view','geo.view','loans.view','history.view')){n.disabled=true;n.dataset.uiTitle='Deling med datoer kræver læseadgang til kort, adresser, udlån og historik samt delingsret.';n.title=I18n.text(n.dataset.uiTitle);}});
@@ -111,10 +110,83 @@ const ProfilesUI={
 
  },
  dialog(){if(el('profileActivate')||el('profileAccountApply')||document.querySelector('.profileReviewIntro'))el('dialog').lang=I18n.language();if(!state?.profile)return;this.afterRender();for(const [tab,right] of Object.entries({'IB-bagside':'ib.view',Historik:'history.view',Noter:'notes.view',Adresser:'geo.view'})){if(!this.has(right))document.querySelectorAll('#dialog [data-tab="'+tab+'"]').forEach(n=>n.hidden=true);}document.querySelectorAll('#dialog [data-side=back]').forEach(n=>{if(!this.has('ib.view'))n.hidden=true;});},
- async poll(){if(!state?.profile||this.polling||(document.hidden&&!EditorBases.current&&!EditorBases.page?.form))return;this.polling=true;const reviewVersion=this.reviewVersion||0,deskCover=state.desk_cover;try{const status=await(await api('/api/profiles/heartbeat',{edit_bases:[state.profile.snapshot,EditorBases.current?.base,EditorBases.page?.form?EditorBases.page.base:null].filter(Boolean)})).json();if((status.language||'')!==(state.profile.language||'')||!!status.desk_only!==!!state.profile.desk_only||JSON.stringify(status.permissions)!==JSON.stringify(state.profile.permissions)){clearTimeout(autosaveTimer);if(typeof GuidedTour!=='undefined'&&GuidedTour.index>=0)GuidedTour.stop();closeDialog();this.admin=null;GeoUI.loadSequence++;GeoUI.session++;GeoUI.previewSequence++;clearTimeout(GeoUI.jobTimer);GeoUI.job=null;GeoUI.busy=false;GeoUI.dirty=false;GeoUI.ids=new Set();GeoUI.polygon=[];GeoUI.focus=[];GeoUI.data={addresses:[],buildings:[],roads:[],dividers:[],info:{}};GeoUI.loaded=false;ShareUI.pending=null;ShareUI.data=null;ShareUI.connection=null;ShareUI.loadSequence++;ShareUI.connectionSequence=(ShareUI.connectionSequence||0)+1;mapImage='';page='Forside';await refresh();toast('Dine rettigheder er ændret. Oversigten er opdateret.');}if(reviewVersion===(this.reviewVersion||0)&&Number.isInteger(status.conflicts)&&state.profile.conflicts!==status.conflicts){state.profile.conflicts=status.conflicts;const notice=el('profileConflictNotice');if(notice)notice.outerHTML=this.notice();}if(Number.isInteger(status.my_open_tasks)&&this.has('notes.view')){this.myOpenTaskCount=status.my_open_tasks;this.myOpenTaskRevision=state.revision;this.myOpenTaskAccount=state.profile.user.id;if(page==='Forside'){const slot=el('myTasksWelcomeSlot');if(slot)slot.innerHTML=Workspace.myTasksWelcome(status.my_open_tasks);}}if(typeof DeskScheduleUI!=='undefined'&&state.desk_cover===deskCover&&Object.hasOwn(status,'desk_cover'))DeskScheduleUI.updateCover(status.desk_cover);if(this.has('presence.view')){const rows=await(await api('/api/profiles/online')).json();if(el('profilePresence'))I18n.content(el('profilePresence'),'Nyligt aktive (90 sek.): {names}',{names:rows.map(r=>r.name).join(', ')});}}catch(e){if(el('profilePresence'))I18n.content(el('profilePresence'),'Aktivitet kunne ikke kontrolleres');}finally{this.polling=false;}},
+ async poll(){if(!state?.profile||this.polling||(document.hidden&&!EditorBases.current&&!EditorBases.page?.form))return;this.polling=true;const reviewVersion=this.reviewVersion||0,deskCover=state.desk_cover;try{const status=await(await api('/api/profiles/heartbeat',{edit_bases:[state.profile.snapshot,EditorBases.current?.base,EditorBases.page?.form?EditorBases.page.base:null].filter(Boolean)})).json();if((status.language||'')!==(state.profile.language||'')||!!status.desk_only!==!!state.profile.desk_only||JSON.stringify(status.permissions)!==JSON.stringify(state.profile.permissions)){clearTimeout(autosaveTimer);if(typeof GuidedTour!=='undefined'&&GuidedTour.index>=0)GuidedTour.stop();closeDialog();this.admin=null;GeoUI.loadSequence++;GeoUI.session++;GeoUI.previewSequence++;clearTimeout(GeoUI.jobTimer);GeoUI.job=null;GeoUI.busy=false;GeoUI.dirty=false;GeoUI.ids=new Set();GeoUI.polygon=[];GeoUI.focus=[];GeoUI.data={addresses:[],buildings:[],roads:[],dividers:[],info:{}};GeoUI.loaded=false;ShareUI.pending=null;ShareUI.data=null;ShareUI.connection=null;ShareUI.loadSequence++;ShareUI.connectionSequence=(ShareUI.connectionSequence||0)+1;mapImage='';page='Forside';await refresh();toast('Dine rettigheder er ændret. Oversigten er opdateret.');}if(reviewVersion===(this.reviewVersion||0)&&Number.isInteger(status.conflicts)&&state.profile.conflicts!==status.conflicts){state.profile.conflicts=status.conflicts;const notice=el('profileConflictNotice');if(notice)notice.outerHTML=this.notice();}if(Number.isInteger(status.my_open_tasks)&&this.has('notes.view')){this.myOpenTaskCount=status.my_open_tasks;this.myOpenTaskRevision=state.revision;this.myOpenTaskAccount=state.profile.user.id;if(page==='Forside'){const slot=el('myTasksWelcomeSlot');if(slot)slot.innerHTML=Workspace.myTasksWelcome(status.my_open_tasks);}}if(typeof DeskScheduleUI!=='undefined'&&state.desk_cover===deskCover&&Object.hasOwn(status,'desk_cover'))DeskScheduleUI.updateCover(status.desk_cover);await PresenceUI.poll();}catch(e){PresenceUI.invalidate();}finally{this.polling=false;}},
  intro(){openDialog(`<h2>${ui("Velkommen, {name}",{name:state.profile.user.name})}</h2><p>${ui("Menuen viser de sider, din administrator har givet dig adgang til. Administratoren kan ændre dine rettigheder.")}</p><p>${ui("Flere kan arbejde samtidig. Hvis I retter samme oplysning forskelligt, bevares forslagene til gennemgang, og forsiden viser en påmindelse.")}</p><p>${ui("Nylig aktivitet viser brug af appen inden for 90 sekunder. Den fortæller ikke med sikkerhed, hvem der er til stede lige nu.")}</p><p>${ui("Hvis en gemning ikke bliver bekræftet, skal du bruge Opdater og kontrollere resultatet før et nyt forsøg.")}</p><button class="primary" data-profile="welcome-done">${ui("Forstået · åbn min oversigt")}</button>`);},
  localize(){document.querySelectorAll('[data-profile-number]').forEach(n=>n.textContent=Number(n.dataset.profileNumber).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK'));document.querySelectorAll('[data-profile-user]').forEach(n=>{const r=this.admin?.users.find(x=>x.id===n.dataset.profileUser);if(r)n.textContent=r.disabled?I18n.format('{name} · deaktiveret',{name:r.name}):r.name;});document.querySelectorAll('[data-profile-date]').forEach(n=>n.textContent=new Date(n.dataset.profileDate).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK'));},
  boot(){if(state?.profile&&!this.timer){this.poll();this.timer=setInterval(()=>this.poll(),30000);}},
+};
+// Presence snapshots do not say why someone became active or inactive.
+// Never infer logout after a failed poll, a permission change or an old snapshot.
+const PresenceUI={
+ account:null,generation:0,rows:null,snapshotAt:0,unavailable:false,epoch:null,cursor:null,
+ allowed(){return !!state?.profile?.user?.id&&!state.profile.desk_only&&ProfilesUI.has('presence.view');},
+ sync(){
+  const account=this.allowed()?state.profile.user.id:null;
+  if(account===this.account)return;
+  this.account=account;this.generation++;this.rows=null;this.snapshotAt=0;this.unavailable=false;this.epoch=null;this.cursor=null;
+  el('presenceNotices')?.remove();
+ },
+ details(){
+  if(!this.allowed())return '';
+  this.sync();
+  return '<section class="settingsSection" aria-labelledby="usagePresenceHeading"><h3 id="usagePresenceHeading">'+ui('Nyligt aktive')+'</h3>'
+   +'<p class="hint">'+ui('Nylig aktivitet viser brug af appen inden for 90 sekunder. Den fortæller ikke med sikkerhed, hvem der er til stede lige nu.')+'</p>'
+   +'<div id="usagePresenceResult">'+this.names()+'</div></section>';
+ },
+ names(){
+  if(!this.rows)return '<p class="hint">'+ui(this.unavailable?'Aktivitet kunne ikke kontrolleres':'Kontrollerer nylig aktivitet…')+'</p>';
+  if(!this.rows.size)return '<p class="hint">'+ui('Ingen nyligt aktive brugere.')+'</p>';
+  return '<ul class="presenceNames">'+[...this.rows.values()].map(name=>'<li>'+esc(name)+'</li>').join('')+'</ul>';
+ },
+ updateList(){const node=el('usagePresenceResult');if(node)node.innerHTML=this.allowed()?this.names():'';},
+ invalidate(){
+  this.sync();
+  this.rows=null;this.snapshotAt=0;this.unavailable=true;this.epoch=null;this.cursor=null;
+  el('presenceNotices')?.remove();
+  this.updateList();
+ },
+ accept(payload,now=Date.now()){
+  const structured=!Array.isArray(payload),rows=structured?payload?.users:payload;
+  this.sync();
+  if(!this.account)return;
+  if(!Array.isArray(rows)||rows.some(row=>!row||typeof row.id!=='string'||!row.id||typeof row.name!=='string'||!row.name)){
+   this.invalidate();return;
+  }
+  if(structured&&(typeof payload.epoch!=='string'||!Number.isSafeInteger(payload.cursor)||!Array.isArray(payload.events))){this.invalidate();return;}
+  const next=new Map(rows.map(row=>[row.id,row.name])),explicit=new Set();
+  const fresh=this.rows&&now>=this.snapshotAt&&now-this.snapshotAt<=75000&&(!structured||this.epoch===payload.epoch);
+  if(fresh){
+   if(structured&&this.cursor!==null)for(const e of payload.events){
+    if(!e||!Number.isSafeInteger(e.seq)||e.seq<=this.cursor||e.seq>payload.cursor||typeof e.id!=='string'||e.id===this.account||typeof e.name!=='string'||!['login','logout'].includes(e.kind))continue;
+    explicit.add(e.id);this.notice(e.kind==='login'?'{name} loggede på LTM.':'{name} loggede ud af en LTM-session.',e.name);
+   }
+   for(const [id,name] of next)if(id!==this.account&&!explicit.has(id)&&!this.rows.has(id))this.notice('{name} er nu aktiv i LTM.',name);
+   for(const [id,name] of this.rows)if(id!==this.account&&!explicit.has(id)&&!next.has(id))this.notice('{name} er ikke længere blandt de nyligt aktive.',name);
+  }
+  this.epoch=structured?payload.epoch:null;this.cursor=structured?payload.cursor:null;
+  this.rows=next;this.snapshotAt=now;this.unavailable=false;this.updateList();
+ },
+ notice(key,name){
+  let stack=el('presenceNotices');
+  if(!stack){stack=document.createElement('div');stack.id='presenceNotices';document.body.append(stack);}
+  const row=document.createElement('div');row.className='presenceNotice';
+  const label=document.createElement('span');label.setAttribute('role','status');I18n.content(label,key,{name});
+  const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='×';dismiss.dataset.uiAria='Luk aktivitetsbesked';dismiss.setAttribute('aria-label',I18n.text('Luk aktivitetsbesked'));
+  dismiss.addEventListener('click',()=>row.remove());
+  row.append(label,dismiss);stack.append(row);
+  while(stack.children.length>3)stack.firstElementChild.remove();
+ },
+ async poll(){
+  this.sync();
+  const account=this.account,generation=this.generation;
+  if(!account)return;
+  try{
+   const cursor=this.epoch&&this.cursor!==null?'&epoch='+encodeURIComponent(this.epoch)+'&after='+this.cursor:'';
+   const rows=await(await api('/api/profiles/online?events=1'+cursor)).json();
+   this.sync();
+   if(this.account===account&&this.generation===generation)this.accept(rows);
+  }catch(e){this.sync();if(this.account===account&&this.generation===generation)this.invalidate();}
+ }
 };
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-profile]');if(!b)return;e.preventDefault();try{switch(b.dataset.profile){case 'reset-recap':{
  const id=b.form?.elements.entityId.value;

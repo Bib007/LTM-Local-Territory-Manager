@@ -10,7 +10,7 @@ initial.notes=[{id:'task-open',card_id:'folder',text:'Fiktiv gammel <opfølgning
 function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;};const x=l(a),y=l(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
 (async()=>{const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{}:{args:['--no-sandbox']});try{for(const width of (touch?[360,390,844,768,1024]:[320,390,768,1440])){
  const height=touch?({360:800,390:844,844:390,768:1024,1024:768}[width]):900;
- const context=await browser.newContext({viewport:{width,height},hasTouch:touch,isMobile:touch}),page=await context.newPage(),state=structuredClone(initial),writes=[],errors=[];let geoReads=0,stateReads=0,rejectReturn=true;page.on('pageerror',e=>errors.push(e.message));
+ const context=await browser.newContext({viewport:{width,height},hasTouch:touch,isMobile:touch}),page=await context.newPage(),state=structuredClone(initial),writes=[],errors=[];let geoReads=0,stateReads=0,rejectReturn=true,holdGeo=null;page.on('pageerror',e=>errors.push(e.message));
  await context.route('**/*',async route=>{const u=new URL(route.request().url());if(u.protocol==='blob:'){assert.equal(u.origin,'http://ltm.desk.test','Only local image blobs are allowed');return route.continue();}if(u.hostname==='tile.openstreetmap.org'&&/^\/\d+\/\d+\/\d+\.png$/.test(u.pathname))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'});assert.equal(u.hostname,'ltm.desk.test',u.href);const json=data=>route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
  if(u.pathname==='/s12-template.png')return route.fulfill({path:path.resolve(root,'../templates/S-12-source.png')});
  if(u.pathname==='/s12-template-en.png')return route.fulfill({path:path.resolve(root,'../templates/S-12-E-source.png')});
@@ -24,7 +24,7 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   assert.equal(body.data.token,'fictional-ib-token');assert.equal(body.data.confirm,'IMPORTÉR IB');state.cards.find(c=>c.id==='folder').back_revision=true;state.ib.push({id:'fictional-photo-ib',card_id:'folder',address_id:'photo-a'});state.revision+='-photo';return json({result:{count:1},revision:state.revision,state});
  }
  if(u.pathname==='/api/profiles/since-login')return json({events:[],previous_login_at:null,login_at:'2026-12-15T12:00:00+00:00',first_login:true,issued:0,returned:0,extra:{},forced:false});
-   if(u.pathname==='/api/state'){stateReads++;return json(state);}if(u.pathname==='/api/geo'){geoReads++;return json({addresses:[],buildings:[],roads:[],info:{},status:{},main_boundary:null});}if(u.pathname==='/api/geo/job')return json({status:'idle'});if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});if(u.pathname==='/api/connections/drive')return json({connected:false,account:''});if(u.pathname==='/api/share/status')return json({connected:false,cards:[]});
+   if(u.pathname==='/api/state'){stateReads++;return json(state);}if(u.pathname==='/api/geo'){geoReads++;if(holdGeo)await holdGeo;return json({addresses:[],buildings:[],roads:[],info:{},status:{},main_boundary:null});}if(u.pathname==='/api/geo/job')return json({status:'idle'});if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});if(u.pathname==='/api/connections/drive')return json({connected:false,account:''});if(u.pathname==='/api/share/status')return json({connected:false,cards:[]});
  if(u.pathname==='/api/export/backup')return route.fulfill({contentType:'application/zip',body:Buffer.from('fictional-backup-bytes')});
  if(u.pathname==='/api/address-source/status')return json({configured:true,checked_at:'2026-10-24T10:00:00Z'});
  if(u.pathname==='/api/address-source/connect'){assert.deepEqual(route.request().postDataJSON(),{api_key:'FICTIONAL_CONNECTION_KEY'});return json({configured:true,checked_at:'2026-10-24T10:00:00Z'});}
@@ -125,6 +125,35 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   await activate(returnMode);assert.equal(await returnMode.getAttribute('aria-pressed'),'true');
   await activate(issueMode);assert.equal(await issueMode.getAttribute('aria-pressed'),'true');
  }
+ // Test visible controls (including the lookup and batch actions) at enlarged text and both languages.
+ const originalDeskLanguage=await page.evaluate(()=>I18n.language());
+ for(const language of ['da','en']){
+  const failures=await page.evaluate(language=>{
+   I18n.set(language);deskTab='Aflever';render();
+   const selectors=['.deskActions','.deskReturnOrder','.deskReturnSelect'];
+   const magnification=document.createElement('style');
+   magnification.textContent=selectors.map(s=>s+' :is(button,[data-ui])').join(',')+'{font-size:30px!important}';
+   document.head.append(magnification);
+   try{
+    const lookup=document.querySelector('.deskLookupButton [data-ui]');
+    lookup.textContent+=' FictionalLongUninterruptedButtonLabel';
+    const failures=[];
+    for(const group of document.querySelectorAll(selectors.join(','))){
+     const bounds=group.getBoundingClientRect(),buttons=[...group.querySelectorAll('button')];
+     const rects=buttons.map(button=>button.getBoundingClientRect());
+     rects.forEach((rect,i)=>{
+      const button=buttons[i],label=button.textContent.trim();
+      if(rect.height<44||rect.left<bounds.left-1||rect.right>Math.min(bounds.right,innerWidth)+1)failures.push(label+': touch target or group bounds');
+      const range=document.createRange();range.selectNodeContents(button);
+      if([...range.getClientRects()].some(text=>text.left<rect.left-1||text.right>rect.right+1||text.top<rect.top-1||text.bottom>rect.bottom+1))failures.push(label+': label escapes button');
+      if(rects.slice(i+1).some(other=>Math.min(rect.right,other.right)-Math.max(rect.left,other.left)>1&&Math.min(rect.bottom,other.bottom)-Math.max(rect.top,other.top)>1))failures.push(label+': overlapping actions');
+     });
+    }return failures;
+   }finally{magnification.remove();}
+  },language);
+  assert.deepEqual(failures,[],`Daily controls fit at 200% text in ${language} (${width}px)`);
+ }
+ await page.evaluate(language=>I18n.set(language),originalDeskLanguage);
  assert.equal(writes.length,beforeModeWrites,'Switching daily mode never writes data');
  await page.evaluate(original=>{Theme.set(original.appearance);page=original.page;deskTab=original.deskTab;query=original.query;render();},originalDesk);
 
@@ -469,7 +498,10 @@ await page.locator('#finishForm [name=complete]').selectOption('no');const ibCho
  if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:path.join(out,`import-${width}.png`),fullPage:true});}
  // Independent checks count the changed sides here; overdue assignments are under Publishers.
  Object.assign(state.cards.find(c=>c.id==='folder'),{area_id:null,front_revision:true,back_revision:true});Object.assign(state.loans.find(l=>l.id==='loan-one'),{assigned:'2026-01-01',cycle_start:'2026-01-01'});await page.evaluate(async()=>refresh());
- if(width<=750)await activate(page.locator('.mobileMenu'));await activate(page.locator('#nav [data-navigation="1:4"]'));await page.waitForFunction(()=>page==='Opfølgninger');assert.equal(await page.locator('.followupRow').count(),10);assert.equal(await page.locator('#nav [data-navigation="1:4"] .navFollowupCount').innerText(),'10');
+ let releaseFollowupLoad;holdGeo=new Promise(resolve=>{releaseFollowupLoad=resolve;});
+ if(width<=750)await activate(page.locator('.mobileMenu'));await activate(page.locator('#nav [data-navigation="1:4"]'));
+ const loadingFollowups=page.locator('[data-followup-open-feedback=loading]');await loadingFollowups.waitFor();assert.equal(await loadingFollowups.getAttribute('role'),'status');assert.match(await loadingFollowups.innerText(),/Indlæser opfølgninger|Loading follow-ups/);
+ holdGeo=null;releaseFollowupLoad();await page.waitForFunction(()=>page==='Opfølgninger');assert.equal(await loadingFollowups.count(),0);assert.equal(await page.locator('.followupRow').count(),10);assert.equal(await page.locator('#nav [data-navigation="1:4"] .navFollowupCount').innerText(),'10');
  const moreFilters=page.locator('#followupMoreButton'),extraFilters=page.locator('#followupExtraFilters'),reprintFilter=page.locator('[data-work=followup-filter][data-value=reprint]');
  const wideFilters=await page.locator('.followupFilterLayout').evaluate(n=>n.clientWidth>=48*parseFloat(getComputedStyle(document.documentElement).fontSize));
  assert.equal(await moreFilters.isVisible(),!wideFilters);assert.equal(await extraFilters.isVisible(),wideFilters);

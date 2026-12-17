@@ -48,14 +48,28 @@ const HistoryGrid={
   const formatHint=I18n.attribute('title','DD.MM.ÅÅÅÅ eller ÅÅÅÅ-MM-DD');
   return '<div class="hg-date"><input type="text" class="hg-date-text"'+attrs+' data-hg-date="text" '+textLabel+' placeholder="DD.MM.ÅÅÅÅ" value="'+esc(this.dateText(raw))+'" inputmode="numeric" autocomplete="off" maxlength="10" '+formatHint+'><input type="date" class="hg-date-picker"'+attrs+' data-hg-date="picker" '+pickerLabel+' max="'+esc(state.today)+'" value="'+esc(raw)+'"></div>';
  },
- details(loans,dates){
+ completionState(loan, dates){
+  const sameDay=dates.filter(e=>e.date===loan.returned);
+  return {checked:sameDay.length===1&&sameDay[0].loan_id===loan.id,
+    ambiguous:sameDay.length>1||(sameDay.length===1&&sameDay[0].loan_id!==loan.id)};
+ },
+ completionCell(loan,dates,editable){
+  if(!loan.returned)return '';
+  const {checked,ambiguous}=this.completionState(loan,dates);
+  const label='Gennemgået ved indlevering';
+  if(ambiguous)return '<p class="hint">'+ui('Gennemgangen på datoen er ikke entydigt knyttet til udleveringen.')+'</p>';
+  const enabled=editable&&(!checked||!state.profile||ProfilesUI.has('history.delete'));
+  return '<label class="hg-completion"><input type="checkbox" data-hg-completed="'+esc(loan.id)+'"'+
+    (checked?' checked':'')+(enabled?'':' disabled')+'>'+ui(label)+'</label>';
+ },
+ details(loans,dates,editable){
   const known=new Set(loans.map(l=>l.id)),byLoan=new Map(),unlinked=[];
   for(const entry of dates){
    if(!known.has(entry.loan_id)){unlinked.push(entry);continue;}
    if(!byLoan.has(entry.loan_id))byLoan.set(entry.loan_id,[]);
    byLoan.get(entry.loan_id).push(entry);
   }
-  const loanLine=loan=>Workspace.loanLine(loan,byLoan.get(loan.id)||[]);
+  const loanLine=loan=>'<div class="hg-full-loan">'+Workspace.loanLine(loan,byLoan.get(loan.id)||[])+this.completionCell(loan,dates,editable)+'</div>';
   const ordered=loans.slice().reverse(),older=ordered.slice(3);
   return '<details class="hg-details"><summary>Hele historikken ('+loans.length+' udleveringer · '+dates.length+' gennemgange)</summary><div class="hg-full">'+
     ordered.slice(0,3).map(loanLine).join('')+
@@ -77,14 +91,14 @@ const HistoryGrid={
     '<div class="hg-period-heading"><strong>'+title+'</strong><span class="hg-period-state">'+(l.returned?'Afsluttet':'Aktiv')+'</span></div>'+
     '<p class="hg-period-publisher">'+esc(publisherName(l.publisher_id))+'</p>'+
     '<div class="hg-fields"><div class="hg-field"><span class="hg-field-label">Udleveret</span>'+this.dateCell(l,'assigned')+'</div>'+
-    '<div class="hg-field"><span class="hg-field-label">Indleveret</span>'+this.dateCell(l,'returned')+'</div></div></section>';
+    '<div class="hg-field"><span class="hg-field-label">Indleveret</span>'+this.dateCell(l,'returned')+'</div></div>'+this.completionCell(l,dates,edit)+'</section>';
   }).join(''):'<p class="hg-no-loans">Ingen udleveringer registreret endnu.</p>';
   return '<article class="hg-card'+(issue?' hg-warning':'')+'" data-hg-card="'+esc(c.id)+'">'+
    '<header class="hg-card-header"><div class="hg-card-identity"><strong class="hg-card-number">'+esc(c.number)+'</strong>'+
    '<div class="hg-card-description"><h3>'+esc(c.name||areaName(c.area_id))+'</h3><small>Senest gennemgået: '+esc(this.dateText(c.last_completed)||'ukendt')+'</small></div></div>'+
    '<div class="hg-card-actions"><span class="hg-status '+statusClass+'">'+esc(status)+'</span>'+
    (edit?'<button type="button" data-hg-add="'+esc(c.id)+'">+ Udlevering</button>':'')+'</div></header>'+
-   '<div class="hg-periods">'+history+'</div>'+this.details(loans,dates)+'</article>';
+   '<div class="hg-periods">'+history+'</div>'+this.details(loans,dates,edit)+'</article>';
  },
 
  results(){
@@ -155,6 +169,33 @@ const HistoryGrid={
   catch(error){input.value=input.dataset.hgDate==='picker'?(loan[field]||''):this.dateText(loan[field]);}
   finally{this.busy=false;}
  },
+ async saveCompleted(input){
+  const loan=state.loans.find(l=>l.id===input.dataset.hgCompleted);
+  if(!loan?.returned)return;
+  const {checked,ambiguous}=this.completionState(loan,state.completions.filter(e=>e.card_id===loan.card_id));
+  const next=input.checked;
+  const card=state.cards.find(c=>c.id===loan.card_id);
+  if(this.busy||!this.canEdit()||!card||card.archived||ambiguous||next===checked||
+     (!next&&state.profile&&!ProfilesUI.has('history.delete'))){
+   input.checked=checked;return;
+  }
+  if(!next&&!window.confirm(I18n.text('Fjern gennemgangen ved denne indlevering? Den kan gendannes under Gendan ved fejl.'))){
+   input.checked=checked;return;
+  }
+  const expanded=!!input.closest('.hg-details'),focused=document.activeElement===input;
+  this.busy=true;input.disabled=true;
+  try{
+   await mutate('history.grid.edit',{id:loan.id,field:'completed',completed:next,revision:state.revision},{close:false,message:'Historik rettet'});
+   if(input.isConnected)return;
+   const replacement=Array.from(document.querySelectorAll('[data-hg-completed]'))
+     .find(node=>node.dataset.hgCompleted===loan.id&&!!node.closest('.hg-details')===expanded);
+   if(replacement){
+    for(let section=replacement.closest('details');section;section=section.parentElement.closest('details'))section.open=true;
+    if(focused)replacement.focus({preventScroll:true});
+   }
+  }catch(error){input.checked=checked;}
+  finally{this.busy=false;if(input.isConnected)input.disabled=false;}
+ },
  async submit(form){
   if(this.busy||!this.canEdit())return;
   const data=Object.fromEntries(new FormData(form));
@@ -171,6 +212,7 @@ document.addEventListener('input',event=>{
 document.addEventListener('change',event=>{
  const target=event.target;
  if(target.id==='hg-filter'){HistoryGrid.filter=target.value;HistoryGrid.limit=100;HistoryGrid.draw();return;}
+ if(target.matches('[data-hg-completed]')){HistoryGrid.saveCompleted(target);return;}
  if(target.matches('[data-hg-date]'))HistoryGrid.saveDate(target);
 });
 document.addEventListener('keydown',event=>{

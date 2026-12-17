@@ -86,7 +86,7 @@ const ActivityView=(()=>{
  });
  const fields=Object.freeze({
  number:['Nummer','Number'],name:['Navn','Name'],internal_number:['Internt nummer','Internal number'],internal_name:['Internt navn','Internal name'],
- area_id:['Område','Area'],kind:['Distriktstype','Territory type'],planned:['Under opbygning','In preparation'],archived:['Arkiveret','Archived'],temporary:['Midlertidigt','Temporary'],
+ scheduled:['Planlagt besøg','Scheduled visit'],dashboard_goal_days:['Mål på forsiden','Dashboard targets'],area_id:['Område','Area'],kind:['Distriktstype','Territory type'],planned:['Under opbygning','In preparation'],archived:['Arkiveret','Archived'],temporary:['Midlertidigt','Temporary'],
  last_completed:['Seneste gennemgang','Last completion'],in_folder:['I mappen','In folder'],front_revision:['Forside skal printes','Front needs printing'],back_revision:['IB-bagside skal printes','DNC back needs printing'],map_color:['Kortfarve','Territory colour'],
  geo_polygon:['Distriktsgrænse','Territory boundary'],address_ids:['Adressevalg','Address selection'],geo_addresses:['Adressedata','Address data'],addresses:['Vejliste','Street list'],address_count:['Antal valgte adresser','Selected address count'],front_labels:['Vejlinjer','Street labels'],import_note:['Importnotat','Import note'],
  assigned:['Udleveringsdato','Assignment date'],returned:['Indleveringsdato','Return date'],cycle_start:['Gennemgangsstart','Cycle start'],reminder_count:['Påmindelser','Reminders'],publisher_id:['Forkynder','Publisher'],
@@ -99,20 +99,22 @@ const ActivityView=(()=>{
  const modules=Object.freeze({cards:['Distrikt','Territory'],loans:['Udlevering','Assignment'],completions:['Gennemgang','Completion'],publishers:['Forkynder','Publisher'],ib:['IB-registrering','Do-not-call record'],notes:['Opgave','Task'],visits:['KTM-besøg','Circuit overseer visit'],settings:['Indstillinger','Settings'],geo:['Adressedata','Address data'],maps:['Kortbillede','Map image'],ignored:['Ignoreret adresse','Ignored address']});
  const operations=Object.freeze({created:['Oprettet','Created'],updated:['Ændret','Changed'],deleted:['Slettet','Deleted'],restored:['Gendannet','Restored']});
  const positions=Object.freeze({issued:['Udleveret','Assigned'],box:['Kort i kassen','Territory in the box'],folder:['Kort i mappen','Territory in the folder'],'Udleveret':['Udleveret','Assigned'],'Kort i kassen':['Kort i kassen','Territory in the box'],'Kort i mappen':['Kort i mappen','Territory in the folder']});
+ const records=value=>Array.isArray(value)?value.filter(row=>row&&typeof row==='object'&&!Array.isArray(row)):[];
+ const list=value=>Array.isArray(value)?value:[];
  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
  const tr=(pair,lang)=>pair[lang==='en'?1:0];
  const locale=lang=>lang==='en'?'en-GB':'da-DK';
  const label=(object,key,lang,fallback)=>tr(own(object,key)?object[key]:fallback,lang);
  function actionLabel(event,lang='da'){
   if(event.action==='loan.finish'){
-   const a=event.assignments||[];
+   const a=records(event.assignments);
    if(a.length&&a.every(x=>x.complete&&x.position==='Udleveret'))return tr(['Gennemgået – kort beholdt','Completed – territory retained'],lang);
    if(a.length&&a.every(x=>x.complete&&x.position==='Kort i kassen'))return tr(['Indleveret og gennemgået','Returned and completed'],lang);
    if(a.length&&a.every(x=>!x.complete&&x.position==='Kort i kassen'))return tr(['Indleveret uden gennemgang','Returned without completion'],lang);
   }
   const module={ 'card.save':'cards','publisher.save':'publishers','ib.save':'ib','note.save':'notes' }[event.action];
-  const records=module?(event.details||[]).filter(r=>r.module===module):[];
-  if(records.length===1){const op=records[0].operation;
+  const matched=module?records(event.details).filter(r=>r.module===module):[];
+  if(matched.length===1){const op=matched[0].operation;
    const names={'cards':{created:['Distriktskort oprettet','Territory created'],updated:['Distriktskort ændret','Territory changed']},'publishers':{created:['Forkynder oprettet','Publisher created'],updated:['Forkynder ændret','Publisher changed']},'ib':{created:['IB-registrering oprettet','Do-not-call record created'],updated:['IB-registrering ændret','Do-not-call record changed']},'notes':{created:['Opgave oprettet','Task created'],updated:['Opgave ændret','Task changed']}};
    if(own(names[module],op))return tr(names[module][op],lang);
   }
@@ -145,28 +147,29 @@ const ActivityView=(()=>{
  }
  const positionText=(value,lang)=>label(positions,value,lang,['Ukendt placering','Unknown location']);
  function format(event,lang='da'){
-  const title=actionLabel(event,lang),cardNumbers=[...new Set((event.cards||[]).map(String).concat((event.details||[]).filter(r=>r.card_number).map(r=>String(r.card_number))))];
-  const rows=(event.details||[]).map(row=>{
+  const title=actionLabel(event,lang),cardNumbers=[...new Set(list(event.cards).filter(x=>typeof x==='string'||typeof x==='number').map(String).concat(records(event.details).filter(r=>r.card_number).map(r=>String(r.card_number))))];
+  const rows=records(event.details).map(row=>{
    const title=label(modules,row.module,lang,['Post','Record'])+' · '+label(operations,row.operation,lang,['Ændring','Change']);
    const context=[row.card_number&&cardNumbers.length!==1?tr(['Distrikt','Territory'],lang)+' '+row.card_number:'',row.label||''].filter(Boolean).join(' · ');
-   const changes=(row.changes||[]).map(c=>changeText(c,lang,row.module)).filter(Boolean);
+   const changes=records(row.changes).map(c=>changeText(c,lang,row.module)).filter(Boolean);
    if(row.publisher_name){const role=event.action==='loan.issue'?['Udleveret til','Assigned to']:event.action==='loan.finish'&&row.position_after==='box'?['Indleveret af','Returned by']:['Forkynder','Publisher'];changes.unshift(tr(role,lang)+': '+row.publisher_name);}
    if(row.position_after)changes.push(tr(['Placering ved handlingen','Location at time of action'],lang)+': '+(row.position_before?positionText(row.position_before,lang)+' → ':'')+positionText(row.position_after,lang));
    return {title,context,changes,target:row};
   });
   const legacy=[];
   // Older events contain snapshots only, never infer a before value from current state.
-  if(!rows.some(r=>r.target.module==='loans'))for(const item of event.assignments||[]){
+  if(!rows.some(r=>r.target.module==='loans'))for(const item of records(event.assignments).filter(row=>typeof row.card==='string'||typeof row.card==='number')){
    legacy.push([tr(['Distrikt','Territory'],lang)+' '+item.card,item.publisher,dateText(item.date,lang),item.position?positionText(item.position,lang):'',item.complete?tr(['Gennemgang registreret','Completion recorded'],lang):''].filter(Boolean).join(' · '));
   }
   if(!rows.some(r=>r.target.module==='cards')){
-   for(const c of event.changes||[]){const line=changeText(c,lang,'cards');if(line)legacy.push(line);}
-   const seen=new Set((event.changes||[]).map(c=>c.field));
-   const changed=(event.fields||[]).filter(k=>own(fields,k)&&!seen.has(k)).map(k=>tr(fields[k],lang));
+   for(const c of records(event.changes)){const line=changeText(c,lang,'cards');if(line)legacy.push(line);}
+   const seen=new Set(records(event.changes).map(c=>c.field));
+   const changed=list(event.fields).filter(k=>typeof k==='string'&&own(fields,k)&&!seen.has(k)).map(k=>tr(fields[k],lang));
    if(changed.length)legacy.push(tr(['Ændrede felter','Changed fields'],lang)+': '+changed.join(', '));
   }
   return {title,icon:own(actions,event.action)?actions[event.action][2]:'·',cardNumbers,rows,legacy,
-    actor:event.actor_hidden?'':event.actor_name||tr(event.actor_id?['Tidligere bruger','Former user']:['Fælles login / system','Shared login / system'],lang),
+    actor:event.actor_hidden?'':event.actor_name||tr(event.actor_id?['Tidligere bruger','Former user']:['Aktør ikke registreret','Actor not recorded'],lang),
+    result:event.result_status==='recorded'?tr(['Registreret','Recorded'],lang):'',
     at:dateText(event.at,lang),day:typeof event.at==='string'&&Number.isFinite(new Date(event.at).getTime())?new Date(event.at).toLocaleDateString(locale(lang)):'',
     omitted:event.details_omitted||0,count:Number.isInteger(event.count)?event.count:null};
  }
@@ -194,19 +197,19 @@ const ActivityView=(()=>{
  const safe=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
  function render(events,{lang='da',current=null,has=()=>false}={}){
   let day=null;
-  return events.map(event=>{
+  return records(events).map(event=>{
    const model=format(event,lang),group=day!==model.day;day=model.day;
    const title=(model.cardNumbers.length?tr(['Distrikt','Territory'],lang)+' '+model.cardNumbers.join(', ')+' – ':'')+model.title;
    const body=model.rows.map(row=>{
     const dest=destination(row.target,current,has),lines=row.changes.map(c=>'<div>'+safe(c)+'</div>').join('');
-    const target={module:row.target.module,id:row.target.id,card_id:row.target.card_id,operation:row.target.operation,changes:(row.target.changes||[]).filter(c=>own(fields,c.field)).map(c=>({field:c.field}))};
+    const target={module:row.target.module,id:row.target.id,card_id:row.target.card_id,operation:row.target.operation,changes:records(row.target.changes).filter(c=>own(fields,c.field)).map(c=>({field:c.field}))};
     const button=dest?'<button type="button" class="link" data-activity-target="'+safe(JSON.stringify(target))+'">'+safe(tr(['Åbn relevant post','Open related record'],lang))+' →</button>':row.target.operation==='deleted'?'<small>'+safe(tr(['Posten blev slettet ved handlingen','The record was deleted at the time of this action'],lang))+'</small>':'';
     return '<div class="activityRecord"><b>'+safe(row.title)+'</b>'+(row.context?' <small>'+safe(row.context)+'</small>':'')+lines+button+'</div>';
    }).join('');
    const extra=model.omitted?'<p class="hint">'+safe(model.omitted+' '+tr(['yderligere poster ikke vist','additional records not shown'],lang))+'</p>':'';
    const details=body?(model.rows.length>3?'<details><summary>'+safe(tr(['Vis ændringer','Show changes'],lang))+' ('+model.rows.length+')</summary>'+body+extra+'</details>':body+extra):extra;
    return (group?'<h3 class="activityDay">'+safe(day||tr(['Ukendt dato','Unknown date'],lang))+'</h3>':'')+
-    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+(model.actor?safe(model.actor)+' · ':'')+'<time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</small>'+
+    '<article class="activityEvent"><div class="activityDot" aria-hidden="true">'+safe(model.icon)+'</div><div class="activityBody"><strong>'+safe(title)+'</strong><small>'+(model.actor?safe(model.actor)+' · ':'')+'<time datetime="'+safe(event.at)+'">'+safe(model.at||tr(['Ukendt tidspunkt','Unknown time'],lang))+'</time>'+(model.result?' · '+safe(model.result):'')+(model.count===null?'':' · '+safe(model.count+' '+tr(model.count===1?['post','record']:['poster','records'],lang)))+'</small>'+
     model.legacy.map(c=>'<div>'+safe(c)+'</div>').join('')+details+'</div></article>';
   }).join('');
  }

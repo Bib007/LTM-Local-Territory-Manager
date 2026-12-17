@@ -8,6 +8,7 @@ import threading
 import time
 import unicodedata
 import uuid
+from collections import deque
 from copy import deepcopy
 from datetime import datetime,timezone
 from login_window import window_at, restore_window
@@ -76,6 +77,7 @@ class ProfileAccounts(GuideAccounts):
         self.root=Path(root);self.path=self.root/'profiles.json';self.clock=clock;self.wall_clock=wall_clock
         self.remembered=RememberedSessions(root,'profiles-beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'profiles',clock=wall_clock)
         self.lock=threading.RLock();self.sessions={};self.attempts={};self.account_attempts={};self.generation=0
+        self.presence_events=deque(maxlen=50);self.presence_sequence=0;self.presence_epoch=uuid.uuid4().hex
         self.data=json.loads(self.path.read_text(encoding='utf-8')) if load and self.path.exists() else {'users':{},'roles':{},'permission_schema':PERMISSION_SCHEMA}
         if self.data['users'] and self.data.get('permission_schema')!=PERMISSION_SCHEMA:self._write(self._copy())
 
@@ -269,6 +271,7 @@ class ProfileAccounts(GuideAccounts):
             self.sessions[token]={'user':user['id'],'expires':now+(REMEMBER_LIFETIME if remember else SESSION_LIFETIME),'seen':now,'guide_assignment':deepcopy(user.get('intro',{}).get('assigned')),
                                   'login_window':window,
                                   **({'remembered_credential':self._credential_id(user)} if remember else {})}
+            self._presence_event(user['id'],'login')
             return token
 
     def login_window(self,token):
@@ -302,8 +305,28 @@ class ProfileAccounts(GuideAccounts):
 
     def logout(self,token):
         with self.lock:
+            try:_,user=self._session(token)
+            except PermissionError:user=None
             self.remembered.revoke(token)
             self.sessions.pop(token,None)
+            if user:self._presence_event(user['id'],'logout')
+
+    def _presence_event(self,ident,kind):
+        self.presence_sequence+=1
+        self.presence_events.append((self.presence_sequence,self.clock(),ident,kind))
+
+    def online_with_events(self,token,epoch='',after=''):
+        with self.lock:
+            users=self.online(token)  # Existing presence.view authorization.
+            cursor=int(after) if isinstance(after,str) and after.isascii() and after.isdigit() and len(after)<=16 else -1
+            now=self.clock();events=[]
+            if epoch==self.presence_epoch and 0<=cursor<=self.presence_sequence:
+                for sequence,at,ident,kind in self.presence_events:
+                    user=self.data['users'].get(ident)
+                    if sequence>cursor and 0<=now-at<=ONLINE_WINDOW and user and not user.get('disabled'):
+                        events.append({'seq':sequence,'id':ident,'name':user['name'],'kind':kind})
+            return {'users':users,'events':events,'epoch':self.presence_epoch,'cursor':self.presence_sequence}
+
 
     def _admin(self,token):self.authorize(token,'users.manage')
 
