@@ -136,7 +136,7 @@ const PresenceUI={
   if(!this.allowed()||el('dialog').open)return;
   this.sync();
   openDialog('<section aria-labelledby="usagePresenceHeading"><h2 id="usagePresenceHeading">'+ui('Login- og aktivitetshistorik')+'</h2>'
-   +'<p class="hint">'+ui('Online betyder, at en synlig fane svarer. Baggrundsfaner tæller særskilt. Efter cirka 15 sekunder uden svar vises brugeren som offline.')+'</p>'
+   +'<p class="hint">'+ui('Online betyder, at en synlig fane svarer. Baggrundsfaner tæller særskilt. Uden svar vises brugeren som offline efter cirka 15 sekunder i forgrunden eller 2 minutter i baggrunden.')+'</p>'
    +'<div id="usagePresenceResult">'+this.content()+'</div></section>',I18n.language());
   void this.poll();
  },
@@ -158,7 +158,7 @@ const PresenceUI={
  },
  content(){
   const count=this.signedIn===null?'':'<p>'+ui('Brugere med gyldig session: {count}',{count:this.signedIn})+'</p>';
-  const items=this.history.map(({name,key,at})=>'<li><span class="presenceHistoryIcon" data-kind="'+(key==='Loggede på LTM'?'arrival':'departure')+'" aria-hidden="true">'+(key==='Loggede på LTM'?'↗':'↘')+'</span><strong>'+esc(name)+'</strong> · '+ui(key)+' <time datetime="'+new Date(at).toISOString()+'">'+esc(new Date(at).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'short',timeStyle:'medium'}))+'</time></li>').join('');
+  const items=this.history.map(({name,key,at})=>'<li><span class="presenceHistoryIcon" data-kind="'+(['Loggede på LTM','Tilbage i LTM'].includes(key)?'arrival':'departure')+'" aria-hidden="true">'+(['Loggede på LTM','Tilbage i LTM'].includes(key)?'↗':'↘')+'</span><strong>'+esc(name)+'</strong> · '+ui(key)+' <time datetime="'+new Date(at).toISOString()+'">'+esc(new Date(at).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'short',timeStyle:'medium'}))+'</time></li>').join('');
   const labels={online:'Online',background:'I baggrunden',offline:'Offline'};
   const persons=this.statuses?.length?'<ul class="presenceNames">'+this.statuses.map(p=>'<li><strong>'+esc(p.name)+'</strong> · '+ui(labels[p.status])+'</li>').join('')+'</ul>':this.names();
   const online=this.onlineCount===null?'':'<p>'+ui('Online: {count}',{count:this.onlineCount})+'</p>';
@@ -181,8 +181,8 @@ const PresenceUI={
   if(structured&&(typeof payload.epoch!=='string'||!Number.isSafeInteger(payload.cursor)||!Array.isArray(payload.events))){this.invalidate();return;}
   const next=new Map(rows.map(row=>[row.id,row.name])),explicit=new Set();
   const fresh=this.rows&&now>=this.snapshotAt&&now-this.snapshotAt<=75000&&(!structured||this.epoch===payload.epoch);
-  const validEvent=e=>!!e&&Number.isSafeInteger(e.seq)&&e.seq>0&&e.seq<=payload.cursor&&typeof e.id==='string'&&typeof e.name==='string'&&['login','logout','left'].includes(e.kind);
-  const eventRow=e=>({seq:e.seq,key:({login:'Loggede på LTM',logout:'Loggede af en LTM-session',left:'Forlod LTM'})[e.kind],name:e.name,at:Number.isSafeInteger(e.at)&&e.at>=0&&e.at<=8640000000000000?e.at:now});
+  const validEvent=e=>!!e&&Number.isSafeInteger(e.seq)&&e.seq>0&&e.seq<=payload.cursor&&typeof e.id==='string'&&typeof e.name==='string'&&['login','logout','left','returned'].includes(e.kind);
+  const eventRow=e=>({seq:e.seq,key:({login:'Loggede på LTM',logout:'Loggede af en LTM-session',left:'Forlod LTM',returned:'Tilbage i LTM'})[e.kind],name:e.name,at:Number.isSafeInteger(e.at)&&e.at>=0&&e.at<=8640000000000000?e.at:now});
   this.statuses=structured&&Array.isArray(payload.presence)?payload.presence.filter(p=>p&&typeof p.name==='string'&&['online','background','offline'].includes(p.status)):null;
   const baseline=structured&&Array.isArray(payload.history);
   if(baseline){
@@ -195,7 +195,7 @@ const PresenceUI={
    if(fresh&&e.recent!==false&&e.id!==this.account){explicit.add(e.id);this.notice(event.key,e.name);}
   }
   this.history.sort((a,b)=>b.at-a.at||b.seq-a.seq);
-  this.history.length=Math.min(50,this.history.length);
+  this.history.length=Math.min(200,this.history.length);
   if(fresh&&!baseline&&!this.statuses){
    for(const [id,name] of next)if(id!==this.account&&!explicit.has(id)&&!this.rows.has(id))this.notice('{name} er nu aktiv i LTM.',name);
    for(const [id,name] of this.rows)if(id!==this.account&&!explicit.has(id)&&!next.has(id))this.notice('{name} er ikke længere blandt de nyligt aktive.',name);
@@ -208,7 +208,7 @@ const PresenceUI={
  notice(key,name){
   let stack=el('presenceNotices');
   if(!stack){stack=document.createElement('div');stack.id='presenceNotices';document.body.append(stack);}
-  const row=document.createElement('div');row.className='presenceNotice';row.dataset.kind=(key.startsWith('Loggede af')||key==='Forlod LTM')?'signout':key.startsWith('Loggede på')?'signin':key.startsWith('{name} er ikke')?'inactive':'active';
+  const row=document.createElement('div');row.className='presenceNotice';row.dataset.kind=(key.startsWith('Loggede af')||key==='Forlod LTM')?'signout':(key.startsWith('Loggede på')||key==='Tilbage i LTM')?'signin':key.startsWith('{name} er ikke')?'inactive':'active';
   const label=document.createElement('div');label.setAttribute('role','status');
   const person=document.createElement('strong');person.textContent=name;
   const action=document.createElement('span');
@@ -218,7 +218,7 @@ const PresenceUI={
   const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='×';dismiss.dataset.uiAria='Luk aktivitetsbesked';dismiss.setAttribute('aria-label',I18n.text('Luk aktivitetsbesked'));
   dismiss.addEventListener('click',()=>row.remove());
   row.append(label,dismiss);stack.append(row);
-  if(key==='Loggede på LTM'||key==='Loggede af en LTM-session'){
+  if(['Loggede på LTM','Loggede af en LTM-session','Forlod LTM','Tilbage i LTM'].includes(key)){
    const countdown=document.createElement('span');
    countdown.className='presenceCountdown';countdown.setAttribute('aria-hidden','true');
    row.insertBefore(countdown,dismiss);

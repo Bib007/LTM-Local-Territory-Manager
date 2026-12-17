@@ -979,6 +979,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 transparency=data['drive_map_transparency']
                 if type(transparency) is not int or not 0<=transparency<=100:raise ValueError('Gennemsigtigheden skal være 0–100 %.')
                 c['drive_map_transparency']=transparency
+            if 'dashboard_chart_period' in data:
+                period=data['dashboard_chart_period']
+                if period not in ('service','calendar'):
+                    raise UIError('Vælg tjenesteår eller kalenderår for forsidens månedsgraf.')
+                c['dashboard_chart_period']=period
             if 'dashboard_goal_days' in data:
                 goals=data['dashboard_goal_days']
                 if (not isinstance(goals,dict) or set(goals)!={'queue','loan'}

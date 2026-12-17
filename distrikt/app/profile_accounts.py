@@ -52,6 +52,9 @@ def can_see_recap(rights):
 
 SESSION_LIFETIME=12*60*60
 ONLINE_WINDOW=90
+PRESENCE_VISIBLE_SECONDS=15
+PRESENCE_BACKGROUND_SECONDS=120
+PRESENCE_HISTORY_LIMIT=200
 KDF_ITERATIONS=600000
 
 
@@ -79,8 +82,8 @@ class ProfileAccounts(GuideAccounts):
         self.remembered=RememberedSessions(root,'profiles-beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'profiles',clock=wall_clock)
         self.lock=threading.RLock();self.sessions={};self.attempts={};self.account_attempts={};self.generation=0
         self.recap_contacts=RecapContacts(self.root/('login-contacts-beta.json' if os.environ.get('LTM_CHANNEL')=='beta' else 'login-contacts-stable.json'))
-        self.presence_tabs={};self.presence_present=set();self.presence_departed=set();self.presence_stale={}
-        self.presence_events=deque(maxlen=50);self.presence_sequence=0;self.presence_epoch=uuid.uuid4().hex
+        self.presence_tabs={};self.presence_present=set();self.presence_left=set();self.presence_departed=set();self.presence_stale={}
+        self.presence_events=deque(maxlen=PRESENCE_HISTORY_LIMIT);self.presence_sequence=0;self.presence_epoch=uuid.uuid4().hex
         channel='beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'stable'
         self.presence_history_path=self.root/f'presence-history-{channel}.json'
         if load:self._load_presence_history()
@@ -362,14 +365,20 @@ class ProfileAccounts(GuideAccounts):
                     except OSError:pass # Recap persistence must not prevent sign-out.
                 self._presence_event(user['id'],'logout')
 
+    @staticmethod
+    def _presence_deadline(row):
+        _,seen,visible,closing=row
+        return closing if closing is not None else seen+(PRESENCE_VISIBLE_SECONDS if visible else PRESENCE_BACKGROUND_SECONDS)
+
     def _presence_sweep(self,now):
         old_seen={};before=self.presence_tabs
-        for key,(ident,seen,_,closing) in self.presence_tabs.items():
-            expires=closing if closing is not None else seen+15
+        for row in before.values():
+            ident=row[0];expires=self._presence_deadline(row)
             old_seen[ident]=max(expires,old_seen.get(ident,expires))
         self.presence_departed.intersection_update(self.sessions)
+        self.presence_left.intersection_update(self.data['users'])
         self.presence_tabs={key:row for key,row in self.presence_tabs.items()
-                            if now<(row[3] if row[3] is not None else row[1]+15) and key[0] in self.sessions
+                            if now<self._presence_deadline(row) and key[0] in self.sessions
                             and self.sessions[key[0]]['expires']>now}
         self.presence_stale={key:ident for key,ident in self.presence_stale.items() if key[0] in self.sessions}
         for key,row in before.items():
@@ -382,7 +391,9 @@ class ProfileAccounts(GuideAccounts):
         for ident in sorted(self.presence_present-states.keys()):
             self.presence_departed.update(key[0] for key,owner in self.presence_stale.items() if owner==ident)
             left_at=min(now,old_seen.get(ident,now))
-            self._presence_event(ident,'left',left_at)
+            if ident not in self.presence_left:
+                self.presence_left.add(ident)
+                self._presence_event(ident,'left',left_at)
         self.presence_present=set(states)
         return states
 
@@ -408,6 +419,9 @@ class ProfileAccounts(GuideAccounts):
             self.presence_departed.discard(token)
             self.presence_stale.pop(key,None)
             self.presence_tabs[key]=(user['id'],now,visible,None)
+            if visible and user['id'] in self.presence_left:
+                self.presence_left.discard(user['id'])
+                self._presence_event(user['id'],'returned')
             self.presence_present.add(user['id'])
             self._presence_sweep(now)
             return returned
@@ -419,19 +433,21 @@ class ProfileAccounts(GuideAccounts):
         now=self.clock()
         for row in rows[-self.presence_events.maxlen:]:
             if (not isinstance(row,list) or len(row)!=3 or not isinstance(row[0],str)
-                or row[1] not in ('login','logout','left') or type(row[2]) is not int
+                or row[1] not in ('login','logout','left','returned') or type(row[2]) is not int
                 or not 0<=row[2]<=8640000000000000):continue
             self.presence_sequence+=1
             self.presence_events.append((self.presence_sequence,now,row[0],row[1],row[2]))
 
     def _presence_event(self,ident,kind,at=None):
         if kind=='login':
+            self.presence_left.discard(ident)
             self.presence_departed.difference_update(key for key,session in self.sessions.items() if session['user']==ident)
         if kind=='logout':
             # The explicit event already explains the absence when this was the last tab.
-            if not any(row[0]==ident and key[0] in self.sessions and self.clock()<(row[3] if row[3] is not None else row[1]+15)
+            if not any(row[0]==ident and key[0] in self.sessions and self.clock()<min(self.sessions[key[0]]['expires'],self._presence_deadline(row))
                        for key,row in self.presence_tabs.items()):
                 self.presence_present.discard(ident)
+                self.presence_left.discard(ident)
         self.presence_sequence+=1
         now=self.clock()
         at=now if at is None else at

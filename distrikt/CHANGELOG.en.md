@@ -1,5 +1,13 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.9 · 2026-12-17
+
+- **Activity:** Reopening after leaving LTM is recorded and announced without being confused with a new sign-in. Leaving LTM notices also show a ten-second countdown. Usage statistics show the latest 200 events with more space between entries.
+- **Daily use:** Assigned territories opens the territory list filtered to assigned cards. The publisher lookup can sort by oldest assignment or territory number.
+- **Home:** The monthly completion chart can use the service year or calendar year. Both limit cards have clearer headings.
+- **1.16 highlights:** See examples of publisher lookup and the two dashboard limits at the top of the pop-up.
+- **Navigation and startup:** A clearer Settings cog and a centered collapsed sidebar toggle. The logo and congregation name have more room on wide screens.
+
 ## 1.16.0-beta.8 · 2026-12-17
 
 - **Usage statistics:** Open activity history from Settings. The list distinguishes signing in, signing out and leaving LTM, even if you sign in again shortly afterwards. Sign-in and sign-out notices show a countdown, and connection status shows the number of online users.
