@@ -43,7 +43,9 @@ const SaveStatus={kind:'loading',message:'Åbner dine data…',detail:'',guidanc
   const connection=typeof Workspace!=='undefined'?Workspace.connectionState:'connected',showConnection=!['error','review','loading','saving'].includes(this.kind)&&connection!=='connected';
   const kind=showConnection?connection:this.kind,message=showConnection?(connection==='checking'?'Kontrollerer forbindelsen…':'Forbindelsen til hovedsystemet mangler'):this.message;
   node.className=this.kind==='error'?'error':'';node.dataset.saveKind=kind;node.title=I18n.text(message)+(this.detail?' · '+I18n.errorText(this.detail):'');
-  node.innerHTML=this.detail||this.guidance?explanation(!!node.querySelector?.('.saveExplanation[open]')):ui(message);
+  const showSavedConnection=this.kind==='saved'&&this.message==='Alle ændringer er gemt'&&!showConnection;
+  node.innerHTML=this.detail||this.guidance?explanation(!!node.querySelector?.('.saveExplanation[open]')):ui(showSavedConnection?'Forbundet · alle ændringer er gemt':message);
+  if(typeof PresenceUI!=='undefined')PresenceUI.paintBadge();
   const dialog=el('dialog');
   if(dialog&&!dialog.open&&this.kind!=='saving')dialog.querySelector?.('[data-save-progress]')?.remove();
   if(dialog?.open&&document.createElement&&dialog.appendChild){
@@ -1240,7 +1242,7 @@ const SinceLogin={
    const fmt=at=>new Date(at).toLocaleString(lang==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'medium'});
    const period=`<p class="hint">${esc(fmt(data.previous_login_at))} – ${esc(fmt(data.login_at))}</p>`;
    const metrics=ProfilesUI.has('cards.view','loans.view')?`<div class="recapCounts"><div data-direction="out"><strong>${data.issued}</strong><span>${t('Kort udleveret',data.issued===1?'Territory assigned':'Territories assigned')}</span></div><div data-direction="in"><strong>${data.returned}</strong><span>${t('Kort indleveret',data.returned===1?'Territory returned':'Territories returned')}</span></div></div>`:'';
-   body=period+`<p><strong>${events.length}</strong> ${t(events.length===1?'handling':'handlinger',events.length===1?'action':'actions')}</p>${metrics}<details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
+   body=period+`<p><strong>${events.length}</strong> ${t(events.length===1?'handling':'handlinger',events.length===1?'action':'actions')}</p>${metrics}<details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights),compact:true})}</details>`;
   }
   return `<div class="recap" data-recap-modal><h2>${ui('Sket siden sidst')}</h2>${body}${news}<div class="actions"><button type="button" class="primary" data-recap-read>${ui('Markér som læst')}</button></div></div>`;
  },
