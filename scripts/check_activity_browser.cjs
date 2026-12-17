@@ -54,6 +54,8 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.notEqual((await read(admin)).read,true,'Opening row details must not mark the recap read');
   assert.equal(await popup.locator('.recapNews').count(),2);
   assert.equal(await popup.locator('h2 + .recapReleaseHighlights').count(),1,'Release news comes before the activity');
+  assert.equal(await popup.locator('#recapReleaseHeading').innerText(),'Nyt i version 1.16');
+  assert.equal(await popup.locator('.recapReleaseVersion').count(),0,'The single heading is the only version label');
   assert.equal(await popup.locator('.recapNews img').count(),2);
   for(const image of await popup.locator('.recapNews img').all())assert.ok(await image.evaluate(async img=>{await img.decode();return img.naturalWidth>0;}),'Bundled screenshot must decode');
   assert.equal(await popup.locator('.recapNews [data-action=publisher-cards]').count(),0,'News illustrates, but does not open, the lookup');

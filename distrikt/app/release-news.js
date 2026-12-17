@@ -36,7 +36,7 @@ const ReleaseNews=(()=>{
    const image=src?`<figure class="recapNewsPreview"><img src="${safe(src)}" alt="${safe(item.image.alt[l])}"><figcaption>${t('Eksempel med fiktive data','Example with fictional data')}</figcaption></figure>`:'';
    return `<article class="recapNews"><h4>${safe(item.title[l])}</h4><p>${safe(item.body[l])}</p>${image}</article>`;
   }).join('');
-  return highlights?`<section class="recapReleaseHighlights" aria-labelledby="recapReleaseHeading"><div class="recapReleaseHeading"><span class="recapReleaseVersion">LTM 1.16</span><h3 id="recapReleaseHeading">${t('Nyt i 1.16','New in 1.16')}</h3></div><div class="recapReleaseGrid">${highlights}</div></section>`:'';
+  return highlights?`<section class="recapReleaseHighlights" aria-labelledby="recapReleaseHeading"><div class="recapReleaseHeading"><h3 id="recapReleaseHeading">${t('Nyt i version 1.16','New in version 1.16')}</h3></div><div class="recapReleaseGrid">${highlights}</div></section>`:'';
  }
  return {items,render,matching};
 })();

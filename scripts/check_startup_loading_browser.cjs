@@ -78,6 +78,12 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(await page.locator('#rememberLogin').count(),0);
    assert.equal(await page.locator('#initialDataCongregation').innerText(),name);
    assert.equal(await page.locator('.loginBrand img').evaluate(async img=>{await img.decode();return img.naturalWidth>0;}),true);
+   if(width>=1440){
+    const brand=await page.locator('.loginBrand').evaluate(n=>({
+     logo:n.querySelector('img').getBoundingClientRect().width, line:n.clientWidth,
+    }));
+    assert.ok(brand.logo>=Math.min(416,brand.line*.62)-1,'desktop sign-in gives the logo more room beside the known name');
+   }
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    await page.locator('#loginLanguage').selectOption(language==='en'?'da':'en');
    assert.equal(await page.locator('#loginPassword').getAttribute('autocomplete'),'current-password');
@@ -139,6 +145,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     const w=await brandStyle();
     assert.ok(w.divider>=2,'name and logo keep a separator');
     if(width>=768)assert.ok(w.type>compact.type&&w.weight===750&&w.logoWidth>compact.logoWidth,'wide screens use a larger bolder name and logo');
+    if(width===1440)assert.ok(w.logoWidth>400,'desktop loading wordmark is larger than before');
    }
   };
   await assertBrandScale();

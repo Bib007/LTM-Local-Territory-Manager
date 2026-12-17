@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.16.0-beta.10 · 2026-12-17
+
+- **Login og indlæsning:** LTM-logoet er lidt større på brede skærme. Mobilvisning og privat håndtering af menighedsnavnet er uændret.
+- **Nyheder:** Popupoverskriften er nu »Nyt i version 1.16« uden gentaget versionsmærke.
+
 ## 1.16.0-beta.9 · 2026-12-17
 
 - **Aktivitet:** En tilbagevenden efter »Forlod LTM« vises og meddeles uden at blive forvekslet med et nyt login. »Forlod LTM« har også 10 sekunders nedtælling. Brugsstatistik viser de seneste 200 hændelser med mere luft i listen.
