@@ -193,6 +193,20 @@ class WorkspaceTests(unittest.TestCase):
   self.s.mutate('card.restructure.apply',dict(final,expected=checked['expected'],confirm='ÆNDR KORT'))
   self.assertEqual(len(self.s.all('cards')),3)
   self.assertEqual(sorted(a for card in self.s.all('cards') for a in card['address_ids']),sorted(a['id'] for a in records))
+ def test_multi_split_extended_count_is_bounded_and_stays_read_only(self):
+  records=[{'entity':'address','id':'quota-large'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':1} for i in range(20)]
+  self.s.mutate('geo.import',{'records':records,'source':'Fictional local test','label':'Fiktive adresser'})
+  c=self.s.mutate('geo.assign',{'number':'1','address_ids':[a['id'] for a in records]})['id']
+  for count in (9,20):
+   payload={'mode':'multi_split','ids':[c],'new_cards':[{} for _ in range(count-1)],'plan_only':True}
+   planned=self.s.mutate('card.restructure.preview',payload)
+   self.assertEqual(len(planned['parts']),count)
+   self.assertEqual(sorted(a for part in planned['parts'] for a in part['address_ids']),sorted(a['id'] for a in records))
+   with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(payload,plan_only=False,expected=planned['expected'],confirm='ÆNDR KORT'))
+  for count in (2,21):
+   with self.assertRaisesRegex(ValueError,'3–20'):
+    self.s.mutate('card.restructure.preview',{'mode':'multi_split','ids':[c],'new_cards':[{} for _ in range(count-1)],'plan_only':True})
+  self.assertEqual(len(self.s.all('cards')),1)
  def test_multi_split_atomic_preview_history_and_exact_addresses(self):
   from territory_partition import overlaps
   records=[{'entity':'address','id':'multi'+str(i),'road':'Fiktiv vej','number':str(i),'postcode':'9999','lng':10+i*.001,'lat':55,'count':1} for i in range(9)]
@@ -202,6 +216,8 @@ class WorkspaceTests(unittest.TestCase):
   self.s.mutate('ib.save',{'card_id':c,'address_id':records[-1]['id'],'date':'2026-01-01'})
   text_ib=self.s.mutate('ib.save',{'card_id':c,'road':records[1]['road'],'number':records[1]['number'],'date':'2026-01-01'})['id']
   text_before=self.s.get('ib',text_ib)
+  with self.assertRaises(ValueError):
+   self.s.mutate('card.restructure.preview',{'mode':'multi_split','ids':[c],'new_cards':[{} for _ in range(19)],'plan_only':True})
   for count in (3,8):
    unnamed={'mode':'multi_split','ids':[c],'new_cards':[{} for _ in range(count-1)],'plan_only':True}
    planned=self.s.mutate('card.restructure.preview',unnamed)

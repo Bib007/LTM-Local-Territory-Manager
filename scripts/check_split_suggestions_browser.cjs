@@ -76,6 +76,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const multiPage=await multiContext.newPage();
   await multiPage.goto(fixture.origin);await multiPage.waitForFunction(()=>typeof state!=='undefined'&&state);
   await multiPage.evaluate(id=>Workspace.multiSplitForm(id),fixture.cards.source);
+  const count=multiPage.locator('#multiSplitCount');
+  assert.equal(await count.locator('option').count(),18);
+  assert.equal(await multiPage.locator('[data-work-form=multi-split] details').evaluate(el=>el.open),false,'Card settings are collapsed before preview');
+  await count.selectOption('20');
+  assert.equal(await multiPage.locator('[data-multi-card]:not([disabled])').count(),19);
+  assert.deepEqual(await multiPage.evaluate(()=>[Workspace.splitPalette(20).length,Workspace.splitPalette(20)[8]===Workspace.splitPalette(20)[0]]),[20,true]);
+  await count.selectOption('3');
   await multiPage.locator('[data-work-form=multi-split] button.primary').click();
   const multiEdit=multiPage.locator('[data-work-form=partition-edit]');await multiEdit.waitFor();
   assert.equal(await multiEdit.locator('[name^=new_number_]').count(),2);
@@ -102,6 +109,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await multiEdit.locator('[name=new_number_0]').fill('103');await multiEdit.locator('[name=new_number_1]').fill('105');
   await multiEdit.locator('button.primary').click();await multiPage.locator('#restructureConfirm').waitFor();
   assert.equal(await multiPage.evaluate(()=>state.cards.length),3,'No cards are written in previews');
+  const largeId=await multiPage.evaluate(async()=>{
+   closeDialog();
+   const records=Array.from({length:20},(_,i)=>({entity:'address',id:'large-fixture-'+i,road:'Fictional large split road',number:String(i+1),postcode:'9999',lng:10+i*.001,lat:55.1,count:1,type:'Hus'}));
+   await mutate('geo.import',{records,source:'Fictional local test',label:'Large fictional split'},{close:false});
+   const card=await mutate('geo.assign',{number:'901',address_ids:records.map(x=>x.id)},{close:false});return card.id;
+  });
+  await multiPage.evaluate(id=>Workspace.multiSplitForm(id),largeId);
+  await count.selectOption('20');
+  await multiPage.locator('[data-work-form=multi-split] button.primary').click();await multiEdit.waitFor();
+  assert.equal(await multiEdit.locator('[name^=new_number_]').count(),19);
+  assert.equal(await multiPage.locator('#partitionEditOverlay text').count(),20);
+  assert.equal(await multiPage.evaluate(()=>state.cards.length),4,'Twenty-way preview creates no cards');
   await multiContext.close();
 
   // Existing transfer/finalization regression through internal form helper and real SQLite server; no public transfer suggestion button.

@@ -1,7 +1,7 @@
 {
   "version": "1.16.0-beta.6",
   "files": {
-    "shared/style.css": "8098dd9ba8414212e5eeb8c9dd437bb31cf1deb4d99295deb3125c987b6ed178",
+    "shared/style.css": "0c27d54ffe399a0e5f210e83ac3eec157409b4daea87362f7d0f94059b9b46ee",
     "shared/workspace.css": "55a0b71e0e1e16d4889cd3cbd8b581f2bb5823e7e7d7da55d69899a3c160563e",
     "shared/theme.css": "ef265c8771ac8493296ab6651bb1598ce455b38f924a9f50632d75b98438dcff",
     "shared/theme.js": "d102f28fffa07e3c85554312c563f5329e1babc99c8a3be47bf5c42555d46fc0",

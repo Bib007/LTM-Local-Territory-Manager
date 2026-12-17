@@ -140,7 +140,7 @@ const PresenceUI={
  },
  content(){
   const count=this.signedIn===null?'':'<p>'+ui('Brugere med gyldig session: {count}',{count:this.signedIn})+'</p>';
-  const items=this.history.map(({name,key,at})=>'<li><strong>'+esc(name)+'</strong> · '+ui(key)+' <time datetime="'+new Date(at).toISOString()+'">'+esc(new Date(at).toLocaleTimeString(I18n.language(),{hour:'2-digit',minute:'2-digit'}))+'</time></li>').join('');
+  const items=this.history.map(({name,key,at})=>'<li><strong>'+esc(name)+'</strong> · '+ui(key)+' <time datetime="'+new Date(at).toISOString()+'">'+esc(new Date(at).toLocaleString(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'short',timeStyle:'medium'}))+'</time></li>').join('');
   return count+this.names()+'<h4>'+ui('Seneste login og logout siden serverstart')+'</h4>'+(items?'<ul class="presenceNames presenceTimeline">'+items+'</ul>':'<p class="hint">'+ui('Ingen sessionhændelser siden serverstart.')+'</p>');
  },
  updateList(){const node=el('usagePresenceResult');if(node)node.innerHTML=this.allowed()?this.content():'';},

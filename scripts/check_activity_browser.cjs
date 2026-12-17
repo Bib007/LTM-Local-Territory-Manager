@@ -14,12 +14,13 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const engine=process.env.LTM_BROWSER_ENGINE==='webkit'?webkit:chromium;
   browser=await engine.launch({...((engine===chromium)?{args:['--no-sandbox']}:{}),...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});
   const errors=[];
-  async function login(name,viewport,language,theme,cookie){
+  async function login(name,viewport,language,theme,cookie,beforeLogin){
    const context=await browser.newContext({viewport,hasTouch:viewport.width<500});
    await context.addInitScript(({language,theme})=>{localStorage.setItem('ltm-language',language);localStorage.setItem('ltm-appearance',theme);},{language,theme});
    await context.route('**/*',route=>{assert.equal(new URL(route.request().url()).origin,fixture.origin);return route.continue();});
    if(cookie)await context.addCookies([{...cookie,url:fixture.origin}]);
    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
+   if(beforeLogin)await beforeLogin(page);
    await page.goto(fixture.origin);
    if(!cookie){await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill('Fiktiv-password-123');await page.locator('#loginForm button').click();}
    await page.waitForFunction(()=>typeof state!=='undefined'&&state&&SinceLogin.status==='ready');
@@ -48,6 +49,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.match(await popup.innerText(),/Fiktiv Person/);
   assert.equal(await popup.locator('.recapNews').count(),1);
   assert.equal(await popup.locator('.recapNews img').count(),0,'Publisher lookup news keeps its action, not an image');
+  await admin.waitForFunction(()=>SinceLogin.data?.news_read===true);
   const before=await read(admin);assert.equal(before.news_read,true);assert.equal(before.history_shown,true);
   await screenshot(admin,'activity-recap-da-light');
   await popup.locator('.recapNews [data-action=publisher-cards]').click();
@@ -99,11 +101,40 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await legacy.locator('#loginName').fill('Fiktiv ældre session');await legacy.locator('#loginPassword').fill('Fiktiv-password-123');await legacy.locator('#loginForm button').click();
   await dialog(legacy).waitFor();await noInline(legacy);
   assert.ok((await read(legacy)).previous_login_at,'First real login after a legacy lease has a verified lower bound');
-  const news=await login('Fiktiv nyhedslæser',{width:390,height:844},'en','dark');
+  let acceptLost;
+  const lost=new Promise(resolve=>{acceptLost=resolve;});
+  const news=await login('Fiktiv nyhedslæser',{width:390,height:844},'en','dark',null,async page=>{
+   await page.route('**/api/profiles/since-login/ack',async route=>{
+    const response=await route.fetch();
+    const accepted=await response.json();
+    acceptLost(accepted);
+    await route.abort();
+   },{times:1});
+  });
+  const abandoned=await lost;
+  assert.equal(abandoned.news,true,'The server reserved the news before its response was lost');
+  assert.equal((await read(news)).news_read,undefined,'An accepted but lost claim is not a displayed notice');
+  assert.equal(await dialog(news).count(),0);
+  let ackFailures=0;
+  await news.route('**/api/profiles/since-login/ack',route=>{
+   if(route.request().postDataJSON().popup_rendered&&ackFailures<2){
+    ackFailures++;
+    return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fictional receipt write failure'})});
+   }
+   return route.continue();
+  });
+  await news.reload();await ready(news);
   const newsPopup=dialog(news);await newsPopup.waitFor();await noInline(news);
   assert.equal(await newsPopup.locator('.recapNews').count(),1,'One version notice is a real modal even without changes');
   assert.equal(await newsPopup.locator('details.recapTimeline').count(),0);
-  await newsPopup.locator('[data-recap-read]').click();await newsPopup.waitFor({state:'hidden'});
+  await news.getByText('Fictional receipt write failure',{exact:true}).waitFor();
+  const markNews=newsPopup.locator('[data-recap-read]');
+  await markNews.click();
+  await news.waitForFunction(()=>!document.querySelector('[data-recap-read]')?.disabled&&SinceLogin.rendered?.request===null);
+  assert.equal(ackFailures,2);
+  assert.ok(await newsPopup.isVisible(),'An unconfirmed news receipt keeps the modal open for retry');
+  assert.equal((await read(news)).news_read,undefined);
+  await markNews.click();await newsPopup.waitFor({state:'hidden'});
   assert.equal((await read(news)).read,true);
   await news.reload();await ready(news);assert.equal(await dialog(news).count(),0);await noInline(news);
   const next=await login('Fiktiv nyhedslæser',{width:390,height:844},'en','dark');await ready(next);

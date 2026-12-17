@@ -273,13 +273,13 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.value(path+'/ack',{'mark_read':True,'login_at':admin['login_at']},reader)
         self.assertEqual(wrong.exception.code,400)
         self.value(path+'/ack',{'mark_read':True,'login_at':first['login_at']},reader)
-        self.assertEqual(self.value(path,session=reader),{**first,'read':True,'news_read':True})
+        self.assertEqual(self.value(path,session=reader),{**first,'read':True})
         self.assertEqual(self.value(path,session=self.admin),admin)
         later=self.login('Fiktiv bruger','Fiktiv-password-456')
         reopened=self.value(path,session=later)
         self.assertEqual(reopened['previous_login_at'],first['login_at'])
         self.assertFalse(reopened.get('read',False))
-        self.assertTrue(reopened.get('news_read',False))
+        self.assertFalse(reopened.get('news_read',False),'Marking only history must not consume unshown news')
 
     def test_task_assignment_and_completion_do_not_grant_account_admin_or_deletion(self):
         editor,_,owner=self.reader(['notes.view','notes.edit','notes.assign','notes.complete'])

@@ -39,6 +39,7 @@ class ProfileRuntime:
         self.bases=EditSnapshots(capacity=512)
         self.workspace=ProfileWorkspace(accounts,server.store,self.bases)
         self._native_login_window=None
+        self.recap_claims={}
         from profile_resolutions import ProfileResolutions
         self.reviews=ProfileResolutions(self)
 
@@ -70,8 +71,8 @@ class ProfileRuntime:
             with self.accounts.authorized_session(self.token(cookie)):return True
         except PermissionError:return False
 
-    def cookie_header(self,token,remember=False):
-        return self.cookie+'='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+('604800' if token and remember else '43200' if token else '0')
+    def cookie_header(self,token):
+        return self.cookie+'='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+('43200' if token else '0')
 
     def authors(self,items):
         # Resolve legacy IDs only to known accounts; never guess an author.
@@ -230,9 +231,8 @@ class ProfileRoutes:
             length=int(self.headers.get('Content-Length',0))
             if not 0<length<4096:raise ValueError()
             data=json.loads(self.rfile.read(length))
-            remember=data.get('remember',False)
-            token=self.server.accounts.login(data.get('name'),data.get('password'),self.client_address[0],remember=remember)
-            self.send({'ok':True},headers={'Set-Cookie':self.server.profiles.cookie_header(token,remember)})
+            token=self.server.accounts.login(data.get('name'),data.get('password'),self.client_address[0])
+            self.send({'ok':True},headers={'Set-Cookie':self.server.profiles.cookie_header(token)})
         except (ValueError,TypeError,AttributeError,PermissionError):
             self.send({'error':'Forkert brugernavn eller adgangskode. Vent fem minutter efter gentagne forsøg.'},status=401)
 
@@ -284,12 +284,14 @@ class ProfileRoutes:
             if data.get('confirmation')!='AKTIVÉR PROFILER':raise ValueError('Skriv AKTIVÉR PROFILER for at bekræfte.')
             self.server.accounts.bootstrap(data.get('name'),data.get('password'))
             self.send({'ok':True,'login_required':True});return True
-        if path=='/api/profiles/since-login/ack' and (data.get('mark_read') is True or data.get('claim_popup') is True):
-            from profile_recap import claim_popup, mark_read
+        if path=='/api/profiles/since-login/ack' and (data.get('mark_read') is True or data.get('claim_popup') is True or 'popup_rendered' in data):
+            from profile_recap import acknowledge_popup, claim_popup, mark_read
             def receipt(user,current,token=None):
                 if data.get('claim_popup') is True:
                     return claim_popup(runtime,user,current,data.get('login_at'),data.get('version'),
-                                       data.get('history') is True,data.get('news') is True)
+                                       data.get('history') is True,data.get('news') is True,data.get('owner'))
+                if 'popup_rendered' in data:
+                    return {'ok':acknowledge_popup(runtime,user,current,data.get('login_at'),data['popup_rendered'])}
                 mark_read(runtime,user,current,data.get('login_at'),token)
                 return {'ok':True}
             if runtime.enabled:

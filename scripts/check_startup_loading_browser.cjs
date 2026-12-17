@@ -75,6 +75,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.context().clearCookies();
    await page.goto(fixture.origin);
    await page.locator('#loginForm').waitFor();
+   assert.equal(await page.locator('#rememberLogin').count(),0);
    assert.equal(await page.locator('#initialDataCongregation').innerText(),name);
    assert.equal(await page.locator('.loginBrand img').evaluate(async img=>{await img.decode();return img.naturalWidth>0;}),true);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

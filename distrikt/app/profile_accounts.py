@@ -73,7 +73,8 @@ def _credential(password):
 
 
 class ProfileAccounts(GuideAccounts):
-    def __init__(self,root,clock=time.monotonic,*,load=True,wall_clock=time.time):
+    def __init__(self,root,clock=time.monotonic,*,load=True,wall_clock=time.time,allow_remembered=True):
+        self.allow_remembered=allow_remembered
         self.root=Path(root);self.path=self.root/'profiles.json';self.clock=clock;self.wall_clock=wall_clock
         self.remembered=RememberedSessions(root,'profiles-beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'profiles',clock=wall_clock)
         self.lock=threading.RLock();self.sessions={};self.attempts={};self.account_attempts={};self.generation=0
@@ -171,7 +172,7 @@ class ProfileAccounts(GuideAccounts):
         if not session or session['expires']<=now:
             self.sessions.pop(token,None)
             session=None
-            record=self.remembered.get(token)
+            record=self.remembered.get(token) if self.allow_remembered else None
             user=self.data['users'].get(record['user']) if record else None
             if (user and not user.get('disabled')
                     and hmac.compare_digest(record['credential'],self._credential_id(user))):
@@ -224,6 +225,7 @@ class ProfileAccounts(GuideAccounts):
 
     def login(self,name,password,client,*,remember=False,_verify_only=False):
         if type(remember) is not bool:raise ValueError('Invalid remember option')
+        remember=remember and self.allow_remembered
         with self.lock:
             if not isinstance(client,str) or not client or len(client)>100:raise ValueError('Invalid client')
             now=self.clock()
