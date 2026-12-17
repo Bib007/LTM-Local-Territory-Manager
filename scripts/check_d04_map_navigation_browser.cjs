@@ -181,7 +181,8 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const opts=restricted.p.locator('[data-overview-field=status]');
   assert.doesNotMatch(await opts.locator('option[value="Ledige kort"]').innerText(),/·/);
   assert.match(await opts.locator('option[value="Midlertidige"]').innerText(),/· 2/);
-  assert.match(await opts.locator('..').innerText(),/counts require access to loans/);
+  assert.equal(await opts.getAttribute('aria-describedby'),'overviewLoanStatusHint');
+  assert.match(await restricted.p.locator('#overviewLoanStatusHint').innerText(),/counts require access to loans/);
   assert.deepEqual(restricted.errors,[]);
   await restricted.ctx.close();
  }finally{await browser?.close();server.kill('SIGTERM');}
