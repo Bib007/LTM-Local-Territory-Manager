@@ -28,7 +28,7 @@ jobs:
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$RUNNER_TEMP/b62-content.js"
           python -m playwright install --with-deps chromium
       - name: B10/B11/B62/B12 and portal smoke regression
-        run: B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+        run: PORTAL_SHELL_BROWSER=1 B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
       - name: A05 exact regression
         run: |
           python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"
