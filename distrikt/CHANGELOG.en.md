@@ -1,5 +1,15 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0-beta.6 · 2026-12-17
+
+- **Sign-in and Since your last sign-in:** The recap now opens only as a dialog. Changes refer to the last verified session with precise timestamps. Release news appears at most once per account and version; read news never returns.
+- **History and activity:** Change history uses compact rows with expandable details and specific links. Usage statistics show the distinct signed-in count and recent recorded sign-ins and sign-outs. Notifications are easier to read.
+- **Reports and targets:** The CO report starts with the last 12 months. Visits are placed according to their date. The two home-page targets have larger headings and less clutter; create follow-up tasks while editing the targets.
+- **Daily use:** More space and alignment for controls. See active and overdue territory counts separately, open the loan queue beside Print list, and scroll it without moving the page behind it. Frequently selected publishers are easier to spot.
+- **Splitting territories:** Preview a split into 3–20 territories before naming them. Handles stay readable while zooming, and an outer dividing line can join a shared divider in a valid split.
+- **Sign-in and loading:** Show the LTM logo and the last authorized congregation on the same browser and installation. Change language from the globe on the sign-in screen. The seven-day sign-in option has been removed.
+- **Batch assignments:** Choose multiple territories for one publisher in a clearer panel. With the folder enabled, suggestions only include other eligible territories in the folder.
+
 ## 1.16.0-beta.5 · 2026-12-17
 
 - **After signing in:** Show only relevant activity or product news. The recap has separate counters, details open on request, and older remembered sessions get guidance if their login interval was not saved.

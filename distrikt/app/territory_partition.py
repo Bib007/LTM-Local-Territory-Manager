@@ -227,6 +227,9 @@ def partition(poly,addresses,target,roads=(),dividers=()):
     return result
 
 
+MAX_EXACT_PARTS = 20
+
+
 def partition_exact(poly, members, wanted, roads=(), dividers=(), neighbors=()):
     """Try the road-aware proposal first; then allocate an exact quota of cards.
 
@@ -237,7 +240,7 @@ def partition_exact(poly, members, wanted, roads=(), dividers=(), neighbors=()):
     """
     from partition_edit import edited_partition, MAX_EDIT_VERTICES
     from territory_paths import MAX_OWNERSHIP_WORK
-    if not 2<=wanted<=8:raise ValueError('Vælg 3–8 kort i alt.')
+    if not 2<=wanted<=MAX_EXACT_PARTS:raise ValueError('Vælg 3–20 kort i alt.')
     error='Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.'
     poly=valid_polygon(poly,limit=MAX_EDIT_VERTICES)
     if any(overlaps(poly,r) for r in neighbors):

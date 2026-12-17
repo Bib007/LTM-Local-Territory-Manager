@@ -314,7 +314,7 @@ class WorkflowStore:
         from store import clean_text,now
         mode=data.get('mode');ids=data.get('ids',[])
         plan_only=data.get('plan_only') is True
-        if plan_only and (mode!='split' or action!='card.restructure.preview'):
+        if plan_only and (mode not in ('split','multi_split') or action!='card.restructure.preview'):
             raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
         if mode=='multi_split':
             from multi_split import restructure_many
