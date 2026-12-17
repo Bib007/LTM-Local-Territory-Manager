@@ -132,7 +132,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const brandStyle=()=>nameNode.evaluate(n=>{
    const style=getComputedStyle(n),logo=n.parentElement.querySelector('img');
    return {type:Number.parseFloat(style.fontSize),weight:Number(style.fontWeight),
-    divider:Number.parseFloat(style.borderInlineStartWidth),logoWidth:logo.getBoundingClientRect().width};
+    divider:Number.parseFloat(style.borderInlineStartWidth),logoWidth:logo.getBoundingClientRect().width,lineWidth:n.parentElement.clientWidth};
   });
   const assertBrandScale=async()=>{
    await clean.setViewportSize({width:320,height:720});
@@ -145,7 +145,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     const w=await brandStyle();
     assert.ok(w.divider>=2,'name and logo keep a separator');
     if(width>=768)assert.ok(w.type>compact.type&&w.weight===750&&w.logoWidth>compact.logoWidth,'wide screens use a larger bolder name and logo');
-    if(width===1440)assert.ok(w.logoWidth>400,'desktop loading wordmark is larger than before');
+    if(width===1440)assert.ok(w.logoWidth>=Math.min(416,w.lineWidth*.62)-1,'desktop sign-in and loading use the enlarged logo within their respective layouts');
    }
   };
   await assertBrandScale();
