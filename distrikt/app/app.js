@@ -1192,25 +1192,57 @@ window.addEventListener('beforeunload',e=>{if(dialogDirty||PendingSaves.count||P
 // A persistent, session-scoped dashboard panel. Never persist activity in
 // browser storage or reuse it across a changed profile/permission set.
 const SinceLogin={
- key:null,data:null,status:'idle',request:0,
+ key:null,data:null,status:'idle',request:0,shown:null,
  context(){return JSON.stringify([state?.profile?.user?.id||null,state?.profile?.permissions?.slice().sort()||null]);},
  allowed(){return !state?.profile||ProfilesUI.has('activity.recap')||ProfilesUI.has('users.manage','roles.manage');},
- news(lang){return ReleaseNews.render(state.version,{lang,has:(...rights)=>ProfilesUI.has(...rights)});},
- panel(){
+ current(){return this.key===this.context()?this.data:null;},
+ news(lang){return this.current()?.news_read?'':ReleaseNews.render(state.version,{lang,has:(...rights)=>ProfilesUI.has(...rights)});},
+ events(data){
+  return (data?.events||[]).filter(event=>{
+   const type=event.action?.split('.')[0],details=event.details||[];
+   if(type==='ib'||event.action==='setup.ib.apply')return details.some(row=>row.module==='cards'&&row.changes?.some(change=>change.field==='back_revision'&&change.after===true));
+   if(['card','loan','folder','revision','split','geo','map','address'].includes(type))return true;
+   return ['delete','restore','workflow.undo'].includes(event.action)&&details.some(row=>['cards','loans'].includes(row.module));
+  });
+ },
+ panel(modal=false){
   if(!this.allowed())return '';
   const lang=I18n.language(),t=(da,en)=>lang==='en'?en:da;
-  const data=this.key===this.context()?this.data:null,status=this.key===this.context()?this.status:'idle';
+  const data=this.current(),status=this.key===this.context()?this.status:'idle';
+  const events=this.events(data),news=this.news(lang);
+  if(data?.read&&!news)return '';
   let body='';
   if(status==='error'||(data&&!data.login_at))body=`<p class="hint" role="status">${t('Historikken for dette login er ikke tilgængelig.','History for this login is unavailable.')}</p><button type="button" data-recap-retry>${t('Prøv igen','Try again')}</button>`;
   else if(!data)body=`<p class="hint" role="status">${t('Henter ændringer…','Loading changes…')}</p>`;
   else if(data.first_login)body=`<p class="hint">${t('Dette er dit første login. Fremover vises ændringer siden dit forrige login her.','This is your first login. Changes since your previous login will appear here.')}</p>`;
-  else{
+  else if(!data.read){
    const fmt=at=>new Date(at).toLocaleString(lang==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'short'});
    const period=`<p class="hint">${esc(fmt(data.previous_login_at))} – ${esc(fmt(data.login_at))}</p>`;
-   if(!data.events.length)body=period+`<p>${t('Ingen ændringer siden sidste login.','No changes since your previous login.')}</p>`;
-   else body=period+`<p><strong>${data.events.length}</strong> ${t(data.events.length===1?'handling':'handlinger',data.events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret',data.issued===1?'territory assigned':'territories assigned')} · ${data.returned} ${t('kort indleveret',data.returned===1?'territory returned':'territories returned')}`:''}</p><details class="recapTimeline"><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(data.events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
+   if(!events.length)body=period+`<p>${t('Ingen ændringer siden sidste login.','No changes since your previous login.')}</p>`;
+   else body=period+`<p><strong>${events.length}</strong> ${t(events.length===1?'handling':'handlinger',events.length===1?'action':'actions')}${ProfilesUI.has('cards.view','loans.view')?` · ${data.issued} ${t('kort udleveret',data.issued===1?'territory assigned':'territories assigned')} · ${data.returned} ${t('kort indleveret',data.returned===1?'territory returned':'territories returned')}`:''}</p><details class="recapTimeline" ${modal?'open':''}><summary>${t('Se ændringer','View changes')}</summary>${ActivityView.render(events,{lang,current:state,has:(...rights)=>ProfilesUI.has(...rights)})}</details>`;
   }
-  return `<section class="panel sinceLogin" aria-labelledby="sinceLoginHeading"><h2 id="sinceLoginHeading">${ui('Sket siden sidst')}</h2>${body}${this.news(lang)}</section>`;
+  const actions=data?.login_at?`<div class="actions">${!modal&&(events.length||news)?`<button type="button" data-recap-open>${ui('Åbn Sket siden sidst')}</button>`:''}<button type="button" ${modal?'class="primary" ':''}data-recap-read>${ui('Markér som læst')}</button></div>`:'';
+  const heading=`<h2>${ui('Sket siden sidst')}</h2>`;
+  return modal?`<div data-recap-modal>${heading}${body}${news}${actions}</div>`:`<section class="panel sinceLogin" ${I18n.attribute('aria','Sket siden sidst')}>${heading}${body}${news}${actions}</section>`;
+ },
+ open(auto=false){
+  const data=this.current(),dialog=el('dialog');
+  if(!data?.login_at||!this.allowed()||page!=='Forside'||dialog.open||!this.panel(true))return;
+  if(auto&&(!this.events(data).length||this.shown===data.login_at))return;
+  this.shown=data.login_at;openDialog(this.panel(true),I18n.language());
+ },
+ async mark(button){
+  const data=this.current(),key=this.context();
+  if(!data?.login_at||!this.allowed())return;
+  button.disabled=true;
+  try{
+   await api('/api/profiles/since-login/ack',{login_at:data.login_at,mark_read:true});
+   if(this.current()!==data||key!==this.context())return;
+   this.data={...data,read:true,news_read:true};
+   if(el('dialog')?.querySelector('[data-recap-modal]')&&el('dialog').open)closeDialog();
+   const slot=el('sinceLoginSlot');if(slot)slot.innerHTML=this.panel();
+  }catch(error){toast(error);}
+  finally{button.disabled=false;}
  },
  async load(force=false){
   if(!state||!this.allowed()){this.key=null;this.data=null;this.status='idle';++this.request;return;}
@@ -1225,10 +1257,16 @@ const SinceLogin={
   }catch(e){if(request!==this.request||key!==this.context()||!this.allowed())return;this.status='error';}
   if(page==='Forside'&&request===this.request){
    const slot=el('sinceLoginSlot');if(slot)slot.innerHTML=this.panel();
+   this.open(true);
   }
  }
 };
-document.addEventListener('click',e=>{if(e.target.closest('[data-recap-retry]'))SinceLogin.load(true);});
+document.addEventListener('click',e=>{
+ if(e.target.closest('[data-recap-retry]'))SinceLogin.load(true);
+ else if(e.target.closest('[data-recap-open]'))SinceLogin.open();
+ else if(e.target.closest('[data-recap-read]'))SinceLogin.mark(e.target.closest('[data-recap-read]'));
+});
+el('dialog').addEventListener('close',()=>SinceLogin.open(true));
 (async()=>{try{await refresh();year=serviceYear(state.today);if(typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view'))await GeoUI.resumeJob();render();saved();Workspace.boot();if(typeof ProfilesUI!=='undefined')ProfilesUI.boot();SinceLogin.load();if(typeof Welcome!=='undefined'&&!state.profile)Welcome.auto();}catch(e){SaveStatus.set('error','Den lokale app kunne ikke åbnes',e.message);el('app').innerHTML=`<section class="panel startupError"><span class="eyebrow">LTM</span><h1>${ui('Den lokale app kunne ikke åbnes')}</h1><p lang="da">${esc(e.message)}</p><p class="hint">${ui('Kontrollér, at appen er startet på computeren eller i Home Assistant. Kontrollér også Wi-Fi eller VPN.')}</p><button class="primary" data-work="reload-app">${ui('Prøv at åbne igen')}</button></section>`;}})();
 
 document.addEventListener('click',event=>{const close=event.target.closest('[data-save-explanation-close]');if(close){const details=close.closest('details');details?.removeAttribute('open');details?.querySelector('summary')?.focus();}});

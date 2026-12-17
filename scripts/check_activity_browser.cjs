@@ -21,7 +21,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
    await page.goto(fixture.origin);await page.locator('#loginName').fill(name);await page.locator('#loginPassword').fill('Fiktiv-password-123');await page.locator('#loginForm button').click();
    await page.waitForFunction(()=>typeof state!=='undefined'&&state&&SinceLogin.status==='ready');
-   const welcome=page.locator('[data-profile=welcome-done]');if(await welcome.count()){await welcome.click();await page.locator('dialog[open]').waitFor({state:'hidden'});}
+   const welcome=page.locator('[data-profile=welcome-done]');if(await welcome.count()){await welcome.click();await welcome.waitFor({state:'hidden'});}
    return page;
   }
   async function screenshot(page,name){
@@ -40,18 +40,27 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    }),true,'Product news must remain inside recap, not become the global fixed sidebar');
   }
   const admin=await login('Fiktiv admin',{width:1440,height:1000},'da','light');
+  const popup=admin.locator('dialog[open] [data-recap-modal]');
+  await popup.waitFor();assert.match(await popup.innerText(),/Sket siden sidst/);
+  await admin.keyboard.press('Escape');
   const panel=admin.locator('.sinceLogin');
   await panel.getByText('Se ændringer',{exact:true}).click();
-  assert.ok(await panel.locator('.activityEvent').count()>=5);
+  assert.ok(await panel.locator('.activityEvent').count()>=2);
+  assert.doesNotMatch(await panel.innerText(),/Fiktiv offentlig opgave/);
   assert.match(await panel.innerText(),/Fiktiv Person/);
   assert.doesNotMatch(await panel.innerText(),/Fiktiv hemmelig vej/);
   await newsLayout(admin);
+  const preview=panel.locator('[data-release-news-image]');
+  assert.ok(await preview.locator('img').evaluate(img=>img.complete&&img.naturalWidth>0));
+  await preview.click();
+  await admin.locator('dialog[open] .recapNewsLarge').waitFor({timeout:4000}).catch(async error=>{throw Error(error.message+' '+errors.join('; ')+' '+await admin.locator('#dialog').innerText());});
+  await admin.keyboard.press('Escape');
   await screenshot(admin,'activity-recap-da-light');
   const loan=panel.locator('.activityEvent').filter({hasText:'Kort udleveret'}).first();
   const link=loan.locator('[data-activity-target]').first();await link.click();
   await admin.locator('dialog[open]').waitFor();assert.match(await admin.locator('dialog h2').innerText(),/F101/);
   await admin.keyboard.press('Escape');
-  await panel.locator('.recapNews button').click();
+  await panel.locator('.recapNews [data-action=publisher-cards]').click();
   assert.match(await admin.locator('dialog h2').innerText(),/Se specifik forkynders kort/);
   await admin.locator('#lookupPublisherName').fill('Fiktiv Person');
   await admin.locator('[data-publisher-option]').first().click();
@@ -60,14 +69,24 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await screenshot(admin,'activity-publisher-lookup-da-light');
   if(process.env.LTM_BROWSER_OUTPUT)await admin.locator('dialog[open]').screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,'activity-publisher-lookup-dialog-da-light.png')});
   await admin.keyboard.press('Escape');
+  if(process.env.LTM_BROWSER_OUTPUT){
+   await admin.evaluate(()=>{I18n.set('en');publisherCardsLookup();});
+   await admin.locator('#lookupPublisherName').fill('Fiktiv Person');
+   await admin.locator('[data-publisher-option]').first().click();
+   await admin.locator('dialog[open]').screenshot({path:path.join(process.env.LTM_BROWSER_OUTPUT,'activity-publisher-lookup-dialog-en-light.png')});
+   await admin.keyboard.press('Escape');
+   await admin.evaluate(()=>{I18n.set('da');Navigation.localize();});
+  }
   // Same events, real history endpoint, and stable period after refresh.
   const before=await admin.evaluate(async()=>await(await api('/api/profiles/since-login')).json());
   await admin.reload();await admin.waitForFunction(()=>typeof SinceLogin!=='undefined'&&SinceLogin.status==='ready');
   assert.deepEqual(await admin.evaluate(async()=>await(await api('/api/profiles/since-login')).json()),before);
+  await admin.locator('dialog[open] [data-recap-modal]').waitFor();await admin.keyboard.press('Escape');
   await admin.evaluate(async()=>{const result=await(await api('/api/activity')).json();Workspace.activityData=result.items;openDialog(Workspace.activity(),I18n.language());});
   await admin.locator('#activitySearch').fill('F101');assert.ok(await admin.locator('.activityEvent:not([hidden])').count()>0);
   await screenshot(admin,'activity-history-da-light');
   const reader=await login('Fiktiv læser',{width:390,height:844},'en','dark');
+  await reader.locator('dialog[open] [data-recap-modal]').waitFor();await reader.keyboard.press('Escape');
   const small=reader.locator('.sinceLogin');await small.getByText('View changes',{exact:true}).click();
   assert.match(await small.innerText(),/1 territory assigned/);
   assert.doesNotMatch(await small.innerText(),/Fiktiv Person|Do-not-call|Fiktiv offentlig|Fiktiv admin|Shared login/);
@@ -84,9 +103,20 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const empty=await login('Fiktiv ny',{width:390,height:844},'en','light');
   assert.match(await empty.locator('.sinceLogin').innerText(),/No changes since your previous login/);
   const mobileAdmin=await login('Fiktiv admin',{width:390,height:844},'en','dark');
+  const mobilePopup=mobileAdmin.locator('dialog[open] [data-recap-modal]');
+  assert.equal(await mobilePopup.count(),0,'News alone does not interrupt an empty login window');
   await newsLayout(mobileAdmin);
   assert.equal(await mobileAdmin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await screenshot(mobileAdmin,'activity-news-en-dark-mobile');
+  await mobileAdmin.locator('[data-recap-open]').click();
+  await mobilePopup.locator('[data-recap-read]').click();
+  await mobilePopup.waitFor({state:'hidden'});
+  await mobileAdmin.locator('.sinceLogin').waitFor({state:'hidden'});
+  await mobileAdmin.reload();
+  await mobileAdmin.waitForFunction(()=>typeof SinceLogin!=='undefined'&&SinceLogin.status==='ready');
+  assert.equal(await mobileAdmin.locator('.sinceLogin').count(),0);
+  assert.equal(await mobileAdmin.locator('[data-recap-modal]').count(),0);
+  assert.ok(await reader.evaluate(async()=>!(await (await api('/api/profiles/since-login')).json()).read));
   assert.deepEqual(errors,[]);
   console.log('Real activity/recap browser checks passed');
  }finally{if(browser)await browser.close();child.kill();}
