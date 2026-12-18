@@ -204,6 +204,57 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.server.portal_transport_probe = None
         self.assertEqual(probe(self.admin)['result'], {'transport': 'unavailable'})
 
+    def test_f31_pause_preserves_setup_but_requires_a_fresh_manual_probe(self):
+        def change(action, data=None):
+            return self.change(self.admin, self.state(self.admin), action, data or {})
+
+        def setup():
+            return self.state(self.admin)['settings']['portal_setup']
+
+        def probe():
+            return self.value('/api/portal/connection-test', {}, self.admin)
+
+        calls=[]
+        origin='https://fictional.example.test'
+        self.server.portal_transport_probe=lambda: calls.append(True) or 'verified'
+        change('portal.setup.enable')
+        change('portal.setup.address', {'origin':origin})
+        self.assertEqual(probe()['result'], {'transport':'verified'})
+        self.assertEqual(setup()['last_probe'], 'verified')
+        cards=self.state(self.admin)['cards']
+        reader,_,_=self.reader(['settings.manage','cards.view'])
+        with self.assertRaises(urllib.error.HTTPError) as forbidden:
+            self.change(reader,self.state(reader),'portal.setup.disable',{})
+        self.assertEqual(forbidden.exception.code,403)
+        self.assertEqual(change('portal.setup.disable')['result'], {'state':'disabled'})
+        self.assertEqual(setup(), {'state':'disabled'})
+        self.assertEqual(probe()['result'], {'transport':'unavailable'})
+        self.assertEqual(calls, [True])
+        self.assertEqual(self.state(self.admin)['cards'], cards)
+        reopened = Store(self.temp.name)
+        try:
+            settings = reopened.require('settings', 'config')
+            self.assertIs(settings['portal_opt_in'], False)
+            self.assertEqual(settings['portal_browser_origin'], origin)
+            self.assertIsNotNone(reopened.get('cards', self.card))
+        finally:
+            reopened.close()
+        change('portal.setup.enable')
+        self.assertEqual(setup()['origin'], origin)
+        self.assertNotIn('last_probe', setup())
+        self.assertEqual(calls, [True])
+
+        def probe_while_setup_changes():
+            change('portal.setup.disable')
+            change('portal.setup.enable')
+            return 'verified'
+
+        self.server.portal_transport_probe=probe_while_setup_changes
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            probe()
+        self.assertEqual(stale.exception.code,403)
+        self.assertNotIn('last_probe', setup())
+
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
         reader, role, account = self.reader(['cards.view'])
         desk_role = self.value('/api/profiles/roles/save', {

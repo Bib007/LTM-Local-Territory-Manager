@@ -577,7 +577,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 previous_note=self.get('notes',data.get('id')) if note_action else None
                 if not task_visible(previous_note,review.actor if review else None):
                     raise PermissionError('Du har ikke rettighed til denne handling.')
-                if action in ('portal.setup.enable', 'portal.setup.address') and not (review and review.actor):
+                if action in ('portal.setup.enable', 'portal.setup.disable', 'portal.setup.address') and not (review and review.actor):
                     raise PermissionError('Kun en administrator med brugerprofil kan aktivere Portal.')
                 if review:data=review.prepare(self,action,data)
                 if action == 'followup.ignore':
@@ -1096,16 +1096,18 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             config['split_suggestion_ignored']=ignored
             self.put('settings',config)
             return {}
-        if action == 'portal.setup.enable':
+        if action in ('portal.setup.enable', 'portal.setup.disable'):
             if type(data) is not dict or data:
                 raise ValueError('Portal-aktivering tager ingen opsætningsdata.')
             config = dict(self.require('settings', 'config'))
-            if config.get('portal_opt_in') is not True:
-                config['portal_opt_in'] = True
+            enabled = action == 'portal.setup.enable'
+            if (config.get('portal_opt_in') is True) != enabled:
+                config['portal_opt_in'] = enabled
+                config['portal_setup_generation'] = config.get('portal_setup_generation', 0) + 1
                 self.put('settings', config)
-            # This command changes only local configuration. D19 pairing and
-            # connection rights must not be inferred from this result.
-            return {'state': 'setup'}
+            # Pause only the local setup/probe. Do not clear the address,
+            # modify peer or reservation state, or infer connection rights.
+            return {'state': 'setup' if enabled else 'disabled'}
         if action == 'portal.setup.address':
             from portal_setup import browser_origin
             config = dict(self.require('settings', 'config'))

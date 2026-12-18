@@ -10,6 +10,7 @@ Brug en ny testkonto og kun opdigtede oplysninger til hver kørsel.
 ## 1. Installation og adgang (før kortprøven)
 
 - [ ] Start den godkendte, private prøve på HAOS. Kontrollér build, opstart, sundhedsstatus og genstart på den fysiske enhed. Kontrollér, at almindelig LTM stadig kan køre med Portal slået fra.
+- [ ] Som lokal Desktop-administrator: sæt den lokale Portalopsætning på pause. Kort og den gemte Portal-adresse skal bevares, og et tidligere forbindelsestjek må ikke længere gælde. Genaktivér opsætningen og kør et nyt tjek. Dette er ikke prøven af nødstop for et parret system.
 - [ ] Kontrollér godkendt HTTPS på begge telefoner uden certifikatadvarsler. Bekræft, at forsøget ikke bruger rigtig mail eller en offentlig adresse.
 - [ ] Opret en adgangsnøgle med den fiktive invitation, log ud og log ind igen. Kontrollér, at en almindelig forkynder, en gruppeassistent og en administrator kun kan åbne deres egne testfunktioner.
 
