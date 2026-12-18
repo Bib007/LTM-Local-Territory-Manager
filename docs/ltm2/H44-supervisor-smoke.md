@@ -22,3 +22,13 @@ Desktop-synkronisering, IB eller adgangsnøgler er koblet på. Vedvarende
 data og Supervisor-backup/gendannelse skal udvikles og afprøves separat.
 Se [Supervisor-konfigurationen](https://contributors.home-assistant.io/apps/reference/configuration/)
 og [Ingress-afgrænsningen](https://contributors.home-assistant.io/apps/guides/ingress/).
+
+### Pakkeprøve for krypteret gendannelse
+
+Den private pakke indeholder også G40-prøven, som CI starter eksplicit
+inde i den samme image på begge arkitekturer med slukket netværk og uden
+værtsmonteringer. Prøven opretter nye, fiktive data, krypterer et snapshot
+med en separat midlertidig nøgle og kontrollerer gendannelse i hukommelsen.
+Prøven er ikke en HTTP-rute, åbner ingen ny port, opretter ingen varige
+backups og køres ikke automatisk ved opstart. Supervisor-backup, vedvarende
+lagring, nøgler i drift og fysisk HAOS-gendannelse er fortsat uprøvet.

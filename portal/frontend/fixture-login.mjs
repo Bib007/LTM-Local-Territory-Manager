@@ -33,6 +33,18 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
       await client.bootstrap();
       return client;
     }});
+    // A Portal receipt in this disposable environment is never a Desktop
+    // acknowledgement. Keep the distinction visible in every signed-in view.
+    const notice = document.createElement('p');
+    notice.dataset.fixtureSyncNotice = '';
+    const paintNotice = () => {
+      notice.textContent = document.documentElement.lang === 'en'
+        ? 'Fictional test data only. Changes stay in this Portal test. Nothing is sent to Desktop.'
+        : 'Kun fiktive testdata. Ændringer bliver i denne Portalprøve. Intet sendes til Desktop.';
+    };
+    paintNotice();
+    root.prepend(notice);
+    document.addEventListener('portal-language-change', paintNotice);
   } catch {
     // Default page retains its normal instruction that sign-in requires setup.
   }

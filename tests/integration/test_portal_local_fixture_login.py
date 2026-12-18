@@ -185,7 +185,7 @@ class FixtureLoginBrowser(unittest.TestCase):
         import sys
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
 
         repo = Path(__file__).resolve().parents[2]
         staged = not (proposals or statistics)
@@ -269,6 +269,12 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Sign in with a passkey").click()
                     page.get_by_role("button", name="Continue on this device").click()
                     page.get_by_text(expected_login, exact=True).wait_for()
+                    notice = page.locator("[data-fixture-sync-notice]")
+                    expect(notice).to_contain_text("Nothing is sent to Desktop.")
+                    page.locator("#language").select_option("da")
+                    expect(notice).to_contain_text("Intet sendes til Desktop.")
+                    page.locator("#language").select_option("en")
+                    expect(notice).to_contain_text("Nothing is sent to Desktop.")
                     if statistics:
                         stats = page.locator("[data-fixture-stats]")
                         stats.get_by_role("heading", name="Congregation statistics").wait_for()
