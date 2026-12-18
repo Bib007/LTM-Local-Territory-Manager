@@ -80,6 +80,55 @@ const actionCopies = {
     problem:'Portal could not confirm the change. Check the status before trying again.',
     refresh:'Refresh My territories'}
 };
+const availableCopies = {
+  da:{available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
+    availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
+    availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
+    availableCompleted:'Sidst gennemgået', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
+    claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
+    claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
+  en:{available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
+    availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
+    availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
+    availableCompleted:'Last completed', claim:'Take territory', claimConfirm:'Confirm assignment',
+    claimCancel:'Cancel', claimPending:'Waiting for a receipt…', claimDone:'The territory is saved in Portal. Desktop syncs separately.',
+    claimUnknown:'Assignment could not be confirmed. Sign in again and check My territories before trying again.'}
+};
+const availableKeys = ['area','boundary_simplified','card_id','card_revision','generation',
+                       'last_completed_date','name','number','projection_revision','visit_count'];
+
+export function availableTerritoryRows(result, includeBinding=false) {
+  const invalid=()=>{throw new Error('Unconfirmed available territories');};
+  if (!result || Object.keys(result).length!==1 || !Array.isArray(result.cards) || result.cards.length>1024) invalid();
+  const ids=new Set();
+  return result.cards.map(row=>{
+    if (!row || Object.keys(row).length!==availableKeys.length ||
+        !availableKeys.every(key=>Object.hasOwn(row,key))) invalid();
+    const text=(value,max)=>typeof value==='string' && Array.from(value).length<=max;
+    const count=value=>Number.isSafeInteger(value) && value>=0;
+    const date=row.last_completed_date;
+    if (typeof row.card_id!=='string' || !uuid.test(row.card_id) || ids.has(row.card_id) ||
+        !text(row.number,40) || !row.number.trim() || !text(row.name,200) || !text(row.area,200) ||
+        !Array.isArray(row.boundary_simplified) ||
+        !['card_revision','projection_revision','generation'].every(key=>count(row[key])&&row[key]>0) ||
+        (row.visit_count!==null&&!count(row.visit_count)) ||
+        (date!==null&&(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
+          !Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date))) invalid();
+    ids.add(row.card_id);
+    // Never retain the boundary. An opt-in claim view keeps only the opaque
+    // binding in memory, never as a data attribute, name or URL.
+    const item={number:row.number,name:row.name,area:row.area,visits:row.visit_count,completed:date};
+    if (includeBinding) item.binding=Object.fromEntries(
+      ['card_id','card_revision','projection_revision','generation'].map(key=>[key,row[key]]));
+    return item;
+  });
+}
+export function claimReceiptMatches(receipt, binding) {
+  return !!receipt && Object.keys(receipt).length===5 &&
+    typeof receipt.loan_id==='string' && uuid.test(receipt.loan_id) &&
+    receipt.card_id===binding.card_id && receipt.generation===binding.generation &&
+    receipt.loan_revision===1 && receipt.cycle_revision===1;
+}
 function cardMapBinding(row) {
   const out = Object.fromEntries(mapKeys.map(key=>[key,row[key]]));
   for(const key of ['card_id','loan_id']) if(typeof out[key]!=='string'||!uuid.test(out[key])) return null;
@@ -114,9 +163,9 @@ export function projectMapOutline(rings) {
     +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
-      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof showAvailable !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -133,6 +182,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     <p data-auth-status role="status" tabindex="-1"></p>
+    ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
+      <h2 id="available-territories-title" data-auth-copy="available"></h2>
+      <p data-available-status role="status"></p>
+      <ul data-available-list hidden></ul>
+      <button type="button" data-available-load></button>
+      ${showMine?`<fieldset data-claim hidden>
+        <legend data-claim-target></legend>
+        <button type="button" data-claim-confirm data-auth-copy="claimConfirm"></button>
+        <button type="button" data-claim-cancel data-auth-copy="claimCancel"></button>
+      </fieldset>
+      <p data-claim-result role="status" tabindex="-1"></p>`:''}
+    </section>` : ''}
     ${showMine ? `<section class="mine-territories" aria-labelledby="mine-territories-title" hidden>
       <h2 id="mine-territories-title" data-auth-copy="mine"></h2>
       <p data-mine-status role="status"></p>
@@ -171,9 +232,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
-  const mine = q('.mine-territories'), mineStatus = q('[data-mine-status]');
+  const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
+  const available=q('[data-available]'), availableStatus=q('[data-available-status]');
+  const availableList=q('[data-available-list]'), availableLoad=q('[data-available-load]');
+  const claim=q('[data-claim]'), claimTarget=q('[data-claim-target]'), claimResult=q('[data-claim-result]');
+  const claimConfirm=q('[data-claim-confirm]'), claimCancel=q('[data-claim-cancel]');
+  let availableRead=null, availableAbort=null, availableVersion=0, availableState='', availableRows=[];
+  let claimRow=null, claimMessage='', claimBlocked=false;
   const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
   let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},drag=null;
@@ -186,7 +253,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   let client = null, options = null, expires = 0, timer = null, stage = 'idle', note = '', disposed = false;
 
   function paint() {
-    const t = document.documentElement.lang === 'en' ? words.en : words.da;
+    const lang = document.documentElement.lang === 'en' ? 'en' : 'da';
+    const t = {...words[lang], ...availableCopies[lang]};
     root.querySelectorAll('[data-auth-copy]').forEach(node => { node.textContent=t[node.dataset.authCopy]; });
     status.textContent = t[note] || '';
     root.dataset.authState = stage;
@@ -194,6 +262,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
+    paintAvailable(t);
     if (!mine) return;
     mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft;
     mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
@@ -218,7 +287,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         for(const kind of ['return','retain']){
           const button=document.createElement('button');button.type='button';button.dataset.loanChoice=kind;
           button.dataset.loanIndex=String(index);button.textContent=at[kind];
-          button.disabled=!!(actionRead||mapRead||mineRead||actionMessage==='problem');
+          button.disabled=!!(actionRead||mapRead||mineRead||availableRead||actionMessage==='problem');
           button.setAttribute('aria-label',at[kind]+' · '+label.textContent);group.append(button);
         }
         row.append(group);
@@ -257,7 +326,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMap(row) {
-    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||actionDraft) return;
+    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft) return;
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
     mapAbort=controller;mapRow=row;mapState='loading';path='';paint();mapTitle.focus({preventScroll:true});
@@ -292,6 +361,126 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if(action==='reset') mapPosition={x:0,y:0,z:1,a:0};
     paintMapTransform();
   }
+  function paintAvailable(t) {
+    if (!available) return;
+    available.hidden=stage!=='confirmed'||!!mapRow||!!actionDraft;
+    availableStatus.textContent=t[availableState]||'';
+    availableList.hidden=!availableRows.length;
+    availableList.setAttribute('aria-busy',String(availableState==='availableLoading'));
+    availableLoad.textContent=t[availableState==='availableError'?'mineRetry':availableState?'availableRefresh':'availableLoad'];
+    const busy=!!(availableRead||mineRead||mapRead||actionRead);
+    availableLoad.disabled=busy||!!claimRow;
+    if (claim) {
+      claim.hidden=!claimRow;
+      claimTarget.textContent=claimRow?`${t.claim}: ${t.territory} ${claimRow.number}`:'';
+      claimConfirm.disabled=busy||claimBlocked;
+      claimCancel.disabled=busy;
+      claimResult.textContent=t[claimMessage||(claimBlocked?'claimUnknown':'')]||'';
+    }
+    availableList.replaceChildren(...availableRows.map((item,index)=>{
+      const row=document.createElement('li'), label=document.createElement('strong');
+      label.textContent=[`${t.territory} ${item.number}`,item.name].filter(Boolean).join(' · ');
+      row.append(label);
+      for (const value of [item.area,item.visits===null?'':`${t.availableVisits}: ${item.visits}`,
+                           item.completed?`${t.availableCompleted}: ${item.completed}`:'']) {
+        if (!value) continue;
+        const detail=document.createElement('span');
+        detail.textContent=value; row.append(detail);
+      }
+      if (claim && item.binding) {
+        const button=document.createElement('button');
+        button.type='button';button.dataset.claimIndex=String(index);
+        button.textContent=t.claim;button.disabled=busy||claimBlocked||!!claimRow;
+        button.setAttribute('aria-label',`${t.claim} · ${t.territory} ${item.number}`);
+        row.append(button);
+      }
+      return row;
+    }));
+  }
+  function clearAvailable() {
+    availableVersion++;
+    availableAbort?.abort();
+    availableRows=[];availableState='';claimRow=null;claimMessage='';
+    if (available) {
+      available.hidden=true;
+      availableStatus.textContent='';
+      availableList.replaceChildren();
+      availableList.hidden=true;
+      if(claim){claim.hidden=true;claimTarget.textContent='';claimResult.textContent='';}
+    }
+  }
+  async function loadAvailable() {
+    if (!available || stage!=='confirmed' || !client || disposed || availableRead ||
+        mineRead || mapRead || actionRead || mapRow || actionDraft) return;
+    const current=client, version=++availableVersion, controller=new AbortController();
+    const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
+    availableAbort=controller;
+    availableRows=[];availableState='availableLoading';
+    const read=Promise.resolve().then(()=>current.send('cards.available',{},undefined,controller.signal));
+    availableRead=read;paint();
+    const limit=setTimeout(()=>controller.abort(),10000);
+    try {
+      const result=await read;
+      if (!live()) return;
+      if (controller.signal.aborted) throw new Error('Unconfirmed list');
+      availableRows=availableTerritoryRows(result,!!claim);
+      availableState=availableRows.length?'availableReady':'availableEmpty';
+    } catch { if(live()) availableState='availableError'; }
+    finally {
+      clearTimeout(limit);
+      if (availableRead===read) {availableRead=null;availableAbort=null;}
+      if (!disposed&&client===current&&stage==='confirmed') paint();
+    }
+  }
+  availableLoad?.addEventListener('click',loadAvailable);
+  availableList?.addEventListener('click',event=>{
+    const button=event.target.closest('button[data-claim-index]');
+    const row=availableRows[Number(button?.dataset.claimIndex)];
+    if (!claim || !row?.binding || claimRow || claimBlocked || stage!=='confirmed' ||
+        disposed || availableRead || mineRead || mapRead || actionRead || mapRow || actionDraft) return;
+    claimRow=row;claimMessage='';paint();claimConfirm.focus({preventScroll:true});
+  });
+  claimCancel?.addEventListener('click',()=>{
+    if (availableRead || !claimRow) return;
+    const index=availableRows.indexOf(claimRow);
+    claimRow=null;paint();
+    availableList.querySelector(`[data-claim-index="${index}"]`)?.focus({preventScroll:true});
+  });
+  claimConfirm?.addEventListener('click',async ()=>{
+    if (!claimRow || claimBlocked || disposed || stage!=='confirmed' || !client ||
+        availableRead || mineRead || mapRead || actionRead || mapRow || actionDraft) return;
+    const current=client,row=claimRow,version=++availableVersion,controller=new AbortController();
+    const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
+    const body={...row.binding,idempotency_key:crypto.randomUUID()};
+    const ids={request_id:crypto.randomUUID(),operation_id:crypto.randomUUID()};
+    claimBlocked=true;claimMessage='claimPending';availableAbort=controller;
+    // Leave the assignment uncertain on transport failure; never resend an
+    // unconfirmed mutation or manufacture a new attempt in this session.
+    const request=Promise.resolve().then(()=>current.send('cards.claim',body,ids));
+    availableRead=request;paint();
+    const limit=setTimeout(()=>{
+      controller.abort();
+      if(live()) {claimMessage='claimUnknown';paint();}
+    },10000);
+    let refresh=false;
+    try {
+      const receipt=await request;
+      if (!live()) return;
+      if (controller.signal.aborted || !claimReceiptMatches(receipt,row.binding))
+        throw new Error('Unconfirmed claim receipt');
+      claimBlocked=false;claimMessage='claimDone';refresh=true;
+      availableRows=availableRows.filter(item=>item!==row);
+      availableState=availableRows.length?'availableReady':'availableEmpty';
+    } catch { if(live()) claimMessage='claimUnknown'; }
+    finally {
+      clearTimeout(limit);
+      if (availableRead===request) {availableRead=null;availableAbort=null;}
+      if (live()) {
+        claimRow=null;paint();claimResult.focus({preventScroll:true});
+        if(refresh) void loadMine();
+      }
+    }
+  });
   function clearMine() {
     closeMap(false);clearActions();
     mineVersion++;
@@ -305,7 +494,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMine() {
-    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead) return;
+    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead || availableRead) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
     mineRows = []; mineState = 'mineLoading'; paint();
@@ -337,22 +526,22 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if (!disposed && client === current && stage === 'confirmed') paint();
     }
   }
-  function leaving() { clearMine(); }
+  function leaving() { clearMine(); clearAvailable(); }
   function returned(event) {
     if (!event.persisted || disposed || stage !== 'confirmed') return;
     const current = client;
-    const read=mineRead??mapRead??actionRead;
+    const read=mineRead??mapRead??actionRead??availableRead;
     if (read) read.catch(() => {}).finally(() => {
-      if (client === current) loadMine();
+      if (client === current) {paint();void loadMine();}
     });
-    else loadMine();
+    else {paint();void loadMine();}
   }
   function drop() {
     clearTimeout(timer);
     options = null;
     expires = 0;
-    clearMine();
-    const current = client, read = mineRead ?? mapRead ?? actionRead;
+    clearMine(); clearAvailable();claimBlocked=false;
+    const current = client, read = mineRead ?? mapRead ?? actionRead ?? availableRead;
     client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;actionRead=null;
     const discard = () => { try { current?.discard(); } catch {} };
     if (read) read.catch(() => {}).finally(discard);
@@ -435,12 +624,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   logout.addEventListener('click', async () => {
     if (stage !== 'confirmed') return;
     const current = client;
-    stage = 'checking'; note = ''; clearMine(); paint();
+    stage = 'checking'; note = ''; clearMine(); clearAvailable(); paint();
     let wait;
     try {
       // The B62 client handles one request at a time. Hide rows immediately
       // and try to close the authenticated transport after the read finishes.
-      const pending=mineRead??mapRead??actionRead;
+      const pending=mineRead??mapRead??actionRead??availableRead;
       if (pending) await Promise.race([
         pending.catch(() => {}),
         new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
@@ -478,12 +667,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function prepareAction(row,kind) {
     if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
-      stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||actionMessage==='problem') return;
+      stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionMessage==='problem') return;
     actionDraft={row,kind};actionMessage='';actionComplete.checked=true;paint();
     actionQuestion.focus({preventScroll:true});
   }
   async function submitAction() {
-    if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead) return;
+    if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead||availableRead) return;
     const current=client,version=++actionVersion,{row,kind}=actionDraft;
     const live=()=>!disposed&&client===current&&version===actionVersion&&stage==='confirmed';
     const body={...row.binding,idempotency_key:crypto.randomUUID()};
@@ -565,7 +754,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(drag?.id===event.pointerId) drag=null;
     });
   }
-  if (mine) {
+  if (mine || available) {
     window.addEventListener('pagehide', leaving);
     window.addEventListener('pageshow', returned);
   }
