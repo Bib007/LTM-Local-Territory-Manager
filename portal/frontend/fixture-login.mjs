@@ -15,12 +15,16 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     (await makeClient()).discard(); // Reject a wrong pin before exposing sign-in controls.
     const show = has_card === true;
     const ib = show && has_ib === true;
-    const ibList = ib ? (await import('/protected-ib-list.mjs')).mountProtectedIbList : null;
+    const ibModule = ib ? await import('/protected-ib-list.mjs') : null;
     const ibCases = ib ? (await import('/ib-case-summary.mjs')).mountIbCaseSummary : null;
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,
       showMap:show, showActions:show, renderS12:show ? renderS12Front : null,
-      mountIbList:ibList, mountIbNote:ibNote, mountIbCases:ibCases, editIb:ib, createReadyClient:async () => {
+      mountIbList:ibModule?.mountProtectedIbList ?? null, readS12Back:ibModule ? response=>{
+        const result=ibModule.readIbDisplay(response,true);
+        if(result.state!=='ready')throw new Error('Unconfirmed S-12 back');
+        return result.entries.map(({address,date})=>({address,date}));
+      } : null, mountIbNote:ibNote, mountIbCases:ibCases, editIb:ib, createReadyClient:async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;
