@@ -112,8 +112,39 @@ class LocalFixtureLogin(unittest.TestCase):
                              ["kind"], "recovery_only")
             self.assertNotEqual((client.send("groups.publisher.propose", request) or {}).get("status"),
                                 "pending_desktop")
+            self.assertNotIn("members", client.send("groups.mine", {}) or {})
             self.assertEqual(client.send("auth.options", {"account_id": auth.account_id})
                              ["kind"], "registration")
+
+    def test_synthetic_group_projection_contains_paper_member_only_in_own_group(self):
+        from portal.access_policy import AccessPolicy, Session
+        from portal.fixtures import fixture_id
+
+        with local_fixture_login(self.config(profile="load"), with_proposals=True) as auth:
+            transport = auth.transport
+            db = transport._db
+            instance = transport.descriptor()
+            session = Session(auth.account_id, fixture_id("publisher", 1), instance["installation_id"],
+                              instance["security_epoch_id"], 1, "authenticated")
+            route = transport._routes["groups.mine"]
+            self.assertTrue(route.validate(b"{}"))
+            self.assertFalse(route.validate(b'{"group_id":"alternate"}'))
+            db.execute("BEGIN")
+            try:
+                policy = AccessPolicy(db, transport._b11._authority)
+                result = policy.own_group_status(session)
+                self.assertEqual(len(result), 21)
+                self.assertNotIn("TEST-PUBLISHER-002", {row["display_name"] for row in result})
+                paper, = (row for row in result if row["loans"])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts WHERE publisher_id=?",
+                                            (paper["publisher_id"],)).fetchone(), (0,))
+                loan, = paper["loans"]
+                self.assertEqual((loan["card_number"], loan["loan_type"], loan["overdue_boolean"]),
+                                 ("TEST-002", "physical", True))
+            finally:
+                db.execute("ROLLBACK")
+        with local_fixture_login(self.config()) as auth:
+            self.assertNotIn("groups.mine", auth.transport._routes)
 
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
@@ -204,6 +235,18 @@ class FixtureLoginBrowser(unittest.TestCase):
                         self.assertEqual((ready["publishers"], ready["groups"]), (126, 6))
                         self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
                         proposal = page.locator("[data-proposal]")
+                        proposal.get_by_text("The group overview is loaded.", exact=True).wait_for()
+                        self.assertEqual(proposal.locator(".group-roster-members > li").count(), 21)
+                        self.assertTrue(proposal.get_by_text("TEST-PUBLISHER-001", exact=True).is_visible())
+                        self.assertFalse(proposal.get_by_text("TEST-PUBLISHER-002", exact=True).is_visible())
+                        proposal.get_by_label("Show", exact=True).select_option("overdue")
+                        self.assertEqual(proposal.locator(".group-roster-members > li").count(), 1)
+                        self.assertTrue(proposal.get_by_text("TEST-002", exact=True).is_visible())
+                        proposal.get_by_label("Show", exact=True).select_option("all")
+                        search=proposal.get_by_label("Search by name or card number")
+                        search.fill("TEST-PUBLISHER-002")
+                        proposal.get_by_text("No matches for this search or filter.", exact=True).wait_for()
+                        search.fill("")
                         proposal.get_by_label("Name", exact=True).fill("Fictional group person")
                         proposal.get_by_label("Short reason").fill("Fictional rationale")
                         proposal.get_by_role("button", name="Save proposal").click()

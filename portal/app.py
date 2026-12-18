@@ -127,6 +127,18 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
             return FileResponse(FRONTEND / "s12-front.mjs", media_type="text/javascript")
 
         if synthetic_login.has_proposals:
+            @app.get("/fixture-group.mjs")
+            async def fixture_group():
+                return FileResponse(FRONTEND / "fixture-group.mjs", media_type="text/javascript")
+
+            @app.get("/group-roster.mjs")
+            async def fixture_group_model():
+                return FileResponse(FRONTEND / "group-roster.mjs", media_type="text/javascript")
+
+            @app.get("/group-roster-view.mjs")
+            async def fixture_group_view():
+                return FileResponse(FRONTEND / "group-roster-view.mjs", media_type="text/javascript")
+
             @app.get("/group-publisher-proposal.mjs")
             async def fixture_proposal():
                 return FileResponse(FRONTEND / "group-publisher-proposal.mjs", media_type="text/javascript")
