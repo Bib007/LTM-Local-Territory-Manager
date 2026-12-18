@@ -73,6 +73,9 @@ class ProfileRuntime:
             inbox = getattr(self.server, 'fixture_proposal_inbox', None)
             if setup and callable(inbox):
                 result['settings']['fixture_proposal_inbox'] = inbox()
+                decisions=getattr(self.server,'fixture_proposal_decisions',None)
+                if decisions is not None:
+                    result['settings']['fixture_proposal_review']=decisions.list(token)
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe

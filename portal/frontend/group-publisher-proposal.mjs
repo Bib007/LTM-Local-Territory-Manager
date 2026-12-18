@@ -4,14 +4,14 @@ const copy = {
   da:{title:'Foreslå ny forkynder', name:'Navn', reason:'Kort begrundelse', submit:'Gem forslag',
       hint:'Forslaget bliver i din gruppe. Der oprettes ingen konto, og der sendes ingen invitation.',
       pending:'Gemmer forslaget…', done:'Gemt i Portal. Afventer Desktop.',
-      check:'Tjek modtagelse', delivered:'Modtaget i Desktop-prøven. Ikke godkendt.',
+      check:'Tjek modtagelse', checkAgain:'Tjek afgørelse', processed:'Behandlet i Desktop-prøven. Ingen person er oprettet.', rejected:'Afvist i Desktop-prøven.', delivered:'Modtaget i Desktop-prøven. Ikke godkendt.',
       checkError:'Modtagelsen kunne ikke bekræftes. Forslaget er ikke sendt igen.',
       invalid:'Angiv navn og en kort begrundelse uden linjeskift.',
       unknown:'Portal kunne ikke bekræfte forslaget. Tjek status, før du prøver igen.'},
   en:{title:'Suggest a new publisher', name:'Name', reason:'Short reason', submit:'Save proposal',
       hint:'The proposal stays in your group. It does not create an account or send an invitation.',
       pending:'Saving the proposal…', done:'Saved in Portal. Waiting for Desktop.',
-      check:'Check receipt', delivered:'Received by the Desktop test. Not approved.',
+      check:'Check receipt', checkAgain:'Check decision', processed:'Processed by the Desktop test. No publisher was created.', rejected:'Rejected by the Desktop test.', delivered:'Received by the Desktop test. Not approved.',
       checkError:'Receipt could not be confirmed. The proposal was not resent.',
       invalid:'Enter a name and a short reason without line breaks.',
       unknown:'Portal could not confirm the proposal. Check its status before trying again.'}
@@ -63,7 +63,7 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
     submit.textContent=t.submit;
     submit.disabled=name.disabled=reason.disabled=!live||pending||locked;
     status.textContent=t[state]||'';
-    check.textContent=t.check;check.hidden=!live||!proposalId||state==='delivered';check.disabled=pending;
+    check.textContent=state==='delivered'?t.checkAgain:t.check;check.hidden=!live||!proposalId||state==='processed'||state==='rejected';check.disabled=pending;
   }
   function hide() {
     live=false;name.value=reason.value='';state='';proposalId=null;paint();
@@ -93,10 +93,11 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
     try {
       const result=await send('groups.publisher.fixture.receipt',{proposal_id:id});
       if(!live||proposalId!==id) return;
-      if(Object.keys(result??{}).length!==2 || result.proposal_id!==id ||
-         !['pending_desktop','stored_in_fixture_desktop'].includes(result.status))
+      const states={pending_desktop:'done',stored_in_fixture_desktop:'delivered',
+                    processed_in_fixture_desktop:'processed',rejected_in_fixture_desktop:'rejected'};
+      if(Object.keys(result??{}).length!==2 || result.proposal_id!==id || !Object.hasOwn(states,result.status))
         throw new Error('Unconfirmed receipt');
-      state=result.status==='stored_in_fixture_desktop'?'delivered':'done';
+      state=states[result.status];
     } catch { if(live) state='checkError'; }
     finally { pending=false;if(live)paint(); }
   }

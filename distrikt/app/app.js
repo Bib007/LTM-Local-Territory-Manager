@@ -691,7 +691,21 @@ function portalSetupSettings(cfg){
  const fictional=Array.isArray(cfg.fixture_proposal_inbox)?`<section class="settingsSection" data-fixture-proposal-inbox>
  <h3>${ui('Fiktive forslag modtaget i Desktop')}</h3>
  <p class="hint">${ui('Kun en modtagelseskvittering. Ingen personer er oprettet eller godkendt.')}</p>
- <ul>${cfg.fixture_proposal_inbox.map(row=>`<li><strong>${esc(row.name)}</strong> · ${esc(row.reason)}</li>`).join('')}</ul>
+ <ul>${(cfg.fixture_proposal_review||cfg.fixture_proposal_inbox).map(row=>{
+ const match=row.matches||[];
+ const statuses={reject:'Fiktivt forslag afvist.',existing:'Fiktivt match er registreret.',new_name:'Fiktivt nyt navn er registreret.'};
+ const attributes=`data-proposal="${esc(row.proposal_id||'')}" data-digest="${esc(row.digest||'')}"`;
+ return `<li><strong>${esc(row.name)}</strong> · ${esc(row.reason)}${row.action&&Object.hasOwn(statuses,row.action)?
+  `<p>${ui(statuses[row.action])}</p>`:row.proposal_id?`
+  <div class="settingsFields">
+  ${match.length?`<form data-fixture-decision="existing" ${attributes}><label class="settingsField">${ui('Eksakt match i samme gruppe')}
+  <select name="publisher_id" required><option value="">${ui('Vælg en person')}</option>${match.map(person=>`<option value="${esc(String(person.id))}">${esc(person.name)}</option>`).join('')}</select>
+  </label><button>${ui('Registrér fiktivt match')}</button></form>`:''}
+  <form data-fixture-decision="new_name" ${attributes}><label class="settingsField">${ui('Nyt entydigt testnavn')}
+  <input name="new_name" required maxlength="100" autocomplete="off"></label><button>${ui('Registrér nyt testnavn')}</button></form>
+  <form data-fixture-decision="reject" ${attributes}><button>${ui('Afvis fiktivt forslag')}</button></form></div>`:''}</li>`;
+ }).join('')}</ul>
+ <p class="hint" role="status" data-fixture-decision-status></p>
  </section>`:'';
 
  const last=setup.last_probe==='verified'?ui('Seneste test bekræftede forbindelsen.'):
@@ -1236,6 +1250,34 @@ case 'printForm':await printCard(form);break;
 case 'deleteLoanForm':await mutate('delete',{module:'loans',id:form.dataset.id,history_revision:form.dataset.historyRevision,...(form.dataset.historyToken?{history_token:form.dataset.historyToken}:{}),location:fields.location},{message:I18n.text('Slettet · kan gendannes i 48 timer ved fejl')});break;
 case 'completionForm':await mutate('completion.record',{card_id:form.dataset.id,date:fields.date,note:fields.note},{message:I18n.text('Gennemgang gemt')});break;
 }if(form.id!=='cardForm'&&confirmedSignature!==null)FormDrafts.forms.get(form).confirmed=confirmedSignature;if(settingsSignature!==null)SettingsViewDrafts.baselines.set(form,settingsSignature);}catch(e){const err=el('formError');if(err&&generation===openDialog.generation&&page===origin&&form.isConnected!==false)I18n.errorContent(err,e);else toast(e);failed(e);}finally{delete form.dataset.saving;if(submitButton)submitButton.disabled=false;}});
+document.addEventListener('submit',async event=>{
+ const form=event.target;
+ if(!form.matches?.('[data-fixture-decision]'))return;
+ event.preventDefault();
+ const section=form.closest('[data-fixture-proposal-inbox]');
+ const output=section?.querySelector('[data-fixture-decision-status]');
+ if(!output||section.dataset.saving==='yes'||!form.reportValidity())return;
+ const value=new FormData(form),action=form.dataset.fixtureDecision;
+ const data={proposal_id:form.dataset.proposal,digest:form.dataset.digest,action};
+ if(action==='existing')data.publisher_id=value.get('publisher_id');
+ if(action==='new_name')data.new_name=String(value.get('new_name')||'').trim();
+ section.dataset.saving='yes';
+ const buttons=[...section.querySelectorAll('button')];
+ buttons.forEach(button=>button.disabled=true);
+ let confirmed=false;
+ try{
+  const result=await (await api('/api/portal/fixture-proposal-decision',data)).json();
+  if(result?.ok!==true||result.action!==action)throw new Error('Afgørelsen er ikke bekræftet.');
+  confirmed=true;
+  await refresh();
+  toast(I18n.text('Fiktiv afgørelse gemt. Ingen person er oprettet eller flyttet.'));
+ }catch(error){
+  if(confirmed)WriteGuard.requireRefresh(error);
+  if(output.isConnected)I18n.errorContent(output,error);
+ }finally{
+  if(section.isConnected){delete section.dataset.saving;buttons.forEach(button=>button.disabled=false);}
+ }
+});
 el('dialog').addEventListener('keydown',e=>DialogFocus.keydown(e,el('dialog')));
 el('dialog').addEventListener('cancel',e=>{e.preventDefault();closeRequested();});
 window.addEventListener('beforeunload',e=>{if(dialogDirty||PendingSaves.count||PendingSaves.protectedDraft()||WriteGuard.uncertain||WriteGuard.needsReview){e.preventDefault();e.returnValue='';}});
