@@ -80,6 +80,36 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def change(self,session,base,action,data):
         return self.value('/api/mutate',{'action':action,'data':data,'profile_snapshot':base['profile']['snapshot'],'include_state':True},session)
+    def test_f31_portal_opt_in_requires_admin_and_only_changes_local_setup(self):
+        admin = self.state(self.admin)
+        self.assertEqual(admin['settings']['portal_setup'], {'state': 'disabled'})
+        reader, _, _ = self.reader(['settings.manage', 'cards.view'])
+        restricted = self.state(reader)
+        self.assertNotIn('portal_setup', restricted['settings'])
+        with self.assertRaises(PermissionError):
+            self.store.mutate('portal.setup.enable', {})
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(reader, restricted, 'portal.setup.enable', {})
+        self.assertEqual(denied.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {'state': 'paired'})
+        self.assertEqual(invalid.exception.code, 400)
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], {'state': 'disabled'})
+        self.assertIsNone(self.store.get('settings', 'config').get('portal_opt_in'))
+        with patch('socket.create_connection', wraps=socket.create_connection) as network:
+            result = self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+            self.assertTrue(all(call.args[0] == self.server.server_address for call in network.call_args_list))
+        self.assertEqual(result['result'], {'state': 'setup'})
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], {'state': 'setup'})
+        self.assertNotIn('portal_opt_in', self.state(self.admin)['settings'])
+        self.assertNotIn('portal_setup', self.state(reader)['settings'])
+        self.assertEqual(self.state(reader)['cards'][0]['id'], self.card)
+        reopened = Store(self.temp.name)
+        try:
+            self.assertIs(reopened.get('settings', 'config').get('portal_opt_in'), True)
+        finally:
+            reopened.close()
+
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
         reader, role, account = self.reader(['cards.view'])
         desk_role = self.value('/api/profiles/roles/save', {

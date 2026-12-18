@@ -115,6 +115,7 @@ GROUPS={
  ('cards.view','ib.view','ib.bulk'):'ib.bulk.preview ib.bulk.apply ib.global.preview ib.global.apply',
  ('cards.view','ib.view','ib.import'):'setup.ib.inspect setup.ib.preview setup.ib.apply',
  ('settings.manage',):'settings.save split.suggestion.ignore split.suggestion.restore setup.onboarding.save setup.onboarding.task setup.defaults',
+ ('settings.manage','users.manage','roles.manage'):'portal.setup.enable',
  ('print.profiles',):'print.profile.save',
  ('areas.manage',):'area.save area.delete area.numbering.preview area.numbering.save',
  ('views.manage',):'filter.save filter.delete',
@@ -255,6 +256,12 @@ def state_for(raw,user):
         if 'geo.view' not in p:note.pop('followup_key',None)
     result['settings']={k:deepcopy(v) for k,v in raw['settings'].items() if k in CONFIG_FIELDS} if 'settings.manage' in p else {'congregation':'','folder_minimum':0,'rural_minimum':0,'rural_mode':'auto','require_revision':False}
     result['settings']['external_data_enabled']=raw['settings'].get('external_data_enabled',True)
+    if not user.get('desk_only') and ACTIONS['portal.setup.enable'] <= p:
+        # Setup is global but only the Settings view of an administrator can
+        # see the option. The flag is not an entitlement to Portal operations.
+        result['settings']['portal_setup'] = {
+            'state': 'setup' if raw['settings'].get('portal_opt_in') is True else 'disabled',
+        }
     if 'sharing.manage' in p:result['settings']['drive_map_transparency']=raw['settings'].get('drive_map_transparency',70)
     # Congregation-facing terms and folder workflow are visible to all card readers,
     # including restricted desk accounts, without granting settings.manage.
