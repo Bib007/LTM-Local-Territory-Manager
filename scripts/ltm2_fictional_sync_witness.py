@@ -1,4 +1,4 @@
-"""Reusable source-checkout support for D21 guarded synthetic integrations.
+"""Reusable private fixture support for D21 guarded synthetic integrations.
 
 Not shipped or mounted by the Portal. The caller must provision the isolated
 fixture and open its actual Desktop mTLS connection. The witness reads the
