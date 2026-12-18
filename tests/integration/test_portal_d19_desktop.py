@@ -157,11 +157,14 @@ class DesktopBindingTests(fixture.PairingTests):
         state = fetch("/api/state")
         self.assertEqual(state["settings"]["portal_setup"]["state"], "setup")
         self.assertIs(state["settings"]["portal_setup"]["can_test_connection"], True)
+        self.assertNotIn("last_probe",state["settings"]["portal_setup"])
         self.assertFalse(calls)
         revision = store.revision
         self.assertEqual(fetch(route, {})["result"], {"transport": "unverified"})
         self.desktop.provision(binding, **self.signed_local("pair", binding))
         self.assertEqual(fetch(route, {})["result"], {"transport": "verified"})
+        self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],
+                         dict(state["settings"]["portal_setup"],last_probe="verified"))
         with self.local_connect(credential) as connection:
             with self.assertRaises(PeerQuarantined):
                 self.desktop.authorize_sync(connection, credential)
@@ -170,7 +173,7 @@ class DesktopBindingTests(fixture.PairingTests):
         self.assertEqual(calls, [True, True, True])
         self.assertEqual(store.revision, revision)
         self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],
-                         state["settings"]["portal_setup"])
+                         dict(state["settings"]["portal_setup"],last_probe="unverified"))
 
     def test_f31_signed_binding_with_no_listener_is_not_a_trust_failure(self):
         from distrikt.app.portal_setup import probe_local_transport
