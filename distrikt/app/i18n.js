@@ -563,6 +563,8 @@ const I18n={
   "Distriktsgrænsen eller adresseændringerne er ændret. Vis en ny forhåndsvisning.":"The territory boundary or address changes have changed. Open a new preview.",
   "Ingen sikre adresseændringer uden for den samlede grænse at afvise.":"There are no confirmed outside-boundary address changes to reject.",
   "Du har ikke rettighed til denne handling.":"You do not have permission to perform this action.",
+  "Kun en administrator med brugerprofil kan aktivere Portal.":"Only an administrator with a user profile can enable Portal.",
+  "Portal-aktivering tager ingen opsætningsdata.":"Enabling Portal does not accept setup data.",
   "Husnumre i denne vejlinje: {numbers}":"House numbers on this street line: {numbers}",
   "Forhåndsvisningen ændres, når du vælger et interval. Vælg Gem og fremvis kort for at bruge ændringen i print og eksport.":"The preview updates when you choose a range. Select Save and show card to use the change in print and exports.",
   "Forhåndsvisning af forsiden":"Card front preview",
