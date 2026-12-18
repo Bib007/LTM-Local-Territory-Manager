@@ -1,0 +1,85 @@
+"""Loopback-only passkey building block for a disposable synthetic Portal."""
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
+import sqlite3
+
+from . import content_profile as p
+from .access_policy import Freshness
+from .account_administration import AccountAdministration, AccountCommand
+from .config import PortalConfig
+from .content_transport import ContentTransport, ServerKeys
+from .fixtures import fixture_id
+from .invitations import Decision, Invitations, PURPOSE, TTL
+from .passkey_auth import create_passkey_transport
+from .storage import development_store
+
+
+@dataclass(frozen=True)
+class FixtureLogin:
+    path: Path
+    account_id: str
+    transport: ContentTransport = field(repr=False)
+    invitation: str = field(repr=False)
+
+
+@contextmanager
+def local_fixture_login(config):
+    """Own a new fixture; no path, externally provisioned authorizer, mail or sync."""
+    if type(config) is not PortalConfig or config.mode != "test" or config.persistent_slot is not None:
+        raise ValueError("An ephemeral test configuration is required")
+    origin = f"https://localhost:{config.port}"
+    with development_store(config.profile) as path, closing(sqlite3.connect(
+        path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
+    )) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        installation, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
+        account, publisher, group = (fixture_id(k, 1) for k in ("account", "publisher", "group"))
+        create = AccountCommand("create", account, publisher, 0, 1)
+        snapshot = AccountCommand("snapshot", account, publisher, 1, 1,
+                                  role="publisher", group_id=group, enabled=True)
+        started = datetime.now(timezone.utc)
+        valid_until = started + timedelta(hours=12)
+
+        def verify_seed(command, i, e):
+            return active_seed and command in (create, snapshot) and (i, e) == (installation, epoch)
+
+        def fixture_freshness(state, i, e):
+            # This witness exists only for this owned disposable database, one
+            # fixture actor and fixed lifetime. It is not proof of Desktop sync.
+            now = datetime.now(timezone.utc)
+            if ((i, e, state.account_id, state.publisher_id, state.group_id,
+                 state.revision, state.role) == (installation, epoch, account, publisher,
+                                                group, 1, "publisher")
+                    and started <= now < valid_until):
+                return Freshness(i, e, started, valid_until, True)
+            return None
+
+        authority = AccountAdministration(db, verify_desktop=verify_seed,
+                                          freshness_for=fixture_freshness)
+        active_seed = True
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            authority.apply(create)
+            authority.apply(snapshot)
+            db.execute("COMMIT")
+        finally:
+            active_seed = False
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+
+        issued = int(started.timestamp())
+        decision = Decision(account, publisher, installation, epoch, 1, PURPOSE, 1,
+                            issued, issued + TTL)
+        invitations = Invitations(db, authority, verify_admin=lambda actual: actual == decision)
+        keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
+        transport = create_passkey_transport(
+            db, authority, origin=origin, rp_id="localhost", keys=keys,
+            verify_grant=invitations.verify_grant,
+        )
+        invitation = invitations.issue(decision)
+        if re.fullmatch(r"[a-f0-9]{64}", invitation) is None:
+            raise RuntimeError("Unexpected local fixture invitation")
+        yield FixtureLogin(path, account, transport, invitation)

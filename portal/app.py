@@ -1,5 +1,5 @@
 """Synthetic service only: no production endpoints, sessions or Desktop imports."""
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -13,12 +13,21 @@ from .session_security import SECURITY_HEADERS
 FRONTEND = Path(__file__).resolve().parent / "frontend"
 
 
-def create_app(*, mode=None, profile="small", config=None, peer_listener=None):
+def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
+               synthetic_login=None, synthetic_bundle=None):
     # Preserve the A06 factory entry point while sharing validation with the CLI.
     if config is None:
         config = PortalConfig(mode=mode, profile=profile)
     elif type(config) is not PortalConfig or mode is not None or profile != "small":
         raise ValueError("Pass one validated portal configuration")
+
+    if synthetic_login is not None or synthetic_bundle is not None:
+        from .fixture_login import FixtureLogin
+        if (type(synthetic_login) is not FixtureLogin or type(synthetic_bundle) is not bytes
+                or not 1 <= len(synthetic_bundle) <= 2_000_000 or config.mode != "test"
+                or config.persistent_slot is not None or peer_listener is not None
+                or synthetic_login.transport.descriptor()["origin"] != f"https://localhost:{config.port}"):
+            raise ValueError("Invalid local synthetic login configuration")
 
     @asynccontextmanager
     async def lifespan(app):
@@ -26,7 +35,7 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None):
         app.state.database_path = None
         store = (development_store(config.profile) if config.persistent_slot is None
                  else persistent_store(config.profile, config.persistent_slot))
-        with store as path:
+        with (store if synthetic_login is None else nullcontext(synthetic_login.path)) as path:
             if not database_ready(path):
                 raise RuntimeError("Synthetic portal database initialization failed")
             app.state.database_path = path
@@ -70,7 +79,11 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None):
 
     @app.get("/")
     async def index():
-        return FileResponse(FRONTEND / "index.html", media_type="text/html")
+        if synthetic_login is None:
+            return FileResponse(FRONTEND / "index.html", media_type="text/html")
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse((FRONTEND / "index.html").read_text(encoding="utf-8").replace(
+            "</head>", '<script type="module" src="/fixture-login.mjs"></script></head>', 1))
 
     @app.get("/portal.css")
     async def css():
@@ -87,5 +100,23 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None):
     @app.get("/passkey.mjs")
     async def passkey_view():
         return FileResponse(FRONTEND / "passkey.mjs", media_type="text/javascript")
+
+    if synthetic_login is not None:
+        from fastapi.responses import Response
+        from .content_http import install_content_route
+        install_content_route(app, synthetic_login.transport)
+
+        @app.get("/fixture-login.mjs")
+        async def fixture_script():
+            return FileResponse(FRONTEND / "fixture-login.mjs", media_type="text/javascript")
+
+        @app.get("/fixture-content.mjs")
+        async def fixture_bundle():
+            return Response(synthetic_bundle, media_type="text/javascript")
+
+        @app.get("/fixture-sign-in")
+        async def fixture_sign_in():
+            return JSONResponse({"account_id": synthetic_login.account_id,
+                                 "descriptor": synthetic_login.transport.descriptor()})
 
     return app

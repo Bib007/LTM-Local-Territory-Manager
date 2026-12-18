@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 from threading import Thread
@@ -69,11 +70,31 @@ def loopback_certificate(root):
     return certificate, private_key, cert.fingerprint(hashes.SHA256()).hex()
 
 
-def start(profile, *, https=False):
+def browser_bundle():
+    # Build only the fixed project entry; npm installation is explicit and
+    # never runs from this launcher.
+    command = ("const esbuild=require('./node_modules/esbuild');"
+               "esbuild.buildSync({entryPoints:['frontend/content_crypto.mjs'],"
+               "bundle:true,platform:'browser',format:'esm',write:false})"
+               ".outputFiles.forEach(x=>process.stdout.write(x.contents));")
+    try:
+        result = subprocess.run(["node", "-e", command], cwd=ROOT / "portal",
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("Portal-login kræver installerede Node-pakker i portal/.") from exc
+    return result.stdout
+
+
+def start(profile, *, https=False, portal_login=False):
     import uvicorn
     from portal.app import create_app
     from portal.config import PortalConfig
     from portal.fixtures import generate
+
+    if portal_login and not https:
+        raise ValueError("Portal-login kræver den eksplicitte HTTPS-prøve.")
+    bundle = browser_bundle() if portal_login else None
 
     # Desktop's installed layout uses flat imports. Never use the default data
     # directory, a saved Desktop profile, or an external networking option.
@@ -119,6 +140,17 @@ def start(profile, *, https=False):
             "cards": len(fixture["cards"]),
         }
 
+        if portal_login:
+            from portal import content_profile
+            from portal.fixture_login import local_fixture_login
+            login = stack.enter_context(local_fixture_login(config))
+            descriptor = login.transport.descriptor()
+            info.update(portal_login=True, portal_invitation=login.invitation,
+                        portal=descriptor["origin"] + "/#fixture-key=" + content_profile.digest(descriptor))
+            app = create_app(config=config, synthetic_login=login, synthetic_bundle=bundle)
+        else:
+            app = create_app(config=config)
+
         class FixtureServer(uvicorn.Server):
             async def startup(self, sockets=None):
                 await super().startup(sockets=sockets)
@@ -126,7 +158,7 @@ def start(profile, *, https=False):
                     print(json.dumps(info, ensure_ascii=False), flush=True)
 
         portal = FixtureServer(uvicorn.Config(
-            create_app(config=config), **config.uvicorn_options(), log_level="warning",
+            app, **config.uvicorn_options(), log_level="warning",
             timeout_graceful_shutdown=5, **options))
         try:
             portal.run(sockets=[listener])
@@ -140,5 +172,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--fixture", choices=("small", "load"), default="load")
     parser.add_argument("--https", action="store_true", help="Use ephemeral loopback Portal HTTPS")
+    parser.add_argument("--portal-login", action="store_true", help="Enable only the fictional publisher's passkey flow")
     args = parser.parse_args()
-    start(args.fixture, https=args.https)
+    if args.portal_login and not args.https:
+        parser.error("--portal-login requires --https")
+    start(args.fixture, https=args.https, portal_login=args.portal_login)

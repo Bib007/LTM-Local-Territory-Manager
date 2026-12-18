@@ -33,9 +33,9 @@ er testposter uden adresse- eller kortgeometri.
   forkynderoversigten. Under Portal-indstillinger kan du kontrollere, at
   funktionen er slået fra på en frisk start, og at opt-in kun åbner opsætningen.
 - **Portal:** Den eksisterende lokale Portal-forside åbner. Dens lager er
-  adskilt fra Desktop-lageret. Denne launcher kobler ikke browserens passkey,
-  udlevering, IB, aflevering eller synkronisering til forsiden endnu. Der er
-  derfor ingen Portal-testkonti i denne prøve.
+  adskilt fra Desktop-lageret. Den valgfri loginprøve nedenfor har én fiktiv
+  forkynderkonto. Udlevering, IB, aflevering og synkronisering er endnu ikke
+  koblet på denne opstart.
 - **Senere:** Brug [E67-mobiltjeklisten](E67-mobile-check.md) først på en samlet
   kandidat med godkendt, enhedstilgængelig HTTPS. S-12-bagsiden med IB forbliver
   lukket. Der er ikke testet på fysisk HAOS, iPhone eller Android.
@@ -48,3 +48,22 @@ SHA-256-fingeraftryk, så en testklient kan verificere netop det certifikat.
 Tilføj ikke certifikatet til maskinens globale tillidslager, og slå ikke
 browserens certifikatkontrol fra. Dette er ikke et certifikat til HAOS eller
 telefoner. Desktop forbliver på lokal HTTP.
+
+
+### Valgfri adgangsnøgleprøve
+
+```sh
+npm --prefix portal install --ignore-scripts --no-audit --no-fund
+python scripts/start_ltm2_fixture.py --https --portal-login
+```
+
+Dette er stadig kun en prøve på loopback og med et nyt fiktivt lager. Brug den
+fulde Portal-adresse fra terminalen inklusive `#fixture-key=…`, som forankrer
+tilliden til denne kørsels B62-nøgler. Prøven kræver en klient, der allerede er
+konfigureret til at verificere netop det viste lokale certifikat; uden den
+verifikation kan den ikke bruges. Når klienten har verificeret certifikatet,
+vælg **Jeg har en invitation**, indsæt den fiktive engangsinvitation fra
+terminalen, opret en adgangsnøgle, log ud og log ind igen. Ingen mail sendes.
+Luk og genstart for at få en ny invitation; kun denne prøvekørsels konti
+forsvinder ved nulstilling. En ny kørsel kan ikke bruge den gamle invitation.
+Forsiden uden `--portal-login` har fortsat ingen aktiv login- eller B62-rute.
