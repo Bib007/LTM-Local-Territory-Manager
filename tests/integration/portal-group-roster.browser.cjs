@@ -2,7 +2,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const {createServer}=require('node:http');
 const {readFileSync}=require('node:fs');
 const assert=require('node:assert/strict');
-const assets=new Map(['portal.css','group-roster.mjs','group-roster-view.mjs'].map(n=>['/'+n,readFileSync('portal/frontend/'+n)]));
+const assets=new Map(['portal.css','group-roster.mjs','group-roster-view.mjs','group-publisher-proposal.mjs'].map(n=>['/'+n,readFileSync('portal/frontend/'+n)]));
 const index=`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/portal.css">
 <main class="panel frame"><section id="test"></section></main>
 <script type="module">

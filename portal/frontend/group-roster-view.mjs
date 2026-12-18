@@ -1,3 +1,5 @@
+import {mountPublisherProposal} from './group-publisher-proposal.mjs';
+
 const COPY = {
   da: {
     title: 'Min gruppe', search: 'Søg efter navn eller kortnummer', filter: 'Vis',
@@ -18,8 +20,9 @@ const COPY = {
 };
 const FILTERS = ['all', 'overdue', 'physical', 'digital', 'no-loans'];
 
-export function mountGroupRoster(root, onFilter) {
-  if (!root || root.children.length || typeof onFilter !== 'function') {
+export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null}={}) {
+  if (!root || root.children.length || typeof onFilter !== 'function' ||
+      (syntheticProposalSender!==null && typeof syntheticProposalSender!=='function')) {
     throw new TypeError('Group roster composition requires an empty root and a filter callback');
   }
   const doc = root.ownerDocument;
@@ -50,6 +53,26 @@ export function mountGroupRoster(root, onFilter) {
   }
   root.classList.add('group-roster');
   root.append(title, toolbar, status, totals, list);
+  // The host passes a sender only for the explicit authenticated synthetic
+  // composition. A roster row or client-side role does not grant access.
+  const proposal = syntheticProposalSender ? make('section') : null;
+  let proposalView = null, proposalScopeClosed = false;
+  if (proposal) {
+    proposal.className='group-publisher-proposal';
+    root.append(proposal);
+  }
+  function paintProposal(available, locale) {
+    if (!proposal) return;
+    if (!available) {
+      if (proposalView) proposalScopeClosed=true;
+      proposalView?.dispose();proposalView=null;proposal.hidden=true;return;
+    }
+    // A cleared group scope must be re-composed by the authenticated host.
+    // Mere repaint after a transient fault must not allow a second submit.
+    if (proposalScopeClosed) return;
+    if (!proposalView) proposalView=mountPublisherProposal(proposal,{send:syntheticProposalSender,language:locale});
+    else proposalView.setLanguage(locale);
+  }
 
   const changed = () => onFilter({query: search.value, filter: filter.value});
   search.addEventListener('input', changed);
@@ -65,6 +88,7 @@ export function mountGroupRoster(root, onFilter) {
     status.textContent = '';
     totals.replaceChildren();
     list.replaceChildren();
+    paintProposal(false);
   }
   function paint(view, language) {
     if (!view) { clear(); return; }
@@ -77,6 +101,7 @@ export function mountGroupRoster(root, onFilter) {
     totals.replaceChildren();
     list.replaceChildren();
     const available = ['ready', 'no-results', 'empty'].includes(view.status);
+    paintProposal(available,locale);
     toolbar.hidden = !available || view.status === 'empty';
     totals.hidden = !available;
     list.hidden = view.status !== 'ready';
