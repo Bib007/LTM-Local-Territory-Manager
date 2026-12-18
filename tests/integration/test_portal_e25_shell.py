@@ -78,6 +78,20 @@ class PortalShell(unittest.TestCase):
                                 self.assertGreaterEqual(target.bounding_box()["height"], 44)
                             page.locator("nav a[href='#help']").click()
                             self.assertEqual(page.evaluate("location.hash"), "#help")
+                            shortcut = page.locator(".portal-shortcut")
+                            self.assertFalse(shortcut.locator("dl").is_visible())
+                            before_shortcut = list(requests)
+                            shortcut.locator("summary").focus()
+                            page.keyboard.press("Enter")
+                            self.assertTrue(shortcut.locator("dl").is_visible())
+                            self.assertGreaterEqual(shortcut.locator("summary").bounding_box()["height"], 44)
+                            self.assertIn("Safari", shortcut.inner_text())
+                            self.assertIn("Chrome", shortcut.inner_text())
+                            self.assertIn("offline", shortcut.inner_text())
+                            self.assertEqual(before_shortcut, requests)
+                            self.assertEqual(page.evaluate("async()=> (await navigator.serviceWorker.getRegistrations()).length"),0)
+                            page.keyboard.press("Enter")
+                            self.assertFalse(shortcut.locator("dl").is_visible())
                             other = "en" if locale.startswith("da") else "da"
                             page.locator("#language").select_option(other)
                             page.reload()
@@ -87,6 +101,10 @@ class PortalShell(unittest.TestCase):
                                              "Portal development environment" if other == "en"
                                              else "Portalens udviklingsmiljø")
                             self.assertEqual(page.locator("form").count(), 0)
+                            self.assertEqual(page.locator(".portal-shortcut summary").inner_text(),
+                                             "Optional: Add a shortcut" if other == "en"
+                                             else "Valgfrit: Tilføj en genvej")
+                            self.assertEqual(page.evaluate("()=>Object.keys(localStorage)"),["ltm-portal-language"])
                             self.assertTrue(all(url.startswith(origin + "/") for url in requests))
                             self.assertEqual(errors, [])
                         finally:
