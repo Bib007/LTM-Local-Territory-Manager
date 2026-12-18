@@ -5,6 +5,9 @@ from zoneinfo import ZoneInfo
 
 from desktop_outbox import DesktopOutbox, checked_uuid, require
 from profile_accounts import ProfileAccounts
+from portal_statistics import congregation_projection
+
+STATISTICS = "congregation.statistics.project"
 
 
 SCHEMA = """CREATE TABLE main.d66_directory_groups (
@@ -83,23 +86,34 @@ def _account(store, kind, account_id, events, now):
     return data
 
 
-def publish(store, accounts, token, *, kind, target_id):
+def publish(store, accounts, token, *, kind, target_id=None):
     """Derive one event from current locked Desktop records and stable mappings."""
-    require(kind in ("group.status.project","authorization.snapshot","account.disable"))
-    checked_uuid(target_id)
+    require(kind in ("group.status.project","authorization.snapshot","account.disable",STATISTICS))
+    if kind == STATISTICS:
+        require(target_id is None)
+    else:
+        checked_uuid(target_id)
     require(type(accounts) is ProfileAccounts and accounts.root.resolve() == store.root.resolve())
     owner = store._desktop_outbox
     require(type(owner) is DesktopOutbox)
     with accounts.authorized_session(token) as actor, owner.lock:
         require({"users.manage","roles.manage"} <= actor["permissions"])
+        if kind == STATISTICS:
+            require("reports.view" in actor["permissions"])
         require(owner.active is None and not store.db.in_transaction)
         with store.transaction():
             ticket = owner.active
             require(ticket is not None and ticket.previous["contract_version"] == "2.0.0" and enabled(store.db))
             events = [json.loads(row[0]) for row in store.db.execute("SELECT body FROM main.d20_events ORDER BY sequence")]
             now = datetime.now(timezone.utc)
-            payload = (_group(store,target_id,events,now) if kind == "group.status.project"
-                       else _account(store,kind,target_id,events,now))
+            if kind == STATISTICS:
+                revisions = [event["payload"]["statistics_revision"] for event in events
+                             if event["event_type"] == STATISTICS]
+                payload = congregation_projection(store,statistics_revision=max(revisions,default=0)+1,
+                    as_of=now.astimezone(ZoneInfo("Europe/Copenhagen")).date(),projection_version="1.0.0")
+            else:
+                payload = (_group(store,target_id,events,now) if kind == "group.status.project"
+                           else _account(store,kind,target_id,events,now))
             ticket.directory = (kind,payload,actor["id"])
 
 

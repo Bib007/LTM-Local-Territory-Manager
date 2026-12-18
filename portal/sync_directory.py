@@ -10,7 +10,8 @@ from .domain_guard import require_sync_domain
 
 GROUP = "group.status.project"
 ACCOUNT_EVENTS = frozenset(("authorization.snapshot", "authorization.revoke", "account.disable"))
-EVENTS = ACCOUNT_EVENTS | {GROUP}
+STATISTICS = "congregation.statistics.project"
+EVENTS = ACCOUNT_EVENTS | {GROUP, STATISTICS}
 
 
 def account_freshness(db, source, clock):
@@ -47,6 +48,15 @@ def apply_event(db, api, event, checks):
     original_deadline = None
     if kind == GROUP:
         _apply_group(db, event, raw)
+    elif kind == STATISTICS:
+        require(db.execute("PRAGMA user_version").fetchone()[0] >= 24)
+        revision = _revision(data["statistics_revision"])
+        as_of = day(data["as_of"]).isoformat()
+        old = db.execute("SELECT revision,as_of FROM d66_statistics_projection WHERE singleton=1").fetchone()
+        require(old is None or (revision > old[0] and as_of >= old[1]))
+        db.execute("""INSERT INTO d66_statistics_projection VALUES (1,?,?,?,?) ON CONFLICT(singleton)
+            DO UPDATE SET revision=excluded.revision,as_of=excluded.as_of,event_id=excluded.event_id,
+                          envelope=excluded.envelope""", (revision,as_of,event["event_id"],raw))
     else:
         account = api._accounts._binding(data["account_id"])
         require(account is not None)
@@ -131,6 +141,24 @@ class _GroupAuthority:
         require(type(proof) is OverdueDeadline)
         return self._record(proof)
 
+    def statistics(self):
+        db = self.api._db
+        require_sync_domain(db)
+        row = db.execute("SELECT revision,envelope FROM d66_statistics_projection WHERE singleton=1").fetchone()
+        require(row is not None)
+        revision, raw = row
+        event = _load(raw)
+        verify = getattr(self.api._source,"verify_statistics_projection",None)
+        require(callable(verify))
+        evidence = verify(raw)
+        require(type(evidence) is DesktopEvidence and event["event_type"] == STATISTICS
+                and event["payload"]["statistics_revision"] == revision)
+        return self._record(Projection(event["payload"],revision,self.api._fresh(evidence.freshness),True))
+
+    def disclosure_safe(self, minimized):
+        guard = getattr(self.api._source,"disclosure_safe",None)
+        return callable(guard) and guard(minimized) is True
+
     def group(self, group_id):
         db = self.api._db
         require_sync_domain(db)
@@ -161,6 +189,21 @@ class _GroupAuthority:
             JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.enabled=1""").fetchall()
         require(all((publisher in expected) == (group == auth.group_id) for publisher,group in active))
         return expected
+
+
+def congregation_statistics(api, session, checks):
+    authority = _GroupAuthority(api)
+    policy = AccessPolicy(api._db,authority,clock=api._clock)
+    result = policy.congregation_statistics(session)
+    proofs = tuple(authority.proofs)
+
+    def final():
+        authority.proofs.clear()
+        require(policy.congregation_statistics(session) == result)
+        return api._fresh_all((*proofs,*authority.proofs))
+
+    checks.append(final)
+    return result
 
 
 def group_status(api, session, group_id, checks):

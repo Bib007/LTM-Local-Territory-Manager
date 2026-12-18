@@ -20,7 +20,7 @@ def congregation_projection(store, *, statistics_revision, as_of, projection_ver
         raise ValueError('Invalid statistics revision')
     if type(as_of) is not date:
         raise ValueError('Invalid statistics date')
-    if projection_version not in ('1.0.0', '2.0.0'):
+    if projection_version != '1.0.0':
         raise ValueError('Unsupported statistics projection version')
     with store.lock:
         cards = store.all('cards')

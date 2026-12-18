@@ -2238,6 +2238,57 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             "SELECT ib_revision,deleted FROM d66_ib_entries WHERE ib_id=?",(target["ib_id"],))],[(3,1)])
         self.assertEqual(self.store.all("ib"),[])
 
+    def test_d66_directory_congregation_statistics_through_paired_inbox(self):
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Statistics", "Fictional test password 20!")
+        token = accounts.login("TEST-D66 Statistics", "Fictional test password 20!", "TEST-D66")
+        kind = "congregation.statistics.project"
+
+        def publish():
+            publish_directory(self.store,accounts,token,kind=kind)
+            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
+            return self.witness()
+
+        def read(source, **kwargs):
+            return self.inbox.domain("congregation_statistics",connection=self.server,source=source,
+                                     session=self.session(),**kwargs)
+
+        def verify(source,raw):
+            event = source.events.get(raw)
+            versions = [item for item in source.events.values() if item["event_type"] == kind]
+            if versions and event == versions[-1] and event["event_id"] in source.snapshot["directory_admin"]:
+                return DesktopEvidence(source.freshness)
+            return None
+
+        self.stage(self.physical)
+        initial = self.witness()
+        self.deliver(initial,self.exchange(initial,1,1),adopt=True)
+        source = publish()
+        self.deliver(source,self.exchange(source,2,2))
+        with self.assertRaises(AccessDenied):
+            read(source)
+        with patch.object(source,"verify_statistics_projection",side_effect=lambda raw: verify(source,raw),create=True):
+            with self.assertRaises(AccessDenied):
+                read(source)
+            with patch.object(source,"disclosure_safe",return_value=True,create=True):
+                first = read(source)
+                self.assertEqual(first["statistics_revision"],1)
+                self.assertEqual(set(first["periods"]),{"calendar","service","rolling"})
+                self.assertNotIn("publisher_id",json.dumps(first))
+                with self.assertRaises(AccessDenied):
+                    read(source,group_id=self.binding.portal_id)
+            with patch.object(source,"disclosure_safe",side_effect=[True,False],create=True):
+                with self.assertRaises(AccessDenied):
+                    read(source)
+
+        next_source = publish()
+        self.deliver(next_source,self.exchange(next_source,3,3))
+        self.d24_r1_reopen()
+        current = self.witness()
+        with patch.object(current,"verify_statistics_projection",side_effect=lambda raw: verify(current,raw),create=True):
+            with patch.object(current,"disclosure_safe",return_value=True,create=True):
+                self.assertEqual(read(current)["statistics_revision"],2)
+
     def test_d66_directory_group_move_disable_and_least_privilege(self):
         fixtures = generate("small")
         first, second = [group["group_id"] for group in fixtures["groups"]]
