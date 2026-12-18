@@ -88,6 +88,33 @@ class LocalFixtureLogin(unittest.TestCase):
                 self.assertNotIn(b"s12_ib_back", stored)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM c65_cases").fetchone()[0], 0)
 
+    def test_group_proposal_mode_still_requires_passkey_and_owns_its_store(self):
+        class Clock:
+            @staticmethod
+            def clock():
+                return datetime.now(timezone.utc)
+
+        from uuid import uuid4
+        with self.assertRaises(ValueError):
+            with local_fixture_login(self.config(), with_card=True, with_proposals=True):
+                self.fail("group fixture mixed with publisher card")
+        with local_fixture_login(self.config(profile="load"), with_proposals=True) as auth:
+            self.assertTrue(auth.has_proposals)
+            self.assertFalse(auth.has_card)
+            actor = Clock()
+            actor.transport = auth.transport
+            client = Client(actor)
+            client.begin()
+            request = dict(name="Fiktiv person", reason="Fiktiv grund", idempotency_key=str(uuid4()))
+            self.assertNotEqual((client.send("groups.publisher.propose", request) or {}).get("status"),
+                                "pending_desktop")
+            self.assertEqual(client.send("auth.invitation.verify", {"invitation_token": auth.invitation})
+                             ["kind"], "recovery_only")
+            self.assertNotEqual((client.send("groups.publisher.propose", request) or {}).get("status"),
+                                "pending_desktop")
+            self.assertEqual(client.send("auth.options", {"account_id": auth.account_id})
+                             ["kind"], "registration")
+
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
                        self.config(persistent_slot="not-allowed"), None):
@@ -100,6 +127,12 @@ class LocalFixtureLogin(unittest.TestCase):
                      "requires the existing B12 Chromium/WebAuthn CI dependencies")
 class FixtureLoginBrowser(unittest.TestCase):
     def test_existing_login_controls_from_real_launcher(self):
+        self.launch_portal_flow(proposals=False)
+
+    def test_group_proposal_from_real_launcher(self):
+        self.launch_portal_flow(proposals=True)
+
+    def launch_portal_flow(self, *, proposals):
         import base64
         import hashlib
         import json
@@ -114,8 +147,8 @@ class FixtureLoginBrowser(unittest.TestCase):
 
         repo = Path(__file__).resolve().parents[2]
         child = subprocess.Popen(
-            [sys.executable, "-u", "scripts/start_ltm2_fixture.py", "--fixture", "small",
-             "--https", "--portal-login", "--portal-ib"], cwd=repo, stdout=subprocess.PIPE,
+            [sys.executable, "-u", "scripts/start_ltm2_fixture.py", "--fixture", "load" if proposals else "small",
+             "--https", "--portal-login", "--portal-proposals" if proposals else "--portal-ib"], cwd=repo, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True)
         try:
             with selectors.DefaultSelector() as selector:
@@ -125,7 +158,7 @@ class FixtureLoginBrowser(unittest.TestCase):
             self.assertTrue(line, "fixture did not produce its ready record")
             ready = json.loads(line)
             self.assertIs(ready["portal_login"], True)
-            self.assertIs(ready["portal_ib"], True)
+            self.assertIs(ready["portal_ib"], not proposals)
             self.assertIs(ready["sync"], False)
             cert = x509.load_pem_x509_certificate(Path(ready["portal_tls"]["certificate"]).read_bytes())
             key = cert.public_key().public_bytes(serialization.Encoding.DER,
@@ -159,12 +192,29 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Verify invitation").click()
                     page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
                     page.get_by_role("button", name="Continue on this device").click()
-                    page.get_by_text("Sign-in confirmed.", exact=True).wait_for()
+                    expected_login = ("Sign-in confirmed. This test does not display territory data."
+                                      if proposals else "Sign-in confirmed.")
+                    page.get_by_text(expected_login, exact=True).wait_for()
                     page.get_by_role("button", name="Sign out of the test").click()
                     page.get_by_text("Test sign-in ended.").wait_for()
                     page.get_by_role("button", name="Sign in with a passkey").click()
                     page.get_by_role("button", name="Continue on this device").click()
-                    page.get_by_text("Sign-in confirmed.", exact=True).wait_for()
+                    page.get_by_text(expected_login, exact=True).wait_for()
+                    if proposals:
+                        self.assertEqual((ready["publishers"], ready["groups"]), (126, 6))
+                        self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
+                        proposal = page.locator("[data-proposal]")
+                        proposal.get_by_label("Name", exact=True).fill("Fictional group person")
+                        proposal.get_by_label("Short reason").fill("Fictional rationale")
+                        proposal.get_by_role("button", name="Save proposal").click()
+                        proposal.get_by_text("Saved in Portal. Waiting for Desktop.", exact=True).wait_for()
+                        self.assertEqual(proposal.get_by_label("Name", exact=True).input_value(), "")
+                        proposal.get_by_label("Name", exact=True).fill("Discard this fictional draft")
+                        page.get_by_role("button", name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        self.assertFalse(proposal.is_visible())
+                        self.assertEqual(proposal.locator("input").count(), 0)
+                        return
                     page.get_by_role("button", name="Load available territories").click()
                     page.get_by_role("button", name="Take territory", exact=False).click()
                     page.get_by_role("button", name="Cancel", exact=True).click()

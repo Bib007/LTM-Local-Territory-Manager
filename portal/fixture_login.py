@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from . import content_profile as p
-from .access_policy import Freshness
+from .access_policy import Freshness, Projection
 from .account_administration import AccountAdministration, AccountCommand
 from .config import PortalConfig
 from .content_transport import ContentTransport, ServerKeys
@@ -25,15 +25,19 @@ class FixtureLogin:
     invitation: str = field(repr=False)
     has_card: bool = False
     has_ib: bool = False
+    has_proposals: bool = False
 
 
 @contextmanager
-def local_fixture_login(config, *, with_card=False, with_ib=False):
+def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False):
     """Own a new fixture; no path, externally provisioned authorizer, mail or sync."""
     if type(config) is not PortalConfig or config.mode != "test" or config.persistent_slot is not None:
         raise ValueError("An ephemeral test configuration is required")
     if type(with_card) is not bool or type(with_ib) is not bool or (with_ib and not with_card):
         raise ValueError("IB requires the explicit synthetic card fixture")
+    if type(with_proposals) is not bool or (with_proposals and with_card):
+        raise ValueError("The synthetic group role is a separate explicit fixture")
+    role = "group_assistant" if with_proposals else "publisher"
     origin = f"https://localhost:{config.port}"
     with development_store(config.profile) as path, closing(sqlite3.connect(
         path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
@@ -43,7 +47,7 @@ def local_fixture_login(config, *, with_card=False, with_ib=False):
         account, publisher, group = (fixture_id(k, 1) for k in ("account", "publisher", "group"))
         create = AccountCommand("create", account, publisher, 0, 1)
         snapshot = AccountCommand("snapshot", account, publisher, 1, 1,
-                                  role="publisher", group_id=group, enabled=True)
+                                  role=role, group_id=group, enabled=True)
         started = datetime.now(timezone.utc)
         valid_until = started + timedelta(hours=12)
 
@@ -56,7 +60,7 @@ def local_fixture_login(config, *, with_card=False, with_ib=False):
             now = datetime.now(timezone.utc)
             if ((i, e, state.account_id, state.publisher_id, state.group_id,
                  state.revision, state.role) == (installation, epoch, account, publisher,
-                                                group, 1, "publisher")
+                                                group, 1, role)
                     and started <= now < valid_until):
                 # Account and card witnesses use one in-process UTC clock
                 # in this fixture. A real Desktop skew is not measured here.
@@ -83,6 +87,24 @@ def local_fixture_login(config, *, with_card=False, with_ib=False):
         keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
         content = authority
         routes = None
+        proposals = None
+        if with_proposals:
+            from .publisher_proposals import SyntheticPublisherProposalQueue
+
+            def group_projection(group_id):
+                now = datetime.now(timezone.utc)
+                if (group_id != group or not started <= now < valid_until
+                        or not db.execute("SELECT 1 FROM groups WHERE group_id=?", (group,)).fetchone()):
+                    return None
+                fresh = Freshness(installation, epoch, started, valid_until, True,
+                                  clock_skew_seconds=0)
+                data = {"projection_version": "1.0.0", "group_revision": 1,
+                        "group_id": group, "as_of": now.date().isoformat(),
+                        "overdue_days": 31}
+                return Projection(data, 1, fresh, True)
+
+            authority.group = group_projection
+            proposals = SyntheticPublisherProposalQueue(db, synthetic_enabled=True)
         if with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
@@ -90,9 +112,9 @@ def local_fixture_login(config, *, with_card=False, with_ib=False):
             routes = content.routes()
         transport = create_passkey_transport(
             db, content, origin=origin, rp_id="localhost", keys=keys, routes=routes,
-            verify_grant=invitations.verify_grant,
+            verify_grant=invitations.verify_grant, publisher_proposals=proposals,
         )
         invitation = invitations.issue(decision)
         if re.fullmatch(r"[a-f0-9]{64}", invitation) is None:
             raise RuntimeError("Unexpected local fixture invitation")
-        yield FixtureLogin(path, account, transport, invitation, with_card, with_ib)
+        yield FixtureLogin(path, account, transport, invitation, with_card, with_ib, with_proposals)

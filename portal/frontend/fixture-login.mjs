@@ -18,9 +18,11 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const ibList = ib ? (await import('/protected-ib-list.mjs')).mountProtectedIbList : null;
     const ibCases = ib ? (await import('/ib-case-summary.mjs')).mountIbCaseSummary : null;
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
+    const proposal = has_proposals === true && !show
+      ? (await import('/group-publisher-proposal.mjs')).mountPublisherProposal : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,
       showMap:show, showActions:show, renderS12:show ? renderS12Front : null,
-      mountIbList:ibList, mountIbNote:ibNote, mountIbCases:ibCases, editIb:ib, createReadyClient:async () => {
+      mountProposal:proposal, mountIbList:ibList, mountIbNote:ibNote, mountIbCases:ibCases, editIb:ib, createReadyClient:async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;
