@@ -416,8 +416,14 @@ class AccessPolicy:
 
     def _group(self, session, group_id):
         auth, instance = self._actor(session)
-        require(auth.role in GROUP_ROLES and uuid(group_id) == auth.group_id)
-        data = self._projection(self._authority.group(auth.group_id), instance, "group_revision")
+        require(uuid(group_id) == auth.group_id)
+        return self._group_scope(auth, instance)
+
+    def _group_scope(self, auth, instance, *, proof=None):
+        require(auth.role in GROUP_ROLES)
+        if proof is None:
+            proof = self._authority.group(auth.group_id)
+        data = self._projection(proof, instance, "group_revision")
         require(data.get("group_id") == auth.group_id)
         day(data.get("as_of"))
         positive(data.get("overdue_days"))
@@ -465,6 +471,11 @@ class AccessPolicy:
         require(deadline == _desktop_deadline(cycle))
         # Strict Desktop predicate: the deadline day itself is not overdue.
         return as_of > deadline
+
+    def own_group_status(self, session):
+        # Resolve membership from current, validated authority, not a request ID.
+        auth, _ = self._actor(session)
+        return self.group_status(session, auth.group_id)
 
     def group_status(self, session, group_id):
         auth, instance, data = self._group(session, group_id)
@@ -531,6 +542,34 @@ class AccessPolicy:
         return {"actor_account_id": auth.account_id, "group_id": auth.group_id,
                 "proposal_kind": kind, "description": string(description, 500)}
         # Proposal only; never perform the suggested domain mutation.
+
+    def publisher_proposal_candidate(self, session, request):
+        """Authorize a minimal synthetic E69 proposal, not a publisher write.
+
+        The trusted caller still needs an approved delivery and Desktop review
+        boundary. This does not extend the existing A05 proposal types.
+        """
+        proposal, _, _ = self._publisher_proposal(session, request)
+        return proposal
+
+    def _publisher_proposal(self, session, request):
+        require(type(request) is dict and request.keys() == {"name", "reason"})
+        name, reason = fields(request, ("name", "reason"))
+        clean = []
+        for value, limit in ((name,100),(reason,240)):
+            value = string(value,limit)
+            require(not any(not ch.isprintable() for ch in value))
+            value = value.strip()
+            require(bool(value))
+            clean.append(value)
+        auth, instance = self._actor(session)
+        require(auth.role in GROUP_ROLES)
+        proof = self._authority.group(auth.group_id)
+        require(type(proof) is Projection)
+        auth, _, group = self._group_scope(auth, instance, proof=proof)
+        return ({"actor_account_id":auth.account_id,"auth_revision":auth.revision,
+                 "group_id":auth.group_id,"group_revision":group["group_revision"],
+                 "name":clean[0],"reason":clean[1]}, instance, (auth.freshness,proof.freshness))
 
     def congregation_statistics(self, session, *, filters=None):
         _, instance = self._actor(session)

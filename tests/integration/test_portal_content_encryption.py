@@ -130,7 +130,10 @@ class Fixture:
         return ContentTransport(self.db,self.authority(),origin=self.origin,keys=self.server,
             routes={"cards.claim":Route(validate,handler,retry)},clock=self.clock,monotonic=self.monotonic,
             verify_passkey=proof if self.b12 else None, verify_recovery=recovery if self.b12 else None,
-            challenge=options if self.b12 else None)
+            challenge=options if self.b12 else None,publisher_proposals=self.publisher_proposals())
+
+    def publisher_proposals(self):
+        return None
 
     def restart(self):
         self.db.close()

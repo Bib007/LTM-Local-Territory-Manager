@@ -1,0 +1,86 @@
+// E69 explicitly composed synthetic group UI. The host owns session scope,
+// initial capability and single-flight transport. The server derives group.
+const copy = {
+  da:{title:'Foreslå ny forkynder', name:'Navn', reason:'Kort begrundelse', submit:'Gem forslag',
+      hint:'Forslaget bliver i din gruppe. Der oprettes ingen konto, og der sendes ingen invitation.',
+      pending:'Gemmer forslaget…', done:'Gemt i Portal. Afventer Desktop.',
+      invalid:'Angiv navn og en kort begrundelse uden linjeskift.',
+      unknown:'Portal kunne ikke bekræfte forslaget. Tjek status, før du prøver igen.'},
+  en:{title:'Suggest a new publisher', name:'Name', reason:'Short reason', submit:'Save proposal',
+      hint:'The proposal stays in your group. It does not create an account or send an invitation.',
+      pending:'Saving the proposal…', done:'Saved in Portal. Waiting for Desktop.',
+      invalid:'Enter a name and a short reason without line breaks.',
+      unknown:'Portal could not confirm the proposal. Check its status before trying again.'}
+};
+
+export function publisherProposalInput(name,reason) {
+  function field(value,max) {
+    // Match the server's printable-only policy; reject controls, invisible
+    // formats, invalid surrogate characters and line separators.
+    if (typeof value !== 'string' || Array.from(value).length>max ||
+        /[\p{C}\p{Zl}\p{Zp}]|[^ \S]/u.test(value) || !value.trim())
+      throw new Error('Invalid proposal');
+    return value.trim();
+  }
+  return {name:field(name,100),reason:field(reason,240)};
+}
+
+export function publisherProposalQueued(receipt) {
+  return !!receipt && typeof receipt==='object' && !Array.isArray(receipt) &&
+    Object.keys(receipt).length===2 && receipt.status==='pending_desktop' &&
+    typeof receipt.proposal_id==='string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(receipt.proposal_id);
+}
+
+export function mountPublisherProposal(root,{send,language='da'}={}) {
+  if (!root?.ownerDocument || typeof send!=='function') throw new TypeError('Trusted proposal sender required');
+  const doc=root.ownerDocument;
+  const title=doc.createElement('h3'), hint=doc.createElement('p'), status=doc.createElement('p');
+  const form=doc.createElement('form'), name=doc.createElement('input'), reason=doc.createElement('input');
+  const nameLabel=doc.createElement('label'), reasonLabel=doc.createElement('label');
+  const nameText=doc.createElement('span'), reasonText=doc.createElement('span');
+  const submit=doc.createElement('button');
+  form.autocomplete='off'; name.autocomplete=reason.autocomplete='off';
+  name.type=reason.type='text';name.required=reason.required=true;
+  name.maxLength=100;reason.maxLength=240;submit.type='submit';
+  status.setAttribute('role','status');
+  nameLabel.append(nameText,name);reasonLabel.append(reasonText,reason);
+  form.append(nameLabel,reasonLabel,submit);
+  root.replaceChildren(title,hint,form,status);
+  let live=true,pending=false,locked=false,state='';
+
+  function paint() {
+    const t=copy[language==='en'?'en':'da'];
+    root.hidden=!live;
+    title.textContent=t.title;hint.textContent=t.hint;
+    nameText.textContent=t.name;reasonText.textContent=t.reason;
+    submit.textContent=t.submit;
+    submit.disabled=name.disabled=reason.disabled=!live||pending||locked;
+    status.textContent=t[state]||'';
+  }
+  function hide() {
+    live=false;name.value=reason.value='';state='';paint();
+  }
+  async function submitForm(event) {
+    event.preventDefault();
+    if (!live || pending || locked) return;
+    let input;
+    try { input=publisherProposalInput(name.value,reason.value); }
+    catch { state='invalid';paint();return; }
+    pending=true;state='pending';paint();
+    try {
+      const result=await send('groups.publisher.propose',{...input,idempotency_key:crypto.randomUUID()});
+      if(!live) return;
+      if(!publisherProposalQueued(result)) throw new Error('Unconfirmed proposal');
+      name.value=reason.value='';state='done';
+    } catch {
+      // A transport failure may occur after commit. No automatic resend and
+      // no second proposal with new identifiers while outcome is unknown.
+      if(live) {name.value=reason.value='';locked=true;state='unknown';}
+    } finally {pending=false;if(live) paint();}
+  }
+  form.addEventListener('submit',submitForm);
+  paint();
+  return {clear:hide, setLanguage(next){if(language!==next){language=next;paint();}},
+          dispose(){hide();form.removeEventListener('submit',submitForm);root.replaceChildren();}};
+}

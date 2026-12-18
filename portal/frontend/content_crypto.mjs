@@ -11,7 +11,7 @@ const uuidRE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const uuid4RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hexRE = /^[0-9a-f]{64}$/;
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:true});
-const domain = new Set('me cards.available cards.mine cards.detail cards.s12 cards.claim loans.retain loans.return loans.physical.retain requests.status groups.mine groups.proposals statistics.congregation ib.address.reports ib.note.requests ib.delete.requests ib.date.requests ib.cases'.split(' '));
+const domain = new Set('me cards.available cards.mine cards.detail cards.s12 cards.claim loans.retain loans.return loans.physical.retain requests.status groups.mine groups.proposals groups.publisher.propose statistics.congregation ib.address.reports ib.note.requests ib.delete.requests ib.date.requests ib.cases ib.entries'.split(' '));
 
 function require(ok) { if (!ok) throw new Error('DENIED'); }
 function exact(obj, names) {
@@ -171,9 +171,9 @@ export async function createContentClient(descriptor, trustedFingerprint) {
     },
     async send(operation,payload={},ids=newIds(),signal=undefined) {
       require(phase==='ready' && !busy && context);
-      // Only this read may be cancelled; never accept a browser cancellation
-      // option for authentication transitions or a mutating operation.
-      require(signal===undefined || ((operation==='cards.mine'||operation==='cards.detail') && signal instanceof AbortSignal));
+      // Explicit reads may be cancelled, never authentication or mutations.
+      require(signal===undefined || (['cards.mine','cards.detail','cards.available','ib.entries','cards.s12'].includes(operation)
+                                    && signal instanceof AbortSignal));
       const kind=context.kind;
       require(operation==='session.logout'
         || (kind==='authenticated' && (domain.has(operation)||operation==='session.rotate'))

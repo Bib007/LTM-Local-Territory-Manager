@@ -69,6 +69,16 @@ class ProfileRuntime:
     def state(self,token,raw):
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
+            setup=result.get('settings',{}).get('portal_setup')
+            if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
+                setup['can_test_connection']=True
+                previous=self.server.portal_last_probe
+                if previous:
+                    actor, generation, origin, provider, observed, result_status=previous
+                    if (actor==user['id'] and generation==user['revision']
+                            and origin==setup['origin'] and provider is self.server.portal_transport_probe
+                            and 0 <= time.monotonic()-observed < 300):
+                        setup['last_probe']=result_status
             from workflow_store import task_visible
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])
@@ -165,6 +175,53 @@ class ProfileRoutes:
         except PermissionError:
             self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
             if not handed:yield False
+
+    def _portal_probe_input(self):
+        store=self.server.store
+        if not self.server.profiles.enabled or not self.profile_user:
+            raise PermissionError()
+        mutation(self.profile_user,'portal.setup.test',{},store)
+        config=store.get('settings','config') or {}
+        return (self.profile_user['id'],config.get('portal_opt_in') is True,
+                config.get('portal_browser_origin',''),self.server.portal_transport_probe)
+
+    def prepare_portal_probe(self,data):
+        if type(data) is not dict or data:
+            raise ValueError('Ugyldige data.')
+        with self.server.store.lock:
+            request=self._portal_probe_input()
+        if not request[1] or request[3] is None:
+            return self.send({'ok':True,'result':{'transport':'unavailable'}})
+        self.portal_probe_work=request
+
+    def finish_portal_probe(self):
+        request=self.portal_probe_work
+        self.portal_probe_work=None
+        lock=self.server.portal_probe_lock
+        if not lock.acquire(blocking=False):
+            return self.send({'ok':True,'result':{'transport':'busy'}})
+        try:
+            # The probe does not run with the account or Desktop Store lock held.
+            try:observation=request[3]()
+            except OSError:observation=False
+            transport='verified' if observation is True else 'unverified'
+            if type(observation) is str and observation in ('verified','unverified','unreachable'):
+                transport=observation
+            with self.profile_scope(post=True) as permitted:
+                if not permitted or not self.allowed(token=True):return
+                with self.server.store.lock:
+                    current=self._portal_probe_input()
+                    unchanged=current[:3]==request[:3] and current[3] is request[3]
+                    self.server.portal_last_probe=(
+                        request[0],self.server.accounts.generation,request[2],request[3],
+                        time.monotonic(),transport) if unchanged else None
+                    self.preview_authorization=self.server.accounts.generation
+            if unchanged:
+                self.send({'ok':True,'result':{'transport':transport}})
+            else:
+                self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
+        finally:lock.release()
 
     def prepare_geo_preview(self,data):
         # Called inside the normal authenticated request scope. No transaction,

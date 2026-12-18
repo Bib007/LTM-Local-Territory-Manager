@@ -36,6 +36,10 @@ def private_key_path(key_file):
 
 
 
+class PeerSocketUnreachable(ConnectionError):
+    """The configured loopback TCP endpoint did not accept a connection."""
+
+
 def connect_local_peer(*, port, endpoint, expected_fingerprint,
                        ca_file, cert_file, key_file):
     """Connect only to synthetic IPv4 loopback, with CA, endpoint and leaf pin.
@@ -56,7 +60,10 @@ def connect_local_peer(*, port, endpoint, expected_fingerprint,
     raw = None
     secure = None
     try:
-        raw = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            raw = socket.create_connection(("127.0.0.1", port), timeout=5)
+        except (ConnectionRefusedError, TimeoutError):
+            raise PeerSocketUnreachable("Local peer TCP connection unavailable") from None
         secure = context.wrap_socket(raw, server_hostname=endpoint)
         cert = secure.getpeercert(binary_form=True)
         if (secure.version() != "TLSv1.3" or not cert

@@ -63,9 +63,12 @@ class Server(ThreadingHTTPServer):
         # delay local startup on macOS/offline networks. Keep the bound address.
         TCPServer.server_bind(self)
         self.server_name,self.server_port=self.socket.getsockname()[:2]
-    def __init__(self, address, store, access_host=None, password=None):
+    def __init__(self, address, store, access_host=None, password=None, *, portal_transport_probe=None):
         super().__init__(address,Handler)
         self.store=store
+        self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
+        self.portal_probe_lock=threading.Lock()
+        self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()
@@ -390,9 +393,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             except (ValueError,OSError):
                 self.send({'error':'Forespørgslen blev ikke modtaget fuldt. Ingen ændring er udført.'},status=408);return
             self.geo_preview_work=None
+            self.portal_probe_work=None
             with self.profile_scope(post=True) as permitted:
                 if permitted:self._post(restore_upload=upload)
             if self.geo_preview_work is not None:self.finish_geo_preview()
+            if self.portal_probe_work is not None:self.finish_portal_probe()
             self.send_pending_archive()
         finally:
             if upload:upload.close()
@@ -420,6 +425,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not 0<length<=16000000:raise ValueError('Forespørgslen er for stor eller tom.')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
+            if self.path=='/api/portal/connection-test':
+                return self.prepare_portal_probe(data)
             if self.path=='/api/mutate' and data.get('action')=='geo.preview':
                 return self.prepare_geo_preview(data.get('data',{}))
             if self.path=='/api/mutate' and data.get('action') in (

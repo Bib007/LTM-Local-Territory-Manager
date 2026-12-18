@@ -493,6 +493,19 @@ class PasskeyWireBrowser(unittest.TestCase):
             def login_view():
                 return FileResponse(helper.with_name("portal-login.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
 
+            @app.get("/ib-note.mjs")
+            def ib_note_module():
+                return FileResponse(helper.with_name("ib-note.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
+
+            @app.get("/s12-front.mjs")
+            def front_module():
+                return FileResponse(helper.with_name("s12-front.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
+
+            @app.get("/protected-ib-list.mjs")
+            def ib_module():
+                return FileResponse(helper.with_name("protected-ib-list.mjs"),media_type="text/javascript",
+                                    headers={"Cache-Control":"no-store"})
+
             @app.get("/content.js")
             def bundle():
                 return FileResponse(BUNDLE,media_type="text/javascript",headers={"Cache-Control":"no-store"})
@@ -588,12 +601,20 @@ class PasskeyWireBrowser(unittest.TestCase):
                         own=delivery.projection(physical=True,index=2)
                         delivery.ingest("physical.loan.project",own)
                         number=own["card"]["base"]["number"]
+                        # E67: a free card is an authorized C17 projection, not
+                        # a public preview or the browser's own inferred list.
+                        ready=delivery.projection(index=8)
+                        ready["card"]["base"]["name"]="E67 Fictional available territory"
+                        delivery.ingest("card.projection.upsert",ready)
+                        delivery.ingest("reservation.grant",{k:ready[k] for k in
+                            ("card_id","generation","handover_id","card_revision","projection_revision")})
                         mount_mine='''async ([d,p,accountId,mode])=>{
                           const {mountPortalLogin}=await import('/portal-login.mjs');
+                          const {renderS12Front}=await import('/s12-front.mjs');
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showActions:true,createReadyClient:async()=>{
+                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,renderS12:renderS12Front,createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
                               return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
                                 mineOps.push(op);
@@ -635,6 +656,16 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.evaluate("()=>releaseMine()")
                         page.get_by_text("Territory "+number,exact=True).wait_for()
                         page.get_by_text("Active · Paper",exact=True).wait_for()
+                        self.assertNotIn("cards.available",page.evaluate("()=>mineOps"))
+                        page.get_by_role("button",name="Load available territories").click()
+                        available=page.locator("[data-available]")
+                        available.get_by_text("E67 Fictional available territory",exact=False).wait_for()
+                        self.assertNotIn(ready["card_id"],available.inner_html())
+                        self.assertNotIn(ADDRESS,available.inner_html())
+                        self.assertNotIn(STREET,available.inner_html())
+                        self.assertNotIn(number,available.inner_text())
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.available').length"),1)
+                        self.assertEqual(page.evaluate("()=>document.documentElement.scrollWidth"),320)
                         # E28 reads C17 details only when the owner opens this card.
                         self.assertNotIn("cards.detail",page.evaluate("()=>mineOps"))
                         page.get_by_role("button",name="View map · Territory "+number).click()
@@ -644,9 +675,44 @@ class PasskeyWireBrowser(unittest.TestCase):
                         outline=page.locator("[data-map-outline]")
                         self.assertTrue(outline.get_attribute("d").startswith("M"))
                         transform=page.locator("[data-map-transform]")
+                        # Intercept the external handoff before any browser navigation.
+                        page.evaluate("""()=>{window.mapCalls=[];window.open=(...args)=>mapCalls.push(args)}""")
+                        maps=page.get_by_role("button",name="Open in Google Maps")
+                        page.once("dialog",lambda dialog:dialog.dismiss())
+                        maps.click()
+                        self.assertEqual(page.evaluate("()=>mapCalls"),[])
+                        page.once("dialog",lambda dialog:dialog.accept())
+                        maps.click()
+                        calls=page.evaluate("()=>mapCalls")
+                        self.assertEqual(len(calls),1)
+                        self.assertEqual(calls[0][1:],["_blank","noopener,noreferrer"])
+                        self.assertRegex(calls[0][0],r"^https://www\.google\.com/maps/search/\?api=1&query=-?\d+\.\d{5}%2C-?\d+\.\d{5}$")
+                        self.assertNotIn("google.com",page.content())
+                        self.assertTrue(page.evaluate("""async asset=>{
+                          const {renderS12Front}=await import('/s12-front.mjs');
+                          try { await renderS12Front({...asset,content_sha256:'0'.repeat(64)}); }
+                          catch { return true; }
+                          return false;
+                        }""",own["card"]["s12_front"]))
+                        self.assertNotIn("cards.s12",page.evaluate("()=>mineOps"))
+                        page.get_by_role("button",name="Show S-12 front").click()
+                        front=page.locator("[data-front-view] canvas")
+                        front.wait_for(timeout=4000)
+                        self.assertTrue(front.evaluate("c=>c.getContext('2d').getImageData(20,c.height-24,8,8).data.some(x=>x<100)"))
+                        self.assertNotIn(CANARY,page.content())
+                        page.get_by_role("button",name="Hide S-12 front").click()
+                        self.assertEqual(front.count(),0)
                         initial=transform.get_attribute("transform")
                         page.get_by_role("button",name="Zoom in").click()
                         self.assertIn("scale(1.25)",transform.get_attribute("transform"))
+                        self.assertTrue(page.locator("[data-map-zoom]").is_visible())
+                        page.get_by_role("button",name="Large map",exact=True).click()
+                        self.assertTrue(page.get_by_role("dialog").is_visible())
+                        self.assertTrue(page.locator("[data-map-rotate]").is_visible())
+                        self.assertIn("scale(1.25)",transform.get_attribute("transform"))
+                        page.keyboard.press("Escape")
+                        page.get_by_role("dialog").wait_for(state="hidden")
+                        self.assertTrue(viewport.is_visible())
                         viewport.press("ArrowRight")
                         self.assertIn("translate(18 0)",transform.get_attribute("transform"))
                         page.get_by_role("button",name="Rotate 45°").click()
@@ -655,6 +721,24 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(initial,transform.get_attribute("transform"))
                         box=viewport.bounding_box()
                         x,y=box["x"]+box["width"]/2,box["y"]+box["height"]/2
+                        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":True,"maxTouchPoints":2})
+                        def pinch():
+                            for kind,span in [("touchStart",20),("touchMove",40),("touchEnd",0)]:
+                                points=[{"x":x+offset,"y":y,"id":i} for i,offset in
+                                        enumerate((-span,span))] if span else []
+                                cdp.send("Input.dispatchTouchEvent",{"type":kind,"touchPoints":points})
+                        pinch()
+                        page.wait_for_function("()=>document.querySelector('[data-map-transform]').getAttribute('transform').includes('scale(2)')")
+                        page.get_by_role("button",name="Lock map",exact=True).click()
+                        frozen=transform.get_attribute("transform")
+                        viewport.press("ArrowRight")
+                        self.assertTrue(page.get_by_role("button",name="Zoom in").is_disabled())
+                        self.assertEqual(viewport.evaluate("e=>getComputedStyle(e).touchAction"),"auto")
+                        self.assertEqual(frozen,transform.get_attribute("transform"))
+                        page.get_by_role("button",name="Unlock map").click()
+                        page.get_by_role("button",name="Reset view").click()
+                        self.assertEqual(initial,transform.get_attribute("transform"))
+                        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
                         page.mouse.move(x,y)
                         page.mouse.down()
                         page.mouse.move(x+20,y+12,steps=3)
@@ -677,11 +761,27 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_text("Distrikt "+number,exact=True).wait_for()
                         page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
                         self.assertNotIn(number,page.content())
+                        self.assertNotIn("E67 Fictional available territory",page.content())
                         page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
                         page.get_by_text("Distrikt "+number,exact=True).wait_for()
+                        page.get_by_role("button",name="Hent ledige kort").click()
+                        ready_number=ready["card"]["base"]["number"]
+                        take=page.get_by_role("button",name="Tag kort · Distrikt "+ready_number)
+                        take.click()
+                        page.get_by_role("button",name="Annuller",exact=True).click()
+                        self.assertNotIn("cards.claim",page.evaluate("()=>mineOps"))
+                        take.click()
+                        page.get_by_role("button",name="Bekræft udlevering").click()
+                        page.get_by_text("Kortet er gemt i Portal. Desktop synkroniserer særskilt.").wait_for()
+                        page.get_by_text("Distrikt "+ready_number,exact=True).wait_for()
+                        self.assertFalse(take.is_visible())
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.claim').length"),1)
                         page.get_by_role("button",name="Vis kort · Distrikt "+number).click()
                         page.get_by_role("img",name="Distriktets geografiske afgrænsning").wait_for()
+                        page.get_by_role("button",name="Vis S-12-forside").click()
+                        front.wait_for(timeout=4000)
                         page.get_by_role("button",name="Log ud af testen").click()
+                        self.assertEqual(front.count(),0)
                         self.assertEqual(outline.get_attribute("d"),"")
                         page.get_by_text("Testlogin er afsluttet.").wait_for()
                         self.assertNotIn(number,page.content())
@@ -748,6 +848,134 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual((ops.count("loans.retain"),ops.count("loans.return")),(1,1))
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
+                        page.evaluate("()=>unmountLogin()")
+
+                        # E68 explicitly composes a protected synthetic IB reader.
+                        # It uses the same B62 connection and current digital loan.
+                        from portal.card_assignments import _pack
+                        from portal.ib import IBChanges
+                        from zoneinfo import ZoneInfo
+                        ib_api=IBChanges(f.db,delivery.accounts(f.db),authority=delivery.source,
+                                         stream_id=delivery.pstream,clock=f.clock,
+                                         synthetic_ib_enabled=True,synthetic_ib_display=True,synthetic_ib_edit=True)
+                        f.transport._b11._authority=ib_api
+                        f.transport._routes=ib_api.routes()
+                        ib_card=delivery.projection(index=9)
+                        address=ib_card["card"]["addresses"][0]
+                        ib_label="E68 approved synthetic address"
+                        address["label"]=ib_label
+                        other_label="E68 Second fictional address"
+                        ib_card["card"]["addresses"].append(dict(address_id=str(uuid4()),address_revision=1,label=other_label))
+                        third=dict(address_id=str(uuid4()),address_revision=1,label="E68 date request address")
+                        ib_card["card"]["addresses"].append(third)
+                        note="E68 PRIVATE FREE TEXT CANARY"
+                        date=f.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date().isoformat()
+                        ib_card["ib_entries"]=[
+                            dict(ib_id=str(uuid4()),ib_revision=1,address_id=address["address_id"],ib_date=date),
+                            dict(ib_id=str(uuid4()),ib_revision=1,address_id=third["address_id"],ib_date=date),
+                            dict(ib_id=str(uuid4()),ib_revision=1,approved_note=note,ib_date=date)]
+                        ib_card["ib_count"]=3
+                        raw=delivery.event("card.projection.upsert",ib_card)
+                        minimal={k:v for k,v in ib_card.items() if k not in ("card","ib_entries","ib_count")}
+                        minimal["card"]={"base":ib_card["card"]["base"]}
+                        f.db.execute("INSERT OR IGNORE INTO test_c16_proofs VALUES (?)",(_pack(minimal),))
+                        with delivery.tx():
+                            guards=[]
+                            self.assertTrue(ib_api.ingest_desktop(raw,final_checks=guards))
+                            self.assertTrue(guards)
+                            for guard in guards:
+                                self.assertLess(f.clock(),guard())
+                        delivery.api=ib_api
+                        delivery.ingest("reservation.grant",{k:ib_card[k] for k in
+                            ("card_id","generation","handover_id","card_revision","projection_revision")})
+                        page.evaluate(init,args)
+                        self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
+                        claim=page.evaluate("body=>client.send('cards.claim',body)",delivery.body(ib_card))
+                        self.assertIn("loan_id",claim)
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                        page.evaluate("""async ([d,p,accountId])=>{
+                          const {mountPortalLogin}=await import('/portal-login.mjs');
+                          const {mountIbNote}=await import('/ib-note.mjs');
+                          const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
+                          window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,mountIbNote,editIb:true,
+                            createReadyClient:async()=>{
+                              const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
+                            },
+                          });
+                        }""",[descriptor,p.digest(descriptor),f.a])
+                        page.get_by_role("button",name="Sign in with a passkey").click()
+                        page.get_by_role("button",name="Continue on this device").click()
+                        ib_number=ib_card["card"]["base"]["number"]
+                        page.get_by_role("button",name="View map · Territory "+ib_number).click()
+                        panel=page.locator("[data-map-ib]")
+                        self.assertNotIn(ib_label,page.content())
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        panel.get_by_text(ib_label,exact=False).wait_for()
+                        self.assertNotIn(note,page.content())
+                        entry=page.get_by_label("Note to administrator")
+                        self.assertTrue(page.locator("[data-map-note] input").input_value())
+                        page.locator("[data-map-note] input").fill(date)
+                        entry.fill("E68 NEW SYNTHETIC NOTE")
+                        entry.evaluate("""input=>{
+                            input.form.requestSubmit();
+                            input.form.dispatchEvent(new Event('submit',{cancelable:true}));
+                        }""")
+                        page.get_by_text("Received by Portal.",exact=True).wait_for(timeout=4000)
+                        self.assertEqual(entry.input_value(),"")
+                        page.get_by_role("button",name="Refresh case status").click()
+                        page.get_by_text("Awaiting administrator.",exact=True).wait_for(timeout=4000)
+                        self.assertNotIn("E68 NEW SYNTHETIC NOTE",page.content())
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=?",(ib_card["card_id"],)).fetchone()[0],1)
+                        page.get_by_role("button",name="Large map",exact=True).click()
+                        self.assertNotIn(ib_label,page.content())
+                        page.get_by_role("button",name="Close large map").click()
+                        self.assertNotIn(ib_label,page.content())
+                        page.get_by_role("button",name="Back to My territories",exact=True).click()
+                        self.assertNotIn(ib_label,page.content())
+                        self.assertNotIn("Awaiting administrator.",page.content())
+                        page.get_by_role("button",name="View map · Territory "+ib_number).click()
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        panel.get_by_text(ib_label,exact=False).wait_for()
+                        picker=page.get_by_label("Search this territory’s addresses")
+                        self.assertNotIn(other_label,page.content())
+                        picker.fill("unlisted address")
+                        report=page.get_by_role("button",name="Report selected address")
+                        self.assertTrue(report.is_disabled())
+                        picker.fill("Second fic")
+                        page.get_by_role("button",name=other_label).click(timeout=4000)
+                        page.locator("[data-map-address] input[type=date]").fill(date)
+                        report.click()
+                        page.get_by_text("Received by Portal.",exact=True).wait_for(timeout=4000)
+                        self.assertEqual(picker.input_value(),"")
+                        page.get_by_role("button",name="Refresh case status").click()
+                        page.get_by_text("Waiting for Desktop.",exact=True).wait_for(timeout=4000)
+                        self.assertNotIn(other_label,page.content())
+                        self.assertNotIn(ib_card["ib_entries"][0]["ib_id"],page.content())
+                        self.assertNotIn("entry_ref",page.content())
+                        target=panel.get_by_role("listitem").filter(has_text=third["label"])
+                        change=target.get_by_role("button",name="Request date change")
+                        self.assertTrue(change.is_disabled())
+                        earlier=(datetime.fromisoformat(date)-timedelta(days=1)).date().isoformat()
+                        target.get_by_label("New date").fill(earlier)
+                        change.click()
+                        target.get_by_text("Request received. Awaiting decision.",exact=True).wait_for(timeout=4000)
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=? AND kind='ib.date.request'",(ib_card["card_id"],)).fetchone()[0],1)
+                        original=panel.get_by_role("listitem").filter(has_text=ib_label)
+                        remove=original.get_by_role("button",name="Request deletion")
+                        page.once("dialog",lambda dialog:dialog.dismiss())
+                        remove.click()
+                        self.assertFalse(remove.is_disabled())
+                        page.once("dialog",lambda dialog:dialog.accept())
+                        remove.click()
+                        original.get_by_text("Request received. Awaiting decision.",exact=True).wait_for(timeout=4000)
+                        self.assertTrue(remove.is_disabled())
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=? AND kind='ib.delete.request'",(ib_card["card_id"],)).fetchone()[0],1)
+                        entry.fill("E68 UNSENT DRAFT")
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        self.assertEqual(entry.input_value(),"")
+                        self.assertNotIn(ib_label,page.content())
                         page.evaluate("()=>unmountLogin()")
                     finally:
                         browser.close()

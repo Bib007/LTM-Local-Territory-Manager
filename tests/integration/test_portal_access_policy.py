@@ -4,12 +4,14 @@ import sqlite3
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from portal.access_policy import (
     AccessDenied, AccessPolicy, Authorization, DESKTOP_CALENDAR_RULE, DIGITAL, PHYSICAL,
     DigitalLoanStatus, Freshness, OverdueDeadline, Projection, Session,
 )
 from portal.fixtures import fixture_id, generate
+from portal.publisher_proposals import SyntheticPublisherProposalQueue
 from portal.storage import initialize_fresh
 
 ROLES = ("publisher", "group_assistant", "group_overseer", "administrator")
@@ -191,6 +193,68 @@ class AccessPolicyTest(unittest.TestCase):
         self.denied(self.policy.group_proposal, self.s1, self.g1,
                     {"proposal_kind": "self_upgrade", "description": "TEST"})
 
+    def test_e69_new_publisher_proposal_is_own_group_and_not_creation(self):
+        before = self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0]
+        body = {"name":" Fiktiv forkynder ","reason":"Kort, syntetisk begrundelse"}
+        for role in ("group_assistant","group_overseer"):
+            self.role(role)
+            proposal = self.policy.publisher_proposal_candidate(self.s1,body)
+            self.assertEqual(proposal,{"actor_account_id":self.a1,"auth_revision":self.s1.auth_revision,
+                "group_id":self.g1,"group_revision":1,"name":"Fiktiv forkynder",
+                "reason":"Kort, syntetisk begrundelse"})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0],before)
+        for key in ("group_id","actor_account_id","account_id","email","approved"):
+            self.denied(self.policy.publisher_proposal_candidate,self.s1,dict(body,**{key:"forged"}))
+        for bad in (dict(body,name="  "),dict(body,reason="A\nB"),dict(body,reason="x"*241)):
+            self.denied(self.policy.publisher_proposal_candidate,self.s1,bad)
+        self.denied(self.policy.group_proposal,self.s1,self.g1,
+                    {"proposal_kind":"new_publisher","description":"No legacy fallback"})
+        for role in ("publisher","administrator"):
+            self.role(role)
+            self.denied(self.policy.publisher_proposal_candidate,self.s1,body)
+
+    def test_e69_queue_retry_is_exact_and_never_creates_a_publisher(self):
+        self.role("group_assistant")
+        queue = SyntheticPublisherProposalQueue(self.db,synthetic_enabled=True)
+        args={"request_id":str(uuid4()),"operation_id":str(uuid4())}
+        body={"name":"Testperson","reason":"Kort fiktiv begrundelse"}
+        guards=[]
+        initial_count=self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0]
+        first=queue.enqueue(self.policy,self.s1,body,**args,final_checks=guards)
+        self.assertEqual(set(first),{"proposal_id","status"})
+        self.assertEqual(first["status"],"pending_desktop")
+        self.assertEqual(guards[0](),self.fresh.expires_at)
+        self.db.commit()
+        self.denied(guards[0])
+        self.db.execute("BEGIN IMMEDIATE")
+        self.assertEqual(queue.enqueue(self.policy,self.s1,body,**args,final_checks=[]),first)
+        self.denied(queue.enqueue,self.policy,self.s1,dict(body,name="Changed"),**args,final_checks=[])
+        self.denied(queue.enqueue,self.policy,self.s1,body,
+                    **dict(args,operation_id=str(uuid4())),final_checks=[])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM e69_publisher_proposals").fetchone()[0],1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0],initial_count)
+        self.role("publisher")
+        self.denied(queue.enqueue,self.policy,self.s1,body,**args,final_checks=[])
+
+    def test_e69_queue_preserves_original_authority_and_defaults_off(self):
+        self.role("group_overseer")
+        queue = SyntheticPublisherProposalQueue(self.db,synthetic_enabled=True)
+        args={"request_id":str(uuid4()),"operation_id":str(uuid4())}
+        body={"name":"Testperson","reason":"Fiktivt forslag"}
+        self.denied(SyntheticPublisherProposalQueue(self.db).enqueue,
+                    self.policy,self.s1,body,**args,final_checks=[])
+        self.db.execute("SAVEPOINT proposal")
+        guards=[]
+        queue.enqueue(self.policy,self.s1,body,**args,final_checks=guards)
+        now=self.fresh.expires_at
+        self.policy._clock=lambda:now
+        fresh=replace(self.fresh,issued_at=now,expires_at=now+timedelta(minutes=5))
+        self.evidence.auth[self.a1]=replace(self.evidence.auth[self.a1],freshness=fresh)
+        self.evidence.groups[self.g1]=replace(self.evidence.groups[self.g1],freshness=fresh)
+        self.denied(guards[0])
+        self.db.execute("ROLLBACK TO proposal")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM e69_publisher_proposals").fetchone()[0],0)
+
     def test_invalid_identity_and_freshness(self):
         original = self.evidence.auth[self.a1]
         for session in (replace(self.s1, publisher_id=self.p2), replace(self.s1, account_id=self.a2),
@@ -371,6 +435,66 @@ class AccessPolicyTest(unittest.TestCase):
         self.evidence.stats = replace(self.evidence.stats, current_revision=2,
                                       payload=data | {"statistics_revision":2})
         self.denied(self.policy.congregation_statistics, self.s1)
+
+
+class GroupRosterScaleTest(unittest.TestCase):
+    def test_six_groups_126_people_and_paper_members(self):
+        fixture = generate("load")
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(db.close)
+        initialize_fresh(db, fixture)
+        db.execute("BEGIN IMMEDIATE")
+        install, epoch, _ = db.execute("SELECT * FROM instance").fetchone()
+        fresh = Freshness(install, epoch, NOW - timedelta(minutes=5),
+                          NOW + timedelta(minutes=5), True)
+        evidence = Evidence()
+        policy = AccessPolicy(db, evidence, clock=lambda: NOW)
+        sessions, expected, paper_cards = {}, {}, {}
+        for index, group in enumerate(fixture["groups"], 1):
+            gid = group["group_id"]
+            people = [person for person in fixture["publishers"] if person["group_id"] == gid]
+            expected[gid] = {person["publisher_id"] for person in people}
+            leader, paper = [person["publisher_id"] for person in people[:2]]
+            account = fixture_id("account", index)
+            card = fixture["cards"][index - 1]
+            cid = card["card_id"]
+            paper_cards[gid] = (paper, card["number"])
+            db.execute("INSERT INTO accounts VALUES (?,?,1,1)", (account, leader))
+            role = "group_assistant" if index % 2 else "group_overseer"
+            evidence.auth[account] = Authorization(account, leader, gid, role, 1, True, False, fresh)
+            sessions[gid] = Session(account, leader, install, epoch, 1, "authenticated")
+            evidence.deadlines[cid] = OverdueDeadline(
+                gid, 1, paper, cid, "physical", "2026-07-01", "2026-07-01",
+                "2026-12-11", "2026-11-01", DESKTOP_CALENDAR_RULE, 1, 1, fresh)
+            members = [{"publisher_id": person["publisher_id"], "display_name": person["label"],
+                        "physical_loans": [{"card_id": cid, "card_number": card["number"],
+                            "issued_date": "2026-07-01", "loan_type": "physical"}]
+                        if person["publisher_id"] == paper else []} for person in people]
+            evidence.groups[gid] = Projection({
+                "projection_version": "1.0.0", "group_id": gid, "group_revision": 1,
+                "as_of": "2026-12-11", "overdue_days": 120, "members": members,
+            }, 1, fresh, True)
+
+        self.assertEqual(len(fixture["publishers"]), 126)
+        self.assertEqual(len(sessions), 6)
+        for gid, session in sessions.items():
+            with self.subTest(group=gid):
+                roster = policy.own_group_status(session)
+                self.assertEqual(len(roster), 21)
+                self.assertEqual({row["publisher_id"] for row in roster}, expected[gid])
+                self.assertEqual({row["group_id"] for row in roster}, {gid})
+                loans = [(row["publisher_id"], loan["card_number"], loan["loan_type"],
+                          loan["overdue_boolean"]) for row in roster for loan in row["loans"]]
+                self.assertEqual(loans, [(*paper_cards[gid], "physical", True)])
+                for other in sessions.keys() - {gid}:
+                    with self.assertRaises(AccessDenied):
+                        policy.group_status(session, other)
+                for role in ("publisher", "administrator"):
+                    original = evidence.auth[session.account_id]
+                    evidence.auth[session.account_id] = replace(original, role=role)
+                    with self.assertRaises(AccessDenied):
+                        policy.own_group_status(session)
+                    evidence.auth[session.account_id] = original
 
 
 if __name__ == "__main__":

@@ -53,11 +53,19 @@ const mapKeys = ['card_id','loan_id','card_revision','loan_revision','cycle_revi
 const mapCopies = {
   da:{open:'Vis kort',title:'Distriktskort',close:'Tilbage til Mine distrikter',loading:'Henter distriktskortet…',
     error:'Kortet kunne ikke hentes sikkert.',retry:'Prøv igen',shape:'Distriktets geografiske afgrænsning',
-    instructions:'Træk kortet for at flytte det. Brug pilene, plus og minus eller knapperne til at navigere.',
+    front:'Vis S-12-forside',hideFront:'Skjul S-12-forside',maps:'Åbn i Google Maps',confirmMaps:'Google Maps modtager distriktets midtpunkt. Der sendes ingen adresser, kortnumre eller IB-oplysninger. Vil du fortsætte?',
+    large:'Stor visning',small:'Luk stor visning',rotateHint:'Drej telefonen for et bredere kort.',
+    zoomHint:'Du ser kun en del af kortet. Nulstil visningen for at se hele distriktet.',
+    lock:'Lås kort',unlock:'Lås kort op',locked:'Kortet er låst. Stryg for at rulle på siden.',
+    instructions:'Træk for at flytte kortet. Zoom med to fingre eller brug knapperne. Lås kortet for at rulle på siden.',
     tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
-    instructions:'Drag to pan. Use arrow keys, plus and minus, or the controls to navigate.',
+    front:'Show S-12 front',hideFront:'Hide S-12 front',maps:'Open in Google Maps',confirmMaps:'Google Maps will receive the territory center. No addresses, territory numbers or IB details will be shared. Continue?',
+    large:'Large map',small:'Close large map',rotateHint:'Turn your phone for a wider map.',
+    zoomHint:'Only part of the map may be visible. Reset the view to see the whole territory.',
+    lock:'Lock map',unlock:'Unlock map',locked:'Map locked. Swipe to scroll the page.',
+    instructions:'Drag to pan. Pinch or use the controls to zoom. Lock the map to scroll the page.',
     tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
 };
 const actionCopies = {
@@ -80,6 +88,55 @@ const actionCopies = {
     problem:'Portal could not confirm the change. Check the status before trying again.',
     refresh:'Refresh My territories'}
 };
+const availableCopies = {
+  da:{available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
+    availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
+    availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
+    availableCompleted:'Sidst gennemgået', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
+    claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
+    claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
+  en:{available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
+    availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
+    availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
+    availableCompleted:'Last completed', claim:'Take territory', claimConfirm:'Confirm assignment',
+    claimCancel:'Cancel', claimPending:'Waiting for a receipt…', claimDone:'The territory is saved in Portal. Desktop syncs separately.',
+    claimUnknown:'Assignment could not be confirmed. Sign in again and check My territories before trying again.'}
+};
+const availableKeys = ['area','boundary_simplified','card_id','card_revision','generation',
+                       'last_completed_date','name','number','projection_revision','visit_count'];
+
+export function availableTerritoryRows(result, includeBinding=false) {
+  const invalid=()=>{throw new Error('Unconfirmed available territories');};
+  if (!result || Object.keys(result).length!==1 || !Array.isArray(result.cards) || result.cards.length>1024) invalid();
+  const ids=new Set();
+  return result.cards.map(row=>{
+    if (!row || Object.keys(row).length!==availableKeys.length ||
+        !availableKeys.every(key=>Object.hasOwn(row,key))) invalid();
+    const text=(value,max)=>typeof value==='string' && Array.from(value).length<=max;
+    const count=value=>Number.isSafeInteger(value) && value>=0;
+    const date=row.last_completed_date;
+    if (typeof row.card_id!=='string' || !uuid.test(row.card_id) || ids.has(row.card_id) ||
+        !text(row.number,40) || !row.number.trim() || !text(row.name,200) || !text(row.area,200) ||
+        !Array.isArray(row.boundary_simplified) ||
+        !['card_revision','projection_revision','generation'].every(key=>count(row[key])&&row[key]>0) ||
+        (row.visit_count!==null&&!count(row.visit_count)) ||
+        (date!==null&&(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
+          !Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date))) invalid();
+    ids.add(row.card_id);
+    // Never retain the boundary. An opt-in claim view keeps only the opaque
+    // binding in memory, never as a data attribute, name or URL.
+    const item={number:row.number,name:row.name,area:row.area,visits:row.visit_count,completed:date};
+    if (includeBinding) item.binding=Object.fromEntries(
+      ['card_id','card_revision','projection_revision','generation'].map(key=>[key,row[key]]));
+    return item;
+  });
+}
+export function claimReceiptMatches(receipt, binding) {
+  return !!receipt && Object.keys(receipt).length===5 &&
+    typeof receipt.loan_id==='string' && uuid.test(receipt.loan_id) &&
+    receipt.card_id===binding.card_id && receipt.generation===binding.generation &&
+    receipt.loan_revision===1 && receipt.cycle_revision===1;
+}
 function cardMapBinding(row) {
   const out = Object.fromEntries(mapKeys.map(key=>[key,row[key]]));
   for(const key of ['card_id','loan_id']) if(typeof out[key]!=='string'||!uuid.test(out[key])) return null;
@@ -89,6 +146,10 @@ function cardMapBinding(row) {
 }
 
 export function projectMapOutline(rings) {
+  return projectTerritory(rings)?.outline ?? null;
+}
+
+export function projectTerritory(rings) {
   if(!Array.isArray(rings)||rings.length<1||rings.length>64) return null;
   let total=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,anchor;
   const projected=[];
@@ -110,13 +171,20 @@ export function projectMapOutline(rings) {
   if(maxX===minX||maxY===minY) return null;
   const cosine=Math.max(.05,Math.cos((minY+maxY)*Math.PI/360)),
     scale=Math.min(306/((maxX-minX)*cosine),206/(maxY-minY)),cx=(minX+maxX)/2,cy=(minY+maxY)/2;
-  return projected.map(ring=>ring.map(([x,y],i)=>(i?'L':'M')
+  const outline=projected.map(ring=>ring.map(([x,y],i)=>(i?'L':'M')
     +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
+  // Midpoint of the unwrapped bounds, independent of pan and zoom.
+  const longitude=((cx+540)%360)-180;
+  return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, editIb=false, renderS12=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
-      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof editIb!=='boolean' || (editIb&&!mountIbList)
+      || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
+      || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
+      || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof showAvailable !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -133,6 +201,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     <p data-auth-status role="status" tabindex="-1"></p>
+    ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
+      <h2 id="available-territories-title" data-auth-copy="available"></h2>
+      <p data-available-status role="status"></p>
+      <ul data-available-list hidden></ul>
+      <button type="button" data-available-load></button>
+      ${showMine?`<fieldset data-claim hidden>
+        <legend data-claim-target></legend>
+        <button type="button" data-claim-confirm data-auth-copy="claimConfirm"></button>
+        <button type="button" data-claim-cancel data-auth-copy="claimCancel"></button>
+      </fieldset>
+      <p data-claim-result role="status" tabindex="-1"></p>`:''}
+    </section>` : ''}
     ${showMine ? `<section class="mine-territories" aria-labelledby="mine-territories-title" hidden>
       <h2 id="mine-territories-title" data-auth-copy="mine"></h2>
       <p data-mine-status role="status"></p>
@@ -144,9 +224,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <h2 id="territory-map-title" tabindex="-1"></h2>
       <p data-map-status role="status"></p>
       <button type="button" data-map-retry data-map-copy="retry" hidden></button>
+      <dialog data-map-dialog aria-labelledby="territory-map-title"></dialog>
       <div data-map-body hidden>
+        <button type="button" data-map-size></button>
+        <p data-map-rotate data-map-copy="rotateHint"></p>
+        <p data-map-zoom data-map-copy="zoomHint" role="status" hidden></p>
         <p id="territory-map-help" data-map-copy="instructions"></p>
         <div class="territory-map-tools" role="group">
+          <button type="button" data-map-google data-map-copy="maps"></button>
+          <button type="button" data-map-lock></button>
           <button type="button" data-map-command="plus" data-map-copy="plus"></button>
           <button type="button" data-map-command="minus" data-map-copy="minus"></button>
           <button type="button" data-map-command="turn" data-map-copy="turn"></button>
@@ -156,6 +242,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
         </svg>
       </div>
+      ${renderS12 ? '<button type="button" data-front hidden></button><div data-front-view role="status"></div>' : ''}
+      ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
+      ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
     </section>` : ''}
     ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
       <h2 id="territory-action-title" tabindex="-1"></h2>
@@ -171,12 +260,42 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
-  const mine = q('.mine-territories'), mineStatus = q('[data-mine-status]');
+  const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
+  const available=q('[data-available]'), availableStatus=q('[data-available-status]');
+  const availableList=q('[data-available-list]'), availableLoad=q('[data-available-load]');
+  const claim=q('[data-claim]'), claimTarget=q('[data-claim-target]'), claimResult=q('[data-claim-result]');
+  const claimConfirm=q('[data-claim-confirm]'), claimCancel=q('[data-claim-cancel]');
+  let availableRead=null, availableAbort=null, availableVersion=0, availableState='', availableRows=[];
+  let claimRow=null, claimMessage='', claimBlocked=false;
   const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
-  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},drag=null;
+  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null;
+  const pointers=new Map();
+  const frontButton=q('[data-front]'), frontView=q('[data-front-view]');
+  let frontState='';
+  function clearFront() {
+    frontState='';
+    const canvas=frontView?.querySelector('canvas');
+    if(canvas) canvas.width=0;
+    frontView?.replaceChildren();
+  }
+  const mapDialog=q('[data-map-dialog]'), mapBody=q('[data-map-body]'), mapSize=q('[data-map-size]');
+  function resizeMap(large) {
+    pointers.clear();
+    if(large) {
+      clearFront();ibPanel?.clear();
+      mapDialog.append(mapBody);
+      mapDialog.showModal();
+    } else {
+      mapDialog.close();
+      mapDialog.after(mapBody);
+      if(mapState==='ready' && mapRow?.type==='digital') ibPanel?.setCard(mapRow.binding);
+    }
+    paintMap();
+    mapSize.focus({preventScroll:true});
+  }
   const actions=q('.territory-actions'), actionQuestion=q('#territory-action-title');
   const actionDescription=q('[data-loan-description]'), actionComplete=q('[data-loan-complete]');
   const actionProgress=q('[data-loan-progress]'), actionResult=q('[data-loan-result]');
@@ -185,8 +304,46 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   let actionDraft=null,actionMessage='',actionRead=null,actionVersion=0;
   let client = null, options = null, expires = 0, timer = null, stage = 'idle', note = '', disposed = false;
 
+  // The host may install this only alongside its explicitly enabled synthetic
+  // IB composition. Neither a URL flag nor card payload can activate it.
+  const ibPanel=mountIbList ? mountIbList(q('[data-map-ib]'),{read:readMapIb,edit:editIb?sendMapNote:null}) : null;
+  const ibNote=mountIbNote ? mountIbNote(q('[data-map-note]'),{send:sendMapNote}) : null;
+  const ibAddress=mountIbNote ? mountIbNote(q('[data-map-address]'),{send:sendMapNote,addressMode:true}) : null;
+  async function sendMapNote(operation,fields) {
+    const allowed=['ib.note.requests','ib.address.reports','ib.cases'];
+    if(editIb) allowed.push('ib.date.requests','ib.delete.requests');
+    if(!allowed.includes(operation)||disposed||stage!=='confirmed'||
+       !client||mapState!=='ready'||mapRow?.type!=='digital'||!mapRow.binding||
+       mapDialog.open||mapRead||mineRead||availableRead||actionRead) throw new Error('Unavailable');
+    const current=client,row=mapRow,version=mapVersion;
+    const request=Promise.resolve().then(()=>current.send(operation,{...fields,...row.binding}));
+    mapRead=request;paintMap();
+    try {
+      const result=await request;
+      if(disposed||stage!=='confirmed'||client!==current||mapRow!==row||mapVersion!==version)
+        throw new Error('Unconfirmed IB context');
+      return result;
+    } finally { if(mapRead===request){mapRead=null;if(!disposed) paintMap();} }
+  }
+  async function readMapIb(binding, signal) {
+    if (disposed || stage!=='confirmed' || !client || mapState!=='ready' ||
+        mapRow?.type!=='digital' || !mapRow.binding || mineRead || mapRead || actionRead ||
+        actionDraft || signal.aborted || !mapKeys.every(key=>binding[key]===mapRow.binding[key]))
+      throw new Error('Unconfirmed IB context');
+    const current=client, row=mapRow, version=mapVersion;
+    const read=Promise.resolve().then(()=>current.send('ib.entries',row.binding,undefined,signal));
+    mapRead=read;paintMap();
+    try {
+      const result=await read;
+      if(disposed||stage!=='confirmed'||client!==current||mapRow!==row||mapVersion!==version||signal.aborted)
+        throw new Error('Unconfirmed IB context');
+      return result;
+    } finally { if(mapRead===read){mapRead=null;if(!disposed) paintMap();} }
+  }
+
   function paint() {
-    const t = document.documentElement.lang === 'en' ? words.en : words.da;
+    const lang = document.documentElement.lang === 'en' ? 'en' : 'da';
+    const t = {...words[lang], ...availableCopies[lang]};
     root.querySelectorAll('[data-auth-copy]').forEach(node => { node.textContent=t[node.dataset.authCopy]; });
     status.textContent = t[note] || '';
     root.dataset.authState = stage;
@@ -194,6 +351,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
+    paintAvailable(t);
     if (!mine) return;
     mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft;
     mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
@@ -218,7 +376,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         for(const kind of ['return','retain']){
           const button=document.createElement('button');button.type='button';button.dataset.loanChoice=kind;
           button.dataset.loanIndex=String(index);button.textContent=at[kind];
-          button.disabled=!!(actionRead||mapRead||mineRead||actionMessage==='problem');
+          button.disabled=!!(actionRead||mapRead||mineRead||availableRead||actionMessage==='problem');
           button.setAttribute('aria-label',at[kind]+' · '+label.textContent);group.append(button);
         }
         row.append(group);
@@ -230,6 +388,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paintMap() {
     if (!map) return;
     const t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+    ibAddress?.setBlocked(!!mapRead);
+    ibAddress?.setLanguage(document.documentElement.lang);
+    ibNote?.setBlocked(!!mapRead);
+    ibNote?.setLanguage(document.documentElement.lang);
+    ibPanel?.setLanguage(document.documentElement.lang);
     map.querySelectorAll('[data-map-copy]').forEach(el=>{el.textContent=t[el.dataset.mapCopy];});
     map.hidden=!mapRow||stage!=='confirmed';
     mapTitle.textContent=mapRow?t.title+' · '+mapRow.number:t.title;
@@ -237,6 +400,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelector('[data-map-retry]').hidden=mapState!=='error';
     map.querySelector('[data-map-retry]').disabled=!!mapRead;
     map.querySelector('[data-map-body]').hidden=mapState!=='ready';
+    map.querySelector('[data-map-lock]').textContent=mapLocked?t.unlock:t.lock;
+    map.querySelector('[data-map-copy="instructions"]').textContent=mapLocked?t.locked:t.instructions;
+    map.querySelectorAll('[data-map-command]').forEach(button=>{button.disabled=mapLocked;});
+    if(frontButton) {
+      frontButton.hidden=mapState!=='ready';
+      frontButton.disabled=!!mapRead;
+      frontButton.textContent=frontState==='visible'?t.hideFront:t.front;
+      if(frontState==='visible') frontView.firstChild.setAttribute('aria-label',t.front);
+      else frontView.textContent=t[frontState]||'';
+    }
+    mapSize.textContent=mapDialog.open?t.small:t.large;
+    mapView.classList.toggle('locked',mapLocked);
     mapView.setAttribute('aria-label',t.shape);
     map.querySelector('.territory-map-tools').setAttribute('aria-label',t.tools);
     if(mapPath.getAttribute('d')!==path) mapPath.setAttribute('d',path);
@@ -244,23 +419,25 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function paintMapTransform() {
     const {x,y,z,a}=mapPosition;
+    map.querySelector('[data-map-zoom]').hidden=z<=1;
     mapTransform.setAttribute('transform','translate('+x+' '+y+') translate(180 130) rotate('+a+') scale('+z+') translate(-180 -130)');
   }
   function closeMap(refocus=true) {
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
-    mapVersion++; mapAbort?.abort();
-    mapRow=null;mapState='';path='';drag=null;mapPosition={x:0,y:0,z:1,a:0};
+    if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
+    ibAddress?.clear();ibNote?.clear();clearFront();mapVersion++; mapAbort?.abort();ibPanel?.clear();
+    mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
       paint();mineList.querySelector('[data-map-index="'+idx+'"]')?.focus({preventScroll:true});
     }
   }
   async function loadMap(row) {
-    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||actionDraft) return;
+    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft) return;
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
-    mapAbort=controller;mapRow=row;mapState='loading';path='';paint();mapTitle.focus({preventScroll:true});
+    mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:true});
     const read=Promise.resolve().then(()=>current.send('cards.detail',row.binding,undefined,controller.signal));
     mapRead=read;
     const limit=setTimeout(()=>controller.abort(),10000);
@@ -269,9 +446,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(!live()) return;
       if(controller.signal.aborted||detail?.number!==row.number||
         mapKeys.some(key=>detail[key]!==row.binding[key])) throw new Error('Unconfirmed map');
-      const outline=projectMapOutline(detail.boundary_simplified);
-      if(!outline) throw new Error('Unavailable map');
-      path=outline;mapState='ready';
+      const geometry=projectTerritory(detail.boundary_simplified);
+      if(!geometry) throw new Error('Unavailable map');
+      path=geometry.outline;mapCenter=geometry.center;mapState='ready';
+      if(row.type==='digital'){ibPanel?.setCard(row.binding);ibNote?.open();ibAddress?.open(detail.addresses);}
     } catch { if(live()) mapState='error'; }
     finally {
       clearTimeout(limit);
@@ -292,6 +470,126 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if(action==='reset') mapPosition={x:0,y:0,z:1,a:0};
     paintMapTransform();
   }
+  function paintAvailable(t) {
+    if (!available) return;
+    available.hidden=stage!=='confirmed'||!!mapRow||!!actionDraft;
+    availableStatus.textContent=t[availableState]||'';
+    availableList.hidden=!availableRows.length;
+    availableList.setAttribute('aria-busy',String(availableState==='availableLoading'));
+    availableLoad.textContent=t[availableState==='availableError'?'mineRetry':availableState?'availableRefresh':'availableLoad'];
+    const busy=!!(availableRead||mineRead||mapRead||actionRead);
+    availableLoad.disabled=busy||!!claimRow;
+    if (claim) {
+      claim.hidden=!claimRow;
+      claimTarget.textContent=claimRow?`${t.claim}: ${t.territory} ${claimRow.number}`:'';
+      claimConfirm.disabled=busy||claimBlocked;
+      claimCancel.disabled=busy;
+      claimResult.textContent=t[claimMessage||(claimBlocked?'claimUnknown':'')]||'';
+    }
+    availableList.replaceChildren(...availableRows.map((item,index)=>{
+      const row=document.createElement('li'), label=document.createElement('strong');
+      label.textContent=[`${t.territory} ${item.number}`,item.name].filter(Boolean).join(' · ');
+      row.append(label);
+      for (const value of [item.area,item.visits===null?'':`${t.availableVisits}: ${item.visits}`,
+                           item.completed?`${t.availableCompleted}: ${item.completed}`:'']) {
+        if (!value) continue;
+        const detail=document.createElement('span');
+        detail.textContent=value; row.append(detail);
+      }
+      if (claim && item.binding) {
+        const button=document.createElement('button');
+        button.type='button';button.dataset.claimIndex=String(index);
+        button.textContent=t.claim;button.disabled=busy||claimBlocked||!!claimRow;
+        button.setAttribute('aria-label',`${t.claim} · ${t.territory} ${item.number}`);
+        row.append(button);
+      }
+      return row;
+    }));
+  }
+  function clearAvailable() {
+    availableVersion++;
+    availableAbort?.abort();
+    availableRows=[];availableState='';claimRow=null;claimMessage='';
+    if (available) {
+      available.hidden=true;
+      availableStatus.textContent='';
+      availableList.replaceChildren();
+      availableList.hidden=true;
+      if(claim){claim.hidden=true;claimTarget.textContent='';claimResult.textContent='';}
+    }
+  }
+  async function loadAvailable() {
+    if (!available || stage!=='confirmed' || !client || disposed || availableRead ||
+        mineRead || mapRead || actionRead || mapRow || actionDraft) return;
+    const current=client, version=++availableVersion, controller=new AbortController();
+    const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
+    availableAbort=controller;
+    availableRows=[];availableState='availableLoading';
+    const read=Promise.resolve().then(()=>current.send('cards.available',{},undefined,controller.signal));
+    availableRead=read;paint();
+    const limit=setTimeout(()=>controller.abort(),10000);
+    try {
+      const result=await read;
+      if (!live()) return;
+      if (controller.signal.aborted) throw new Error('Unconfirmed list');
+      availableRows=availableTerritoryRows(result,!!claim);
+      availableState=availableRows.length?'availableReady':'availableEmpty';
+    } catch { if(live()) availableState='availableError'; }
+    finally {
+      clearTimeout(limit);
+      if (availableRead===read) {availableRead=null;availableAbort=null;}
+      if (!disposed&&client===current&&stage==='confirmed') paint();
+    }
+  }
+  availableLoad?.addEventListener('click',loadAvailable);
+  availableList?.addEventListener('click',event=>{
+    const button=event.target.closest('button[data-claim-index]');
+    const row=availableRows[Number(button?.dataset.claimIndex)];
+    if (!claim || !row?.binding || claimRow || claimBlocked || stage!=='confirmed' ||
+        disposed || availableRead || mineRead || mapRead || actionRead || mapRow || actionDraft) return;
+    claimRow=row;claimMessage='';paint();claimConfirm.focus({preventScroll:true});
+  });
+  claimCancel?.addEventListener('click',()=>{
+    if (availableRead || !claimRow) return;
+    const index=availableRows.indexOf(claimRow);
+    claimRow=null;paint();
+    availableList.querySelector(`[data-claim-index="${index}"]`)?.focus({preventScroll:true});
+  });
+  claimConfirm?.addEventListener('click',async ()=>{
+    if (!claimRow || claimBlocked || disposed || stage!=='confirmed' || !client ||
+        availableRead || mineRead || mapRead || actionRead || mapRow || actionDraft) return;
+    const current=client,row=claimRow,version=++availableVersion,controller=new AbortController();
+    const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
+    const body={...row.binding,idempotency_key:crypto.randomUUID()};
+    const ids={request_id:crypto.randomUUID(),operation_id:crypto.randomUUID()};
+    claimBlocked=true;claimMessage='claimPending';availableAbort=controller;
+    // Leave the assignment uncertain on transport failure; never resend an
+    // unconfirmed mutation or manufacture a new attempt in this session.
+    const request=Promise.resolve().then(()=>current.send('cards.claim',body,ids));
+    availableRead=request;paint();
+    const limit=setTimeout(()=>{
+      controller.abort();
+      if(live()) {claimMessage='claimUnknown';paint();}
+    },10000);
+    let refresh=false;
+    try {
+      const receipt=await request;
+      if (!live()) return;
+      if (controller.signal.aborted || !claimReceiptMatches(receipt,row.binding))
+        throw new Error('Unconfirmed claim receipt');
+      claimBlocked=false;claimMessage='claimDone';refresh=true;
+      availableRows=availableRows.filter(item=>item!==row);
+      availableState=availableRows.length?'availableReady':'availableEmpty';
+    } catch { if(live()) claimMessage='claimUnknown'; }
+    finally {
+      clearTimeout(limit);
+      if (availableRead===request) {availableRead=null;availableAbort=null;}
+      if (live()) {
+        claimRow=null;paint();claimResult.focus({preventScroll:true});
+        if(refresh) void loadMine();
+      }
+    }
+  });
   function clearMine() {
     closeMap(false);clearActions();
     mineVersion++;
@@ -305,7 +603,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMine() {
-    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead) return;
+    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead || availableRead) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
     mineRows = []; mineState = 'mineLoading'; paint();
@@ -337,22 +635,22 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if (!disposed && client === current && stage === 'confirmed') paint();
     }
   }
-  function leaving() { clearMine(); }
+  function leaving() { clearMine(); clearAvailable(); }
   function returned(event) {
     if (!event.persisted || disposed || stage !== 'confirmed') return;
     const current = client;
-    const read=mineRead??mapRead??actionRead;
+    const read=mineRead??mapRead??actionRead??availableRead;
     if (read) read.catch(() => {}).finally(() => {
-      if (client === current) loadMine();
+      if (client === current) {paint();void loadMine();}
     });
-    else loadMine();
+    else {paint();void loadMine();}
   }
   function drop() {
     clearTimeout(timer);
     options = null;
     expires = 0;
-    clearMine();
-    const current = client, read = mineRead ?? mapRead ?? actionRead;
+    clearMine(); clearAvailable();claimBlocked=false;
+    const current = client, read = mineRead ?? mapRead ?? actionRead ?? availableRead;
     client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;actionRead=null;
     const discard = () => { try { current?.discard(); } catch {} };
     if (read) read.catch(() => {}).finally(discard);
@@ -435,12 +733,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   logout.addEventListener('click', async () => {
     if (stage !== 'confirmed') return;
     const current = client;
-    stage = 'checking'; note = ''; clearMine(); paint();
+    stage = 'checking'; note = ''; clearMine(); clearAvailable(); paint();
     let wait;
     try {
       // The B62 client handles one request at a time. Hide rows immediately
       // and try to close the authenticated transport after the read finishes.
-      const pending=mineRead??mapRead??actionRead;
+      const pending=mineRead??mapRead??actionRead??availableRead;
       if (pending) await Promise.race([
         pending.catch(() => {}),
         new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
@@ -478,12 +776,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function prepareAction(row,kind) {
     if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
-      stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||actionMessage==='problem') return;
+      stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionMessage==='problem') return;
     actionDraft={row,kind};actionMessage='';actionComplete.checked=true;paint();
     actionQuestion.focus({preventScroll:true});
   }
   async function submitAction() {
-    if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead) return;
+    if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead||availableRead) return;
     const current=client,version=++actionVersion,{row,kind}=actionDraft;
     const live=()=>!disposed&&client===current&&version===actionVersion&&stage==='confirmed';
     const body={...row.binding,idempotency_key:crypto.randomUUID()};
@@ -537,35 +835,89 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.addEventListener('click',event=>{
       if(event.target.closest('[data-map-close]')) closeMap();
       if(event.target.closest('[data-map-retry]')) void loadMap(mapRow);
+      if(event.target.closest('[data-map-lock]')) {
+        pointers.clear();
+        mapLocked=!mapLocked;
+        paintMap();
+      }
       const button=event.target.closest('[data-map-command]');
       if(button) commandMap(button.dataset.mapCommand);
     });
+    frontButton?.addEventListener('click',async()=>{
+      if(frontState==='visible'){clearFront();paintMap();return;}
+      if(disposed||stage!=='confirmed'||!client||mapRead||mapState!=='ready'||mapDialog.open) return;
+      const version=mapVersion,current=client,row=mapRow,controller=new AbortController();
+      const live=()=>!disposed&&stage==='confirmed'&&client===current&&mapVersion===version&&mapRow===row;
+      mapAbort=controller;
+      const read=Promise.resolve().then(()=>current.send('cards.s12',row.binding,undefined,controller.signal));
+      mapRead=read;frontState='loading';paintMap();
+      const timeout=setTimeout(()=>controller.abort(),10000);
+      try {
+        const response=await read;
+        if(!live()||mapDialog.open) return;
+        if(controller.signal.aborted || Object.keys(response).length!==mapKeys.length+1 ||
+           mapKeys.some(k=>response[k]!==row.binding[k])) throw new Error('Unconfirmed S-12');
+        const canvas=await renderS12(response.s12_front);
+        if(!live()||mapDialog.open||frontState!=='loading') return;
+        canvas.setAttribute('role','img');
+        frontView.replaceChildren(canvas);frontState='visible';
+      } catch { if(live()) frontState='error'; }
+      finally {
+        clearTimeout(timeout);
+        if(mapRead===read){mapRead=null;mapAbort=null;}
+        if(!disposed) paintMap();
+      }
+    });
+    map.querySelector('[data-map-google]').addEventListener('click',event=>{
+      if(!event.isTrusted || disposed || stage!=='confirmed' || !mapCenter || mapState!=='ready') return;
+      const version=mapVersion, t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+      if(!window.confirm(t.confirmMaps) || version!==mapVersion || !mapCenter || disposed) return;
+      window.open('https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(mapCenter),
+                  '_blank','noopener,noreferrer');
+    });
+    mapSize.addEventListener('click',()=>resizeMap(!mapDialog.open));
+    mapDialog.addEventListener('cancel',event=>{event.preventDefault();resizeMap(false);});
     map.addEventListener('keydown',event=>{
+      if(mapDialog.open) return;
       if(event.key==='Escape'){event.preventDefault();closeMap();}
     });
     mapView.addEventListener('keydown',event=>{
+      if(mapLocked) return;
       const deltas={ArrowLeft:[-18,0],ArrowRight:[18,0],ArrowUp:[0,-18],ArrowDown:[0,18]};
       const action={'+':'plus','=':'plus','-':'minus',r:'turn',R:'turn',Home:'reset'}[event.key];
       if(deltas[event.key]){event.preventDefault();moveMap(...deltas[event.key]);}
       else if(action){event.preventDefault();commandMap(action);}
     });
     mapView.addEventListener('pointerdown',event=>{
-      if(!event.isPrimary||event.button!==0||mapState!=='ready') return;
-      drag={id:event.pointerId,x:event.clientX,y:event.clientY};
+      if(mapLocked||event.button!==0||mapState!=='ready'||pointers.size>=2) return;
       mapView.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
       mapView.focus({preventScroll:true});
     });
+    function gesture() {
+      const [a,b=a]=pointers.values();
+      return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.hypot(a.x-b.x,a.y-b.y)};
+    }
     mapView.addEventListener('pointermove',event=>{
-      if(drag?.id!==event.pointerId) return;
-      const bounds=mapView.getBoundingClientRect(), scale=Math.min(bounds.width/360,bounds.height/260);
-      if(scale>0) moveMap((event.clientX-drag.x)/scale,(event.clientY-drag.y)/scale);
-      drag.x=event.clientX;drag.y=event.clientY;
+      if(!pointers.has(event.pointerId)) return;
+      const before=gesture();
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      const after=gesture(), bounds=mapView.getBoundingClientRect();
+      const scale=Math.min(bounds.width/360,bounds.height/260);
+      if(!scale) return;
+      // Keep the map point under the midpoint of both fingers while zooming.
+      const old=mapPosition.z;
+      if(before.distance>1 && after.distance>1)
+        mapPosition.z=Math.max(.55,Math.min(6,old*after.distance/before.distance));
+      const change=1-mapPosition.z/old;
+      moveMap((after.x-before.x)/scale+change*((before.x-bounds.left-bounds.width/2)/scale-mapPosition.x),
+              (after.y-before.y)/scale+change*((before.y-bounds.top-bounds.height/2)/scale-mapPosition.y));
     });
     for(const name of ['pointerup','pointercancel','lostpointercapture']) mapView.addEventListener(name,event=>{
-      if(drag?.id===event.pointerId) drag=null;
+      pointers.delete(event.pointerId);
     });
   }
-  if (mine) {
+  if (mine || available) {
     window.addEventListener('pagehide', leaving);
     window.addEventListener('pageshow', returned);
   }
@@ -573,7 +925,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   return () => {
-    disposed = true; showForm(false); drop();
+    disposed = true; showForm(false); drop();ibPanel?.dispose();ibNote?.dispose();ibAddress?.dispose();
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);
     window.removeEventListener('pageshow', returned);

@@ -81,6 +81,7 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .territory-map [data-map-viewport] { display: block; width: 100%; height: clamp(13rem, 50vh, 30rem);
   border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); touch-action: none; cursor: grab; }
 .territory-map [data-map-viewport]:active { cursor: grabbing; }
+.territory-map [data-map-viewport].locked { touch-action: auto; cursor: auto; }
 .territory-map [data-map-outline] { fill: color-mix(in srgb, var(--accent) 20%, transparent);
   stroke: var(--accent); stroke-width: 2px; fill-rule: evenodd; }
 .territory-loan-choices { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: .45rem; padding-top: .35rem; }
@@ -100,3 +101,57 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .portal-shortcut dl { margin-top: .2rem; }
 .portal-shortcut dt { font-weight: 700; }
 .portal-shortcut dd { margin: 0 0 .65rem; color: var(--muted); }
+
+.group-roster { margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
+.group-roster-controls:not([hidden]), .group-roster-totals:not([hidden]) {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .55rem; margin-block: .7rem;
+}
+.group-roster-controls label { display: grid; align-content: end; gap: .25rem; min-width: 0; }
+.group-roster-controls input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px;
+  font: inherit; background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: .5rem; padding: .3rem .6rem; }
+.group-roster-controls input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.group-roster-totals > div, .group-roster-members > li {
+  min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .55rem .7rem;
+}
+.group-roster-totals dd { margin: .15rem 0 0; font-weight: 700; }
+.group-roster-members, .group-roster-members ul { list-style: none; padding: 0; margin: .5rem 0 0; }
+.group-roster-members > li + li { margin-top: .5rem; }
+.group-roster-members ul li { display: flex; flex-wrap: wrap; gap: .2rem .7rem; }
+.group-roster-members ul li span + span { color: var(--muted); }
+
+.territory-map [data-map-dialog] {
+  width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh;
+  padding: .8rem; border: 0; color: var(--text); background: var(--surface);
+}
+.territory-map [data-map-dialog] [data-map-viewport] { height: max(14rem, 68dvh); }
+.territory-map [data-map-rotate] { display: none; }
+@media (orientation: portrait) and (max-width: 42rem) {
+  .territory-map dialog[open] [data-map-rotate] { display: block; color: var(--muted); }
+}
+
+.territory-map [data-front-view] canvas { width: 100%; height: auto; display: block; }
+
+.territory-map :is([data-map-address], [data-map-note], [data-map-ib]) {
+  overflow-wrap: anywhere;
+  margin-block: 1rem;
+  padding-block: .5rem;
+  border-top: 1px solid var(--line);
+}
+.territory-map :is([data-map-address], [data-map-note]) form > * { min-width: 0; }
+.territory-map :is([data-map-address], [data-map-ib]) button {
+  max-width: 100%; overflow-wrap: anywhere; white-space: normal; margin-block: .25rem;
+}
+.territory-map [data-map-address] form div button { width: 100%; text-align: start; }
+.territory-map [data-map-ib] ul { list-style: none; padding: 0; }
+.territory-map [data-map-ib] li {
+  max-width: 30rem; padding: .8rem; margin-block: .6rem;
+  background: var(--surface); border-radius: .6rem; border: 1px solid var(--line);
+}
+.territory-map [data-map-ib] input { display: block; margin-block: .5rem; }
+.territory-map [data-map-note] textarea {
+  display: block; font: inherit; width: 100%; min-height: 6rem; resize: vertical;
+  padding: .6rem; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: .5rem;
+}
