@@ -81,6 +81,7 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .territory-map [data-map-viewport] { display: block; width: 100%; height: clamp(13rem, 50vh, 30rem);
   border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); touch-action: none; cursor: grab; }
 .territory-map [data-map-viewport]:active { cursor: grabbing; }
+.territory-map [data-map-viewport].locked { touch-action: auto; cursor: auto; }
 .territory-map [data-map-outline] { fill: color-mix(in srgb, var(--accent) 20%, transparent);
   stroke: var(--accent); stroke-width: 2px; fill-rule: evenodd; }
 .territory-loan-choices { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: .45rem; padding-top: .35rem; }

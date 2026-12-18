@@ -53,11 +53,13 @@ const mapKeys = ['card_id','loan_id','card_revision','loan_revision','cycle_revi
 const mapCopies = {
   da:{open:'Vis kort',title:'Distriktskort',close:'Tilbage til Mine distrikter',loading:'Henter distriktskortet…',
     error:'Kortet kunne ikke hentes sikkert.',retry:'Prøv igen',shape:'Distriktets geografiske afgrænsning',
-    instructions:'Træk kortet for at flytte det. Brug pilene, plus og minus eller knapperne til at navigere.',
+    lock:'Lås kort',unlock:'Lås kort op',locked:'Kortet er låst. Stryg for at rulle på siden.',
+    instructions:'Træk for at flytte kortet. Zoom med to fingre eller brug knapperne. Lås kortet for at rulle på siden.',
     tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
-    instructions:'Drag to pan. Use arrow keys, plus and minus, or the controls to navigate.',
+    lock:'Lock map',unlock:'Unlock map',locked:'Map locked. Swipe to scroll the page.',
+    instructions:'Drag to pan. Pinch or use the controls to zoom. Lock the map to scroll the page.',
     tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
 };
 const actionCopies = {
@@ -209,6 +211,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <div data-map-body hidden>
         <p id="territory-map-help" data-map-copy="instructions"></p>
         <div class="territory-map-tools" role="group">
+          <button type="button" data-map-lock></button>
           <button type="button" data-map-command="plus" data-map-copy="plus"></button>
           <button type="button" data-map-command="minus" data-map-copy="minus"></button>
           <button type="button" data-map-command="turn" data-map-copy="turn"></button>
@@ -245,7 +248,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   let claimRow=null, claimMessage='', claimBlocked=false;
   const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
-  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},drag=null;
+  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false;
+  const pointers=new Map();
   const actions=q('.territory-actions'), actionQuestion=q('#territory-action-title');
   const actionDescription=q('[data-loan-description]'), actionComplete=q('[data-loan-complete]');
   const actionProgress=q('[data-loan-progress]'), actionResult=q('[data-loan-result]');
@@ -328,6 +332,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelector('[data-map-retry]').hidden=mapState!=='error';
     map.querySelector('[data-map-retry]').disabled=!!mapRead;
     map.querySelector('[data-map-body]').hidden=mapState!=='ready';
+    map.querySelector('[data-map-lock]').textContent=mapLocked?t.unlock:t.lock;
+    map.querySelector('[data-map-copy="instructions"]').textContent=mapLocked?t.locked:t.instructions;
+    map.querySelectorAll('[data-map-command]').forEach(button=>{button.disabled=mapLocked;});
+    mapView.classList.toggle('locked',mapLocked);
     mapView.setAttribute('aria-label',t.shape);
     map.querySelector('.territory-map-tools').setAttribute('aria-label',t.tools);
     if(mapPath.getAttribute('d')!==path) mapPath.setAttribute('d',path);
@@ -341,7 +349,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
     mapVersion++; mapAbort?.abort();ibPanel?.clear();
-    mapRow=null;mapState='';path='';drag=null;mapPosition={x:0,y:0,z:1,a:0};
+    mapRow=null;mapState='';path='';pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
       paint();mineList.querySelector('[data-map-index="'+idx+'"]')?.focus({preventScroll:true});
@@ -749,6 +757,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.addEventListener('click',event=>{
       if(event.target.closest('[data-map-close]')) closeMap();
       if(event.target.closest('[data-map-retry]')) void loadMap(mapRow);
+      if(event.target.closest('[data-map-lock]')) {
+        pointers.clear();
+        mapLocked=!mapLocked;
+        paintMap();
+      }
       const button=event.target.closest('[data-map-command]');
       if(button) commandMap(button.dataset.mapCommand);
     });
@@ -756,25 +769,39 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(event.key==='Escape'){event.preventDefault();closeMap();}
     });
     mapView.addEventListener('keydown',event=>{
+      if(mapLocked) return;
       const deltas={ArrowLeft:[-18,0],ArrowRight:[18,0],ArrowUp:[0,-18],ArrowDown:[0,18]};
       const action={'+':'plus','=':'plus','-':'minus',r:'turn',R:'turn',Home:'reset'}[event.key];
       if(deltas[event.key]){event.preventDefault();moveMap(...deltas[event.key]);}
       else if(action){event.preventDefault();commandMap(action);}
     });
     mapView.addEventListener('pointerdown',event=>{
-      if(!event.isPrimary||event.button!==0||mapState!=='ready') return;
-      drag={id:event.pointerId,x:event.clientX,y:event.clientY};
+      if(mapLocked||event.button!==0||mapState!=='ready'||pointers.size>=2) return;
       mapView.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
       mapView.focus({preventScroll:true});
     });
+    function gesture() {
+      const [a,b=a]=pointers.values();
+      return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.hypot(a.x-b.x,a.y-b.y)};
+    }
     mapView.addEventListener('pointermove',event=>{
-      if(drag?.id!==event.pointerId) return;
-      const bounds=mapView.getBoundingClientRect(), scale=Math.min(bounds.width/360,bounds.height/260);
-      if(scale>0) moveMap((event.clientX-drag.x)/scale,(event.clientY-drag.y)/scale);
-      drag.x=event.clientX;drag.y=event.clientY;
+      if(!pointers.has(event.pointerId)) return;
+      const before=gesture();
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      const after=gesture(), bounds=mapView.getBoundingClientRect();
+      const scale=Math.min(bounds.width/360,bounds.height/260);
+      if(!scale) return;
+      // Keep the map point under the midpoint of both fingers while zooming.
+      const old=mapPosition.z;
+      if(before.distance>1 && after.distance>1)
+        mapPosition.z=Math.max(.55,Math.min(6,old*after.distance/before.distance));
+      const change=1-mapPosition.z/old;
+      moveMap((after.x-before.x)/scale+change*((before.x-bounds.left-bounds.width/2)/scale-mapPosition.x),
+              (after.y-before.y)/scale+change*((before.y-bounds.top-bounds.height/2)/scale-mapPosition.y));
     });
     for(const name of ['pointerup','pointercancel','lostpointercapture']) mapView.addEventListener(name,event=>{
-      if(drag?.id===event.pointerId) drag=null;
+      pointers.delete(event.pointerId);
     });
   }
   if (mine || available) {

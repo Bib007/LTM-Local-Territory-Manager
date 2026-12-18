@@ -677,6 +677,24 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(initial,transform.get_attribute("transform"))
                         box=viewport.bounding_box()
                         x,y=box["x"]+box["width"]/2,box["y"]+box["height"]/2
+                        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":True,"maxTouchPoints":2})
+                        def pinch():
+                            for kind,span in [("touchStart",20),("touchMove",40),("touchEnd",0)]:
+                                points=[{"x":x+offset,"y":y,"id":i} for i,offset in
+                                        enumerate((-span,span))] if span else []
+                                cdp.send("Input.dispatchTouchEvent",{"type":kind,"touchPoints":points})
+                        pinch()
+                        page.wait_for_function("()=>document.querySelector('[data-map-transform]').getAttribute('transform').includes('scale(2)')")
+                        page.get_by_role("button",name="Lock map",exact=True).click()
+                        frozen=transform.get_attribute("transform")
+                        viewport.press("ArrowRight")
+                        self.assertTrue(page.get_by_role("button",name="Zoom in").is_disabled())
+                        self.assertEqual(viewport.evaluate("e=>getComputedStyle(e).touchAction"),"auto")
+                        self.assertEqual(frozen,transform.get_attribute("transform"))
+                        page.get_by_role("button",name="Unlock map").click()
+                        page.get_by_role("button",name="Reset view").click()
+                        self.assertEqual(initial,transform.get_attribute("transform"))
+                        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
                         page.mouse.move(x,y)
                         page.mouse.down()
                         page.mouse.move(x+20,y+12,steps=3)
@@ -827,7 +845,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                           const {mountPortalLogin}=await import('/portal-login.mjs');
                           const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,mountIbList:mountProtectedIbList,
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,
                             createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
                             },
