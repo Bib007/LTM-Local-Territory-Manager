@@ -137,8 +137,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def test_f31_explicit_transport_route_is_admin_only_and_unlocked(self):
         def probe(session, data=None):
-            return self.value('/api/mutate', {'action': 'portal.setup.test',
-                                              'data': {} if data is None else data}, session)
+            return self.value('/api/portal/connection-test', {} if data is None else data, session)
         calls = []
         def check():
             self.assertTrue(self.server.accounts.lock.acquire(blocking=False))
@@ -163,6 +162,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(probe(self.admin)['result'], {'transport': 'verified'})
         self.assertEqual(calls, [True])
         self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], 'setup')
+        self.assertIs(self.state(self.admin)['settings']['portal_setup']['can_test_connection'], True)
         def changed_during_probe():
             self.change(self.admin, self.state(self.admin), 'portal.setup.address',
                         {'origin': 'https://other.example.test'})

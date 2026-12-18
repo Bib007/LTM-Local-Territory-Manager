@@ -69,6 +69,9 @@ class ProfileRuntime:
     def state(self,token,raw):
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
+            setup=result.get('settings',{}).get('portal_setup')
+            if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
+                setup['can_test_connection']=True
             from workflow_store import task_visible
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])

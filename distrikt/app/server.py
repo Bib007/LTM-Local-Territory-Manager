@@ -424,8 +424,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not 0<length<=16000000:raise ValueError('Forespørgslen er for stor eller tom.')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
-            if self.path=='/api/mutate' and data.get('action')=='portal.setup.test':
-                return self.prepare_portal_probe(data.get('data',{}))
+            if self.path=='/api/portal/connection-test':
+                return self.prepare_portal_probe(data)
             if self.path=='/api/mutate' and data.get('action')=='geo.preview':
                 return self.prepare_geo_preview(data.get('data',{}))
             if self.path=='/api/mutate' and data.get('action') in (

@@ -75,6 +75,7 @@ POST={
  '/api/address-source/diagnose':('connections.manage',), '/api/address-source/disconnect':('connections.manage',),
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),
  '/api/photo/read':('ib.view','ib.edit'), '/api/photo/cancel':('ib.view','ib.edit'),
+ '/api/portal/connection-test':('settings.manage','users.manage','roles.manage'),
  '/api/open-data':('settings.manage',), '/api/shutdown':('settings.manage',),
 }
 

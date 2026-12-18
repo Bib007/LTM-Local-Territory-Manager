@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const app = fs.readFileSync(path.join(__dirname, '../app/app.js'), 'utf8');
-const renderer = app.slice(app.indexOf('function portalSetupSettings('), app.indexOf('function settingsPage('));
+const renderer = app.slice(app.indexOf('function portalSetupSettings('), app.indexOf('async function testPortalConnection('));
 const scope = {ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;')};
 vm.runInNewContext(renderer, scope);
 const show = scope.portalSetupSettings;
@@ -17,3 +17,36 @@ assert.match(setup, /portalAddressForm/);
 assert.match(setup, /&lt;test&quot;/);
 assert.doesNotMatch(setup, /portalEnableForm|<test/);
 console.log('Portal settings view: hidden, disabled and setup states passed');
+assert.doesNotMatch(disabled + setup, /data-portal-connection-test/);
+const provisioned = show({portal_setup:{state:'setup',origin:'',can_test_connection:true}});
+assert.match(provisioned,/data-portal-connection-test/);
+assert.match(provisioned,/role="status" data-portal-connection-result/);
+
+vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection('),
+    app.indexOf("document.addEventListener('click',event=>{\n const button=event.target.closest?.('[data-portal-connection-test]');")), scope);
+(async () => {
+    let calls = 0, release;
+    scope.I18n = {text: value => value, errorContent: (node,error) => {node.textContent=error.message;}};
+    scope.api = async (url, body) => {
+        assert.equal(url,'/api/portal/connection-test');
+        assert.equal(Object.keys(body).length,0);
+        calls++;
+        return {json: () => new Promise(resolve => { release = resolve; })};
+    };
+    const output = {textContent:'',isConnected:true};
+    const button = {disabled:false,isConnected:true,
+        closest: () => ({querySelector: () => output})};
+    const request = scope.testPortalConnection(button);
+    await scope.testPortalConnection(button);
+    assert.equal(calls,1);
+    release({ok:true,result:{transport:'verified'}});
+    await request;
+    assert.equal(button.disabled,false);
+    assert.match(output.textContent,/Synkronisering er ikke aktiveret/);
+    const stale = scope.testPortalConnection(button);
+    await Promise.resolve();
+    output.isConnected=false;
+    release({ok:true,result:{transport:'verified'}});
+    await stale;
+    assert.match(output.textContent,/Tester Portalforbindelsen/);
+})().catch(error => { console.error(error); process.exitCode = 1; });

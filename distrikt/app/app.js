@@ -76,7 +76,7 @@ class RequestError extends Error{
  }
 }
 const WriteGuard={uncertain:false,needsReview:false,loginExpired:false,error:null,epoch:0,
- writes(path,body){return !!body&&!(path==='/api/mutate'&&typeof body.action==='string'&&body.action.endsWith('.preview'))&&!['/api/profiles/edit-base','/api/profiles/edit-base/release','/api/runtime/test','/api/profiles/heartbeat','/api/profiles/guide/preview','/api/photo/read','/api/photo/cancel','/api/share/prepare','/api/share/date-preview','/api/address-source/overture-preview','/api/share/check','/api/address-source/diagnose','/api/restore/preview','/api/profiles/backup/preview','/api/address-source/check','/api/open-data','/api/logout','/api/shutdown','/api/geo/pause'].includes(path);},
+ writes(path,body){return !!body&&!(path==='/api/mutate'&&typeof body.action==='string'&&body.action.endsWith('.preview'))&&!['/api/profiles/edit-base','/api/profiles/edit-base/release','/api/runtime/test','/api/portal/connection-test','/api/profiles/heartbeat','/api/profiles/guide/preview','/api/photo/read','/api/photo/cancel','/api/share/prepare','/api/share/date-preview','/api/address-source/overture-preview','/api/share/check','/api/address-source/diagnose','/api/restore/preview','/api/profiles/backup/preview','/api/address-source/check','/api/open-data','/api/logout','/api/shutdown','/api/geo/pause'].includes(path);},
  assert(epoch=this.epoch){if(this.uncertain||this.needsReview||epoch!==this.epoch)throw new RequestError('Kontrollér den tidligere ændring med Opdater, før du gemmer igen.','blocked',0,'',true);if(this.loginExpired)throw new RequestError('Login er udløbet · log ind igen.','login',401,'',true);},
  mark(error){this.uncertain=true;this.error=error;this.epoch++;clearTimeout(autosaveTimer);failed(error);},
  requireRefresh(error){this.needsReview=true;this.error=error;this.epoch++;clearTimeout(autosaveTimer);failed(error);},
@@ -691,11 +691,40 @@ function portalSetupSettings(cfg){
  return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
  <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
- `<p class="hint">${ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
+ `<p class="hint">${setup.can_test_connection===true?ui('Synkronisering er ikke aktiveret.'):ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
  <form id="portalAddressForm"><div class="settingsField"><label for="portalBrowserOrigin">${ui('Portaladresse')}</label>
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
- <button type="submit">${ui('Gem Portaladresse')}</button></div></form>`}</section>`;
+ <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
+ ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
+ <p class="hint" role="status" data-portal-connection-result></p>`:''}`}</section>`;
 }
+async function testPortalConnection(button){
+ const output=button.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
+ if(!output||button.disabled)return;
+ button.disabled=true;
+ output.textContent=I18n.text('Tester Portalforbindelsen…');
+ const stillCurrent=()=>button.isConnected&&output.isConnected;
+ try{
+  const result=await (await api('/api/portal/connection-test',{})).json();
+  if(!stillCurrent())return;
+  const messages={
+   verified:'Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.',
+   unverified:'Den sikre Portalforbindelse kunne ikke bekræftes.',
+   unavailable:'Forbindelsestest er ikke tilgængelig.',
+   busy:'En forbindelsestest kører allerede.',
+  };
+  const status=result?.result?.transport;
+  output.textContent=I18n.text(result?.ok===true&&Object.hasOwn(messages,status)?messages[status]:messages.unavailable);
+ }catch(error){
+  if(stillCurrent())I18n.errorContent(output,error);
+ }finally{
+  if(stillCurrent())button.disabled=false;
+ }
+}
+document.addEventListener('click',event=>{
+ const button=event.target.closest?.('[data-portal-connection-test]');
+ if(button){event.preventDefault();void testPortalConnection(button);}
+});
 function settingsPage(){
  const cfg=state.settings,historyYears=cfg.history_years??2;
  Workspace.normalizeSettingsSection();
