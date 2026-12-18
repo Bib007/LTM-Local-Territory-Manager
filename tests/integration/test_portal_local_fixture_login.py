@@ -185,9 +185,31 @@ class FixtureLoginBrowser(unittest.TestCase):
         import sys
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
 
         repo = Path(__file__).resolve().parents[2]
+        staged = not (proposals or statistics)
+        if staged:
+            import shutil
+            import tarfile
+            import tempfile
+            from scripts import stage_ltm2_candidate
+
+            candidate = stage_ltm2_candidate.stage()
+            self.addCleanup(shutil.rmtree, candidate)
+            extracted = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            manifest = json.loads((candidate / "candidate.json").read_text())
+            archive = candidate / manifest["archive"]
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), manifest["sha256"])
+            with tarfile.open(archive) as source:
+                source.extractall(extracted, filter="data")
+            launch_root = extracted / stage_ltm2_candidate.PREFIX
+            self.assertFalse((launch_root / ".git").exists())
+            # Mirror the documented dependency install without any registry
+            # requests in this test: use the workflow's isolated Node modules.
+            shutil.copytree(repo / "portal/node_modules", launch_root / "portal/node_modules",
+                            symlinks=True)
+            repo = launch_root
         mode = "--portal-statistics" if statistics else ("--portal-proposals" if proposals else "--portal-ib")
         options = [mode]
         if not (proposals or statistics):
@@ -195,7 +217,7 @@ class FixtureLoginBrowser(unittest.TestCase):
         child = subprocess.Popen(
             [sys.executable, "-u", "scripts/start_ltm2_fixture.py", "--fixture", "load" if proposals else "small",
              "--https", "--portal-login", *options], cwd=repo, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True)
+            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": ""} if staged else None)
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
@@ -247,6 +269,12 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Sign in with a passkey").click()
                     page.get_by_role("button", name="Continue on this device").click()
                     page.get_by_text(expected_login, exact=True).wait_for()
+                    notice = page.locator("[data-fixture-sync-notice]")
+                    expect(notice).to_contain_text("Nothing is sent to Desktop.")
+                    page.locator("#language").select_option("da")
+                    expect(notice).to_contain_text("Intet sendes til Desktop.")
+                    page.locator("#language").select_option("en")
+                    expect(notice).to_contain_text("Nothing is sent to Desktop.")
                     if statistics:
                         stats = page.locator("[data-fixture-stats]")
                         stats.get_by_role("heading", name="Congregation statistics").wait_for()
