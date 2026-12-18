@@ -16,6 +16,6 @@ afhængigheder. Ctrl+C rydder de midlertidige prøvelagre.
 
 Arkivet er en privat kildekodeprøve, ikke en udgivelse eller en HAOS-
 installation. Den automatiske arkivprøve verificerer, at Desktop og
-Portal starter lokalt fra den udpakkede kode uden et Git-checkout. De
-beskyttede brugerflows verificeres separat. Der er ikke koblet rigtig
+Portal starter lokalt fra den udpakkede kode uden et Git-checkout. Den beskyttede forkynderrejse verificeres fra det udpakkede arkiv i
+Chromium med testafhængigheder. Der er ikke koblet rigtig
 Desktop-synkronisering, mail eller offentlige netværksadresser på.
