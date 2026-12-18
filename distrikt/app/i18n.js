@@ -569,6 +569,7 @@ const I18n={
   "Aktivér Portal før opsætning.":"Enable Portal before setup.",
   "Angiv en HTTPS-adresse til Portal uden sti eller login.":"Enter an HTTPS Portal address without a path or sign-in details.",
   "Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.":"Portal is not paired. No territory data will be synced.",
+  "LTM Portal":"LTM Portal",
   "Portaladresse":"Portal address",
   "Gem Portaladresse":"Save Portal address",
   "Husnumre i denne vejlinje: {numbers}":"House numbers on this street line: {numbers}",
