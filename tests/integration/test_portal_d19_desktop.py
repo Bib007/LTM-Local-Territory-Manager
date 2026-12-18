@@ -92,6 +92,23 @@ class DesktopBindingTests(fixture.PairingTests):
                                            cert_file=self.folder / (name + ".pem"),
                                            key_file=self.folder / (name + ".key"))
 
+    def test_f31_explicit_probe_is_transport_only_and_rechecks_local_revocation(self):
+        from distrikt.app.portal_setup import verify_local_transport
+
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        files = dict(ca_file=self.folder / "ca.pem",
+                     cert_file=self.folder / "desktop.pem",
+                     key_file=self.folder / "desktop.key")
+        self.assertFalse(verify_local_transport(self.desktop, credential, **files))
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        self.assertTrue(verify_local_transport(self.desktop, credential, **files))
+        with self.local_connect(credential) as connection:
+            with self.assertRaises(PeerQuarantined):
+                self.desktop.authorize_sync(connection, credential)
+        self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+        self.assertFalse(verify_local_transport(self.desktop, credential, **files))
+
     def test_desktop_requires_explicit_authorized_provisioning(self):
         credential = self.pair()
         binding = self.local_binding(credential, self.listener())
