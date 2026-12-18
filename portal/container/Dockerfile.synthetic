@@ -6,11 +6,14 @@ LABEL org.opencontainers.image.title="LTM Portal synthetic CI only" \
       org.opencontainers.image.revision="${LTM_SOURCE_REVISION}" \
       org.opencontainers.image.source="https://github.com/Bib007/LTM-Local-Territory-Manager"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PYTHONNOUSERSITE=1 HOME=/nonexistent
+    PYTHONNOUSERSITE=1 HOME=/var/lib/ltm-synthetic
 WORKDIR /opt/ltm
 COPY portal/requirements.txt portal/requirements.txt
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt \
-    && python -m pip check
+    && python -m pip check \
+    && groupadd --gid 10001 ltmfixture \
+    && useradd --uid 10001 --gid 10001 --home-dir /var/lib/ltm-synthetic --no-create-home --shell /usr/sbin/nologin ltmfixture \
+    && install -d -m 0700 -o 10001 -g 10001 /var/lib/ltm-synthetic /var/lib/ltm-synthetic/.ltm-portal-synthetic
 COPY portal/ portal/
 COPY shared/contracts/ shared/contracts/
 USER 10001:10001

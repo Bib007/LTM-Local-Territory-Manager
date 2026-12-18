@@ -63,3 +63,44 @@ jobs:
           done
           test "$status" = healthy
           docker exec "$container" python portal/container/health.py --isolated
+      - name: Recreate the container and verify its synthetic store
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume="$(docker volume create)"
+          container=''
+          cleanup() {
+            if [[ -n "$container" ]]; then
+              docker logs "$container" || true
+              docker rm -f "$container" >/dev/null || true
+            fi
+            docker volume rm "$volume" >/dev/null
+          }
+          trap cleanup EXIT
+          start() {
+            container="$(docker run -d --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --pids-limit 128 \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m \
+              --mount "type=volume,source=$volume,target=/var/lib/ltm-synthetic/.ltm-portal-synthetic" \
+              ltm-portal-synthetic:ci --persistent-slot ci)"
+            local status=''
+            for _ in {1..30}; do
+              status="$(docker inspect --format '{{.State.Health.Status}}' "$container")"
+              if [[ "$status" == healthy ]]; then break; fi
+              if [[ "$status" == unhealthy ]]; then exit 1; fi
+              sleep 2
+            done
+            test "$status" = healthy
+          }
+          start
+          before="$(docker exec "$container" python portal/container/health.py --isolated --persistent-fingerprint)"
+          docker stop --time 8 "$container" >/dev/null
+          stop_status="$(docker inspect --format '{{.State.ExitCode}}' "$container")"
+          # Uvicorn may re-emit SIGTERM after shutdown. Do not accept SIGKILL.
+          [[ "$stop_status" == 0 || "$stop_status" == 143 ]]
+          docker rm "$container" >/dev/null
+          container=''
+          start
+          after="$(docker exec "$container" python portal/container/health.py --isolated --persistent-fingerprint)"
+          [[ "$before" =~ ^[0-9a-f]{64}$ ]]
+          test "$before" = "$after"

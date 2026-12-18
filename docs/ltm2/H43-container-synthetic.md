@@ -8,15 +8,17 @@ pakker hentes som wheels fra Portals fastlåste afhængigheder.
 
 Konteksten hentes fra den testede commit, ikke fra bind mounts eller en
 brugers arbejdskopi. Containeren kører uden root, eksternt netværk, integrerede
-rettigheder, åbne porte eller vedvarende data. Kun `/tmp` er midlertidigt
-skrivbar. Prøven kontrollerer loopback-`/health`, den fiktive forside,
+rettigheder eller åbne porte. Den første prøve bruger kun skrivbar
+`/tmp`. En særskilt genstartsprøve opretter et tomt Docker-lager kun til
+fiktive data, lukker og genskaber containeren og sammenligner en
+kontrolsum af den tilfældige databaseidentitet og datasættets størrelser. Prøven kontrollerer loopback-`/health`, den fiktive forside,
 fravær af Desktop-filer og at forsøgets adgangsnøgle-rute ikke er åbnet i
-denne indpakning. Ved stop forsvinder data.
+denne indpakning. Det fiktive testlager fjernes efter kørslen.
 
 ## Hvad prøven ikke godkender
 
-- H43 er først fuldt afprøvet med den aftalte, vedvarende syntetiske
-  lagring og genstart på de understøttede arkitekturer.
+- H43 er først fuldt afprøvet med godkendt driftsindpakning
+  og de krævede installationsprøver. Den fiktive container er én afgrænset prøve.
 - H44 kræver sit eget HAOS-manifest og en test på en separat HAOS-installation.
   Den kommende Supervisor-konfiguration må ikke genbruge Distrikts datamappe,
   rettigheder eller netværk. Valider watchdog og den afgrænsede indgang til
