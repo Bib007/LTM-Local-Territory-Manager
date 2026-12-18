@@ -64,3 +64,82 @@ class TechnicalAuditTests(unittest.TestCase):
                 TechnicalAudit(key=b"a" * 32, retention_seconds=retention, clock=lambda: self.now)
         with self.assertRaises(AuditRecordInvalid):
             self.codec(b"not-a-dedicated-key")
+
+
+class AuditJournalTests(unittest.TestCase):
+    def setUp(self):
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from portal.technical_audit import AUDIT_SCHEMA, AuditJournal
+
+        self.now = 1800000000
+        self.audit = TechnicalAudit(key=b"j" * 32, retention_seconds=60, clock=lambda: self.now)
+        self.journal = AuditJournal(self.audit, stream_id=UUID(int=1))
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "fixture.sqlite3"
+        self.db = self.enterContext(closing(sqlite3.connect(self.path)))
+        self.db.execute(AUDIT_SCHEMA)
+        self.db.execute("BEGIN IMMEDIATE")
+        self.journal.initialize(self.db)
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+
+    def append(self):
+        return self.journal.append(self.db, "passkey.verify", "denied")
+
+    def test_persistence_restart_and_transaction_rollback(self):
+        import sqlite3
+        from contextlib import closing
+
+        first = self.append()
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+        self.append()
+        self.db.rollback()
+        with closing(sqlite3.connect(self.path)) as reopened:
+            reopened.execute("BEGIN")
+            self.assertEqual(self.journal.current(reopened), (first,))
+
+    def test_payload_edit_tail_removal_and_cross_stream_detected(self):
+        import json
+        from portal.technical_audit import AuditJournal
+
+        self.append()
+        _, rows = json.loads(self.db.execute("SELECT signed_state FROM technical_audit_state").fetchone()[0])
+        alternate = AuditJournal(self.audit, stream_id=UUID(int=2))
+        with self.assertRaises(AuditRecordInvalid):
+            alternate.current(self.db)
+        for edited in ([self.now, []], [self.now - 1, rows]):
+            self.db.execute("UPDATE technical_audit_state SET signed_state=?",
+                            (json.dumps(edited, separators=(",", ":")).encode(),))
+            with self.assertRaises(AuditRecordInvalid):
+                self.journal.current(self.db)
+
+    def test_erased_state_never_reinitialized_by_operation(self):
+        self.db.execute("DELETE FROM technical_audit_state")
+        with self.assertRaises(AuditRecordInvalid):
+            self.append()
+
+    def test_retention_and_regressed_write_clock(self):
+        row = self.append()
+        self.now += 60
+        self.assertEqual(self.journal.current(self.db), ())
+        self.journal.prune(self.db)
+        blob = self.db.execute("SELECT signed_state FROM technical_audit_state").fetchone()[0]
+        self.assertNotIn(row.integrity.encode(), blob)
+        self.now -= 1
+        with self.assertRaises(AuditRecordInvalid):
+            self.append()
+
+    def test_no_implicit_transaction_or_unexpired_eviction(self):
+        from unittest.mock import patch
+
+        first = self.append()
+        with patch("portal.technical_audit._MAX_RECORDS", 1):
+            with self.assertRaises(AuditRecordInvalid):
+                self.append()
+        self.assertEqual(self.journal.current(self.db), (first,))
+        self.db.commit()
+        with self.assertRaises(AuditRecordInvalid):
+            self.journal.current(self.db)

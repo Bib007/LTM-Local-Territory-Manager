@@ -1,4 +1,4 @@
-"""G39 synthetic audit record format. No hooks, storage or HTTP access."""
+"""G39 synthetic audit records and SQLite journal. No runtime or HTTP hooks."""
 from dataclasses import dataclass
 import hmac
 import json
@@ -67,12 +67,14 @@ class TechnicalAudit:
         return self._mac(b"record", wire)
 
     def issue(self, event, outcome, *, actor_id=None):
+        return self._issue_at(event, outcome, actor_id, _utc(self._clock()))
+
+    def _issue_at(self, event, outcome, actor_id, utc_seconds):
         # Only known internal identities are accepted, never user names,
         # addresses, session tokens or values from a failed login request.
         if actor_id is not None and type(actor_id) is not UUID:
             raise AuditRecordInvalid("Invalid audit actor")
         actor_ref = None if actor_id is None else self._mac(b"actor", actor_id.bytes)
-        utc_seconds = _utc(self._clock())
         return AuditRecord(event, outcome, utc_seconds, actor_ref,
                            self._record_mac(event, outcome, utc_seconds, actor_ref))
 
@@ -86,4 +88,89 @@ class TechnicalAudit:
         age = _utc(self._clock()) - record.utc_seconds
         if not 0 <= age < self._retention:
             raise AuditRecordInvalid("Audit record outside retention window")
+        return record
+
+
+# Explicitly installed by the synthetic fixture; no Portal migration or
+# startup hook enables the journal. The connection is provided by its owner.
+AUDIT_SCHEMA = """CREATE TABLE technical_audit_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    signed_state BLOB NOT NULL CHECK (length(signed_state) <= 65536),
+    integrity TEXT NOT NULL CHECK (length(integrity) = 64)
+)"""
+_MAX_RECORDS = 256
+_MAX_STATE_BYTES = 65536
+
+
+class AuditJournal:
+    """Bounded SQLite journal for trusted local fixture code only.
+
+    The caller owns a single writer transaction and the database lifecycle.
+    An authenticated snapshot detects row deletion/edit/truncation inside
+    the current snapshot, not restoration of a complete old database.
+    """
+
+    def __init__(self, audit, *, stream_id):
+        if type(audit) is not TechnicalAudit or type(stream_id) is not UUID:
+            raise AuditRecordInvalid("Invalid audit journal configuration")
+        self._audit = audit
+        self._stream = stream_id.bytes
+
+    def _seal(self, now, rows):
+        blob = json.dumps([now, rows], ensure_ascii=True,
+                          separators=(",", ":")).encode("ascii")
+        if len(blob) > _MAX_STATE_BYTES:
+            raise AuditRecordInvalid("Audit journal size limit")
+        return blob, self._audit._mac(b"journal", self._stream + blob)
+
+    @staticmethod
+    def _require_transaction(db):
+        if not db.in_transaction:
+            raise AuditRecordInvalid("Audit journal requires an existing transaction")
+
+    def initialize(self, db):
+        """For a known new database only; never invoked by read/append."""
+        self._require_transaction(db)
+        now = _utc(self._audit._clock())
+        db.execute("INSERT INTO technical_audit_state VALUES (1, ?, ?)", self._seal(now, []))
+
+    def _load(self, db):
+        self._require_transaction(db)
+        entry = db.execute(
+            "SELECT signed_state, integrity FROM technical_audit_state WHERE id = 1"
+        ).fetchone()
+        if entry is None:
+            raise AuditRecordInvalid("Audit journal state is missing")
+        blob, mac = entry
+        if (type(blob) is not bytes or len(blob) > _MAX_STATE_BYTES
+                or type(mac) is not str or not _HEX.fullmatch(mac)
+                or not hmac.compare_digest(mac, self._audit._mac(b"journal", self._stream + blob))):
+            raise AuditRecordInvalid("Audit journal integrity verification failed")
+        previous, rows = json.loads(blob)
+        now = _utc(self._audit._clock())
+        if _utc(previous) > now:
+            raise AuditRecordInvalid("Audit journal clock regressed")
+        return now, [row for row in rows if now - row[2] < self._audit._retention]
+
+    def _save(self, db, now, rows):
+        updated = db.execute("UPDATE technical_audit_state SET signed_state = ?, integrity = ? WHERE id = 1",
+                             self._seal(now, rows))
+        if updated.rowcount != 1:
+            raise AuditRecordInvalid("Audit journal state is missing")
+
+    def current(self, db):
+        _, rows = self._load(db)
+        return tuple(AuditRecord(*row) for row in rows)
+
+    def prune(self, db):
+        now, rows = self._load(db)
+        self._save(db, now, rows)
+
+    def append(self, db, event, outcome, *, actor_id=None):
+        now, rows = self._load(db)
+        if len(rows) >= _MAX_RECORDS:
+            raise AuditRecordInvalid("Audit journal capacity reached")
+        record = self._audit._issue_at(event, outcome, actor_id, now)
+        rows.append([record.event, record.outcome, record.utc_seconds, record.actor_ref, record.integrity])
+        self._save(db, now, rows)
         return record
