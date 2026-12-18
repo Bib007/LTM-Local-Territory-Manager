@@ -119,11 +119,17 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
             return JSONResponse({"account_id": synthetic_login.account_id,
                                  "descriptor": synthetic_login.transport.descriptor(),
                                  "has_card": synthetic_login.has_card,
-                                 "has_ib": synthetic_login.has_ib})
+                                 "has_ib": synthetic_login.has_ib,
+                                 "has_proposals": synthetic_login.has_proposals})
 
         @app.get("/s12-front.mjs")
         async def fixture_front():
             return FileResponse(FRONTEND / "s12-front.mjs", media_type="text/javascript")
+
+        if synthetic_login.has_proposals:
+            @app.get("/group-publisher-proposal.mjs")
+            async def fixture_proposal():
+                return FileResponse(FRONTEND / "group-publisher-proposal.mjs", media_type="text/javascript")
 
         if synthetic_login.has_ib:
             @app.get("/protected-ib-list.mjs")

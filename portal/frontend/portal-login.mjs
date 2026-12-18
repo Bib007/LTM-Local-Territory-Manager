@@ -184,8 +184,9 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
+      || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
       || (readS12Back !== null && (typeof readS12Back !== 'function' || !renderS12 || !mountIbList))
@@ -208,6 +209,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     </form>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
+    ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
     <p data-auth-status role="status" tabindex="-1"></p>
     ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
       <h2 id="available-territories-title" data-auth-copy="available"></h2>
@@ -272,6 +274,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
+  const proposalRoot=q('[data-proposal]');
+  let proposalPanel=null,proposalPending=null;
   const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
@@ -388,6 +392,21 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
+    if (proposalRoot) {
+      if (stage==='confirmed' && !proposalPanel) {
+        proposalPanel=mountProposal(proposalRoot,{language:lang, send(operation,payload){
+          if (stage!=='confirmed' || !client || proposalPending || operation!=='groups.publisher.propose')
+            throw new Error('No current proposal session');
+          const pending=client.send(operation,payload);
+          proposalPending=pending;
+          const settle=()=>{if(proposalPending===pending) proposalPending=null;};
+          void pending.then(settle,settle);
+          return pending;
+        }});
+      }
+      if (stage==='confirmed') proposalPanel?.setLanguage(lang);
+      else clearProposal();
+    }
     paintAvailable(t);
     if (!mine) return;
     mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft;
@@ -675,7 +694,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if (!disposed && client === current && stage === 'confirmed') paint();
     }
   }
-  function leaving() { clearMine(); clearAvailable(); }
+  function clearProposal() {
+    proposalPanel?.dispose(); proposalPanel=null;
+    if (proposalRoot) proposalRoot.hidden=true;
+  }
+  function leaving() {
+    clearMine(); clearAvailable();
+    if (proposalRoot && stage==='confirmed') reset('closed');
+  }
   function returned(event) {
     if (!event.persisted || disposed || stage !== 'confirmed') return;
     const current = client;
@@ -689,9 +715,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     clearTimeout(timer);
     options = null;
     expires = 0;
-    clearMine(); clearAvailable();claimBlocked=false;
-    const current = client, read = mineRead ?? mapRead ?? actionRead ?? availableRead;
-    client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;actionRead=null;
+    clearMine(); clearAvailable();clearProposal();claimBlocked=false;
+    const current = client, read = mineRead ?? mapRead ?? actionRead ?? availableRead ?? proposalPending;
+    client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;actionRead=null; proposalPending=null;
     const discard = () => { try { current?.discard(); } catch {} };
     if (read) read.catch(() => {}).finally(discard);
     else discard();
@@ -778,7 +804,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     try {
       // The B62 client handles one request at a time. Hide rows immediately
       // and try to close the authenticated transport after the read finishes.
-      const pending=mineRead??mapRead??actionRead??availableRead;
+      const pending=mineRead??mapRead??actionRead??availableRead??proposalPending;
       if (pending) await Promise.race([
         pending.catch(() => {}),
         new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
@@ -970,7 +996,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       pointers.delete(event.pointerId);
     });
   }
-  if (mine || available) {
+  if (mine || available || proposalRoot) {
     window.addEventListener('pagehide', leaving);
     window.addEventListener('pageshow', returned);
   }
