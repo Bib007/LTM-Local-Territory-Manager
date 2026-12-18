@@ -97,6 +97,8 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null}=
     title.textContent = copy.title;
     searchText.textContent = copy.search;
     filterText.textContent = copy.filter;
+    search.setAttribute("aria-label", copy.search);
+    filter.setAttribute("aria-label", copy.filter);
     for (const option of filter.options) option.textContent = copy[option.value];
     totals.replaceChildren();
     list.replaceChildren();
