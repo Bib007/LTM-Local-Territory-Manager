@@ -116,6 +116,38 @@ class AuditJournalTests(unittest.TestCase):
             with self.assertRaises(AuditRecordInvalid):
                 self.journal.current(self.db)
 
+    def test_invalid_signed_rows_block_read_append_and_prune_even_after_expiry(self):
+        from dataclasses import astuple
+
+        first = list(astuple(self.append()))
+        self.now += 1
+        second = list(astuple(self.append()))
+        saved_at = self.now
+        self.now += 60
+        # Simulate a faulty writer that sealed an inconsistent snapshot.
+        for rows in ([first[:-1]], [first[:-1] + ["0" * 64]], [second, first],
+                     [first, ["private note", *second[1:]]]):
+            snapshot = self.journal._seal(saved_at, rows)
+            self.db.execute("UPDATE technical_audit_state SET signed_state=?, integrity=?", snapshot)
+            for operation, args in ((self.journal.current, (self.db,)),
+                                    (self.journal.prune, (self.db,)), (self.append, ())):
+                with self.subTest(operation=operation.__name__), self.assertRaises(AuditRecordInvalid) as exc:
+                    operation(*args)
+                self.assertNotIn("private note", str(exc.exception))
+                self.assertEqual(self.db.execute(
+                    "SELECT signed_state, integrity FROM technical_audit_state").fetchone(), snapshot)
+
+    def test_append_prunes_only_expired_rows_and_preserves_same_second_order(self):
+        expired = self.append()
+        self.now += 1
+        first = self.append()
+        second = self.journal.append(self.db, "session.end", "expired")
+        self.now += 59
+        third = self.append()
+        self.assertEqual(self.journal.current(self.db), (first, second, third))
+        blob = self.db.execute("SELECT signed_state FROM technical_audit_state").fetchone()[0]
+        self.assertNotIn(expired.integrity.encode(), blob)
+
     def test_erased_state_never_reinitialized_by_operation(self):
         self.db.execute("DELETE FROM technical_audit_state")
         with self.assertRaises(AuditRecordInvalid):

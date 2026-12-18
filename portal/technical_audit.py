@@ -78,13 +78,16 @@ class TechnicalAudit:
         return AuditRecord(event, outcome, utc_seconds, actor_ref,
                            self._record_mac(event, outcome, utc_seconds, actor_ref))
 
-    def verify_current(self, record):
+    def _verify_integrity(self, record):
         if (type(record) is not AuditRecord or type(record.integrity) is not str
                 or not _HEX.fullmatch(record.integrity)):
             raise AuditRecordInvalid("Invalid audit record")
         expected = self._record_mac(record.event, record.outcome, record.utc_seconds, record.actor_ref)
         if not hmac.compare_digest(record.integrity, expected):
             raise AuditRecordInvalid("Audit integrity verification failed")
+
+    def verify_current(self, record):
+        self._verify_integrity(record)
         age = _utc(self._clock()) - record.utc_seconds
         if not 0 <= age < self._retention:
             raise AuditRecordInvalid("Audit record outside retention window")
@@ -146,11 +149,32 @@ class AuditJournal:
                 or type(mac) is not str or not _HEX.fullmatch(mac)
                 or not hmac.compare_digest(mac, self._audit._mac(b"journal", self._stream + blob))):
             raise AuditRecordInvalid("Audit journal integrity verification failed")
-        previous, rows = json.loads(blob)
+        try:
+            state = json.loads(blob)
+        except (ValueError, RecursionError):
+            raise AuditRecordInvalid("Invalid audit journal encoding") from None
+        if type(state) is not list or len(state) != 2:
+            raise AuditRecordInvalid("Invalid audit journal state")
+        previous, rows = state
+        if type(rows) is not list or len(rows) > _MAX_RECORDS:
+            raise AuditRecordInvalid("Invalid audit journal rows")
         now = _utc(self._audit._clock())
         if _utc(previous) > now:
             raise AuditRecordInvalid("Audit journal clock regressed")
-        return now, [row for row in rows if now - row[2] < self._audit._retention]
+        # Validate even expired entries before pruning or resealing the snapshot.
+        current = []
+        last_timestamp = 0
+        for row in rows:
+            if type(row) is not list or len(row) != 5:
+                raise AuditRecordInvalid("Invalid audit journal row")
+            record = AuditRecord(*row)
+            self._audit._verify_integrity(record)
+            if not last_timestamp <= record.utc_seconds <= previous:
+                raise AuditRecordInvalid("Invalid audit journal chronology")
+            last_timestamp = record.utc_seconds
+            if now - record.utc_seconds < self._audit._retention:
+                current.append(row)
+        return now, current
 
     def _save(self, db, now, rows):
         updated = db.execute("UPDATE technical_audit_state SET signed_state = ?, integrity = ? WHERE id = 1",
