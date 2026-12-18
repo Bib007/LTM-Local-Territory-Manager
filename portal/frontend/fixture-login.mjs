@@ -19,7 +19,7 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const ibCases = ib ? (await import('/ib-case-summary.mjs')).mountIbCaseSummary : null;
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
     const proposal = has_proposals === true && !show
-      ? (await import('/group-publisher-proposal.mjs')).mountPublisherProposal : null;
+      ? (await import('/fixture-group.mjs')).mountFixtureGroup : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,
       showMap:show, showActions:show, renderS12:show ? renderS12Front : null,
       mountProposal:proposal, mountIbList:ibModule?.mountProtectedIbList ?? null, readS12Back:ibModule ? response=>{

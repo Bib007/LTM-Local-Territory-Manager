@@ -395,7 +395,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (proposalRoot) {
       if (stage==='confirmed' && !proposalPanel) {
         proposalPanel=mountProposal(proposalRoot,{language:lang, send(operation,payload){
-          if (stage!=='confirmed' || !client || proposalPending || operation!=='groups.publisher.propose')
+          if (stage!=='confirmed' || !client || proposalPending || !['groups.mine','groups.publisher.propose'].includes(operation))
             throw new Error('No current proposal session');
           const pending=client.send(operation,payload);
           proposalPending=pending;
