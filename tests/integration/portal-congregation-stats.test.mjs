@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mountCongregationStats} from '../../portal/frontend/congregation-stats-view.mjs';
+import {mountCongregationStats, readCongregationStats} from '../../portal/frontend/congregation-stats-view.mjs';
 
 class Element {
   constructor(tag) {
@@ -15,7 +15,11 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
 }
-const fixture = {coveragePercent:71,visits:126,queued:0,stock:null};
+const period = {start:'2025-09-01',end:'2026-03-01',completions:7,territories:7,
+  completed_territories:5,missing:2,assigned:7,home:0,missing_assigned:2,missing_home:0};
+const fixture = {statistics_revision:12,as_of:'2026-03-01',
+  periods:{service:period,calendar:{...period,start:'2026-01-01'},rolling:{...period,start:'2025-03-01'}},
+  territory_totals:{visit_points:126,unknown_visit_cards:3,complete_visit_points:95,temporary_cards:0}};
 const walk = root => [root,...root.children.flatMap(walk)];
 
 test('renders whole congregation figures without filters or drill-down in either language',()=>{
@@ -25,7 +29,7 @@ test('renders whole congregation figures without filters or drill-down in either
     view.paint(fixture,locale);
     assert.equal(root.children[0].textContent,heading);
     assert.deepEqual(walk(root).filter(x=>x.tag==='dd').map(x=>x.textContent),
-        [new Intl.NumberFormat(locale,{style:'percent'}).format(.71),'126','0']);
+        [new Intl.NumberFormat(locale,{style:'percent'}).format(.71),'126','7','0']);
     assert.ok(!walk(root).some(x=>['a','button','input','select','form'].includes(x.tag)));
   }
   view.clear();
@@ -36,10 +40,19 @@ test('renders whole congregation figures without filters or drill-down in either
 test('rejects group breakdowns and removes stale figures instead of showing invented zeros',()=>{
   const root = new Element('section'), view = mountCongregationStats(root);
   for (const data of [null,{...fixture,groups:[{name:'Private group'}]},
-                      {...fixture,stock:-1},{...fixture,coveragePercent:101}]) {
+                      {...fixture,territory_totals:{...fixture.territory_totals,visit_points:-1}},
+                      {...fixture,periods:{...fixture.periods,service:{...period,completed_territories:8}}}]) {
     view.paint(fixture,'en');
     view.paint(data,'en');
     assert.equal(walk(root).filter(x=>x.tag==='dd').length,0);
     assert.equal(root.children[1].textContent,'Congregation statistics are unavailable.');
   }
+});
+
+test('absent denominator is not zero coverage and known visit points are not visits',()=>{
+  const empty = {...period,completions:0,territories:0,completed_territories:0,missing:0,
+    assigned:0,missing_assigned:0};
+  assert.deepEqual(readCongregationStats({...fixture,periods:{...fixture.periods,service:empty}}),
+    {coveragePercent:null,visits:126,completions:0,stock:0});
+  assert.equal(readCongregationStats({...fixture,projection_version:'1.0.0'}),null);
 });

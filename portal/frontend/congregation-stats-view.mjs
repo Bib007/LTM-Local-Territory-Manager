@@ -2,11 +2,43 @@
 // summary. No source records, filter inputs, URLs, or requests belong here.
 const labels = {
   da: {title:'Menighedens statistik', unavailable:'Menighedens statistik er ikke tilgængelig.',
-    coveragePercent:'Dækning', visits:'Besøg', queued:'I kø', stock:'På lager'},
+    coveragePercent:'Dækning i tjenesteåret', visits:'Kendte besøgspunkter', completions:'Gennemgange i tjenesteåret', stock:'Kort hjemme'},
   en: {title:'Congregation statistics', unavailable:'Congregation statistics are unavailable.',
-    coveragePercent:'Coverage', visits:'Visits', queued:'Queued', stock:'In stock'},
+    coveragePercent:'Service-year coverage', visits:'Known visit points', completions:'Service-year completions', stock:'Cards at home'},
 };
-const fields = ['coveragePercent','visits','queued','stock'];
+const fields = ['coveragePercent','visits','completions','stock'];
+const PERIOD_KEYS = ['start','end','completions','territories','completed_territories',
+  'missing','assigned','home','missing_assigned','missing_home'];
+const TOTAL_KEYS = ['visit_points','unknown_visit_cards','complete_visit_points','temporary_cards'];
+const exact = (obj,keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+  Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj,key));
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const day = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+// Only the minimized AccessPolicy result is accepted; never a sync event.
+// All periods are fixed, with no user-selectable scope.
+export function readCongregationStats(result) {
+  if (!exact(result,['statistics_revision','as_of','periods','territory_totals']) ||
+      !count(result.statistics_revision) || !result.statistics_revision || !day(result.as_of) ||
+      !exact(result.periods,['calendar','service','rolling']) ||
+      !exact(result.territory_totals,TOTAL_KEYS) ||
+      !TOTAL_KEYS.every(key => count(result.territory_totals[key]))) return null;
+  for (const period of Object.values(result.periods)) {
+    if (!exact(period,PERIOD_KEYS) || !day(period.start) || period.start > period.end ||
+        period.end !== result.as_of || !PERIOD_KEYS.slice(2).every(key => count(period[key])) ||
+        period.completed_territories !== period.territories-period.missing ||
+        period.assigned !== period.territories-period.home ||
+        period.missing_assigned !== period.missing-period.missing_home ||
+        period.missing_assigned > period.assigned || period.missing_home > period.home) return null;
+  }
+  const service = result.periods.service;
+  return {
+    coveragePercent: service.territories ? Math.round(service.completed_territories/service.territories*100) : null,
+    visits: result.territory_totals.visit_points,
+    completions: service.completions,
+    stock: service.home,
+  };
+}
 
 export function mountCongregationStats(root) {
   if (!root || root.children.length) throw new TypeError('Expected an empty statistics root');
@@ -28,12 +60,8 @@ export function mountCongregationStats(root) {
     const locale = language === 'en' ? 'en' : 'da', copy = labels[locale];
     title.textContent = copy.title;
     root.hidden = false;
-    const valid = summary && typeof summary === 'object' && !Array.isArray(summary) &&
-      Object.keys(summary).length === fields.length && fields.every(key =>
-        Object.hasOwn(summary,key) && (summary[key] === null ||
-          (Number.isSafeInteger(summary[key]) && summary[key] >= 0 &&
-          (key !== 'coveragePercent' || summary[key] <= 100))));
-    if (!valid || fields.every(key => summary[key] === null)) {
+    summary = readCongregationStats(summary);
+    if (!summary) {
       status.textContent = copy.unavailable;
       return;
     }
