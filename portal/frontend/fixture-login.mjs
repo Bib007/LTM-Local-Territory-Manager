@@ -9,7 +9,7 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
   try {
     const response = await fetch('/fixture-sign-in', {cache:'no-store', credentials:'omit'});
     if (!response.ok) throw new Error('fixture unavailable');
-    const {account_id, descriptor, has_card, has_ib, has_proposals, has_statistics} = await response.json();
+    const {account_id, descriptor, has_card, has_ib, has_proposals, has_statistics, has_proposal_delivery} = await response.json();
     // The fingerprint comes from the launcher, never from this response.
     const makeClient = () => createContentClient(descriptor, fingerprint);
     (await makeClient()).discard(); // Reject a wrong pin before exposing sign-in controls.
@@ -18,8 +18,9 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const ibModule = ib ? await import('/protected-ib-list.mjs') : null;
     const ibCases = ib ? (await import('/ib-case-summary.mjs')).mountIbCaseSummary : null;
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
-    const proposal = has_proposals === true && !show
-      ? (await import('/fixture-group.mjs')).mountFixtureGroup : null;
+    const groupModule = has_proposals === true && !show ? await import('/fixture-group.mjs') : null;
+    const proposal = groupModule ? (target, options)=>groupModule.mountFixtureGroup(target,
+      {...options, delivery:has_proposal_delivery===true}) : null;
     const stats = has_statistics === true && !proposal
       ? (await import('/fixture-statistics.mjs')).mountFixtureStatistics : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,
@@ -38,9 +39,12 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const notice = document.createElement('p');
     notice.dataset.fixtureSyncNotice = '';
     const paintNotice = () => {
-      notice.textContent = document.documentElement.lang === 'en'
-        ? 'Fictional test data only. Changes stay in this Portal test. Nothing is sent to Desktop.'
-        : 'Kun fiktive testdata. Ændringer bliver i denne Portalprøve. Intet sendes til Desktop.';
+      const en = document.documentElement.lang === 'en';
+      notice.textContent = has_proposal_delivery === true
+        ? (en ? 'Fictional proposals only. The Desktop test inbox confirms receipt, not approval.'
+              : 'Kun fiktive forslag. Desktop-prøvens indbakke viser modtagelse, ikke godkendelse.')
+        : (en ? 'Fictional test data only. Changes stay in this Portal test. Nothing is sent to Desktop.'
+              : 'Kun fiktive testdata. Ændringer bliver i denne Portalprøve. Intet sendes til Desktop.');
     };
     paintNotice();
     root.prepend(notice);

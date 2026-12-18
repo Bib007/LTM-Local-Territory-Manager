@@ -30,7 +30,7 @@ class FixtureLogin:
 
 
 @contextmanager
-def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False, with_statistics=False):
+def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False, with_statistics=False, proposal_receipt=None):
     """Own a new fixture; no path, externally provisioned authorizer, mail or sync."""
     if type(config) is not PortalConfig or config.mode != "test" or config.persistent_slot is not None:
         raise ValueError("An ephemeral test configuration is required")
@@ -40,6 +40,8 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         raise ValueError("The synthetic group role is a separate explicit fixture")
     if type(with_statistics) is not bool or (with_statistics and with_proposals):
         raise ValueError("Statistics cannot be combined with the separate group fixture")
+    if proposal_receipt is not None and (not with_proposals or not callable(proposal_receipt)):
+        raise ValueError("Synthetic receipts require the explicit proposal fixture")
     role = "group_assistant" if with_proposals else "publisher"
     origin = f"https://localhost:{config.port}"
     with development_store(config.profile) as path, closing(sqlite3.connect(
@@ -99,6 +101,9 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
             routes = compose_group_fixture(db, authority, group=group, installation=installation,
                                            epoch=epoch, started=started, valid_until=valid_until)
             proposals = SyntheticPublisherProposalQueue(db, synthetic_enabled=True)
+            if proposal_receipt is not None:
+                from .fixture_proposal_delivery import STATUS_OPERATION, receipt_route
+                routes[STATUS_OPERATION] = receipt_route(db, proposal_receipt, valid_until)
         if with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,

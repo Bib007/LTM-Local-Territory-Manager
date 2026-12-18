@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "F71 synthetic review sketch — not an A05 wire contract",
+  "$comment": "Review only. Not referenced by any registered contract, router, journal, or endpoint.",
+  "$defs": {
+    "id": { "type": "string", "format": "uuid", "minLength": 36, "maxLength": 36 },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64 },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proposal_id", "actor_account_id", "auth_revision", "group_id", "group_revision", "name", "reason"],
+      "properties": {
+        "proposal_id": { "$ref": "#/$defs/id" },
+        "actor_account_id": { "$ref": "#/$defs/id" },
+        "auth_revision": { "$ref": "#/$defs/revision" },
+        "group_id": { "$ref": "#/$defs/id" },
+        "group_revision": { "$ref": "#/$defs/revision" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240, "pattern": "\\S" }
+      }
+    },
+    "delivery_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proposal_id", "submitted_event_id", "submitted_payload_sha256"],
+      "properties": {
+        "proposal_id": { "$ref": "#/$defs/id" },
+        "submitted_event_id": { "$ref": "#/$defs/id" },
+        "submitted_payload_sha256": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "desktop_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["delivery", "status"],
+      "properties": {
+        "delivery": { "$ref": "#/$defs/delivery_reference" },
+        "status": { "enum": ["approved", "rejected", "conflict"] }
+      }
+    }
+  }
+}

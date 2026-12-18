@@ -566,6 +566,8 @@ const I18n={
   "Kun en administrator med brugerprofil kan aktivere Portal.":"Only an administrator with a user profile can enable Portal.",
   "Portal-aktivering tager ingen opsætningsdata.":"Enabling Portal does not accept setup data.",
   "Aktivér Portal":"Enable Portal",
+  "Fiktive forslag modtaget i Desktop":"Fictional proposals received in Desktop",
+  "Kun en modtagelseskvittering. Ingen personer er oprettet eller godkendt.":"Receipt only. No publishers have been created or approved.",
   "Sæt lokal Portalopsætning på pause":"Pause local Portal setup",
   "Aktivér Portal før opsætning.":"Enable Portal before setup.",
   "Angiv en HTTPS-adresse til Portal uden sti eller login.":"Enter an HTTPS Portal address without a path or sign-in details.",

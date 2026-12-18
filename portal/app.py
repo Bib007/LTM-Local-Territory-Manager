@@ -14,13 +14,15 @@ FRONTEND = Path(__file__).resolve().parent / "frontend"
 
 
 def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
-               synthetic_login=None, synthetic_bundle=None):
+               synthetic_login=None, synthetic_bundle=None, synthetic_proposal_delivery=False):
     # Preserve the A06 factory entry point while sharing validation with the CLI.
     if config is None:
         config = PortalConfig(mode=mode, profile=profile)
     elif type(config) is not PortalConfig or mode is not None or profile != "small":
         raise ValueError("Pass one validated portal configuration")
 
+    if synthetic_proposal_delivery and not getattr(synthetic_login, "has_proposals", False):
+        raise ValueError("Synthetic delivery requires the group fixture")
     if synthetic_login is not None or synthetic_bundle is not None:
         from .fixture_login import FixtureLogin
         if (type(synthetic_login) is not FixtureLogin or type(synthetic_bundle) is not bytes
@@ -121,7 +123,8 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
                                  "has_card": synthetic_login.has_card,
                                  "has_ib": synthetic_login.has_ib,
                                  "has_proposals": synthetic_login.has_proposals,
-                                 "has_statistics": synthetic_login.has_statistics})
+                                 "has_statistics": synthetic_login.has_statistics,
+                                 **({"has_proposal_delivery": True} if synthetic_proposal_delivery else {})})
 
         @app.get("/s12-front.mjs")
         async def fixture_front():

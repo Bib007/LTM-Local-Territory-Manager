@@ -26,25 +26,25 @@ from zoneinfo import ZoneInfo
 
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
+from guarded_sync_witness import CommittedSource
 from desktop_inbox import prepare_portal_poll, adopt_portal_poll, OutboxQuarantined, reject_ib_note, decide_ib_case
 from desktop_directory import publish as publish_directory
 from profile_accounts import ProfileAccounts
-from profile_recap import overdue_on
 import desktop_outbox as d20_guard
-from distrikt.app.assignment_sync import (capture_synthetic_snapshot, read_synthetic_batch,
+from distrikt.app.assignment_sync import (read_synthetic_batch,
                                            prepare_synthetic_exchange, accept_synthetic_ack)
-from portal.access_policy import AccessDenied, AccessPolicy, Freshness, OverdueDeadline, Session, DESKTOP_CALENDAR_RULE
+from portal.access_policy import AccessDenied, AccessPolicy, Session
 from portal.account_administration import AccountAdministration, AccountCommand, EmergencyStopCommand
 from portal.assignment_inbox import SyntheticInbox, _read_guard
 from portal.card_assignments import CardAssignments, DesktopEvidence, _load, _pack
-from portal.card_delivery import ProtectedCardDelivery, FrontApproval
-from portal.ib import IBChanges, IBResultApproval
+from portal.card_delivery import ProtectedCardDelivery
+from portal.ib import IBChanges
 from portal.s12_pdf import static_pdf
 from portal.content_transport import VerifiedEnvelope
 from portal.fixtures import fixture_id, generate
 from portal.peer_pairing import Quarantined
 from portal.peer_tls import BoundPortalTLS, server_context
-from portal.reservations import Reservations, ClosingAckEvidence
+from portal.reservations import Reservations
 from portal.storage import initialize_fresh, _migrate
 from portal.sync_identity import journal_peer
 
@@ -55,181 +55,6 @@ def uid():
 
 def digest(value):
     return hashlib.sha256(_pack(value)).hexdigest()
-
-
-class CommittedSource:
-    """Original, immutable, local D20 commit witness; no DB/network callbacks."""
-    def __init__(self, fixture, snapshot, window):
-        self.fixture, self.snapshot, self.window = fixture,copy.deepcopy(snapshot),window
-        self.binding,self.credential_id = fixture.binding,fixture.credential
-        self.desktop_stream,self.portal_stream = fixture.dstream,fixture.pstream
-        state = self.snapshot["state"]
-        assert (state["installation_id"],state["peer_id"],state["security_epoch_id"],
-                state["contract_version"],state["stream_id"]) == (
-                *self.binding.identity(),self.desktop_stream)
-        assert (snapshot["credential_id"],snapshot["desktop_pin"],snapshot["portal_pin"]) == (
-                self.credential_id,self.binding.desktop_pin,self.binding.portal_pin)
-        self.freshness = Freshness(self.binding.portal_id,self.binding.epoch_id,
-            datetime.fromtimestamp(window.wall_from,timezone.utc),
-            datetime.fromtimestamp(window.wall_until,timezone.utc),True,0)
-        self.events = {}
-        self.projections = {}
-        self.handover = set()
-        self.after_verify = None
-        cards = {row[0]:row[1:] for row in snapshot["cards"]}
-        head = "0"*64
-        for seq,event in enumerate(snapshot["events"],1):
-            assert event["stream_sequence"] == seq
-            assert digest(event["payload"]) == event["payload_sha256"]
-            head = digest([head,event])
-            self.events[_pack(event)] = event
-        assert head == state["journal_head_sha256"]
-        assert len(self.events) == state["stream_sequence"]
-        for index,event in enumerate(snapshot["events"]):
-            payload,kind = event["payload"],event["event_type"]
-            if kind == "reservation.freeze":
-                card = payload["card_id"]
-                trio = snapshot["events"][index:index+3]
-                assert len(trio) == 3 and [e["event_type"] for e in trio] == [
-                    "reservation.freeze","card.projection.upsert","reservation.grant"]
-                assert all((e["operation_id"],e["request_id"]) == (event["operation_id"],event["request_id"])
-                           for e in trio)
-                projection,grant = (e["payload"] for e in trio[1:])
-                keys = ("card_id","generation","handover_id","card_revision")
-                assert all(payload[k] == projection[k] == grant[k] for k in keys)
-                assert payload["paper_removed"] is True and projection["projection_revision"] == grant["projection_revision"]
-                later = snapshot["events"][index+3:]
-                released = any(e["event_type"] == "reservation.release" and
-                               e["payload"]["card_id"] == card and
-                               e["payload"]["generation"] == payload["generation"] for e in later)
-                if not released:
-                    assert cards[card] == ["reserved",payload["card_revision"],grant["projection_revision"]]
-                self.handover.update((_pack(event),_pack(trio[2])))
-            if kind in ("card.projection.upsert","physical.loan.project"):
-                card = payload["card_id"]
-                if cards[card][1:] == [payload["card_revision"],payload["projection_revision"]]:
-                    minimal = {key:value for key,value in payload.items() if key not in ("ib_count","ib_entries")}
-                    minimal["card"] = {"base":payload["card"]["base"]}
-                    self.projections[_pack(minimal)] = self.freshness
-
-    def check(self):
-        self.fixture.deadlines.check(self.window,self.fixture.now)
-        return self.freshness.expires_at
-
-    def verify_desktop(self, raw):
-        self.check()
-        if raw not in self.events:
-            return None
-        proof = DesktopEvidence(self.freshness,raw in self.handover)
-        if self.after_verify:
-            self.after_verify()
-        return proof
-
-    def verify_closing_ack(self, raw):
-        self.check()
-        ack = _load(raw)
-        n = ack["contiguous_sequence"]
-        rows = self.snapshot.get("inbound",[])
-        if (ack["stream_id"] != self.portal_stream or ack["security_epoch_id"] != self.binding.epoch_id
-                or n != ack["committed_watermark"] or not 1 <= n <= len(rows)
-                or rows[n-1][0] != n or rows[n-1][2] != ack["commit_id"]):
-            return None
-        assert all(row[0] == seq for seq,row in enumerate(rows,1))
-        return ClosingAckEvidence(self.binding.portal_id,self.binding.desktop_id,self.binding.epoch_id,raw,self.freshness)
-
-    def verify_front(self, raw):
-        self.check()
-        if not self.fixture.ib_enabled:
-            return None
-        for event in self.events.values():
-            if event["event_type"] in ("card.projection.upsert","physical.loan.project") and _pack(event["payload"]) == raw:
-                return FrontApproval(hashlib.sha256(raw).hexdigest(),
-                    event["payload"]["card"]["s12_front"]["content_sha256"],True,self.freshness)
-        return None
-
-    def verify_ib_result(self, raw, original_raw):
-        self.check()
-        if not self.fixture.ib_enabled or raw not in self.events:
-            return None
-        event, original = self.events[raw], _load(original_raw)
-        original_digest = hashlib.sha256(original_raw).hexdigest()
-        for result, submitted, actor in self.snapshot["ib_decisions"]:
-            if (event["event_id"],original_digest) == (result,submitted):
-                update = self.snapshot["ib_updates"].get(result)
-                return IBResultApproval(hashlib.sha256(raw).hexdigest(),original["event_id"],
-                    original["payload_sha256"],actor != "automatic-address",self.freshness,
-                    update.encode() if update is not None else None)
-        return None
-
-    def projection_freshness(self, raw):
-        self.check()
-        return self.projections.get(raw)
-
-    def account_freshness(self,state,installation,epoch):
-        self.check()
-        if ((installation,epoch) == (self.binding.portal_id,self.binding.epoch_id)
-                and (state.account_id,state.publisher_id) in self.fixture.accounts
-                and state.enabled and not state.local_deny):
-            current = [e for e in self.events.values() if e["event_type"] in ("authorization.snapshot","account.disable")
-                       and e["payload"]["account_id"] == state.account_id]
-            if not current and state.revision == 1:
-                return self.freshness
-            if current and current[-1]["event_type"] == "authorization.snapshot":
-                data = current[-1]["payload"]
-                if (state.revision,state.role,state.group_id) == (data["auth_revision"],data["role"],data["group_id"]):
-                    expiry = datetime.fromisoformat(data["expires_at"])
-                    return replace(self.freshness,expires_at=min(expiry,self.freshness.expires_at))
-        return None
-
-    def verify_account_event(self,raw,command,installation,epoch):
-        self.check()
-        event = self.events.get(raw)
-        return (event is not None and event["event_id"] in self.snapshot["directory_admin"]
-                and (installation,epoch) == (self.binding.portal_id,self.binding.epoch_id)
-                and event["payload"]["account_id"] == command.account_id
-                and event["payload"]["auth_revision"] == command.revision)
-
-    def verify_group_projection(self,raw):
-        self.check()
-        event = self.events.get(raw)
-        if event is None:
-            return None
-        group = event["payload"]["group_id"]
-        current = [e for e in self.events.values() if e["event_type"] == "group.status.project"
-                   and e["payload"]["group_id"] == group]
-        if current and current[-1] == event and event["event_id"] in self.snapshot["directory_admin"]:
-            return DesktopEvidence(self.freshness)
-        return None
-
-    def overdue_deadline(self,group_id,group_revision,publisher_id,card_id,loan_type,issued_date,as_of,cycle_start):
-        self.check()
-        if loan_type != "physical":
-            return None
-        loans = [e["payload"] for e in self.events.values() if e["event_type"] == "physical.loan.project"
-                 and (e["payload"]["publisher_id"],e["payload"]["card_id"],e["payload"]["issued_date"]) ==
-                     (publisher_id,card_id,issued_date)]
-        if not loans or (cycle_start is not None and loans[-1]["cycle_start"] != cycle_start):
-            return None
-        cycle_start = loans[-1]["cycle_start"]
-        deadline = overdue_on(cycle_start)-timedelta(days=1)
-        return OverdueDeadline(group_id,group_revision,publisher_id,card_id,loan_type,issued_date,
-                               cycle_start,as_of,deadline.isoformat(),DESKTOP_CALENDAR_RULE,1,1,self.freshness)
-
-    def verify_state(self,state):
-        self.check()
-        return state == self.hello_state()
-
-    def verify_applied_prefix(self, receipts):
-        self.check()
-        return receipts == tuple((event["stream_sequence"],event["event_id"],digest(event))
-                                 for event in self.snapshot["events"])
-
-    def hello_state(self):
-        s = self.snapshot["state"]
-        return dict(guard=dict(state="intact",guard_revision=s["guard_revision"],
-                               commit_watermark=s["commit_watermark"],journal_head_sha256=s["journal_head_sha256"]),
-                    outbound=dict(stream_id=self.desktop_stream,sequence=s["stream_sequence"]),
-                    inbound=dict(stream_id=self.portal_stream,sequence=0))
 
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
@@ -383,9 +208,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 paper_removed=removed if digital else False,auth_revision=None if digital else 1)
 
     def witness(self):
-        window = self.deadlines.capture(self.now,self.now+60)
-        snapshot = capture_synthetic_snapshot(self.store,self.desktop,self.client,self.credential)
-        return CommittedSource(self,snapshot,window)
+        return CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+            registry=self.registry,binding=self.binding,credential_id=self.credential,
+            desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+            ib_enabled=self.ib_enabled)
 
     def sync_message(self, endpoint, body):
         return dict(contract_version=self.binding.contract_version,installation_id=self.binding.desktop_id,
@@ -1197,8 +1023,15 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.stage(self.digital,digital=True)
         source = self.witness()
         before = self.snapshot_portal()
-        source.after_verify = lambda:setattr(self,"ticks",self.ticks+61)
-        with self.assertRaises((ValueError,AccessDenied)):
+        verify = source.verify_desktop
+
+        def expire_after_verify(raw):
+            proof = verify(raw)
+            self.ticks += 61
+            return proof
+
+        with patch.object(source,"verify_desktop",side_effect=expire_after_verify), \
+                self.assertRaises((ValueError,AccessDenied)):
             self.deliver(source,self.exchange(source,1,3))
         self.assertEqual(self.snapshot_portal(),before)
         self.assertFalse(self.inbox.pending.exists())
@@ -1888,7 +1721,26 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         external = self.store.db.execute("SELECT object_id FROM d20_objects WHERE module='loans' AND local_id=?",(loan["id"],)).fetchone()[0]
         return dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
 
+    def test_d66_witness_capture_requires_current_socket_and_exact_stream(self):
+        from distrikt.app.peer_binding import PeerDenied
+
+        self.stage(self.digital,digital=True)
+        args = dict(store=self.store,desktop=self.desktop,connection=self.client,
+                    registry=self.registry,binding=self.binding,credential_id=self.credential,
+                    desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts)
+        proof = CommittedSource.capture(**args)
+        self.assertEqual(proof.check(),proof.freshness.expires_at)
+        with self.assertRaises(AccessDenied):
+            CommittedSource.capture(**(args | {"desktop_stream": uid()}))
+        self.client.close()
+        with self.assertRaises(PeerDenied):
+            CommittedSource.capture(**args)
+
     def test_d66_c64_offline_return_interrupted_import_and_lost_ack(self):
+        # The local CLI runs this same regression with the same isolated fixture.
+        self.rehearsal_summary = self.exercise_d66_offline_lifecycle()
+
+    def exercise_d66_offline_lifecycle(self):
         self.stage(self.digital,digital=True)
         source = self.witness()
         self.deliver(source,self.exchange(source,1,3))
@@ -1989,6 +1841,16 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 "ON e.event_id=o.event_id WHERE e.stream_sequence<=3 ORDER BY e.stream_sequence").fetchall(),history)
             self.assertEqual(db.execute("SELECT count(*) FROM c64_closures WHERE release_event_id IS NOT NULL"
                 ).fetchone(),(1,))
+
+        # Report only verified, non-identifying outcomes. Never export fixture keys,
+        # database locations, recorded envelopes, IDs or auth/session data.
+        return {
+            "desktop_issue": "delivered",
+            "portal_actions": [e["event_type"] for e in events],
+            "desktop_imported_actions": len(imported[:3]),
+            "desktop_completions": len(self.store.all("completions")),
+            "reservation": "released_to_desktop",
+        }
 
     def test_d66_c65_mixed_journal_and_admin_rejection_after_return(self):
         self.stage(self.digital,digital=True)

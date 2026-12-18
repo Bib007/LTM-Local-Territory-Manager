@@ -11,7 +11,7 @@ const uuidRE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const uuid4RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hexRE = /^[0-9a-f]{64}$/;
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:true});
-const domain = new Set('me cards.available cards.mine cards.detail cards.s12 cards.claim loans.retain loans.return loans.physical.retain requests.status groups.mine groups.proposals groups.publisher.propose statistics.congregation ib.address.reports ib.note.requests ib.delete.requests ib.date.requests ib.cases ib.cases.mine ib.entries'.split(' '));
+const domain = new Set('me cards.available cards.mine cards.detail cards.s12 cards.claim loans.retain loans.return loans.physical.retain requests.status groups.mine groups.proposals groups.publisher.propose groups.publisher.fixture.receipt statistics.congregation ib.address.reports ib.note.requests ib.delete.requests ib.date.requests ib.cases ib.cases.mine ib.entries'.split(' '));
 
 function require(ok) { if (!ok) throw new Error('DENIED'); }
 function exact(obj, names) {

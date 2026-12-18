@@ -86,12 +86,14 @@ def browser_bundle():
     return result.stdout
 
 
-def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_proposals=False, portal_statistics=False, portal_combined=False):
+def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_proposals=False, portal_statistics=False, portal_combined=False, portal_proposal_delivery=False):
     import uvicorn
     from portal.app import create_app
     from portal.config import PortalConfig
     from portal.fixtures import generate
 
+    if portal_proposal_delivery and not portal_proposals:
+        raise ValueError("Leveringsprøven kræver den eksplicitte fiktive gruppeprøve.")
     if portal_login and not https:
         raise ValueError("Portal-login kræver den eksplicitte HTTPS-prøve.")
     if portal_proposals and (not portal_login or portal_ib):
@@ -149,15 +151,26 @@ def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_p
         if portal_login:
             from portal import content_profile
             from portal.fixture_login import local_fixture_login
+            acknowledged = {}
+            def observed(proposal_id):
+                return acknowledged["read"](proposal_id)
+
             login = stack.enter_context(local_fixture_login(config, with_card=not (portal_proposals or portal_statistics),
                                                             with_ib=portal_ib, with_proposals=portal_proposals,
-                                                            with_statistics=portal_statistics or portal_combined))
+                                                            with_statistics=portal_statistics or portal_combined,
+                                                            proposal_receipt=observed if portal_proposal_delivery else None))
             descriptor = login.transport.descriptor()
             info.update(portal_login=True, portal_ib=login.has_ib, portal_invitation=login.invitation,
                         portal_statistics=login.has_statistics,
                         portal_role='Fiktiv gruppeassistent' if login.has_proposals else 'Fiktiv forkynder',
                         portal=descriptor["origin"] + "/#fixture-key=" + content_profile.digest(descriptor))
-            app = create_app(config=config, synthetic_login=login, synthetic_bundle=bundle)
+            if portal_proposal_delivery:
+                from portal.fixture_proposal_delivery import VERSION, local_proposal_delivery
+                desktop.fixture_proposal_inbox, acknowledged["read"] = stack.enter_context(
+                    local_proposal_delivery(login, Path(root)))
+                info["proposal_delivery"] = VERSION
+            app = create_app(config=config, synthetic_login=login, synthetic_bundle=bundle,
+                             synthetic_proposal_delivery=portal_proposal_delivery)
         else:
             app = create_app(config=config)
 
@@ -184,10 +197,14 @@ if __name__ == "__main__":
     parser.add_argument("--https", action="store_true", help="Use ephemeral loopback Portal HTTPS")
     parser.add_argument("--portal-login", action="store_true", help="Enable only the fictional publisher's passkey flow")
     parser.add_argument("--portal-ib", action="store_true", help="Enable protected fictional IB on the test card")
+    parser.add_argument("--portal-proposal-delivery", action="store_true",
+                        help="Deliver fictional proposals to the private Desktop test inbox")
     parser.add_argument('--portal-proposals', action='store_true', help='Enable the fictional group assistant instead of card/IB')
     parser.add_argument("--portal-statistics", action="store_true", help="Enable only fictional congregation totals")
     parser.add_argument("--portal-combined", action="store_true", help="Combine fictional cards and totals in one signed-in test")
     args = parser.parse_args()
+    if args.portal_proposal_delivery and not args.portal_proposals:
+        parser.error("--portal-proposal-delivery requires --portal-proposals")
     if args.portal_ib and not args.portal_login:
         parser.error("--portal-ib requires --portal-login")
     if args.portal_login and not args.https:
@@ -200,4 +217,4 @@ if __name__ == "__main__":
         parser.error("--portal-combined requires --portal-login without --portal-proposals or --portal-statistics")
     start(args.fixture, https=args.https, portal_login=args.portal_login, portal_ib=args.portal_ib,
           portal_proposals=args.portal_proposals, portal_statistics=args.portal_statistics,
-          portal_combined=args.portal_combined)
+          portal_combined=args.portal_combined, portal_proposal_delivery=args.portal_proposal_delivery)

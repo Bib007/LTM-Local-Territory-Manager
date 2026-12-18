@@ -688,6 +688,12 @@ const SettingsViewDrafts={
 function portalSetupSettings(cfg){
  const setup=cfg.portal_setup;
  if(!setup)return '';
+ const fictional=Array.isArray(cfg.fixture_proposal_inbox)?`<section class="settingsSection" data-fixture-proposal-inbox>
+ <h3>${ui('Fiktive forslag modtaget i Desktop')}</h3>
+ <p class="hint">${ui('Kun en modtagelseskvittering. Ingen personer er oprettet eller godkendt.')}</p>
+ <ul>${cfg.fixture_proposal_inbox.map(row=>`<li><strong>${esc(row.name)}</strong> · ${esc(row.reason)}</li>`).join('')}</ul>
+ </section>`:'';
+
  const last=setup.last_probe==='verified'?ui('Seneste test bekræftede forbindelsen.'):
   setup.last_probe==='unreachable'?ui('Portal svarede ikke ved seneste test.'):
   setup.last_probe==='unverified'?ui('Forbindelsen kunne ikke bekræftes ved seneste test.') : '';
@@ -700,7 +706,7 @@ function portalSetupSettings(cfg){
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
- <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}`}</section>`;
+ <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}`}</section>${fictional}`;
 }
 async function testPortalConnection(button){
  const output=button.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
