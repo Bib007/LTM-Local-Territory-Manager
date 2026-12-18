@@ -76,7 +76,7 @@ Forsiden uden `--portal-login` har fortsat ingen aktiv login- eller B62-rute.
 Efter login kan du hente **Ledige kort**, vælge TEST-001 og bekræfte
 udlevering. Find det derefter i **Mine distrikter**. Kortets omrids er
 opdigtet og uden adresser. S-12-forsiden er et simpelt fiktivt testdokument;
-bagsiden er ikke med. Du kan melde gennemgået og beholde kortet eller aflevere
+bagsiden kan kun vælges i den beskyttede fiktive IB-prøve. Du kan melde gennemgået og beholde kortet eller aflevere
 det. Kvitteringerne betyder **gemt i Portal**, ikke **synkroniseret med Desktop**.
 Denne prøve simulerer den forudgående Desktop-reservation med fast, fiktivt
 opstartsbevis. Den foregiver ikke at have sendt eller modtaget en virkelig
@@ -86,7 +86,7 @@ Tilføj `--portal-ib` til loginprøven, hvis du vil afprøve den beskyttede
 IB-visning. Kun eget aktive fiktive digitale kort viser den godkendte
 eksempeladresse og dato. Fiktive noter går i Portal-køen og afventer
 administrator; startprøven har endnu ingen Desktop-behandling af dem.
-S-12-bagsiden er fortsat lukket. Den almindelige IB-indstilling forbliver
+S-12-bagsiden med virkelige data er fortsat lukket. Den almindelige IB-indstilling forbliver
 slået fra, også når den beskyttede prøve er valgt. Brug ikke faktiske
 adresser eller noter.
 
@@ -100,3 +100,13 @@ eller sletning; den oprindelige adresse og dato gælder fortsat, mens sagen
 afventer. Brug **Hent adresser igen** ved en udløbet reference eller
 uafklaret afsendelse. Adresse C kan indberettes og vises derefter som
 **Afventer Desktop**, ikke som endeligt godkendt.
+
+
+Vælg **Vis S-12-bagside** i kortvisningen, når den fiktive IB-prøve er valgt.
+Forsiden og bagsiden vises én ad gangen. Bagsiden viser kun godkendte
+fiktive adresser og datoer på eget aktive digitale kort, ikke sager, noter,
+rå referencer eller afventende indberetninger. Der dannes ingen downloadfil.
+Når du lukker siden, skifter kort, åbner stor kortvisning eller logger ud,
+ryddes bagsiden. Portalens eksisterende IB-panel til indberetninger og
+godkendelser er uændret. G02 og godkendt levering med rigtige oplysninger
+er fortsat åbne.
