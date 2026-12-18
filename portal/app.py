@@ -117,6 +117,11 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
         @app.get("/fixture-sign-in")
         async def fixture_sign_in():
             return JSONResponse({"account_id": synthetic_login.account_id,
-                                 "descriptor": synthetic_login.transport.descriptor()})
+                                 "descriptor": synthetic_login.transport.descriptor(),
+                                 "has_card": synthetic_login.has_card})
+
+        @app.get("/s12-front.mjs")
+        async def fixture_front():
+            return FileResponse(FRONTEND / "s12-front.mjs", media_type="text/javascript")
 
     return app

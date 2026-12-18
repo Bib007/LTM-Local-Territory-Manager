@@ -143,7 +143,7 @@ def start(profile, *, https=False, portal_login=False):
         if portal_login:
             from portal import content_profile
             from portal.fixture_login import local_fixture_login
-            login = stack.enter_context(local_fixture_login(config))
+            login = stack.enter_context(local_fixture_login(config, with_card=True))
             descriptor = login.transport.descriptor()
             info.update(portal_login=True, portal_invitation=login.invitation,
                         portal=descriptor["origin"] + "/#fixture-key=" + content_profile.digest(descriptor))

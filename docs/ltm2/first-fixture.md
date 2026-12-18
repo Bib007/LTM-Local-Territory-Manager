@@ -34,8 +34,9 @@ er testposter uden adresse- eller kortgeometri.
   funktionen er slået fra på en frisk start, og at opt-in kun åbner opsætningen.
 - **Portal:** Den eksisterende lokale Portal-forside åbner. Dens lager er
   adskilt fra Desktop-lageret. Den valgfri loginprøve nedenfor har én fiktiv
-  forkynderkonto. Udlevering, IB, aflevering og synkronisering er endnu ikke
-  koblet på denne opstart.
+  forkynderkonto og ét klart fiktivt digitalt kort. Udlevering, kortvisning,
+  fiktiv S-12-forside, gennemgang og aflevering er koblet til Portals eget
+  lager. IB og synkronisering med Desktop er ikke koblet på denne opstart.
 - **Senere:** Brug [E67-mobiltjeklisten](E67-mobile-check.md) først på en samlet
   kandidat med godkendt, enhedstilgængelig HTTPS. S-12-bagsiden med IB forbliver
   lukket. Der er ikke testet på fysisk HAOS, iPhone eller Android.
@@ -67,3 +68,15 @@ terminalen, opret en adgangsnøgle, log ud og log ind igen. Ingen mail sendes.
 Luk og genstart for at få en ny invitation; kun denne prøvekørsels konti
 forsvinder ved nulstilling. En ny kørsel kan ikke bruge den gamle invitation.
 Forsiden uden `--portal-login` har fortsat ingen aktiv login- eller B62-rute.
+
+
+### Ét fiktivt digitalt udlån
+
+Efter login kan du hente **Ledige kort**, vælge TEST-001 og bekræfte
+udlevering. Find det derefter i **Mine distrikter**. Kortets omrids er
+opdigtet og uden adresser. S-12-forsiden er et simpelt fiktivt testdokument;
+bagsiden er ikke med. Du kan melde gennemgået og beholde kortet eller aflevere
+det. Kvitteringerne betyder **gemt i Portal**, ikke **synkroniseret med Desktop**.
+Denne prøve simulerer den forudgående Desktop-reservation med fast, fiktivt
+opstartsbevis. Den foregiver ikke at have sendt eller modtaget en virkelig
+Desktop-kvittering.

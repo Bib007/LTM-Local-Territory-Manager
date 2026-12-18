@@ -44,6 +44,27 @@ class LocalFixtureLogin(unittest.TestCase):
             )
         self.assertFalse(path.exists())
 
+    def test_card_opt_in_seeds_only_one_guarded_digital_reservation(self):
+        import sqlite3
+        from contextlib import closing
+
+        with local_fixture_login(self.config(), with_card=True) as auth:
+            self.assertTrue(auth.has_card)
+            with closing(sqlite3.connect(auth.path)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM c17_material").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_loans").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_outbox").fetchone()[0], 0)
+                self.assertNotIn(b"IB", db.execute("SELECT detail FROM c17_material").fetchone()[0])
+            class Clock:
+                transport = auth.transport
+
+                @staticmethod
+                def clock():
+                    return datetime.now(timezone.utc)
+            pre_auth = Client(Clock())
+            pre_auth.begin()
+            self.assertNotIn("cards", pre_auth.send("cards.available", {}) or {})
+
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
                        self.config(persistent_slot="not-allowed"), None):
@@ -114,12 +135,31 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Verify invitation").click()
                     page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
                     page.get_by_role("button", name="Continue on this device").click()
-                    page.get_by_text("Sign-in confirmed. This test does not display territory data.").wait_for()
+                    page.get_by_text("Sign-in confirmed.", exact=True).wait_for()
                     page.get_by_role("button", name="Sign out of the test").click()
                     page.get_by_text("Test sign-in ended.").wait_for()
                     page.get_by_role("button", name="Sign in with a passkey").click()
                     page.get_by_role("button", name="Continue on this device").click()
-                    page.get_by_text("Sign-in confirmed. This test does not display territory data.").wait_for()
+                    page.get_by_text("Sign-in confirmed.", exact=True).wait_for()
+                    page.get_by_role("button", name="Load available territories").click()
+                    page.get_by_role("button", name="Take territory", exact=False).click()
+                    page.get_by_role("button", name="Cancel", exact=True).click()
+                    page.get_by_text("You have no active territories.").wait_for()
+                    page.get_by_role("button", name="Take territory", exact=False).click()
+                    page.get_by_role("button", name="Confirm assignment").click()
+                    page.get_by_text("The territory is saved in Portal. Desktop syncs separately.").wait_for()
+                    page.get_by_role("button", name="View map", exact=False).click()
+                    page.get_by_role("button", name="Show S-12 front").click()
+                    page.locator("[data-front-view] canvas").wait_for()
+                    page.get_by_role("button", name="Back to My territories", exact=True).click()
+                    self.assertEqual(page.locator("[data-front-view] canvas").count(), 0)
+                    page.get_by_role("button", name="Report completed and keep territory", exact=False).click()
+                    page.get_by_role("button", name="Confirm completion").click()
+                    page.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.").wait_for()
+                    page.get_by_role("button", name="Return territory", exact=False).click()
+                    page.get_by_role("button", name="Confirm return").click()
+                    page.get_by_text("The return is saved in Portal. Desktop sync happens separately.").wait_for()
+                    page.get_by_text("You have no active territories.").wait_for()
                     page.get_by_role("button", name="Sign out of the test").click()
                     page.get_by_text("Test sign-in ended.").wait_for()
                     self.assertNotIn(code, page.url)
