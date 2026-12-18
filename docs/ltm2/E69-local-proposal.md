@@ -17,5 +17,7 @@ anmodning er gemt i Portals isolerede prøvelager. Den er ikke leveret,
 godkendt eller anvendt i Desktop. Der oprettes ingen konto, invitation
 eller person automatisk. Log ud for at rydde formularen; stop med Ctrl+C
 for at fjerne prøveinstallationen. Denne tilstand har ikke kort- eller
-IB-funktioner og kan ikke kombineres med `--portal-ib`. Den afprøver
-heller ikke gruppeliste, statistik eller sikker levering til Desktop.
+IB-funktioner og kan ikke kombineres med `--portal-ib`. Gruppelisten viser kun denne fiktive gruppes 21 medlemmer i standarddatasættet,
+også personer uden konto. Prøv papirfilteret og den overskredne eksempeludlevering
+for TEST-002. Listen ryddes ved logout. Statistik og sikker levering til Desktop
+afprøves ikke her.

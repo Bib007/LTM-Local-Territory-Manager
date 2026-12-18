@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from . import content_profile as p
-from .access_policy import Freshness, Projection
+from .access_policy import Freshness
 from .account_administration import AccountAdministration, AccountCommand
 from .config import PortalConfig
 from .content_transport import ContentTransport, ServerKeys
@@ -91,19 +91,10 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         if with_proposals:
             from .publisher_proposals import SyntheticPublisherProposalQueue
 
-            def group_projection(group_id):
-                now = datetime.now(timezone.utc)
-                if (group_id != group or not started <= now < valid_until
-                        or not db.execute("SELECT 1 FROM groups WHERE group_id=?", (group,)).fetchone()):
-                    return None
-                fresh = Freshness(installation, epoch, started, valid_until, True,
-                                  clock_skew_seconds=0)
-                data = {"projection_version": "1.0.0", "group_revision": 1,
-                        "group_id": group, "as_of": now.date().isoformat(),
-                        "overdue_days": 31}
-                return Projection(data, 1, fresh, True)
+            from .fixture_group import compose_group_fixture
 
-            authority.group = group_projection
+            routes = compose_group_fixture(db, authority, group=group, installation=installation,
+                                           epoch=epoch, started=started, valid_until=valid_until)
             proposals = SyntheticPublisherProposalQueue(db, synthetic_enabled=True)
         if with_card:
             from .fixture_cards import seed_digital_card
