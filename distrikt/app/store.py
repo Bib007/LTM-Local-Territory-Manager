@@ -1119,6 +1119,9 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             origin = browser_origin(data['origin'])
             if config.get('portal_browser_origin') != origin:
                 config['portal_browser_origin'] = origin
+                # A switch away and back still invalidates the previously
+                # observed configuration and any unfinished connection check.
+                config['portal_setup_generation'] = config.get('portal_setup_generation', 0) + 1
                 self.put('settings', config)
             return {'state': 'setup', 'origin': origin}
         if action == 'settings.save':

@@ -204,6 +204,41 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.server.portal_transport_probe = None
         self.assertEqual(probe(self.admin)['result'], {'transport': 'unavailable'})
 
+    def test_f31_origin_switch_and_return_invalidates_manual_probe(self):
+        def set_address(origin):
+            self.change(self.admin, self.state(self.admin), 'portal.setup.address', {'origin': origin})
+
+        def setup():
+            return self.state(self.admin)['settings']['portal_setup']
+
+        def probe():
+            return self.value('/api/portal/connection-test', {}, self.admin)
+
+        original = 'https://fictional.example.test'
+        alternate = 'https://alternate.example.test'
+        self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+        set_address(original)
+        self.server.portal_transport_probe = lambda: 'verified'
+        self.assertEqual(probe()['result'], {'transport': 'verified'})
+        set_address(original)
+        self.assertEqual(setup()['last_probe'], 'verified')
+        set_address(alternate)
+        self.assertNotIn('last_probe', setup())
+        set_address(original)
+        self.assertNotIn('last_probe', setup())
+
+        def change_and_return():
+            set_address(alternate)
+            set_address(original)
+            return 'verified'
+
+        self.server.portal_transport_probe = change_and_return
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            probe()
+        self.assertEqual(stale.exception.code, 403)
+        self.assertEqual(setup()['origin'], original)
+        self.assertNotIn('last_probe', setup())
+
     def test_f31_pause_preserves_setup_but_requires_a_fresh_manual_probe(self):
         def change(action, data=None):
             return self.change(self.admin, self.state(self.admin), action, data or {})
