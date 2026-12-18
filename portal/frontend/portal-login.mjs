@@ -682,11 +682,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (statsOpen||!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead || availableRead) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
-    mineRows = []; mineState = 'mineLoading'; paint();
+    mineRows = []; mineState = 'mineLoading';
     const controller = new AbortController();
     mineAbort = controller;
     const read = Promise.resolve().then(() => current.send('cards.mine', {}, undefined, controller.signal));
+    // Expose loading controls only after the shared B62 connection is
+    // reserved. In combined mode an early statistics click must wait,
+    // not look enabled and then get silently ignored by the read guard.
     mineRead = read;
+    paint();
     const limit = setTimeout(() => controller.abort(), 10000);
     try {
       const out = await read;
