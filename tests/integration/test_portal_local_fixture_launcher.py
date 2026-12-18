@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 import re
 import selectors
 import signal
@@ -25,7 +26,9 @@ class FixtureLauncher(unittest.TestCase):
             ), timeout=8)
 
         passwords = []
-        for secure in (False, True):
+        old_trust = None
+        old_fingerprint = None
+        for secure in (False, True, True):
             args = ["--https"] if secure else []
             process = subprocess.Popen(
                 [sys.executable, "-u", "scripts/start_ltm2_fixture.py", *args], cwd=ROOT,
@@ -56,6 +59,19 @@ class FixtureLauncher(unittest.TestCase):
                     self.assertIsInstance(denied_cert.exception.reason,
                                           ssl.SSLCertVerificationError)
                     tls = ssl.create_default_context(cafile=str(cert))
+                    if old_trust is not None:
+                        self.assertNotEqual(old_fingerprint, ready["portal_tls"]["sha256"])
+                        with self.assertRaises(URLError) as denied_old_cert:
+                            request(ready["portal"], "/health", tls=old_trust)
+                        self.assertIsInstance(denied_old_cert.exception.reason,
+                                              ssl.SSLCertVerificationError)
+                    old_trust = tls
+                    old_fingerprint = ready["portal_tls"]["sha256"]
+                    # Both names are declared in the local certificate. Keep
+                    # the identical host port and never resolve any LAN name.
+                    local = urlsplit(ready["portal"])
+                    with request(f"https://localhost:{local.port}", "/health", tls=tls) as response:
+                        self.assertEqual(json.load(response)["status"], "ok")
                 else:
                     self.assertIsNone(ready["portal_tls"])
                 with request(ready["portal"], "/health", tls=tls) as response:
@@ -108,4 +124,4 @@ class FixtureLauncher(unittest.TestCase):
             for key, path in (("desktop", "/api/ping"), ("portal", "/health")):
                 with self.assertRaises(URLError):
                     request(ready[key], path)
-        self.assertNotEqual(*passwords)
+        self.assertEqual(len(set(passwords)), len(passwords))
