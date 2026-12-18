@@ -184,9 +184,10 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
+      || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal || showMine || showAvailable))
       || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
       || (readS12Back !== null && (typeof readS12Back !== 'function' || !renderS12 || !mountIbList))
@@ -210,6 +211,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
+    ${mountStatistics ? '<section class="mine-territories" data-fixture-stats hidden></section>' : ''}
     <p data-auth-status role="status" tabindex="-1"></p>
     ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
       <h2 id="available-territories-title" data-auth-copy="available"></h2>
@@ -274,7 +276,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
-  const proposalRoot=q('[data-proposal]');
+  const proposalRoot=q('[data-proposal],[data-fixture-stats]');
+  const mountFixturePanel=mountProposal??mountStatistics;
+  const fixtureOps=mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose'];
   let proposalPanel=null,proposalPending=null;
   const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
@@ -394,8 +398,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     logout.hidden = stage !== 'confirmed';
     if (proposalRoot) {
       if (stage==='confirmed' && !proposalPanel) {
-        proposalPanel=mountProposal(proposalRoot,{language:lang, send(operation,payload){
-          if (stage!=='confirmed' || !client || proposalPending || !['groups.mine','groups.publisher.propose'].includes(operation))
+        proposalPanel=mountFixturePanel(proposalRoot,{language:lang, send(operation,payload){
+          if (stage!=='confirmed' || !client || proposalPending || !fixtureOps.includes(operation))
             throw new Error('No current proposal session');
           const pending=client.send(operation,payload);
           proposalPending=pending;

@@ -118,3 +118,9 @@ Start en separat kørsel med `--https --portal-login --portal-proposals`.
 Se [prøven med forkynderforslag](E69-local-proposal.md). Denne tilstand er
 ikke den almindelige forkynders kort- og IB-prøve. Forslag bekræftes kun
 som gemt i Portal; der er ingen levering til Desktop eller rigtig mail.
+
+### Fiktive menighedstal
+
+Start en separat kørsel med `--https --portal-login --portal-statistics`.
+[Statistikprøven](E69-local-statistics.md) viser faste, fiktive totaler uden
+filtre. Den er hverken koblet til Desktop eller godkendt til rigtige data.

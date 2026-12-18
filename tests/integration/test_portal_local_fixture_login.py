@@ -163,7 +163,10 @@ class FixtureLoginBrowser(unittest.TestCase):
     def test_group_proposal_from_real_launcher(self):
         self.launch_portal_flow(proposals=True)
 
-    def launch_portal_flow(self, *, proposals):
+    def test_statistics_from_real_launcher(self):
+        self.launch_portal_flow(proposals=False, statistics=True)
+
+    def launch_portal_flow(self, *, proposals, statistics=False):
         import base64
         import hashlib
         import json
@@ -177,9 +180,10 @@ class FixtureLoginBrowser(unittest.TestCase):
         from playwright.sync_api import sync_playwright
 
         repo = Path(__file__).resolve().parents[2]
+        mode = "--portal-statistics" if statistics else ("--portal-proposals" if proposals else "--portal-ib")
         child = subprocess.Popen(
             [sys.executable, "-u", "scripts/start_ltm2_fixture.py", "--fixture", "load" if proposals else "small",
-             "--https", "--portal-login", "--portal-proposals" if proposals else "--portal-ib"], cwd=repo, stdout=subprocess.PIPE,
+             "--https", "--portal-login", mode], cwd=repo, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True)
         try:
             with selectors.DefaultSelector() as selector:
@@ -189,7 +193,7 @@ class FixtureLoginBrowser(unittest.TestCase):
             self.assertTrue(line, "fixture did not produce its ready record")
             ready = json.loads(line)
             self.assertIs(ready["portal_login"], True)
-            self.assertIs(ready["portal_ib"], not proposals)
+            self.assertIs(ready["portal_ib"], not (proposals or statistics))
             self.assertIs(ready["sync"], False)
             cert = x509.load_pem_x509_certificate(Path(ready["portal_tls"]["certificate"]).read_bytes())
             key = cert.public_key().public_bytes(serialization.Encoding.DER,
@@ -224,13 +228,24 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
                     page.get_by_role("button", name="Continue on this device").click()
                     expected_login = ("Sign-in confirmed. This test does not display territory data."
-                                      if proposals else "Sign-in confirmed.")
+                                      if proposals or statistics else "Sign-in confirmed.")
                     page.get_by_text(expected_login, exact=True).wait_for()
                     page.get_by_role("button", name="Sign out of the test").click()
                     page.get_by_text("Test sign-in ended.").wait_for()
                     page.get_by_role("button", name="Sign in with a passkey").click()
                     page.get_by_role("button", name="Continue on this device").click()
                     page.get_by_text(expected_login, exact=True).wait_for()
+                    if statistics:
+                        stats = page.locator("[data-fixture-stats]")
+                        stats.get_by_role("heading", name="Congregation statistics").wait_for()
+                        self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120"])
+                        self.assertEqual(stats.locator("input, select, button, a").count(), 0)
+                        self.assertNotIn("TEST-PUBLISHER", stats.inner_text())
+                        page.get_by_role("button", name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        self.assertFalse(stats.is_visible())
+                        self.assertEqual(stats.locator("dd").count(), 0)
+                        return
                     if proposals:
                         self.assertEqual((ready["publishers"], ready["groups"]), (126, 6))
                         self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
