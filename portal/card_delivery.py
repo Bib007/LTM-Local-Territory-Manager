@@ -540,6 +540,18 @@ class ProtectedCardDelivery(Reservations):
                                       (*proofs,final.freshness),final_checks=final_checks)
 
 
+    @classmethod
+    def _retain_body(cls, raw, *, physical):
+        data = profile.loads(raw)
+        require(type(data) is dict and REQUEST_KEYS | {"idempotency_key"} <= data.keys()
+                and data.keys() <= REQUEST_KEYS | {"idempotency_key","completion_date"})
+        binding = cls._body(profile.canonical({k:data[k] for k in REQUEST_KEYS}))
+        profile.uuid(data["idempotency_key"],random=True)
+        require((binding["generation"] is None) == physical)
+        if "completion_date" in data:
+            day(data["completion_date"])
+        return binding,data
+
     def _retain_request(self, session, evidence, *, physical):
         operation = "loans.physical.retain" if physical else "loans.retain"
         require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
@@ -550,15 +562,8 @@ class ProtectedCardDelivery(Reservations):
                 and self._clock().timestamp() < evidence.expires_at)
         uuid(evidence.request_id)
         uuid(evidence.operation_id)
-        data = profile.loads(evidence.body)
-        require(type(data) is dict and REQUEST_KEYS | {"idempotency_key"} <= data.keys()
-                and data.keys() <= REQUEST_KEYS | {"idempotency_key","completion_date"})
-        binding = self._body(profile.canonical({k:data[k] for k in REQUEST_KEYS}))
-        profile.uuid(data["idempotency_key"],random=True)
-        require(binding["auth_revision"] == session.auth_revision
-                and (binding["generation"] is None) == physical)
-        if "completion_date" in data:
-            day(data["completion_date"])
+        binding,data = self._retain_body(evidence.body,physical=physical)
+        require(binding["auth_revision"] == session.auth_revision)
         return binding,data
 
     def _retain_receipt(self, session, evidence, data, kind):
@@ -739,5 +744,13 @@ class ProtectedCardDelivery(Reservations):
             self._return_body(body)
             return True
         routes["loans.return"] = Route(validate_return, guarded(self.return_loan), guarded(self.retry_return))
+        def validate_retain(body):
+            self._retain_body(body,physical=False)
+            return True
+        def retain_digital(policy, session, evidence):
+            checks = []
+            result = self.retain_loan(policy,session,evidence,physical=False,final_checks=checks)
+            return ProtectedResult(result,lambda: min(verify() for verify in checks))
+        routes["loans.retain"] = Route(validate_retain, retain_digital, retain_digital)
         return {**routes, "cards.detail": Route(validate, self.deliver, self.deliver),
                 "cards.s12": Route(validate, self.deliver, self.deliver)}

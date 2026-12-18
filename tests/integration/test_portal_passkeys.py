@@ -593,7 +593,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,createReadyClient:async()=>{
+                            accountId,showMine:true,showMap:true,showActions:true,createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
                               return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
                                 mineOps.push(op);
@@ -708,10 +708,44 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertNotIn(number,page.content())
                         page.get_by_role("button",name="Try again").click()
                         page.get_by_text("You have no active territories.").wait_for()
+                        self.assertFalse(page.get_by_role("button",name="Return territory",exact=False).is_visible())
                         self.assertNotIn(number,page.content())
                         self.assertFalse(set(page.evaluate("()=>mineOps")) &
                                          {"cards.detail","cards.s12","cards.available"})
                         self.assertEqual(page.evaluate("()=>[localStorage.length,sessionStorage.length]"),[0,0])
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        page.evaluate("()=>unmountLogin()")
+
+                        # E29 uses the actual encrypted digital loan lifecycle.
+                        digital,_,_=delivery.digital(index=3,claimed=False)
+                        digital_number=digital["card"]["base"]["number"]
+                        page.evaluate(init,args)
+                        self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
+                        claim=page.evaluate("body=>client.send('cards.claim',body)",delivery.body(digital))
+                        self.assertIn("loan_id",claim)
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                        sign_in(f.a,"normal")
+                        return_button=page.get_by_role("button",name="Return territory · Territory "+digital_number)
+                        retain_button=page.get_by_role("button",name="Report completed and keep territory · Territory "+digital_number)
+                        return_button.click()
+                        self.assertTrue(page.get_by_role("checkbox",name="Mark as completed").is_checked())
+                        page.get_by_role("button",name="Back to My territories",exact=True).click()
+                        self.assertNotIn("loans.return",page.evaluate("()=>mineOps"))
+                        retain_button.click()
+                        self.assertFalse(page.get_by_role("checkbox",name="Mark as completed").is_visible())
+                        page.get_by_role("button",name="Confirm completion",exact=True).click()
+                        receipt_line=page.locator("[data-loan-result]")
+                        receipt_line.wait_for()
+                        self.assertEqual(receipt_line.inner_text(),"The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.")
+                        return_button.click()
+                        self.assertTrue(page.get_by_role("checkbox",name="Mark as completed").is_checked())
+                        page.get_by_role("button",name="Confirm return",exact=True).click()
+                        page.get_by_text("The return is saved in Portal. Desktop sync happens separately.",exact=True).wait_for()
+                        return_button.wait_for(state="hidden")
+                        page.get_by_text("Territory "+number,exact=True).wait_for()
+                        ops=page.evaluate("()=>mineOps")
+                        self.assertEqual((ops.count("loans.retain"),ops.count("loans.return")),(1,1))
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
                         page.evaluate("()=>unmountLogin()")

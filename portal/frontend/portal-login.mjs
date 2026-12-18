@@ -60,6 +60,26 @@ const mapCopies = {
     instructions:'Drag to pan. Use arrow keys, plus and minus, or the controls to navigate.',
     tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
 };
+const actionCopies = {
+  da:{return:'Aflever kort',retain:'Meld gennemgået og behold kort',complete:'Markér som gennemgået',
+    confirmReturn:'Bekræft aflevering',confirmRetain:'Bekræft gennemgang',cancel:'Tilbage til Mine distrikter',
+    returnIntro:'Kortet afleveres direkte, og du mister adgangen til kortet.',
+    retainIntro:'Du melder distriktet gennemgået og beholder kortet.',
+    saving:'Afventer sikker kvittering fra Portal…',
+    returned:'Afleveringen er gemt i Portal. Synkronisering med Desktop sker særskilt.',
+    retained:'Gennemgangen er gemt i Portal, og du beholder kortet. Synkronisering med Desktop sker særskilt.',
+    problem:'Portal kunne ikke bekræfte ændringen. Kontrollér status, før du prøver igen.',
+    refresh:'Opdatér Mine distrikter'},
+  en:{return:'Return territory',retain:'Report completed and keep territory',complete:'Mark as completed',
+    confirmReturn:'Confirm return',confirmRetain:'Confirm completion',cancel:'Back to My territories',
+    returnIntro:'The territory is returned directly and you lose access to it.',
+    retainIntro:'You report the territory completed and keep it assigned.',
+    saving:'Waiting for a secure Portal receipt…',
+    returned:'The return is saved in Portal. Desktop sync happens separately.',
+    retained:'The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.',
+    problem:'Portal could not confirm the change. Check the status before trying again.',
+    refresh:'Refresh My territories'}
+};
 function cardMapBinding(row) {
   const out = Object.fromEntries(mapKeys.map(key=>[key,row[key]]));
   for(const key of ['card_id','loan_id']) if(typeof out[key]!=='string'||!uuid.test(out[key])) return null;
@@ -94,9 +114,9 @@ export function projectMapOutline(rings) {
     +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
-      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || (showMap && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -136,7 +156,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
         </svg>
       </div>
-    </section>` : ''}`;
+    </section>` : ''}
+    ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
+      <h2 id="territory-action-title" tabindex="-1"></h2>
+      <p data-loan-description></p>
+      <label><input type="checkbox" data-loan-complete checked> <span data-loan-copy="complete"></span></label>
+      <p data-loan-progress role="status"></p>
+      <button type="button" data-loan-confirm></button>
+      <button type="button" data-loan-cancel data-loan-copy="cancel"></button>
+    </section>
+    <p data-loan-result role="status" tabindex="-1" hidden></p>
+    <button type="button" data-loan-refresh hidden></button>` : ''}`;
   const q = key => root.querySelector(key);
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
@@ -147,6 +177,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
   let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},drag=null;
+  const actions=q('.territory-actions'), actionQuestion=q('#territory-action-title');
+  const actionDescription=q('[data-loan-description]'), actionComplete=q('[data-loan-complete]');
+  const actionProgress=q('[data-loan-progress]'), actionResult=q('[data-loan-result]');
+  const actionConfirm=q('[data-loan-confirm]'), actionCancel=q('[data-loan-cancel]');
+  const actionRefresh=q('[data-loan-refresh]');
+  let actionDraft=null,actionMessage='',actionRead=null,actionVersion=0;
   let client = null, options = null, expires = 0, timer = null, stage = 'idle', note = '', disposed = false;
 
   function paint() {
@@ -159,7 +195,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
     if (!mine) return;
-    mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow;
+    mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft;
     mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
     mineStatus.textContent = t[mineState] || '';
     mineRetry.hidden = mineState !== 'mineError';
@@ -171,14 +207,25 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const badge=document.createElement('span');
       label.textContent = `${t.territory} ${number}`; badge.textContent=t[type];
       row.append(label,badge);
-      if(binding){
+      if(binding&&showMap){
         const button=document.createElement('button'), mt=mapCopies[document.documentElement.lang==='en'?'en':'da'];
         button.type='button';button.dataset.mapIndex=String(index);button.textContent=mt.open;
         button.setAttribute('aria-label',mt.open+' · '+label.textContent);row.append(button);
       }
+      if(binding&&showActions&&type==='digital'){
+        const group=document.createElement('div'), at=actionLanguage();
+        group.className='territory-loan-choices';
+        for(const kind of ['return','retain']){
+          const button=document.createElement('button');button.type='button';button.dataset.loanChoice=kind;
+          button.dataset.loanIndex=String(index);button.textContent=at[kind];
+          button.disabled=!!(actionRead||mapRead||mineRead||actionMessage==='problem');
+          button.setAttribute('aria-label',at[kind]+' · '+label.textContent);group.append(button);
+        }
+        row.append(group);
+      }
       return row;
     }));
-    paintMap();
+    paintMap();paintActions();
   }
   function paintMap() {
     if (!map) return;
@@ -210,7 +257,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMap(row) {
-    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead) return;
+    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||actionDraft) return;
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
     mapAbort=controller;mapRow=row;mapState='loading';path='';paint();mapTitle.focus({preventScroll:true});
@@ -246,7 +293,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     paintMapTransform();
   }
   function clearMine() {
-    closeMap(false);
+    closeMap(false);clearActions();
     mineVersion++;
     mineAbort?.abort();
     mineRows = []; mineState = '';
@@ -258,7 +305,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMine() {
-    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead) return;
+    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
     mineRows = []; mineState = 'mineLoading'; paint();
@@ -279,9 +326,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         if (row?.status !== 'active' || typeof row.number !== 'string' ||
             !row.number.trim() || Array.from(row.number).length > 40 ||
             !['digital', 'physical'].includes(row.loan_type)) throw new Error('Unconfirmed assignment');
-        return {number:row.number,type:row.loan_type,binding:showMap?cardMapBinding(row):null};
+        return {number:row.number,type:row.loan_type,binding:(showMap||showActions)?cardMapBinding(row):null};
       });
       mineState = mineRows.length ? 'mineReady' : 'mineEmpty';
+      if(actionMessage==='problem') actionMessage='';
     } catch { if (live()) mineState = 'mineError'; }
     finally {
       clearTimeout(limit);
@@ -293,7 +341,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function returned(event) {
     if (!event.persisted || disposed || stage !== 'confirmed') return;
     const current = client;
-    const read=mineRead??mapRead;
+    const read=mineRead??mapRead??actionRead;
     if (read) read.catch(() => {}).finally(() => {
       if (client === current) loadMine();
     });
@@ -304,8 +352,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     options = null;
     expires = 0;
     clearMine();
-    const current = client, read = mineRead ?? mapRead;
-    client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;
+    const current = client, read = mineRead ?? mapRead ?? actionRead;
+    client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;actionRead=null;
     const discard = () => { try { current?.discard(); } catch {} };
     if (read) read.catch(() => {}).finally(discard);
     else discard();
@@ -392,7 +440,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     try {
       // The B62 client handles one request at a time. Hide rows immediately
       // and try to close the authenticated transport after the read finishes.
-      const pending=mineRead??mapRead;
+      const pending=mineRead??mapRead??actionRead;
       if (pending) await Promise.race([
         pending.catch(() => {}),
         new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
@@ -403,7 +451,84 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     } catch { if (!disposed) reset('uncertain'); }
     finally { clearTimeout(wait); }
   });
+  function actionLanguage() {
+    return actionCopies[document.documentElement.lang==='en'?'en':'da'];
+  }
+  function paintActions() {
+    if(!actions) return;
+    const t=actionLanguage();
+    actions.querySelectorAll('[data-loan-copy]').forEach(node=>{node.textContent=t[node.dataset.loanCopy];});
+    actions.hidden=!actionDraft||stage!=='confirmed';
+    actionResult.hidden=!actionMessage||stage!=='confirmed';
+    actionResult.textContent=t[actionMessage]||'';
+    actionRefresh.hidden=actionMessage!=='problem'||stage!=='confirmed';
+    actionRefresh.textContent=t.refresh;
+    actionQuestion.textContent=actionDraft?(t[actionDraft.kind]+' · '+actionDraft.row.number):'';
+    actionDescription.textContent=actionDraft?t[actionDraft.kind+'Intro']:'';
+    actionComplete.parentElement.hidden=actionDraft?.kind!=='return';
+    actionComplete.disabled=!!actionRead;
+    actionConfirm.textContent=t[actionDraft?.kind==='return'?'confirmReturn':'confirmRetain'];
+    actionConfirm.disabled=actionCancel.disabled=!!actionRead;
+    actionProgress.textContent=actionRead?t.saving:'';
+  }
+  function clearActions() {
+    actionVersion++;
+    actionDraft=null;actionMessage='';
+    if(actions) {actionComplete.checked=true;paintActions();}
+  }
+  function prepareAction(row,kind) {
+    if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
+      stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||actionMessage==='problem') return;
+    actionDraft={row,kind};actionMessage='';actionComplete.checked=true;paint();
+    actionQuestion.focus({preventScroll:true});
+  }
+  async function submitAction() {
+    if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead) return;
+    const current=client,version=++actionVersion,{row,kind}=actionDraft;
+    const live=()=>!disposed&&client===current&&version===actionVersion&&stage==='confirmed';
+    const body={...row.binding,idempotency_key:crypto.randomUUID()};
+    if(kind==='return') body.complete=actionComplete.checked;
+    const request=Promise.resolve().then(()=>current.send(kind==='return'?'loans.return':'loans.retain',body));
+    actionRead=request;paintActions();
+    let refresh=false;
+    try {
+      const receipt=await request;
+      if(!live()) return;
+      if(!receipt||receipt.loan_id!==row.binding.loan_id||receipt.card_id!==row.binding.card_id||
+        receipt.generation!==row.binding.generation||receipt.loan_revision!==row.binding.loan_revision+1||
+        receipt.cycle_revision!==row.binding.cycle_revision+(kind==='retain'?1:0)||
+        (kind==='return'?receipt.closed!==true:receipt.retained!==true))
+        throw new Error('Unconfirmed action receipt');
+      actionMessage=kind==='return'?'returned':'retained';refresh=true;
+      if(kind==='return') mineRows=mineRows.filter(item=>item!==row);
+    } catch {
+      if(live()) actionMessage='problem';
+    } finally {
+      if(actionRead===request) actionRead=null;
+      if(live()) {
+        actionDraft=null;paint();
+        actionResult.focus({preventScroll:true});
+        if(refresh) void loadMine();
+      }
+    }
+  }
   mineRetry?.addEventListener('click', loadMine);
+  if(actions){
+    mineList.addEventListener('click',event=>{
+      const button=event.target.closest('[data-loan-choice]');
+      if(button) prepareAction(mineRows[Number(button.dataset.loanIndex)],button.dataset.loanChoice);
+    });
+    actionCancel.addEventListener('click',()=>{
+      if(actionRead) return;
+      const idx=mineRows.indexOf(actionDraft?.row);clearActions();paint();
+      mineList.querySelector('[data-loan-index="'+idx+'"]')?.focus({preventScroll:true});
+    });
+    actionConfirm.addEventListener('click',submitAction);
+    actionRefresh.addEventListener('click',()=>{
+      if(actionRead) return;
+      void loadMine();
+    });
+  }
   if (map) {
     mineList.addEventListener('click',event=>{
       const button=event.target.closest('[data-map-index]');
