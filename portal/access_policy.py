@@ -416,7 +416,11 @@ class AccessPolicy:
 
     def _group(self, session, group_id):
         auth, instance = self._actor(session)
-        require(auth.role in GROUP_ROLES and uuid(group_id) == auth.group_id)
+        require(uuid(group_id) == auth.group_id)
+        return self._group_scope(auth, instance)
+
+    def _group_scope(self, auth, instance):
+        require(auth.role in GROUP_ROLES)
         data = self._projection(self._authority.group(auth.group_id), instance, "group_revision")
         require(data.get("group_id") == auth.group_id)
         day(data.get("as_of"))
@@ -536,6 +540,27 @@ class AccessPolicy:
         return {"actor_account_id": auth.account_id, "group_id": auth.group_id,
                 "proposal_kind": kind, "description": string(description, 500)}
         # Proposal only; never perform the suggested domain mutation.
+
+    def publisher_proposal_candidate(self, session, request):
+        """Authorize a minimal synthetic E69 proposal, not a publisher write.
+
+        The trusted caller still needs an approved delivery and Desktop review
+        boundary. This does not extend the existing A05 proposal types.
+        """
+        require(type(request) is dict and request.keys() == {"name", "reason"})
+        name, reason = fields(request, ("name", "reason"))
+        clean = []
+        for value, limit in ((name,120),(reason,240)):
+            value = string(value,limit)
+            require(not any(not ch.isprintable() for ch in value))
+            value = value.strip()
+            require(bool(value))
+            clean.append(value)
+        auth, instance = self._actor(session)
+        auth, _, group = self._group_scope(auth, instance)
+        return {"actor_account_id":auth.account_id,"auth_revision":auth.revision,
+                "group_id":auth.group_id,"group_revision":group["group_revision"],
+                "name":clean[0],"reason":clean[1]}
 
     def congregation_statistics(self, session, *, filters=None):
         _, instance = self._actor(session)

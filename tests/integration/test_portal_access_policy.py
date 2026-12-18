@@ -191,6 +191,26 @@ class AccessPolicyTest(unittest.TestCase):
         self.denied(self.policy.group_proposal, self.s1, self.g1,
                     {"proposal_kind": "self_upgrade", "description": "TEST"})
 
+    def test_e69_new_publisher_proposal_is_own_group_and_not_creation(self):
+        before = self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0]
+        body = {"name":" Fiktiv forkynder ","reason":"Kort, syntetisk begrundelse"}
+        for role in ("group_assistant","group_overseer"):
+            self.role(role)
+            proposal = self.policy.publisher_proposal_candidate(self.s1,body)
+            self.assertEqual(proposal,{"actor_account_id":self.a1,"auth_revision":self.s1.auth_revision,
+                "group_id":self.g1,"group_revision":1,"name":"Fiktiv forkynder",
+                "reason":"Kort, syntetisk begrundelse"})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0],before)
+        for key in ("group_id","actor_account_id","account_id","email","approved"):
+            self.denied(self.policy.publisher_proposal_candidate,self.s1,dict(body,**{key:"forged"}))
+        for bad in (dict(body,name="  "),dict(body,reason="A\nB"),dict(body,reason="x"*241)):
+            self.denied(self.policy.publisher_proposal_candidate,self.s1,bad)
+        self.denied(self.policy.group_proposal,self.s1,self.g1,
+                    {"proposal_kind":"new_publisher","description":"No legacy fallback"})
+        for role in ("publisher","administrator"):
+            self.role(role)
+            self.denied(self.policy.publisher_proposal_candidate,self.s1,body)
+
     def test_invalid_identity_and_freshness(self):
         original = self.evidence.auth[self.a1]
         for session in (replace(self.s1, publisher_id=self.p2), replace(self.s1, account_id=self.a2),
