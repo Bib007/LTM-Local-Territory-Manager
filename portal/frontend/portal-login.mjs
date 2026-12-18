@@ -456,9 +456,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     claimBlocked=true;claimMessage='claimPending';availableAbort=controller;
     // Leave the assignment uncertain on transport failure; never resend an
     // unconfirmed mutation or manufacture a new attempt in this session.
-    const request=Promise.resolve().then(()=>current.send('cards.claim',body,ids,controller.signal));
+    const request=Promise.resolve().then(()=>current.send('cards.claim',body,ids));
     availableRead=request;paint();
-    const limit=setTimeout(()=>controller.abort(),10000);
+    const limit=setTimeout(()=>{
+      controller.abort();
+      if(live()) {claimMessage='claimUnknown';paint();}
+    },10000);
     let refresh=false;
     try {
       const receipt=await request;
