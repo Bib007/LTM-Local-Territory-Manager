@@ -4,12 +4,14 @@ import sqlite3
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from portal.access_policy import (
     AccessDenied, AccessPolicy, Authorization, DESKTOP_CALENDAR_RULE, DIGITAL, PHYSICAL,
     DigitalLoanStatus, Freshness, OverdueDeadline, Projection, Session,
 )
 from portal.fixtures import fixture_id, generate
+from portal.publisher_proposals import SyntheticPublisherProposalQueue
 from portal.storage import initialize_fresh
 
 ROLES = ("publisher", "group_assistant", "group_overseer", "administrator")
@@ -210,6 +212,48 @@ class AccessPolicyTest(unittest.TestCase):
         for role in ("publisher","administrator"):
             self.role(role)
             self.denied(self.policy.publisher_proposal_candidate,self.s1,body)
+
+    def test_e69_queue_retry_is_exact_and_never_creates_a_publisher(self):
+        self.role("group_assistant")
+        queue = SyntheticPublisherProposalQueue(self.db,synthetic_enabled=True)
+        args={"request_id":str(uuid4()),"operation_id":str(uuid4())}
+        body={"name":"Testperson","reason":"Kort fiktiv begrundelse"}
+        guards=[]
+        initial_count=self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0]
+        first=queue.enqueue(self.policy,self.s1,body,**args,final_checks=guards)
+        self.assertEqual(set(first),{"proposal_id","status"})
+        self.assertEqual(first["status"],"pending_desktop")
+        self.assertEqual(guards[0](),self.fresh.expires_at)
+        self.db.commit()
+        self.denied(guards[0])
+        self.db.execute("BEGIN IMMEDIATE")
+        self.assertEqual(queue.enqueue(self.policy,self.s1,body,**args,final_checks=[]),first)
+        self.denied(queue.enqueue,self.policy,self.s1,dict(body,name="Changed"),**args,final_checks=[])
+        self.denied(queue.enqueue,self.policy,self.s1,body,
+                    **dict(args,operation_id=str(uuid4())),final_checks=[])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM e69_publisher_proposals").fetchone()[0],1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM publishers").fetchone()[0],initial_count)
+        self.role("publisher")
+        self.denied(queue.enqueue,self.policy,self.s1,body,**args,final_checks=[])
+
+    def test_e69_queue_preserves_original_authority_and_defaults_off(self):
+        self.role("group_overseer")
+        queue = SyntheticPublisherProposalQueue(self.db,synthetic_enabled=True)
+        args={"request_id":str(uuid4()),"operation_id":str(uuid4())}
+        body={"name":"Testperson","reason":"Fiktivt forslag"}
+        self.denied(SyntheticPublisherProposalQueue(self.db).enqueue,
+                    self.policy,self.s1,body,**args,final_checks=[])
+        self.db.execute("SAVEPOINT proposal")
+        guards=[]
+        queue.enqueue(self.policy,self.s1,body,**args,final_checks=guards)
+        now=self.fresh.expires_at
+        self.policy._clock=lambda:now
+        fresh=replace(self.fresh,issued_at=now,expires_at=now+timedelta(minutes=5))
+        self.evidence.auth[self.a1]=replace(self.evidence.auth[self.a1],freshness=fresh)
+        self.evidence.groups[self.g1]=replace(self.evidence.groups[self.g1],freshness=fresh)
+        self.denied(guards[0])
+        self.db.execute("ROLLBACK TO proposal")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM e69_publisher_proposals").fetchone()[0],0)
 
     def test_invalid_identity_and_freshness(self):
         original = self.evidence.auth[self.a1]

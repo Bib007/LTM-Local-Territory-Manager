@@ -419,9 +419,11 @@ class AccessPolicy:
         require(uuid(group_id) == auth.group_id)
         return self._group_scope(auth, instance)
 
-    def _group_scope(self, auth, instance):
+    def _group_scope(self, auth, instance, *, proof=None):
         require(auth.role in GROUP_ROLES)
-        data = self._projection(self._authority.group(auth.group_id), instance, "group_revision")
+        if proof is None:
+            proof = self._authority.group(auth.group_id)
+        data = self._projection(proof, instance, "group_revision")
         require(data.get("group_id") == auth.group_id)
         day(data.get("as_of"))
         positive(data.get("overdue_days"))
@@ -547,6 +549,10 @@ class AccessPolicy:
         The trusted caller still needs an approved delivery and Desktop review
         boundary. This does not extend the existing A05 proposal types.
         """
+        proposal, _, _ = self._publisher_proposal(session, request)
+        return proposal
+
+    def _publisher_proposal(self, session, request):
         require(type(request) is dict and request.keys() == {"name", "reason"})
         name, reason = fields(request, ("name", "reason"))
         clean = []
@@ -557,10 +563,13 @@ class AccessPolicy:
             require(bool(value))
             clean.append(value)
         auth, instance = self._actor(session)
-        auth, _, group = self._group_scope(auth, instance)
-        return {"actor_account_id":auth.account_id,"auth_revision":auth.revision,
-                "group_id":auth.group_id,"group_revision":group["group_revision"],
-                "name":clean[0],"reason":clean[1]}
+        require(auth.role in GROUP_ROLES)
+        proof = self._authority.group(auth.group_id)
+        require(type(proof) is Projection)
+        auth, _, group = self._group_scope(auth, instance, proof=proof)
+        return ({"actor_account_id":auth.account_id,"auth_revision":auth.revision,
+                 "group_id":auth.group_id,"group_revision":group["group_revision"],
+                 "name":clean[0],"reason":clean[1]}, instance, (auth.freshness,proof.freshness))
 
     def congregation_statistics(self, session, *, filters=None):
         _, instance = self._actor(session)
