@@ -15,6 +15,7 @@ from portal import storage
 from portal.container.haos_preview import (HOME, INGRESS_PEER, create_preview_app,
                                            initialize_private_home)
 from test_portal_haos_smoke import request
+from haos_preview_restore_probe import load_fixture, restore
 
 
 class HaosPreview(unittest.IsolatedAsyncioTestCase):
@@ -59,6 +60,24 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
             initialize_private_home(root, uid, gid)
             initialize_private_home(root, uid, gid)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+
+    def test_disposable_restore_reopens_in_a_distinct_store(self):
+        def in_store(root):
+            with patch.object(storage, "_persistent_root", return_value=root):
+                with storage.persistent_store("load", "haos-preview") as path:
+                    self.assertTrue(storage.database_ready(path))
+                    return path
+        with tempfile.TemporaryDirectory() as work:
+            source_root, target_root = Path(work) / "source", Path(work) / "target"
+            source, target = in_store(source_root), in_store(target_root)
+            source_id, source_data = load_fixture(source)
+            target_id, _ = load_fixture(target)
+            self.assertNotEqual(source_id, target_id)
+            self.assertEqual(restore(source, target), source_id)
+            self.assertEqual(load_fixture(in_store(target_root))[0], source_id)
+            self.assertEqual(load_fixture(source), (source_id, source_data))
+            with self.assertRaises(ValueError):
+                restore(source, target)
 
     async def test_real_fixture_persists_but_only_ingress_can_view_the_frontend(self):
         with tempfile.TemporaryDirectory() as owner:

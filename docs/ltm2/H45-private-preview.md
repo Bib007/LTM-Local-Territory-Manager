@@ -25,7 +25,7 @@ Der er tre særskilte verifikationer:
 
 | Prøve | Det den kan bevise | Det den ikke erstatter |
 | --- | --- | --- |
-| GitHub Actions, amd64 og arm64 | Byg fra eksakt commit, loopback-sundhedsstatus og samme fiktive lager efter udskiftning af containeren | Supervisor og Ingress |
+| GitHub Actions, amd64 og arm64 | Byg fra eksakt commit, loopback-sundhedsstatus og samme fiktive lager efter udskiftning og gendannelse til en ny, isoleret testvolumen | Supervisor og Ingress |
 | Separat Home Assistant-udviklingsmiljø | Supervisor opdager og bygger den lokale mappe; Ingress åbner appens forside og ressourcer; registrér også genstart og watchdog | Fysisk HAOS og telefoner |
 | Isoleret fysisk HAOS-test | Lokal installation, Ingress og genstart på den pågældende HAOS-enhed | Portal-login, passkeys, datagendannelse og synkronisering |
 
@@ -34,7 +34,10 @@ ligge i en særskilt disponibel udviklings-VM og kun tilgås lokalt. Brug ikke
 værtsnetværk, et rigtigt HA-lager eller en eksisterende Supervisor. Notér
 kildecommit og Supervisor-version, samt om forsiden, dens stil og
 sundhedsstatus alle blev vist. Et almindeligt Docker-start er ikke en
-bestået Supervisor-prøve.
+bestået Supervisor-prøve. CI gendanner kun fra en stoppet, fiktiv
+preview-container til en anden disponibel testvolumen. Den midlertidige
+krypteringsnøgle og backup gemmes ikke, og prøven omfatter hverken
+Supervisors backup/restore eller den uafhængige G41-gendannelseskontrol.
 
 Appen accepterer kun Ingress fra Supervisorens lokale socket-peer.
 Loopback kan kun hente sundhedsstatus; videresendte hovedfelter tillægges
