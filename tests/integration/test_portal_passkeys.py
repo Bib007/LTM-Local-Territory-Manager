@@ -857,7 +857,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                         from zoneinfo import ZoneInfo
                         ib_api=IBChanges(f.db,delivery.accounts(f.db),authority=delivery.source,
                                          stream_id=delivery.pstream,clock=f.clock,
-                                         synthetic_ib_enabled=True,synthetic_ib_display=True)
+                                         synthetic_ib_enabled=True,synthetic_ib_display=True,synthetic_ib_edit=True)
                         f.transport._b11._authority=ib_api
                         f.transport._routes=ib_api.routes()
                         ib_card=delivery.projection(index=9)
@@ -866,12 +866,15 @@ class PasskeyWireBrowser(unittest.TestCase):
                         address["label"]=ib_label
                         other_label="E68 Second fictional address"
                         ib_card["card"]["addresses"].append(dict(address_id=str(uuid4()),address_revision=1,label=other_label))
+                        third=dict(address_id=str(uuid4()),address_revision=1,label="E68 date request address")
+                        ib_card["card"]["addresses"].append(third)
                         note="E68 PRIVATE FREE TEXT CANARY"
                         date=f.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date().isoformat()
                         ib_card["ib_entries"]=[
                             dict(ib_id=str(uuid4()),ib_revision=1,address_id=address["address_id"],ib_date=date),
+                            dict(ib_id=str(uuid4()),ib_revision=1,address_id=third["address_id"],ib_date=date),
                             dict(ib_id=str(uuid4()),ib_revision=1,approved_note=note,ib_date=date)]
-                        ib_card["ib_count"]=2
+                        ib_card["ib_count"]=3
                         raw=delivery.event("card.projection.upsert",ib_card)
                         minimal={k:v for k,v in ib_card.items() if k not in ("card","ib_entries","ib_count")}
                         minimal["card"]={"base":ib_card["card"]["base"]}
@@ -895,7 +898,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                           const {mountIbNote}=await import('/ib-note.mjs');
                           const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,mountIbNote,
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,mountIbNote,editIb:true,
                             createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
                             },
@@ -948,6 +951,26 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_role("button",name="Refresh case status").click()
                         page.get_by_text("Waiting for Desktop.",exact=True).wait_for(timeout=4000)
                         self.assertNotIn(other_label,page.content())
+                        self.assertNotIn(ib_card["ib_entries"][0]["ib_id"],page.content())
+                        self.assertNotIn("entry_ref",page.content())
+                        target=panel.get_by_role("listitem").filter(has_text=third["label"])
+                        change=target.get_by_role("button",name="Request date change")
+                        self.assertTrue(change.is_disabled())
+                        earlier=(datetime.fromisoformat(date)-timedelta(days=1)).date().isoformat()
+                        target.get_by_label("New date").fill(earlier)
+                        change.click()
+                        target.get_by_text("Request received. Awaiting decision.",exact=True).wait_for(timeout=4000)
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=? AND kind='ib.date.request'",(ib_card["card_id"],)).fetchone()[0],1)
+                        original=panel.get_by_role("listitem").filter(has_text=ib_label)
+                        remove=original.get_by_role("button",name="Request deletion")
+                        page.once("dialog",lambda dialog:dialog.dismiss())
+                        remove.click()
+                        self.assertFalse(remove.is_disabled())
+                        page.once("dialog",lambda dialog:dialog.accept())
+                        remove.click()
+                        original.get_by_text("Request received. Awaiting decision.",exact=True).wait_for(timeout=4000)
+                        self.assertTrue(remove.is_disabled())
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=? AND kind='ib.delete.request'",(ib_card["card_id"],)).fetchone()[0],1)
                         entry.fill("E68 UNSENT DRAFT")
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()

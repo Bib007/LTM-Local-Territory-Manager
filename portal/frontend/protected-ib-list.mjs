@@ -1,11 +1,17 @@
 // E68 synthetic composition only. The caller must supply a live, already
 // serialized B62 read for the exact authorized card and clear on scope loss.
 const text = {
-  da: {title:'Administrér IB', load:'Vis godkendte adresser', hide:'Skjul IB',
+  da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',
+       confirm:'Send anmodning om sletning af denne IB-adresse?',pending:'Sender…',
+       sent:'Anmodning modtaget. Afventer afgørelse.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
+       title:'Administrér IB', load:'Vis godkendte adresser', hide:'Skjul IB',
        loading:'Henter godkendte IB-adresser…', empty:'Ingen godkendte IB-adresser.',
        unavailable:'IB-listen er ikke tilgængelig. Prøv igen efter synkronisering.',
        error:'IB-listen kunne ikke hentes sikkert.', retry:'Prøv igen'},
-  en: {title:'Manage IB', load:'Show approved addresses', hide:'Hide IB',
+  en: {change:'Request date change',remove:'Request deletion',date:'New date',
+       confirm:'Request deletion of this IB address?',pending:'Submitting…',
+       sent:'Request received. Awaiting decision.',failed:'Request not confirmed. Reload the list.',
+       title:'Manage IB', load:'Show approved addresses', hide:'Hide IB',
        loading:'Loading approved IB addresses…', empty:'No approved IB addresses.',
        unavailable:'The IB list is unavailable. Try again after synchronization.',
        error:'The IB list could not be loaded securely.', retry:'Try again'}
@@ -16,22 +22,23 @@ function hasOnly(value, ...keys) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
 }
 
-export function readIbDisplay(result) {
+export function readIbDisplay(result,editable=false) {
   if (hasOnly(result,'state') && result.state === 'unavailable') return {state:'unavailable'};
   const invalid = () => { throw new Error('Unconfirmed IB list'); };
   if (!hasOnly(result,'state','entries') || result.state !== 'ready' ||
       !Array.isArray(result.entries) || result.entries.length > 10000) invalid();
   return {state:'ready',entries:result.entries.map(entry => {
-    if (!hasOnly(entry,'address','date') || typeof entry.address !== 'string' ||
+    if (!hasOnly(entry,'address','date',...(editable?['entry_ref']:[])) ||
+        (editable && (typeof entry.entry_ref!=='string'||!/^\d{10}\.[a-f0-9]{64}$/.test(entry.entry_ref))) || typeof entry.address !== 'string' ||
         !entry.address.trim() || Array.from(entry.address).length > 300 ||
         typeof entry.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) ||
         !Number.isFinite(Date.parse(entry.date)) ||
         new Date(entry.date).toISOString().slice(0,10) !== entry.date) invalid();
-    return {address:entry.address,date:entry.date};
+    return editable?{address:entry.address,date:entry.date,ref:entry.entry_ref}:{address:entry.address,date:entry.date};
   })};
 }
 
-export function mountProtectedIbList(root, {read, language='da'}={}) {
+export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) {
   if (!root?.ownerDocument || typeof read !== 'function') throw new TypeError('Trusted IB reader required');
   const doc = root.ownerDocument;
   const title = doc.createElement('h3');
@@ -59,6 +66,40 @@ export function mountProtectedIbList(root, {read, language='da'}={}) {
       date.dateTime = entry.date;
       date.textContent = entry.date;
       row.append(doc.createTextNode(entry.address + ' · '),date);
+      if(edit) {
+        const input=doc.createElement('input'),change=doc.createElement('button'),remove=doc.createElement('button');
+        const feedback=doc.createElement('p');
+        feedback.setAttribute('role','status');
+        input.type='date';input.autocomplete='off';input.setAttribute('aria-label',t.date);
+        input.max=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Copenhagen'}).format(new Date());
+        input.value=entry.draft||entry.date;
+        change.type=remove.type='button';change.textContent=t.change;remove.textContent=t.remove;
+        const update=()=>{
+          input.disabled=remove.disabled=!!entry.state;
+          change.disabled=!!entry.state||!input.value||input.value===entry.date||!input.checkValidity();
+          feedback.textContent=t[entry.state]||'';
+        };
+        input.addEventListener('input',()=>{entry.draft=input.value;update();});
+        async function request(deleting) {
+          if(entry.state||!binding||disposed||!rows.includes(entry)) return;
+          if(deleting?!window.confirm(t.confirm):change.disabled) return;
+          const version=generation;
+          entry.state='pending';update();
+          try {
+            const result=await edit(deleting?'ib.delete.requests':'ib.date.requests',{
+              entry_ref:entry.ref,idempotency_key:crypto.randomUUID(),...(deleting?{}:{new_date:input.value})});
+            if(version!==generation) return;
+            if(result?.accepted!==true||result.case_revision!==1||typeof result.case_id!=='string'||
+               !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(result.case_id))
+              throw new Error();
+            entry.state='sent';
+          } catch { if(version===generation) entry.state='failed'; }
+          if(version===generation) paint();
+        }
+        change.addEventListener('click',()=>request(false));
+        remove.addEventListener('click',()=>request(true));
+        update();row.append(input,change,remove,feedback);
+      }
       return row;
     }));
   }
@@ -83,7 +124,7 @@ export function mountProtectedIbList(root, {read, language='da'}={}) {
       const payload = await read(expected,controller.signal);
       if (!live()) return;
       if (controller.signal.aborted) throw new Error('Unconfirmed IB list');
-      const result = readIbDisplay(payload);
+      const result = readIbDisplay(payload,!!edit);
       if (result.state === 'unavailable') state = 'unavailable';
       else {
         rows = result.entries;

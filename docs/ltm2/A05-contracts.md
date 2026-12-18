@@ -230,3 +230,9 @@ D2's D23-R2-beslutning godkender datoændringen i [D23-R1-forslaget](D23-R1-A05-
 ### E68: Afgrænset syntetisk B62-læseoperation
 
 `ib.entries` er en læseoperation i den eksisterende signerede og krypterede B62-transport. Den kan kun installeres af en eksplicit syntetisk C65-komposition med separat opt-in og ændrer ikke D/P-eventskemaer, produktionsflaget eller HTTP-kataloget. Anmodningen er den præcise C17-binding for eget aktivt digitale lån, uden ekstra felter. Svaret er enten `{"state":"ready","entries":[{"address":"…","date":"YYYY-MM-DD"}]}` eller `{"state":"unavailable"}` ved nødvendig autoritativ opdatering. Ingen fritekstnoter, koordinater, IB-id'er eller andre sager. Et tomt autoritativt resultat er kun `ready` med tom liste. Samme C65-friskheds- og revisionsbeviser fastholdes gennem svarforsegling. Denne prøve godkender ikke S-12-bagside, fysisk lån eller brug af rigtige data (G02).
+
+### E68 · Datorettelse og sletningsanmodning i den beskyttede test
+
+Med særskilt `synthetic_ib_edit=True` og aktiveret syntetisk IB-visning får hver adresse i `ib.entries` også en midlertidig `entry_ref`. Den skjulte reference er bundet til konto, session, sikkerhedsepoke, kortets aktuelle lånebinding og den præcise IB-post med revision, adresse og dato. Den er gyldig i højst fem minutter fra udstedelse og bortfalder ved genstart. Den giver ingen selvstændig adgang. Indlæs listen igen efter udløb.
+
+I dette forsøg bruger `ib.date.requests` og `ib.delete.requests` referencen i stedet for `ib_id` og `expected_ib_revision`. Serveren genfinder posten i den aktuelle autoriserede liste, kontrollerer rettigheder og revision og opretter en sag. Den oprindelige adresse og dato gælder indtil afgørelse og autoritativ opdatering. `ib.cases` viser kun status for egne sager uden rå IB-id. Fritekstnoter indgår ikke i listen. D/P-kontrakter og driftsflag er uændrede.

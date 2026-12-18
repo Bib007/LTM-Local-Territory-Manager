@@ -48,7 +48,8 @@ class Setup(c17.Setup):
         source.verify_ib_result = verify
         return IBChanges(db,self.accounts(db),authority=source,stream_id=self.pstream,
                          clock=self.clock,synthetic_ib_enabled=self.enabled,
-                         synthetic_ib_display=getattr(self,"display_enabled",False))
+                         synthetic_ib_display=getattr(self,"display_enabled",False),
+                         synthetic_ib_edit=getattr(self,"edit_enabled",False))
 
     def today(self):
         return self.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date()
@@ -216,6 +217,41 @@ class IBTests(unittest.TestCase):
         self.reject("ib.entries",self.binding,client=other)
         self.f.api._synthetic_ib_display=False
         self.reject("ib.entries",self.binding)
+
+    def editable(self):
+        self.f.display_enabled = self.f.edit_enabled = True
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.bind()
+        result = self.client.send("ib.entries",self.binding)
+        self.assertNotIn(self.entry["ib_id"],str(result))
+        self.assertEqual(set(result["entries"][0]),{"address","date","entry_ref"})
+        return result["entries"][0]["entry_ref"]
+
+    def test_e68_ref_is_session_bound_and_rejects_raw_ids(self):
+        ref = self.editable()
+        self.reject("ib.delete.requests",self.target())
+        self.reject("ib.delete.requests",self.body(entry_ref=ref[:-1]+("1" if ref[-1]=="0" else "0")))
+        other = c16.Client(self.fixture).login()
+        self.reject("ib.delete.requests",self.body(entry_ref=ref),client=other)
+        receipt = self.client.send("ib.delete.requests",self.body(entry_ref=ref))
+        self.assertEqual(self.case(receipt["case_id"])["status"],"pending_admin")
+        self.reject("ib.delete.requests",self.body(entry_ref=ref))
+
+    def test_e68_ref_date_and_stale_reference(self):
+        ref = self.editable()
+        self.reject("ib.date.requests",self.body(entry_ref=ref,new_date=self.entry["ib_date"]))
+        receipt = self.client.send("ib.date.requests",self.body(entry_ref=ref,new_date=self.f.today().isoformat()))
+        self.assertTrue(receipt["accepted"])
+        self.assertNotIn(self.entry["ib_id"],str(receipt))
+
+    def test_e68_ref_expiry_and_restart(self):
+        ref = self.editable()
+        with patch.object(self.f.api,"_clock",return_value=self.fixture.clock()+timedelta(seconds=300)):
+            with self.assertRaises(AccessDenied):
+                self.f.api._resolve_ref(None,None,self.binding,[self.entry],ref)
+        self.f.api=self.f.service(self.f.db,self.f.source)
+        self.bind()
+        self.reject("ib.delete.requests",self.body(entry_ref=ref))
 
     def case(self, case):
         return self.client.send("ib.cases",dict(self.binding,case_id=case))

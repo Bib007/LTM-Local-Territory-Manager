@@ -178,8 +178,9 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, renderS12=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, editIb=false, renderS12=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
+      || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
       || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
@@ -305,11 +306,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
 
   // The host may install this only alongside its explicitly enabled synthetic
   // IB composition. Neither a URL flag nor card payload can activate it.
-  const ibPanel=mountIbList ? mountIbList(q('[data-map-ib]'),{read:readMapIb}) : null;
+  const ibPanel=mountIbList ? mountIbList(q('[data-map-ib]'),{read:readMapIb,edit:editIb?sendMapNote:null}) : null;
   const ibNote=mountIbNote ? mountIbNote(q('[data-map-note]'),{send:sendMapNote}) : null;
   const ibAddress=mountIbNote ? mountIbNote(q('[data-map-address]'),{send:sendMapNote,addressMode:true}) : null;
   async function sendMapNote(operation,fields) {
-    if(!['ib.note.requests','ib.address.reports','ib.cases'].includes(operation)||disposed||stage!=='confirmed'||
+    const allowed=['ib.note.requests','ib.address.reports','ib.cases'];
+    if(editIb) allowed.push('ib.date.requests','ib.delete.requests');
+    if(!allowed.includes(operation)||disposed||stage!=='confirmed'||
        !client||mapState!=='ready'||mapRow?.type!=='digital'||!mapRow.binding||
        mapDialog.open||mapRead||mineRead||availableRead||actionRead) throw new Error('Unavailable');
     const current=client,row=mapRow,version=mapVersion;

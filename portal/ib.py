@@ -3,6 +3,10 @@
 D remains master of confirmed IB entries and administrative decisions. No
 production adapter, listener, public admin route, or new A05 wire type.
 """
+from datetime import datetime, timezone
+import hmac
+import re
+import secrets
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 from uuid import uuid4
@@ -55,11 +59,14 @@ class IBChanges(ProtectedCardDelivery):
     _event_types = ProtectedCardDelivery._event_types | {"ib.case.result"}
 
     def __init__(self, db, accounts, *, authority, stream_id, clock=None,
-                 synthetic_ib_enabled=False, authoritative_snapshots=False, synthetic_ib_display=False):
+                 synthetic_ib_enabled=False, authoritative_snapshots=False, synthetic_ib_display=False,
+                 synthetic_ib_edit=False):
         super().__init__(db, accounts, authority=authority, stream_id=stream_id, clock=clock)
         require(type(synthetic_ib_enabled) is bool)
         require(type(authoritative_snapshots) is bool and (not authoritative_snapshots or synthetic_ib_enabled))
         require(type(synthetic_ib_display) is bool and (not synthetic_ib_display or synthetic_ib_enabled))
+        require(type(synthetic_ib_edit) is bool and (not synthetic_ib_edit or synthetic_ib_display))
+        self._edit_key = secrets.token_bytes(32) if synthetic_ib_edit else None
         self._authoritative_snapshots = authoritative_snapshots
         self._synthetic_ib_display = synthetic_ib_display
         # Keep the existing instance/config/B09/B10/B11 production IB gate
@@ -223,7 +230,12 @@ class IBChanges(ProtectedCardDelivery):
             require(data.keys() == REQUEST_KEYS | {"case_id"})
             uuid(data["case_id"])
             return data
-        require(op in OPS and data.keys() == REQUEST_KEYS | OPS[op][1] | {"idempotency_key"})
+        if op in ("ib.date.requests","ib.delete.requests") and "entry_ref" in data:
+            extra = {"new_date"} if op == "ib.date.requests" else set()
+            require(data.keys() == REQUEST_KEYS | extra | {"idempotency_key","entry_ref"})
+            require(type(data["entry_ref"]) is str and re.fullmatch(r"[0-9]{10}\.[a-f0-9]{64}",data["entry_ref"]))
+        else:
+            require(op in OPS and data.keys() == REQUEST_KEYS | OPS[op][1] | {"idempotency_key"})
         profile.uuid(data["idempotency_key"], random=True)
         for key in ("address_id", "ib_id"):
             if key in data:
@@ -309,6 +321,13 @@ class IBChanges(ProtectedCardDelivery):
             require(self._snapshot(session,binding) == before
                     and self._cases(binding["card_id"]) == saved_cases)
             expiry = _time_from_evidence(evidence) if evidence is not None else None
+            if evidence is not None and evidence.operation in ("ib.date.requests","ib.delete.requests"):
+                ref = profile.loads(evidence.body).get("entry_ref")
+                if ref is not None:
+                    require(self._synthetic_ib_display and self._edit_key is not None)
+                    issued = int(ref.split(".")[0])
+                    require(self._clock().timestamp() >= issued)
+                    expiry = min(expiry,datetime.fromtimestamp(issued+300,timezone.utc))
             return self._fresh_all(proofs, expiry=expiry)
         require(len(profile.canonical(result)) <= profile.PAYLOAD_LIMIT)
         guard()
@@ -394,6 +413,20 @@ class IBChanges(ProtectedCardDelivery):
             final_checks.append(result.final_check)
             return result.result
 
+    def _edit_ref(self, session, evidence, binding, entry, issued):
+        require(self._synthetic_ib_display and self._edit_key is not None)
+        material = profile.canonical([issued,session.epoch_id,session.account_id,evidence.session_id,
+                                      binding,entry["ib_id"],entry["ib_revision"],entry["address_id"],entry["ib_date"]])
+        return str(issued)+"."+hmac.digest(self._edit_key,material,"sha256").hex()
+
+    def _resolve_ref(self, session, evidence, binding, entries, ref):
+        issued = int(ref.split(".")[0])
+        require(issued <= self._clock().timestamp() < issued+300)
+        matches = [entry for entry in entries if "address_id" in entry and
+                   hmac.compare_digest(self._edit_ref(session,evidence,binding,entry,issued),ref)]
+        require(len(matches)==1)
+        return matches[0]["ib_id"],matches[0]["ib_revision"]
+
     def _display_locked(self, policy, session, binding, evidence=None):
         before, proofs, entries, addresses = self._authorized(policy, session, binding)
         entries, refresh = self._overlay(binding, entries)
@@ -401,8 +434,15 @@ class IBChanges(ProtectedCardDelivery):
             payload = {"state":"unavailable"}
         else:
             labels = {row["address_id"]:row["label"] for row in addresses}
-            rows = [{"address":labels[entry["address_id"]],"date":entry["ib_date"]}
-                    for entry in entries if "address_id" in entry]
+            rows = []
+            issued = int(self._clock().timestamp())
+            for entry in entries:
+                if "address_id" not in entry:
+                    continue
+                row = {"address":labels[entry["address_id"]],"date":entry["ib_date"]}
+                if evidence is not None and self._edit_key is not None:
+                    row["entry_ref"] = self._edit_ref(session,evidence,binding,entry,issued)
+                rows.append(row)
             payload = {"state":"ready","entries":rows}
         return self._finish(policy, session, binding, before, proofs, payload, evidence)
 
@@ -446,6 +486,10 @@ class IBChanges(ProtectedCardDelivery):
             require(evidence.operation in OPS)
             binding = self._binding(data)
             before, proofs, entries, addresses = self._authorized(policy,session,binding)
+            if evidence.operation in ("ib.date.requests","ib.delete.requests"):
+                require(("entry_ref" in data) == (self._edit_key is not None))
+                if "entry_ref" in data:
+                    require(self._synthetic_ib_display)
             existing = self._ib_receipt(session,evidence,data)
             if existing is not None:
                 return self._finish(policy,session,binding,before,proofs,self._accepted(existing),evidence)
@@ -483,7 +527,10 @@ class IBChanges(ProtectedCardDelivery):
                     AND status='pending_admin'""",(card,notehash)).fetchone())
                 payload.update(card_id=card,loan_id=loan,note=note,ib_date=self._date(data["ib_date"]))
             else:
-                iid, expected = data["ib_id"],data["expected_ib_revision"]
+                if "entry_ref" in data:
+                    iid, expected = self._resolve_ref(session,evidence,binding,entries,data["entry_ref"])
+                else:
+                    iid, expected = data["ib_id"],data["expected_ib_revision"]
                 require(any((e["ib_id"],e["ib_revision"]) == (iid,expected) for e in entries))
                 require(not any(k in ("ib.delete.request","ib.date.request") and (j,r) == (iid,expected)
                                 for k,j,r,_,_ in later))
@@ -526,7 +573,7 @@ class IBChanges(ProtectedCardDelivery):
                 result["pending_desktop"] = True
             else:
                 result["status"] = row[1]
-                if row[1] in ("approved","new_in_desktop") and row[2] is not None:
+                if self._edit_key is None and row[1] in ("approved","new_in_desktop") and row[2] is not None:
                     result["ib_id"] = row[2]
             return self._finish(policy,session,binding,before,proofs,result,evidence)
 
