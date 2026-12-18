@@ -86,7 +86,7 @@ def browser_bundle():
     return result.stdout
 
 
-def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_proposals=False):
+def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_proposals=False, portal_statistics=False):
     import uvicorn
     from portal.app import create_app
     from portal.config import PortalConfig
@@ -96,6 +96,8 @@ def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_p
         raise ValueError("Portal-login kræver den eksplicitte HTTPS-prøve.")
     if portal_proposals and (not portal_login or portal_ib):
         raise ValueError("Gruppeprøven kræver login uden kortets IB-prøve.")
+    if portal_statistics and (not portal_login or portal_ib or portal_proposals):
+        raise ValueError("Statistikprøven kræver login uden kort-, IB- eller gruppeprøven.")
     bundle = browser_bundle() if portal_login else None
 
     # Desktop's installed layout uses flat imports. Never use the default data
@@ -145,8 +147,9 @@ def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_p
         if portal_login:
             from portal import content_profile
             from portal.fixture_login import local_fixture_login
-            login = stack.enter_context(local_fixture_login(config, with_card=not portal_proposals,
-                                                            with_ib=portal_ib, with_proposals=portal_proposals))
+            login = stack.enter_context(local_fixture_login(config, with_card=not (portal_proposals or portal_statistics),
+                                                            with_ib=portal_ib, with_proposals=portal_proposals,
+                                                            with_statistics=portal_statistics))
             descriptor = login.transport.descriptor()
             info.update(portal_login=True, portal_ib=login.has_ib, portal_invitation=login.invitation,
                         portal_role='Fiktiv gruppeassistent' if login.has_proposals else 'Fiktiv forkynder',
@@ -179,6 +182,7 @@ if __name__ == "__main__":
     parser.add_argument("--portal-login", action="store_true", help="Enable only the fictional publisher's passkey flow")
     parser.add_argument("--portal-ib", action="store_true", help="Enable protected fictional IB on the test card")
     parser.add_argument('--portal-proposals', action='store_true', help='Enable the fictional group assistant instead of card/IB')
+    parser.add_argument("--portal-statistics", action="store_true", help="Enable only fictional congregation totals")
     args = parser.parse_args()
     if args.portal_ib and not args.portal_login:
         parser.error("--portal-ib requires --portal-login")
@@ -186,5 +190,7 @@ if __name__ == "__main__":
         parser.error("--portal-login requires --https")
     if args.portal_proposals and (not args.portal_login or args.portal_ib):
         parser.error('--portal-proposals requires --portal-login without --portal-ib')
+    if args.portal_statistics and (not args.portal_login or args.portal_ib or args.portal_proposals):
+        parser.error("--portal-statistics requires --portal-login without --portal-ib or --portal-proposals")
     start(args.fixture, https=args.https, portal_login=args.portal_login, portal_ib=args.portal_ib,
-          portal_proposals=args.portal_proposals)
+          portal_proposals=args.portal_proposals, portal_statistics=args.portal_statistics)
