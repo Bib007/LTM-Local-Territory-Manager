@@ -11,7 +11,7 @@ from . import content_profile as p
 from .domain_guard import marked
 
 VERSION = "f71-fixture/1"
-STATUS_OPERATION = "groups.publisher.fixture_receipt"
+STATUS_OPERATION = "groups.publisher.fixture.receipt"
 
 
 def receipt_route(db, observed, expires):

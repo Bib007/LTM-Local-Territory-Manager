@@ -286,7 +286,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mountFixturePanel=mountProposal??mountStatistics;
   const statsToggle=q('[data-stats-toggle]');
   let statsOpen=false;
-  const fixtureOps=mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose','groups.publisher.fixture_receipt'];
+  const fixtureOps=mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose','groups.publisher.fixture.receipt'];
   let proposalPanel=null,proposalPending=null;
   const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');

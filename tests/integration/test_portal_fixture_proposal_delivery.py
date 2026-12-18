@@ -20,6 +20,7 @@ from portal.publisher_proposals import SyntheticPublisherProposalQueue
 
 class FixtureProposalDelivery(unittest.TestCase):
     def test_exact_acceptance_repeat_scope_and_signature(self):
+        self.assertIsNotNone(p.OP.fullmatch(STATUS_OPERATION))
         sender, desktop = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
         uid = lambda: str(uuid4())
         row = dict(version=VERSION, installation=uid(), epoch=uid(), actor=uid(),
@@ -100,6 +101,45 @@ class FixtureProposalDelivery(unittest.TestCase):
             finally:
                 db.rollback()
 
+
+    def test_receipt_uses_the_real_encrypted_b62_exchange(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from portal.session_security import VerifiedBinding
+        from test_portal_content_encryption import Client
+
+        cfg = PortalConfig(mode="test", profile="load", port=18790)
+        observed = {}
+        with (local_fixture_login(cfg, with_proposals=True,
+                                  proposal_receipt=lambda key: observed["lookup"](key)) as auth,
+              tempfile.TemporaryDirectory(prefix="ltm2-desktop-fictional-") as root,
+              local_proposal_delivery(auth, Path(root)) as (_, lookup)):
+            observed["lookup"] = lookup
+            initial = auth.transport
+            d = initial.descriptor()
+            scenario = type("Scenario", (), {"clock": staticmethod(lambda: datetime.now(timezone.utc))})()
+
+            def passkey_canary(ctx, evidence):
+                # Only this unit uses a canary; CI runs a real browser passkey as well.
+                p.require(evidence.body == p.canonical({"assertion": "SYNTHETIC_ASSERTION_CANARY"}))
+                return VerifiedBinding(auth.account_id, fixture_id("publisher", 1),
+                                       d["installation_id"], d["security_epoch_id"], 1,
+                                       evidence.client_id)
+
+            scenario.transport = initial
+            with (patch.object(initial._b11, "_verify_passkey", passkey_canary),
+                  patch.object(initial, "_auth_rate", None),
+                  patch.object(initial, "_auth_finalize", None)):
+                client = Client(scenario).login()
+            saved = client.send("groups.publisher.propose", {"name":"Fiktivt navn", "reason":"Fiktiv grund",
+                                                          "idempotency_key":str(uuid4())})
+            expected = saved["proposal_id"]
+            self.assertEqual(saved["status"], "pending_desktop")
+            until = monotonic()+4
+            while not lookup(expected) and monotonic() < until:
+                sleep(.1)
+            self.assertEqual(client.send(STATUS_OPERATION, {"proposal_id":expected}),
+                             {"proposal_id":expected,"status":"stored_in_fixture_desktop"})
 
     def test_no_bridge_for_regular_fixtures(self):
         cfg = PortalConfig(mode="test", port=18790)

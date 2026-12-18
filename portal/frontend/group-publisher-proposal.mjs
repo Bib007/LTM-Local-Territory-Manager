@@ -91,7 +91,7 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
     const id=proposalId;
     pending=true;paint();
     try {
-      const result=await send('groups.publisher.fixture_receipt',{proposal_id:id});
+      const result=await send('groups.publisher.fixture.receipt',{proposal_id:id});
       if(!live||proposalId!==id) return;
       if(Object.keys(result??{}).length!==2 || result.proposal_id!==id ||
          !['pending_desktop','stored_in_fixture_desktop'].includes(result.status))
