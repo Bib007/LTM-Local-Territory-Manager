@@ -21,6 +21,8 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
     elif type(config) is not PortalConfig or mode is not None or profile != "small":
         raise ValueError("Pass one validated portal configuration")
 
+    if config.private_fixture_dns and (synthetic_login is None or synthetic_proposal_delivery):
+        raise ValueError("Dedicated fixture DNS requires an isolated Portal login fixture")
     if synthetic_proposal_delivery and not getattr(synthetic_login, "has_proposals", False):
         raise ValueError("Synthetic delivery requires the group fixture")
     if synthetic_login is not None or synthetic_bundle is not None:
@@ -28,7 +30,7 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
         if (type(synthetic_login) is not FixtureLogin or type(synthetic_bundle) is not bytes
                 or not 1 <= len(synthetic_bundle) <= 2_000_000 or config.mode != "test"
                 or config.persistent_slot is not None or peer_listener is not None
-                or synthetic_login.transport.descriptor()["origin"] != f"https://localhost:{config.port}"):
+                or synthetic_login.transport.descriptor()["origin"] != config.fixture_origin):
             raise ValueError("Invalid local synthetic login configuration")
 
     @asynccontextmanager
@@ -59,11 +61,16 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
                   debug=False)
     app.state.ready = False
     app.state.database_path = None
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(ALLOWED_HOSTS))
+    app.add_middleware(TrustedHostMiddleware,
+                       allowed_hosts=[config.fixture_rp] if config.private_fixture_dns else list(ALLOWED_HOSTS))
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
-        response = await call_next(request)
+        if config.private_fixture_dns and (request.scope["scheme"] != "https"
+                or request.headers.getlist("host") != [f"{config.fixture_rp}:{config.port}"]):
+            response = JSONResponse({"error": "HTTPS fixture authority required"}, status_code=400)
+        else:
+            response = await call_next(request)
         for name, value in SECURITY_HEADERS.items():
             response.headers[name] = value
         return response

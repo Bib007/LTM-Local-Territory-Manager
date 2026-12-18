@@ -2,7 +2,7 @@ name: B12 synthetic WebAuthn passkeys
 on:
   pull_request:
     branches: [develop-2.0.0]
-    paths: ['portal/**', 'tests/integration/test_portal*.py', '.github/workflows/portal-passkeys.yml', 'docs/ltm2/B12-passkey-auth.md']
+    paths: ['portal/**', 'scripts/start_ltm2_private_dns_fixture.py', 'scripts/preflight_ltm2_private_https.py', 'tests/integration/test_portal*.py', '.github/workflows/portal-passkeys.yml', 'docs/ltm2/B12-passkey-auth.md']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,8 +27,9 @@ jobs:
           npm --prefix portal install --ignore-scripts --no-audit --no-fund
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$RUNNER_TEMP/b62-content.js"
           python -m playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends libnss3-tools
       - name: B10/B11/B62/B12 and portal smoke regression
-        run: PORTAL_SHELL_BROWSER=1 B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+        run: PORTAL_SHELL_BROWSER=1 PORTAL_PRIVATE_DNS_LAUNCHER=1 PORTAL_PRIVATE_DNS_BROWSER=1 B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
       - name: A05 exact regression
         run: |
           python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"

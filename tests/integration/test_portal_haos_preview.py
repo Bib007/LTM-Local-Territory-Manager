@@ -1,0 +1,99 @@
+"""HAOS preview checks, isolated from any existing device or installation."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from portal import storage
+from portal.container.haos_preview import (HOME, INGRESS_PEER, create_preview_app,
+                                           initialize_private_home)
+from test_portal_haos_smoke import request
+
+
+class HaosPreview(unittest.IsolatedAsyncioTestCase):
+    def test_cli_stages_only_the_private_app_from_exact_commit(self):
+        repo = Path(__file__).resolve().parents[2]
+        command = [sys.executable, "scripts/stage_haos_preview.py"]
+        skipped = subprocess.run(command, cwd=repo, capture_output=True, timeout=15)
+        self.assertNotEqual(skipped.returncode, 0)
+        output = Path(subprocess.check_output([*command, "--private-fictional"],
+                                             cwd=repo, text=True, timeout=30).strip())
+        self.addCleanup(shutil.rmtree, output)
+        manifest = json.loads((output / "config.json").read_text())
+        self.assertEqual(manifest["slug"], "ltm_portal_fixture_preview")
+        self.assertEqual(manifest["boot"], "manual_only")
+        self.assertTrue(manifest["ingress"])
+        self.assertEqual(manifest["options"], {})
+        self.assertFalse({"ports", "host_network", "map", "privileged", "image",
+                          "docker_api", "hassio_api", "auth_api", "homeassistant_api"}
+                         & manifest.keys())
+        rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        self.assertIn(rev, (output / "Dockerfile").read_text())
+        with (output / "portal" / "frontend" / "index.html").open("rb") as html:
+            self.assertEqual(html.read(), subprocess.check_output(
+                ["git", "show", f"{rev}:portal/frontend/index.html"], cwd=repo))
+        for absent in ("portal/app.py", "portal/fixture_login.py", "distrikt", ".git", "shared"):
+            self.assertFalse((output / absent).exists(), absent)
+
+
+    def test_bootstrap_does_not_follow_or_adopt_an_existing_home(self):
+        uid, gid = os.getuid(), os.getgid()
+        with tempfile.TemporaryDirectory() as owner, tempfile.TemporaryDirectory() as outside:
+            root = Path(owner)
+            home = root / HOME
+            home.symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(OSError):
+                initialize_private_home(root, uid, gid)
+            home.unlink()
+            home.mkdir(0o755)
+            with self.assertRaises(ValueError):
+                initialize_private_home(root, uid, gid)
+            home.rmdir()
+            initialize_private_home(root, uid, gid)
+            initialize_private_home(root, uid, gid)
+            self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+
+    async def test_real_fixture_persists_but_only_ingress_can_view_the_frontend(self):
+        with tempfile.TemporaryDirectory() as owner:
+            root = Path(owner) / "portal-synthetic"
+            paths, identities = [], []
+            with patch.object(storage, "_persistent_root", return_value=root):
+                for _ in range(2):
+                    app = create_preview_app()
+                    self.assertEqual((await request(app, INGRESS_PEER, "/health"))[0], 503)
+                    async with app.router.lifespan_context(app):
+                        path = app.state.path
+                        paths.append(path)
+                        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                            identities.append(db.execute("SELECT installation_id FROM instance").fetchone())
+                            self.assertEqual(db.execute("SELECT count(*) FROM publishers").fetchone(), (126,))
+                            self.assertEqual(db.execute("SELECT ib_enabled FROM instance").fetchone(), (0,))
+                        code, headers, body = await request(app, INGRESS_PEER, "/")
+                        self.assertEqual(code, 200)
+                        self.assertIn(b'href="./portal.css"', body)
+                        self.assertIn(b'src="./portal.js"', body)
+                        self.assertIn(b"HAOS", body)
+                        self.assertNotIn(b"fixture-login.mjs", body)
+                        self.assertEqual(headers[b"cache-control"], b"no-store")
+                        self.assertEqual((await request(app, INGRESS_PEER, "/portal.css"))[0], 200)
+                        self.assertIn(b"fetch('./health',", (await request(app, INGRESS_PEER, "/portal.js"))[2])
+                        self.assertEqual(json.loads((await request(app, "127.0.0.1", "/health"))[2]),
+                                         {"status": "ok", "synthetic_only": True, "portal_login": False})
+                        for route in ("/", "/portal.js"):
+                            self.assertEqual((await request(app, "127.0.0.1", route))[0], 403)
+                            self.assertEqual((await request(app, "172.30.33.41", route, headers=[
+                                (b"x-forwarded-for", INGRESS_PEER.encode()),
+                                (b"x-remote-user-name", b"Fictitious user")]))[0], 403)
+                        for route in ("/fixture-sign-in", "/fixture-login.mjs", "/v1/content",
+                                      "/v1/sync/status", "/openapi.json"):
+                            self.assertEqual((await request(app, INGRESS_PEER, route))[0], 404)
+                    self.assertTrue(path.is_file())
+                self.assertEqual(paths[0], paths[1])
+                self.assertEqual(identities[0], identities[1])

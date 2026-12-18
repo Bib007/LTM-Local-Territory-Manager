@@ -5,6 +5,10 @@ on:
     paths:
       - 'portal/**'
       - 'scripts/stage_haos_fixture.py'
+      - 'scripts/stage_haos_preview.py'
+      - 'scripts/preflight_ltm2_private_https.py'
+      - 'tests/integration/test_portal_haos_preview.py'
+      - 'tests/integration/test_portal_private_https_preflight.py'
       - '.github/workflows/portal-haos-smoke.yml'
   workflow_dispatch:
 
@@ -71,3 +75,71 @@ jobs:
             --entrypoint python ltm-haos-probe:ci -m portal.container.backup_probe)"
           python3 -c 'import json,re,sys; v=json.loads(sys.argv[1]); assert set(v)=={"synthetic_only","counts","envelope_sha256"}; assert v["synthetic_only"] is True and v["counts"]=={"cards":180,"groups":6,"publishers":126}; assert re.fullmatch(r"[a-f0-9]{64}",v["envelope_sha256"])' "$result"
           echo 'Encrypted fictional snapshot round trip passed for staged HAOS image.'
+  staged-preview:
+    name: Staged private Portal preview (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build private preview from the exact checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(python3 scripts/stage_haos_preview.py --private-fictional)"
+          trap 'rm -rf -- "$stage"' EXIT
+          test -f "$stage/config.json"
+          docker build --platform linux/${{ matrix.arch }} -t ltm-haos-preview:ci "$stage"
+          test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-preview:ci)" = "${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-preview:ci)" = "$(git rev-parse HEAD)"
+      - name: Verify the fictional store survives container replacement without exposing a port
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume="$(docker volume create)"
+          container=
+          cleanup() {
+            if [ -n "$container" ]; then
+              docker logs "$container" || true
+              docker rm -f "$container" >/dev/null || true
+            fi
+            docker volume rm "$volume" >/dev/null
+          }
+          trap cleanup EXIT
+          start() {
+            container="$(docker run -d --network none --read-only --cap-drop ALL \
+              --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+              --security-opt no-new-privileges --pids-limit 128 \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m \
+              --mount "type=volume,source=$volume,target=/data" ltm-haos-preview:ci)"
+            test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$container")" = 0
+            test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+            for _ in {1..30}; do
+              if docker exec --user 10001:10001 "$container" python -c 'import json, urllib.request; r = urllib.request.urlopen("http://127.0.0.1:8099/health", timeout=2); assert json.load(r) == {"status": "ok", "synthetic_only": True, "portal_login": False}' 2>/dev/null; then
+                return 0
+              fi
+              test "$(docker inspect --format '{{.State.Running}}' "$container")" = true
+              sleep 2
+            done
+            return 1
+          }
+          identity() {
+            docker exec --user 10001:10001 "$container" python -c 'from pathlib import Path; import sqlite3; p, = Path.home().rglob("*.sqlite3"); db = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True); assert db.execute("SELECT COUNT(*) FROM publishers").fetchone() == (126,); installation, = db.execute("SELECT installation_id FROM instance").fetchone(); assert installation; print(installation)'
+          }
+          start
+          initial="$(identity)"
+          docker stop "$container" >/dev/null
+          docker rm "$container" >/dev/null
+          container=
+          start
+          test "$(identity)" = "$initial"
+          echo 'Verified persistent fictional storage across two separate private containers.'
