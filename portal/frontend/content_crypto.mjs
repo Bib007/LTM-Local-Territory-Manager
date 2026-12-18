@@ -172,7 +172,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
     async send(operation,payload={},ids=newIds(),signal=undefined) {
       require(phase==='ready' && !busy && context);
       // Explicit reads may be cancelled, never authentication or mutations.
-      require(signal===undefined || (['cards.mine','cards.detail','cards.available','ib.entries'].includes(operation)
+      require(signal===undefined || (['cards.mine','cards.detail','cards.available','ib.entries','cards.s12'].includes(operation)
                                     && signal instanceof AbortSignal));
       const kind=context.kind;
       require(operation==='session.logout'

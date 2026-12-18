@@ -130,3 +130,5 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 @media (orientation: portrait) and (max-width: 42rem) {
   .territory-map dialog[open] [data-map-rotate] { display: block; color: var(--muted); }
 }
+
+.territory-map [data-front-view] canvas { width: 100%; height: auto; display: block; }

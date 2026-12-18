@@ -493,6 +493,10 @@ class PasskeyWireBrowser(unittest.TestCase):
             def login_view():
                 return FileResponse(helper.with_name("portal-login.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
 
+            @app.get("/s12-front.mjs")
+            def front_module():
+                return FileResponse(helper.with_name("s12-front.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
+
             @app.get("/protected-ib-list.mjs")
             def ib_module():
                 return FileResponse(helper.with_name("protected-ib-list.mjs"),media_type="text/javascript",
@@ -602,10 +606,11 @@ class PasskeyWireBrowser(unittest.TestCase):
                             ("card_id","generation","handover_id","card_revision","projection_revision")})
                         mount_mine='''async ([d,p,accountId,mode])=>{
                           const {mountPortalLogin}=await import('/portal-login.mjs');
+                          const {renderS12Front}=await import('/s12-front.mjs');
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,createReadyClient:async()=>{
+                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,renderS12:renderS12Front,createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
                               return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
                                 mineOps.push(op);
@@ -679,6 +684,20 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(calls[0][1:],["_blank","noopener,noreferrer"])
                         self.assertRegex(calls[0][0],r"^https://www\.google\.com/maps/search/\?api=1&query=-?\d+\.\d{5}%2C-?\d+\.\d{5}$")
                         self.assertNotIn("google.com",page.content())
+                        self.assertTrue(page.evaluate("""async asset=>{
+                          const {renderS12Front}=await import('/s12-front.mjs');
+                          try { await renderS12Front({...asset,content_sha256:'0'.repeat(64)}); }
+                          catch { return true; }
+                          return false;
+                        }""",own["card"]["s12_front"]))
+                        self.assertNotIn("cards.s12",page.evaluate("()=>mineOps"))
+                        page.get_by_role("button",name="Show S-12 front").click()
+                        front=page.locator("[data-front-view] canvas")
+                        front.wait_for(timeout=4000)
+                        self.assertTrue(front.evaluate("c=>c.getContext('2d').getImageData(20,c.height-24,8,8).data.some(x=>x<100)"))
+                        self.assertNotIn(CANARY,page.content())
+                        page.get_by_role("button",name="Hide S-12 front").click()
+                        self.assertEqual(front.count(),0)
                         initial=transform.get_attribute("transform")
                         page.get_by_role("button",name="Zoom in").click()
                         self.assertIn("scale(1.25)",transform.get_attribute("transform"))
@@ -755,7 +774,10 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.claim').length"),1)
                         page.get_by_role("button",name="Vis kort · Distrikt "+number).click()
                         page.get_by_role("img",name="Distriktets geografiske afgrænsning").wait_for()
+                        page.get_by_role("button",name="Vis S-12-forside").click()
+                        front.wait_for(timeout=4000)
                         page.get_by_role("button",name="Log ud af testen").click()
+                        self.assertEqual(front.count(),0)
                         self.assertEqual(outline.get_attribute("d"),"")
                         page.get_by_text("Testlogin er afsluttet.").wait_for()
                         self.assertNotIn(number,page.content())
