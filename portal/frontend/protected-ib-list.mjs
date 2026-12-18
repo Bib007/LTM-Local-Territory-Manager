@@ -4,14 +4,14 @@ const text = {
   da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',
        confirm:'Send anmodning om sletning af denne IB-adresse?',pending:'Sender…',
        sent:'Anmodning modtaget. Afventer afgørelse.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
-       title:'Administrér IB', load:'Vis godkendte adresser', hide:'Skjul IB',
+       title:'Administrér IB', load:'Vis godkendte adresser', reload:'Hent adresser igen', hide:'Skjul IB',
        loading:'Henter godkendte IB-adresser…', empty:'Ingen godkendte IB-adresser.',
        unavailable:'IB-listen er ikke tilgængelig. Prøv igen efter synkronisering.',
        error:'IB-listen kunne ikke hentes sikkert.', retry:'Prøv igen'},
   en: {change:'Request date change',remove:'Request deletion',date:'New date',
        confirm:'Request deletion of this IB address?',pending:'Submitting…',
        sent:'Request received. Awaiting decision.',failed:'Request not confirmed. Reload the list.',
-       title:'Manage IB', load:'Show approved addresses', hide:'Hide IB',
+       title:'Manage IB', load:'Show approved addresses', reload:'Reload approved addresses', hide:'Hide IB',
        loading:'Loading approved IB addresses…', empty:'No approved IB addresses.',
        unavailable:'The IB list is unavailable. Try again after synchronization.',
        error:'The IB list could not be loaded securely.', retry:'Try again'}
@@ -53,8 +53,9 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
     const t = text[language === 'en' ? 'en' : 'da'];
     root.hidden = !binding || disposed;
     title.textContent = t.title;
-    load.textContent = ['unavailable','error'].includes(state) ? t.retry : t.load;
-    load.hidden = state === 'ready' || state === 'empty';
+    const shown = state === 'ready' || state === 'empty';
+    load.textContent = ['unavailable','error'].includes(state) ? t.retry : shown ? t.reload : t.load;
+    load.hidden = shown && !edit;
     load.disabled = !binding || state === 'loading';
     hide.textContent = t.hide;
     hide.hidden = !state;

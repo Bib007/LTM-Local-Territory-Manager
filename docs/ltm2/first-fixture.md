@@ -94,3 +94,9 @@ Du kan logge ud, logge ind igen og vælge **Hent mine sagers status** på
 samme aktive kort. Listen viser kun antal pr. status for dine egne fiktive
 sager, ingen noter eller sagsnumre. Efter aflevering er dette kort og dets
 sagsoversigt ikke længere tilgængelige i prøven.
+
+Adresse A og B er godkendte fiktive adresser. Du kan anmode om datoændring
+eller sletning; den oprindelige adresse og dato gælder fortsat, mens sagen
+afventer. Brug **Hent adresser igen** ved en udløbet reference eller
+uafklaret afsendelse. Adresse C kan indberettes og vises derefter som
+**Afventer Desktop**, ikke som endeligt godkendt.

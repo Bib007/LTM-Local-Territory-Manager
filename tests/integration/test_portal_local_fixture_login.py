@@ -1,5 +1,5 @@
 """Exercise the actual C13 and B12 contracts with encrypted fixture requests."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import unittest
@@ -184,6 +184,32 @@ class FixtureLoginBrowser(unittest.TestCase):
                     note.get_by_role("button", name="Refresh case status").click()
                     note.get_by_text("Awaiting administrator.", exact=True).wait_for()
                     self.assertNotIn("FIKTIVT TJEK", page.content())
+                    first = panel.get_by_role("listitem").filter(has_text="Fiktiv adresse A")
+                    old_date = first.locator("time").inner_text()
+                    first.get_by_label("New date").fill(
+                        (date.fromisoformat(old_date) - timedelta(days=1)).isoformat())
+                    first.get_by_role("button", name="Request date change").click()
+                    first.get_by_text("Request received. Awaiting decision.").wait_for()
+                    self.assertEqual(first.locator("time").inner_text(), old_date)
+
+                    second = panel.get_by_role("listitem").filter(has_text="Fiktiv adresse B")
+                    page.once("dialog", lambda dialog: dialog.dismiss())
+                    second.get_by_role("button", name="Request deletion").click()
+                    self.assertFalse(second.get_by_text("Request received. Awaiting decision.").is_visible())
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    second.get_by_role("button", name="Request deletion").click()
+                    second.get_by_text("Request received. Awaiting decision.").wait_for()
+                    panel.get_by_role("button", name="Reload approved addresses").click()
+                    second.wait_for()
+                    self.assertEqual(first.locator("time").inner_text(), old_date)
+
+                    report = page.locator("[data-map-address]")
+                    report.get_by_role("searchbox").fill("Fiktiv adresse C")
+                    report.get_by_role("button", name="Fiktiv adresse C", exact=True).click()
+                    report.get_by_role("button", name="Report selected address").click()
+                    report.get_by_text("Received by Portal.", exact=True).wait_for()
+                    report.get_by_role("button", name="Refresh case status").click()
+                    report.get_by_text("Waiting for Desktop.", exact=True).wait_for()
                     page.get_by_role("button", name="Show S-12 front").click()
                     page.locator("[data-front-view] canvas").wait_for()
                     page.get_by_role("button", name="Back to My territories", exact=True).click()
@@ -196,9 +222,10 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="View map", exact=False).click()
                     cases = page.locator("[data-map-ib-cases]")
                     cases.get_by_role("button", name="Load my case status").click()
-                    cases.get_by_text("Awaiting administrator: 1", exact=True).wait_for()
+                    cases.get_by_text("Awaiting administrator: 3", exact=True).wait_for()
+                    cases.get_by_text("Waiting for Desktop: 1", exact=True).wait_for()
                     page.get_by_role("button", name="Back to My territories", exact=True).click()
-                    self.assertNotIn("Awaiting administrator: 1", page.content())
+                    self.assertNotIn("Awaiting administrator: 3", page.content())
                     page.get_by_role("button", name="Report completed and keep territory", exact=False).click()
                     page.get_by_role("button", name="Confirm completion").click()
                     page.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.").wait_for()

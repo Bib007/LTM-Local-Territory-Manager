@@ -1,7 +1,7 @@
 """One fictional digital cycle in the disposable localhost fixture, never sync."""
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from uuid import uuid4
 
@@ -66,10 +66,15 @@ def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until
     if with_ib:
         first = dict(address_id=str(uuid4()), address_revision=1, label="Fiktiv adresse A")
         second = dict(address_id=str(uuid4()), address_revision=1, label="Fiktiv adresse B")
-        data["card"]["addresses"] = [first, second]
-        data["ib_entries"] = [dict(ib_id=str(uuid4()), ib_revision=1,
-                                   address_id=first["address_id"], ib_date=service_day(db, started).isoformat())]
-        data["ib_count"] = 1
+        third = dict(address_id=str(uuid4()), address_revision=1, label="Fiktiv adresse C")
+        data["card"]["addresses"] = [first, second, third]
+        day = service_day(db, started)
+        data["ib_entries"] = [
+            dict(ib_id=str(uuid4()), ib_revision=1, address_id=row["address_id"],
+                 ib_date=(day - timedelta(days=offset)).isoformat())
+            for row, offset in ((first, 1), (second, 2))
+        ]
+        data["ib_count"] = len(data["ib_entries"])
     grant = {k: data[k] for k in ("card_id", "generation", "handover_id",
                                   "card_revision", "projection_revision")}
     sender, d_stream, p_stream = (str(uuid4()) for _ in range(3))
