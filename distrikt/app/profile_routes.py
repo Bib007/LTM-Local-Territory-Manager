@@ -74,9 +74,10 @@ class ProfileRuntime:
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe
                 if previous:
-                    actor, generation, origin, provider, observed, result_status=previous
+                    actor, generation, origin, provider, setup_generation, observed, result_status=previous
                     if (actor==user['id'] and generation==user['revision']
                             and origin==setup['origin'] and provider is self.server.portal_transport_probe
+                            and setup_generation==raw['settings'].get('portal_setup_generation',0)
                             and 0 <= time.monotonic()-observed < 300):
                         setup['last_probe']=result_status
             from workflow_store import task_visible
@@ -183,7 +184,8 @@ class ProfileRoutes:
         mutation(self.profile_user,'portal.setup.test',{},store)
         config=store.get('settings','config') or {}
         return (self.profile_user['id'],config.get('portal_opt_in') is True,
-                config.get('portal_browser_origin',''),self.server.portal_transport_probe)
+                config.get('portal_browser_origin',''),self.server.portal_transport_probe,
+                config.get('portal_setup_generation',0))
 
     def prepare_portal_probe(self,data):
         if type(data) is not dict or data:
@@ -211,9 +213,9 @@ class ProfileRoutes:
                 if not permitted or not self.allowed(token=True):return
                 with self.server.store.lock:
                     current=self._portal_probe_input()
-                    unchanged=current[:3]==request[:3] and current[3] is request[3]
+                    unchanged=current[:3]==request[:3] and current[3] is request[3] and current[4]==request[4]
                     self.server.portal_last_probe=(
-                        request[0],self.server.accounts.generation,request[2],request[3],
+                        request[0],self.server.accounts.generation,request[2],request[3],request[4],
                         time.monotonic(),transport) if unchanged else None
                     self.preview_authorization=self.server.accounts.generation
             if unchanged:

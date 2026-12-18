@@ -566,6 +566,7 @@ const I18n={
   "Kun en administrator med brugerprofil kan aktivere Portal.":"Only an administrator with a user profile can enable Portal.",
   "Portal-aktivering tager ingen opsætningsdata.":"Enabling Portal does not accept setup data.",
   "Aktivér Portal":"Enable Portal",
+  "Sæt lokal Portalopsætning på pause":"Pause local Portal setup",
   "Aktivér Portal før opsætning.":"Enable Portal before setup.",
   "Angiv en HTTPS-adresse til Portal uden sti eller login.":"Enter an HTTPS Portal address without a path or sign-in details.",
   "Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.":"Portal is not paired. No territory data will be synced.",
