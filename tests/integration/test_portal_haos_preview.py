@@ -85,7 +85,7 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((await request(app, INGRESS_PEER, "/portal.css"))[0], 200)
                         self.assertIn(b"fetch('./health',", (await request(app, INGRESS_PEER, "/portal.js"))[2])
                         self.assertEqual(json.loads((await request(app, "127.0.0.1", "/health"))[2]),
-                                         {"status": "ok", "synthetic_only": True, "portal_login": False})
+                                         {"status": "ok", "synthetic_only": True, "portal_login": False, "ib_enabled": False})
                         for route in ("/", "/portal.js"):
                             self.assertEqual((await request(app, "127.0.0.1", route))[0], 403)
                             self.assertEqual((await request(app, "172.30.33.41", route, headers=[

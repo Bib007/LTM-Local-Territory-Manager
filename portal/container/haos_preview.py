@@ -37,7 +37,10 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
             created = True
         except FileExistsError:
             pass
-        fd = os.open(HOME, flags, dir_fd=top)
+        # On restart, the directory belongs to the dropped UID and is 0700.
+        # Inspect only its metadata; do not grant root permission to read it.
+        home_flags = flags if created else flags | getattr(os, "O_PATH", 0)
+        fd = os.open(HOME, home_flags, dir_fd=top)
         try:
             info = os.fstat(fd)
             if created:
@@ -83,7 +86,7 @@ def create_preview_app(*, store=persistent_store):
     def health():
         ok = app.state.path is not None and database_ready(app.state.path)
         return JSONResponse({"status": "ok" if ok else "unavailable",
-                             "synthetic_only": True, "portal_login": False},
+                             "synthetic_only": True, "portal_login": False, "ib_enabled": False},
                             status_code=200 if ok else 503)
 
     @app.get("/")
