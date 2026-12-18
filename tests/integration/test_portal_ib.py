@@ -47,7 +47,8 @@ class Setup(c17.Setup):
                                     self.result_admin,self.fresh())
         source.verify_ib_result = verify
         return IBChanges(db,self.accounts(db),authority=source,stream_id=self.pstream,
-                         clock=self.clock,synthetic_ib_enabled=self.enabled)
+                         clock=self.clock,synthetic_ib_enabled=self.enabled,
+                         synthetic_ib_display=getattr(self,"display_enabled",False))
 
     def today(self):
         return self.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date()
@@ -152,6 +153,69 @@ class IBTests(unittest.TestCase):
             self.assertEqual(len(checks),1)
             self.assertLess(self.f.clock(),checks[0]())
             return result
+
+    def display(self, session=None, binding=None):
+        with self.f.tx():
+            checks = []
+            api = self.f.api
+            result = api.display_entries(AccessPolicy(self.f.db,api,clock=self.f.clock),
+                                         session or self.f.session(),binding or self.binding,
+                                         final_checks=checks)
+            self.assertEqual(len(checks),1)
+            self.assertLess(self.f.clock(),checks[0]())
+            return result
+
+    def test_e68_display_only_verified_addresses_and_dates(self):
+        before = self.snapshot()
+        self.assertEqual(self.display(),{"state":"ready","entries":[
+            {"address":"TEST-C65-SECOND-ADDRESS","date":self.entry["ib_date"]}]})
+        self.assertNotIn(c17.ADDRESS,repr(self.display()))
+        with patch.object(self.f.api,"_ib_projection",wraps=self.f.api._ib_projection) as ib_read:
+            with self.assertRaises(AccessDenied):
+                self.display(self.f.session(other=True))
+            ib_read.assert_not_called()
+        self.assertEqual(self.snapshot(),before)
+        self.assertNotIn("ib.entries",self.f.api.routes())
+        self.f.api._synthetic_ib_enabled=False
+        with self.assertRaises(AccessDenied):
+            self.display()
+
+    def test_e68_display_excludes_approved_free_text(self):
+        data = self.f.projection(index=9)
+        data["ib_entries"].append(dict(ib_id=str(uuid4()),ib_revision=1,
+                                       ib_date=self.f.today().isoformat(),approved_note=NOTE))
+        data["ib_count"] = 2
+        self.f.ingest("card.projection.upsert",data)
+        self.f.ingest("reservation.grant",{k:data[k] for k in
+            ("card_id","generation","handover_id","card_revision","projection_revision")})
+        claim = self.client.send("cards.claim",self.f.body(data))
+        binding = self.f.request(data,claim["loan_id"])
+        self.assertEqual(self.display(binding=binding),{"state":"ready","entries":[
+            {"address":"TEST-C65-SECOND-ADDRESS","date":data["ib_entries"][0]["ib_date"]}]})
+
+    def test_e68_display_distinguishes_refresh_from_empty(self):
+        request = self.client.send("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
+        self.f.apply_event(self.result(request["case_id"],"approved"))
+        self.assertEqual(self.display(),{"state":"unavailable"})
+
+    def test_e68_encrypted_display_requires_explicit_synthetic_composition(self):
+        self.reject("ib.entries",self.binding)
+        self.f.display_enabled = True
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.bind()
+        expected = {"state":"ready","entries":[
+            {"address":"TEST-C65-SECOND-ADDRESS","date":self.entry["ib_date"]}]}
+        msg = self.client.prepare("ib.entries",self.binding)
+        reply = self.client.wire(msg)
+        self.assertTrue(reply.encrypted)
+        self.assertNotIn("TEST-C65-SECOND-ADDRESS",reply.body)
+        self.assertEqual(self.client.open(reply,msg),expected)
+        self.reject("ib.entries",dict(self.binding,include_notes=True))
+        self.fixture.a,self.fixture.pub = self.f.a2,self.f.pub2
+        other = c16.Client(self.fixture).login()
+        self.reject("ib.entries",self.binding,client=other)
+        self.f.api._synthetic_ib_display=False
+        self.reject("ib.entries",self.binding)
 
     def case(self, case):
         return self.client.send("ib.cases",dict(self.binding,case_id=case))

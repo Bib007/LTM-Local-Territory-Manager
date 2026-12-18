@@ -493,6 +493,11 @@ class PasskeyWireBrowser(unittest.TestCase):
             def login_view():
                 return FileResponse(helper.with_name("portal-login.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
 
+            @app.get("/protected-ib-list.mjs")
+            def ib_module():
+                return FileResponse(helper.with_name("protected-ib-list.mjs"),media_type="text/javascript",
+                                    headers={"Cache-Control":"no-store"})
+
             @app.get("/content.js")
             def bundle():
                 return FileResponse(BUNDLE,media_type="text/javascript",headers={"Cache-Control":"no-store"})
@@ -778,6 +783,73 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual((ops.count("loans.retain"),ops.count("loans.return")),(1,1))
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
+                        page.evaluate("()=>unmountLogin()")
+
+                        # E68 explicitly composes a protected synthetic IB reader.
+                        # It uses the same B62 connection and current digital loan.
+                        from portal.card_assignments import _pack
+                        from portal.ib import IBChanges
+                        from zoneinfo import ZoneInfo
+                        ib_api=IBChanges(f.db,delivery.accounts(f.db),authority=delivery.source,
+                                         stream_id=delivery.pstream,clock=f.clock,
+                                         synthetic_ib_enabled=True,synthetic_ib_display=True)
+                        f.transport._b11._authority=ib_api
+                        f.transport._routes=ib_api.routes()
+                        ib_card=delivery.projection(index=9)
+                        address=ib_card["card"]["addresses"][0]
+                        ib_label="E68 approved synthetic address"
+                        address["label"]=ib_label
+                        note="E68 PRIVATE FREE TEXT CANARY"
+                        date=f.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date().isoformat()
+                        ib_card["ib_entries"]=[
+                            dict(ib_id=str(uuid4()),ib_revision=1,address_id=address["address_id"],ib_date=date),
+                            dict(ib_id=str(uuid4()),ib_revision=1,approved_note=note,ib_date=date)]
+                        ib_card["ib_count"]=2
+                        raw=delivery.event("card.projection.upsert",ib_card)
+                        minimal={k:v for k,v in ib_card.items() if k not in ("card","ib_entries","ib_count")}
+                        minimal["card"]={"base":ib_card["card"]["base"]}
+                        f.db.execute("INSERT OR IGNORE INTO test_c16_proofs VALUES (?)",(_pack(minimal),))
+                        with delivery.tx():
+                            guards=[]
+                            self.assertTrue(ib_api.ingest_desktop(raw,final_checks=guards))
+                            self.assertTrue(guards)
+                            for guard in guards:
+                                self.assertLess(f.clock(),guard())
+                        delivery.api=ib_api
+                        delivery.ingest("reservation.grant",{k:ib_card[k] for k in
+                            ("card_id","generation","handover_id","card_revision","projection_revision")})
+                        page.evaluate(init,args)
+                        self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
+                        claim=page.evaluate("body=>client.send('cards.claim',body)",delivery.body(ib_card))
+                        self.assertIn("loan_id",claim)
+                        self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
+                        page.evaluate("""async ([d,p,accountId])=>{
+                          const {mountPortalLogin}=await import('/portal-login.mjs');
+                          const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
+                          window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
+                            accountId,showMine:true,showMap:true,mountIbList:mountProtectedIbList,
+                            createReadyClient:async()=>{
+                              const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
+                            },
+                          });
+                        }""",[descriptor,p.digest(descriptor),f.a])
+                        page.get_by_role("button",name="Sign in with a passkey").click()
+                        page.get_by_role("button",name="Continue on this device").click()
+                        ib_number=ib_card["card"]["base"]["number"]
+                        page.get_by_role("button",name="View map · Territory "+ib_number).click()
+                        panel=page.locator("[data-map-ib]")
+                        self.assertNotIn(ib_label,page.content())
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        panel.get_by_text(ib_label,exact=False).wait_for()
+                        self.assertNotIn(note,page.content())
+                        page.get_by_role("button",name="Back to My territories",exact=True).click()
+                        self.assertNotIn(ib_label,page.content())
+                        page.get_by_role("button",name="View map · Territory "+ib_number).click()
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        panel.get_by_text(ib_label,exact=False).wait_for()
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        self.assertNotIn(ib_label,page.content())
                         page.evaluate("()=>unmountLogin()")
                     finally:
                         browser.close()
