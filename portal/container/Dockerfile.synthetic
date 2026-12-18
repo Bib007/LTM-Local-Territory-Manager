@@ -1,0 +1,19 @@
+# A private CI build, not a release image or Home Assistant add-on.
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+
+ARG LTM_SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.title="LTM Portal synthetic CI only" \
+      org.opencontainers.image.revision="${LTM_SOURCE_REVISION}" \
+      org.opencontainers.image.source="https://github.com/Bib007/LTM-Local-Territory-Manager"
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONNOUSERSITE=1 HOME=/nonexistent
+WORKDIR /opt/ltm
+COPY portal/requirements.txt portal/requirements.txt
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt \
+    && python -m pip check
+COPY portal/ portal/
+COPY shared/contracts/ shared/contracts/
+USER 10001:10001
+HEALTHCHECK --interval=3s --timeout=2s --start-period=10s --retries=8 \
+    CMD ["python", "portal/container/health.py"]
+ENTRYPOINT ["python", "-m", "portal", "--mode", "test", "--fixture", "load"]

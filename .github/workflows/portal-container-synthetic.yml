@@ -1,0 +1,65 @@
+name: Portal container packaging (synthetic only)
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths:
+      - 'portal/**'
+      - 'shared/contracts/**'
+      - '.github/workflows/portal-container-synthetic.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal-container-synthetic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packaging:
+    name: Synthetic container (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build a clean synthetic image without publishing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/ltm-h43-context"
+          mkdir "$context"
+          git archive HEAD -- portal/*.py portal/requirements.txt portal/frontend portal/migrations \
+            portal/container/health.py shared/contracts | tar -xf - -C "$context"
+          docker build --platform linux/${{ matrix.arch }} \
+            --build-arg "LTM_SOURCE_REVISION=$(git rev-parse HEAD)" \
+            -f portal/container/Dockerfile.synthetic -t ltm-portal-synthetic:ci "$context"
+          test "$(docker image inspect --format '{{.Architecture}}' ltm-portal-synthetic:ci)" = "${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-portal-synthetic:ci)" = "$(git rev-parse HEAD)"
+      - name: Run internal health and isolation checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="$(docker run -d --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m ltm-portal-synthetic:ci)"
+          trap 'docker logs "$container"; docker rm -f "$container" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$container")" = 0
+          for _ in {1..30}; do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$container")"
+            if [[ "$status" == healthy ]]; then break; fi
+            if [[ "$status" == unhealthy ]]; then exit 1; fi
+            sleep 2
+          done
+          test "$status" = healthy
+          docker exec "$container" python portal/container/health.py --isolated
