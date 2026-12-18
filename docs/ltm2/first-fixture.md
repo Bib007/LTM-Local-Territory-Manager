@@ -36,7 +36,8 @@ er testposter uden adresse- eller kortgeometri.
   adskilt fra Desktop-lageret. Den valgfri loginprøve nedenfor har én fiktiv
   forkynderkonto og ét klart fiktivt digitalt kort. Udlevering, kortvisning,
   fiktiv S-12-forside, gennemgang og aflevering er koblet til Portals eget
-  lager. IB og synkronisering med Desktop er ikke koblet på denne opstart.
+  lager. Beskyttet fiktiv IB kan tilvælges som beskrevet nedenfor;
+  synkronisering med Desktop er ikke koblet på.
 - **Senere:** Brug [E67-mobiltjeklisten](E67-mobile-check.md) først på en samlet
   kandidat med godkendt, enhedstilgængelig HTTPS. S-12-bagsiden med IB forbliver
   lukket. Der er ikke testet på fysisk HAOS, iPhone eller Android.
@@ -80,3 +81,11 @@ det. Kvitteringerne betyder **gemt i Portal**, ikke **synkroniseret med Desktop*
 Denne prøve simulerer den forudgående Desktop-reservation med fast, fiktivt
 opstartsbevis. Den foregiver ikke at have sendt eller modtaget en virkelig
 Desktop-kvittering.
+
+Tilføj `--portal-ib` til loginprøven, hvis du vil afprøve den beskyttede
+IB-visning. Kun eget aktive fiktive digitale kort viser den godkendte
+eksempeladresse og dato. Fiktive noter går i Portal-køen og afventer
+administrator; startprøven har endnu ingen Desktop-behandling af dem.
+S-12-bagsiden er fortsat lukket. Den almindelige IB-indstilling forbliver
+slået fra, også når den beskyttede prøve er valgt. Brug ikke faktiske
+adresser eller noter.
