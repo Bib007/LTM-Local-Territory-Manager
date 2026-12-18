@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
-from guarded_sync_witness import CommittedSource
+from scripts.ltm2_fictional_sync_witness import CommittedSource
 from desktop_inbox import prepare_portal_poll, adopt_portal_poll, OutboxQuarantined, reject_ib_note, decide_ib_case
 from desktop_directory import publish as publish_directory
 from profile_accounts import ProfileAccounts
@@ -1872,12 +1872,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         self.stage(self.digital,digital=True)
         if desktop_invitation:
-            accounts = ProfileAccounts(self.root)
-            accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
-            session = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
-            aid = self.session().account_id
-            publish_directory(self.store,accounts,session,kind="authorization.snapshot",target_id=aid)
-            publish_directory(self.store,accounts,session,kind="account.invite",target_id=aid)
+            from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
+
+            provision_trial_invitation(self.store, self.session().account_id)
             self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
         source = self.witness()
         self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=desktop_invitation)
@@ -2069,7 +2066,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(imported,["digital.claim","digital.retain","digital.return"])
 
     def _v2_browser_journey(self, origin, descriptor, account, invitation, *, route=None, launch_args=None,
-                            synthetic_ib_display=False):
+                            synthetic_ib_display=False, real_trial_url=None):
         from playwright.sync_api import sync_playwright
         from portal import content_profile as p
         with sync_playwright() as pw:
@@ -2080,10 +2077,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                                               viewport={"width":390,"height":780},has_touch=True)
                 page = context.new_page()
                 page.set_default_timeout(10000)
-                page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
+                if real_trial_url is None:
+                    page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
                 if route is not None:
                     page.route("**/*",route)
-                page.goto(origin if route is not None else origin+"/#fixture-key="+p.digest(descriptor))
+                page.goto(real_trial_url or (origin if route is not None else origin+"/#fixture-key="+p.digest(descriptor)))
                 self.assertTrue(page.evaluate("window.isSecureContext"))
                 cdp = context.new_cdp_session(page)
                 cdp.send("WebAuthn.enable")
@@ -2237,22 +2235,17 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         import time
 
         from cryptography.hazmat.primitives import serialization
-        import uvicorn
 
         from portal.config import PRIVATE_FIXTURE_RP
         from portal.fixture_v2_channel import _open_fixture_v2_channel, _FixtureV2AuthTransport
-        from portal.fixture_v2_http import create_fixture_v2_trial_app
-        from scripts.preflight_ltm2_private_https import verified_server_context
+        from scripts.ltm2_v2_loopback import prepare_listener, trial_server
         from test_portal_private_https_preflight import FixtureCA, issue
 
         self.stage(self.digital,digital=True)
         if synthetic_ib_display:
-            users = ProfileAccounts(self.root)
-            users.bootstrap("TEST-D66 Directory","Fictional test password 20!")
-            actor = users.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
-            aid = self.session().account_id
-            publish_directory(self.store,users,actor,kind="authorization.snapshot",target_id=aid)
-            publish_directory(self.store,users,actor,kind="account.invite",target_id=aid)
+            from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
+
+            provision_trial_invitation(self.store, self.session().account_id)
             self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
         source = self.witness()
         self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
@@ -2266,7 +2259,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         ca.setUp()
         cert = issue(PRIVATE_FIXTURE_RP,ca.key,ca.ca.subject,ca.ca_key,san=PRIVATE_FIXTURE_RP)
         chain = ca.write("CERT.pem",cert.public_bytes(serialization.Encoding.PEM))
-        tls = verified_server_context(origin,chain,ca.key_path,ca.ca_path)
+        verified = prepare_listener(origin,listener,certificate=chain,key=ca.key_path,ca_bundle=ca.ca_path)
 
         home = ca.root / "browser-home"
         nss = home / ".pki/nssdb"
@@ -2288,14 +2281,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             account = self.session().account_id
             invitation = (wire._issue_committed_desktop_invitation(_pack(source.snapshot["events"][-1]))
                           if synthetic_ib_display else wire._issue_fixture_invitation(account))
-            app = create_fixture_v2_trial_app(wire,account_id=account,
-                    bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes())
-            config = uvicorn.Config(app,host="127.0.0.1",port=port,workers=1,loop="asyncio",
-                proxy_headers=False,forwarded_allow_ips="",lifespan="off",access_log=False,
-                server_header=False,ws="none",timeout_graceful_shutdown=5,log_level="critical")
-            config.load()
-            config.ssl = tls
-            server = uvicorn.Server(config)
+            server = trial_server(wire,verified=verified,account_id=account,
+                                  bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes())
 
             def actor():
                 try:
@@ -2307,12 +2294,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     self._v2_browser_journey(origin,descriptor,account,invitation,launch_args=launch,
                                              synthetic_ib_display=synthetic_ib_display)
                 finally:
-                    server.should_exit = True
+                    server.stop()
 
             with ThreadPoolExecutor(max_workers=1) as pool:
                 job = pool.submit(actor)
                 # The exact D21 SQLite connection stays with its owning thread.
-                server.run(sockets=[listener])
+                server.run()
                 job.result(timeout=30)
 
         receipt = adopt_portal_poll(*self.d23_poll(source))

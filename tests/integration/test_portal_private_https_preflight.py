@@ -1,5 +1,6 @@
 import datetime
 import json
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -80,6 +81,36 @@ class PreflightTest(FixtureCA, unittest.TestCase):
                 self.assertIs(report["local_fixture_origin_compatible"], compatible)
                 self.assertIs(report["haos_passkey_ready"], False)
                 self.assertIs(report["external_or_browser_reachability_verified"], False)
+
+    def test_v2_requires_exact_listening_loopback_and_independent_tls(self):
+        from portal.config import PRIVATE_FIXTURE_RP
+        from scripts.ltm2_v2_loopback import prepare_listener
+
+        cert = issue(PRIVATE_FIXTURE_RP, self.key, self.ca.subject, self.ca_key,
+                     san=PRIVATE_FIXTURE_RP)
+        chain = self.write("CERT.pem", cert.public_bytes(serialization.Encoding.PEM))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            origin = f"https://{PRIVATE_FIXTURE_RP}:{port}"
+
+            def prepare(url, bundle=self.ca_path):
+                return prepare_listener(url, listener, certificate=chain,
+                                        key=self.key_path, ca_bundle=bundle)
+
+            with self.assertRaisesRegex(ValueError, "listening V2"):
+                prepare(origin)
+            listener.listen(1)
+            for url in (f"https://localhost:{port}", f"https://{PRIVATE_FIXTURE_RP}:8791"):
+                if url != origin:
+                    with self.assertRaisesRegex(ValueError, "listening V2"):
+                        prepare(url)
+            verified = prepare(origin)
+            self.assertIs(verified._consume(), listener)
+            with self.assertRaisesRegex(ValueError, "already been used"):
+                verified._consume()
+            with self.assertRaisesRegex(OSError, "certificate verify failed"):
+                prepare(origin, self.outsider)
 
     def test_no_downgrade_and_no_default_activation(self):
         for origin in ("http://localhost:8790", "https://localhost:8790/ingress",
