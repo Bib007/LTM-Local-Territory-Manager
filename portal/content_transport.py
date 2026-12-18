@@ -25,11 +25,11 @@ AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
                   "auth.recover", "auth.invitation.verify", "session.rotate", "session.logout"))
 DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "cards.s12",
                     "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
-                    "requests.status", "groups.mine", "groups.proposals",
+                    "requests.status", "groups.mine", "groups.proposals", "groups.publisher.propose",
                     "statistics.congregation", "ib.address.reports", "ib.note.requests",
                     "ib.delete.requests", "ib.date.requests", "ib.cases"))
 MUTATIONS = frozenset(("cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
-                      "groups.proposals", "ib.address.reports", "ib.note.requests",
+                      "groups.proposals", "groups.publisher.propose", "ib.address.reports", "ib.note.requests",
                       "ib.delete.requests", "ib.date.requests"))
 
 
@@ -126,7 +126,7 @@ class ContentTransport:
     def __init__(self, db, authority, *, origin, keys, routes=None,
                  verify_passkey=None, verify_recovery=None, challenge=None,
                  clock=None, monotonic=None, auth_rate=None, auth_finalize=None,
-                 auth_revoke=None, otp=None):
+                 auth_revoke=None, otp=None, publisher_proposals=None):
         self._otp = otp
         p.require(type(keys) is ServerKeys)
         self._auth_rate = auth_rate
@@ -146,6 +146,15 @@ class ContentTransport:
         p.require(set(self._routes) <= DOMAIN and all(
             type(r) is Route and all(callable(f) for f in (r.validate, r.handler, r.retry))
             for r in self._routes.values()))
+        # This mutation cannot be supplied by an arbitrary route map.
+        p.require("groups.publisher.propose" not in self._routes)
+        self._publisher_proposal_route = None
+        if publisher_proposals is not None:
+            from .publisher_proposals import SyntheticPublisherProposalQueue
+            p.require(type(publisher_proposals) is SyntheticPublisherProposalQueue
+                      and publisher_proposals._db is db)
+            self._publisher_proposal_route = publisher_proposals.wire_route()
+            self._routes["groups.publisher.propose"] = self._publisher_proposal_route
         self._journal = ReplayJournal(db)
 
         def passkey(ctx, evidence):
@@ -470,6 +479,8 @@ class ContentTransport:
             return {"closed": True}, clear_cookie_header()
         p.require(ctx.kind == "authenticated" and op in self._routes)
         route = self._routes[op]
+        if op=="groups.publisher.propose":
+            p.require(route is self._publisher_proposal_route)
         if op.startswith("ib."):
             # Preserve B62 default-off, even for an accidentally registered
             # route. Only the exact guarded synthetic C65 adapter may opt in.
@@ -491,11 +502,11 @@ class ContentTransport:
             self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
-            if op in ("cards.detail", "cards.s12", "loans.retain") or op.startswith("ib."):
+            if op in ("cards.detail", "cards.s12", "loans.retain", "groups.publisher.propose") or op.startswith("ib."):
                 p.require(type(result) is ProtectedResult)
             if type(result) is ProtectedResult:
-                p.require((op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain")
-                           or op.startswith("ib.")) and callable(result.final_check))
+                p.require((op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain",
+                                         "groups.publisher.propose") or op.startswith("ib.")) and callable(result.final_check))
                 guard = result.final_check
                 def final_check():
                     self._b11._recheck(request, ("authenticated",), ctx)

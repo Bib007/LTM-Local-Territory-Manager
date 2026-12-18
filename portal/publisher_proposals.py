@@ -1,6 +1,6 @@
 """E69 queue for fictional Portal fixtures.
 
-No browser route, live transport, account creation or Desktop review hook.
+No live transport, account creation or Desktop review hook.
 A paired/restore-guarded DB stays closed until the queue is covered by the
 approved sync and restore evidence.
 """
@@ -22,9 +22,9 @@ class SyntheticPublisherProposalQueue:
         require(self._enabled and self._db.in_transaction and not marked(self._db)
                 and type(policy) is AccessPolicy and policy._db is self._db)
 
-    def enqueue(self, policy, session, data, *, request_id, operation_id, final_checks):
+    def enqueue(self, policy, session, data, *, request_id, operation_id, final_checks, retry_only=False):
         self._require_context(policy)
-        require(type(final_checks) is list)
+        require(type(final_checks) is list and type(retry_only) is bool)
         profile.uuid(request_id, random=True)
         profile.uuid(operation_id, random=True)
         candidate, instance, proofs = policy._publisher_proposal(session, data)
@@ -44,6 +44,7 @@ class SyntheticPublisherProposalQueue:
             require(len(existing)==1 and existing[0][1:]==identity)
             proposal_id=existing[0][0]
         else:
+            require(not retry_only)
             require(self._db.execute("SELECT COUNT(*) FROM e69_publisher_proposals").fetchone()[0]<512)
             proposal_id=str(uuid4())
             self._db.execute("""INSERT INTO e69_publisher_proposals
@@ -64,3 +65,32 @@ class SyntheticPublisherProposalQueue:
         check()
         final_checks.append(check)
         return {"proposal_id":proposal_id,"status":"pending_desktop"}
+
+    def wire_route(self):
+        """Return the single closed B62 route for explicit fixture composition."""
+        from .content_transport import ProtectedResult, Route, VerifiedEnvelope
+
+        require(self._enabled)
+
+        def body(raw):
+            values = profile.loads(raw)
+            require(type(values) is dict and values.keys()=={"name","reason","idempotency_key"})
+            require(profile.canonical(values)==raw)
+            profile.uuid(values["idempotency_key"],random=True)
+            return {"name":values["name"],"reason":values["reason"]}
+
+        def validate(raw):
+            body(raw)
+            return True
+
+        def handle(policy,session,evidence,*,retry_only):
+            require(type(evidence) is VerifiedEnvelope and evidence.operation=="groups.publisher.propose"
+                    and evidence.epoch_id==session.epoch_id and evidence.auth_revision==session.auth_revision)
+            checks=[]
+            receipt=self.enqueue(policy,session,body(evidence.body),request_id=evidence.request_id,
+                                 operation_id=evidence.operation_id,final_checks=checks,retry_only=retry_only)
+            require(len(checks)==1)
+            return ProtectedResult(receipt,checks[0])
+
+        return Route(validate,lambda p,s,e:handle(p,s,e,retry_only=False),
+                     lambda p,s,e:handle(p,s,e,retry_only=True))
