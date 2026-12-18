@@ -28,3 +28,12 @@ journaler. Afprøv tabt kvittering, nøjagtig retry, genstart, tilbagekaldt
 rolle, gruppeskift, konflikt ved navnesammenfald, restore-fence og tidligere
 A05-peers. Det kræver et selvstændigt, nuværende D21/G41-bevis; ingen lokal
 syntetisk prøve erstatter driftstilladelsen.
+
+## Lokal prøve af administratorens valg
+
+Kør `PYTHONPATH=distrikt/app python -m unittest discover -s docs/planning/ltm2 -p test_f71_review_probe.py`.
+Prøven genbruger nøgleindekset for Desktop-navne og aliaser. Den afviser
+navnekollision, valg uden for gruppen, flyttet person og en forældet liste.
+Kaldet returnerer kun et lokalt udkast til handling, uden at oprette, knytte
+eller flytte en person. Det er ikke bevis for godkendelsesret, sikker transport,
+holdbar genafspilning eller transaktionsgrænse.
