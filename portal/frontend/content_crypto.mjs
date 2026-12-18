@@ -3,7 +3,11 @@
 import * as jose from 'jose';
 import canonicalize from 'canonicalize';
 
-const PROFILE = 'ltm-content-v1', VERSION = '1.0.0', ENDPOINT = '/v1/content';
+const V1 = Object.freeze(['ltm-content-v1', '1.0.0', '/v1/content']);
+const FIXTURE_V2 = Object.freeze(['ltm-content-fixture-v2', '2.0.0', '/fixture/v2/content']);
+const fixtureV2Operations = new Set(('bootstrap.begin bootstrap.confirm auth.options auth.complete '+
+  'auth.invitation.verify session.rotate session.logout cards.available cards.mine cards.detail '+
+  'cards.claim loans.retain loans.return').split(' '));
 const B2P = 'browser_to_portal', P2B = 'portal_to_browser', LIMIT = 65536, TTL = 30;
 const fields = 'profile contract_version origin installation_id security_epoch_id direction client_id client_signing_kid client_encryption_kid server_signing_kid server_encryption_kid sender_id recipient_id key_id session_id auth_revision endpoint operation operation_id request_id nonce_id reply_to issued_at expires_at csrf payload_sha256 payload'.split(' ');
 const descriptorFields = 'profile contract_version origin installation_id security_epoch_id signing_jwk encryption_jwk signing_kid encryption_kid'.split(' ');
@@ -62,12 +66,25 @@ function nonce() { return jose.base64url.encode(crypto.getRandomValues(new Uint8
 export function newIds() { return {request_id:crypto.randomUUID(),operation_id:crypto.randomUUID()}; }
 
 export async function createContentClient(descriptor, trustedFingerprint) {
+  return createPinnedClient(descriptor, trustedFingerprint, V1);
+}
+
+// Explicit offline test entry point: never infer this profile from a remote descriptor.
+export async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
+  const match = /^https:\/\/ltm-portal-fixture[.]test:([1-9][0-9]{3,4})$/.exec(location.origin);
+  const port = match ? Number(match[1]) : 0;
+  require(port >= 1024 && port <= 65535 && port !== 8787 && port !== 8788);
+  return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
+}
+
+async function createPinnedClient(descriptor, trustedFingerprint, spec) {
+  const [profile, version, endpoint] = spec;
   // A local, independently authenticated descriptor/fingerprint is REQUIRED.
   // This method is not a defense against modified same-origin JavaScript.
   exact(descriptor,descriptorFields);
   const d = JSON.parse(canonical(descriptor));
   require(hexRE.test(trustedFingerprint) && await digest(d) === trustedFingerprint
-    && d.profile===PROFILE && d.contract_version===VERSION
+    && d.profile===profile && d.contract_version===version
     && d.origin===location.origin && d.origin.startsWith('https://')
     && uuidRE.test(d.installation_id) && uuidRE.test(d.security_epoch_id)
     && d.signing_kid===await kid(d.signing_jwk) && d.encryption_kid===await kid(d.encryption_jwk)
@@ -94,6 +111,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
   }
   async function exchange(operation,payload,ids,signal) {
     require(signing && encryption && phase!=='closed');
+    require(spec !== FIXTURE_V2 || fixtureV2Operations.has(operation));
     exact(ids,['request_id','operation_id']);
     require(uuid4RE.test(ids.request_id) && uuid4RE.test(ids.operation_id));
     require(payload!==null && typeof payload==='object' && !Array.isArray(payload)
@@ -101,13 +119,13 @@ export async function createContentClient(descriptor, trustedFingerprint) {
     // Capture once before asynchronous hashing/signing; caller mutations cannot
     // change the bytes or logical IDs after this snapshot.
     const snapshot=JSON.parse(canonical(payload));
-    const issued=now(), m={profile:PROFILE,contract_version:VERSION,origin:d.origin,
+    const issued=now(), m={profile,contract_version:version,origin:d.origin,
       installation_id:d.installation_id,security_epoch_id:d.security_epoch_id,
       direction:B2P,client_id:clientId,client_signing_kid:signingKid,client_encryption_kid:encryptionKid,
       server_signing_kid:d.signing_kid,server_encryption_kid:d.encryption_kid,
       sender_id:clientId,recipient_id:d.installation_id,key_id:signingKid,
       session_id:context?.session_id??null,auth_revision:context?.auth_revision??null,
-      endpoint:ENDPOINT,operation,operation_id:ids.operation_id,request_id:ids.request_id,
+      endpoint,operation,operation_id:ids.operation_id,request_id:ids.request_id,
       nonce_id:crypto.randomUUID(),reply_to:null,issued_at:issued,expires_at:issued+TTL,
       csrf:context?.csrf??null,payload_sha256:await digest(snapshot),payload:snapshot};
     const signed=await new jose.CompactSign(encoder.encode(canonical(m)))
@@ -115,7 +133,7 @@ export async function createContentClient(descriptor, trustedFingerprint) {
     const compact=await new jose.CompactEncrypt(encoder.encode(signed))
       .setProtectedHeader({alg:'ECDH-ES',enc:'A256GCM',kid:d.encryption_kid}).encrypt(serverEnc);
     require(compact.length<=LIMIT);
-    const res=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/jose'},
+    const res=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/jose'},
       body:compact,credentials:'same-origin',cache:'no-store',redirect:'error',signal});
     require(res.status===200 && res.headers.get('content-type')==='application/jose'
       && res.headers.get('cache-control')==='no-store');

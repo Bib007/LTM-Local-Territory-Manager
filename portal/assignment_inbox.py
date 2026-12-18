@@ -5,7 +5,7 @@ private B08 development fixture may open this adapter. Its out-of-band
 Desktop witness is a test seam, not independent G41 evidence. No recovery,
 production activation, release, P->D application or arbitrary mutation API.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from dataclasses import dataclass
 import hashlib
@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+from threading import Lock
 from uuid import uuid4
 
 import rfc8785
@@ -29,7 +30,7 @@ from .reservations import Reservations, ClosingAckEvidence
 from .card_delivery import ProtectedCardDelivery
 from .ib import IBChanges, OPS as IB_OPERATIONS
 from .access_policy import AccessPolicy
-from .domain_guard import _verified_scope
+from .domain_guard import _verified_scope, marked, require_domain
 from .peer_tls import BoundPortalTLS
 from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock, _validate, _scripts, SCHEMA_VERSION
 from .sync_identity import journal_peer
@@ -159,6 +160,35 @@ class _LocalDomainWindow:
     journal_head: str
 
 
+@dataclass(frozen=True)
+class _OwnedFixtureWriter:
+    """The exact SQLite connection opened by this fixture, not a caller DB."""
+    inbox: object
+    db: sqlite3.Connection
+    inode: tuple
+
+
+class _GuardedDomainAction:
+    """One bounded action; no connection or result is returned to the caller."""
+
+    __slots__ = ("_db", "_inbox", "_source", "_operation", "_checks", "_result", "_attempted", "_published")
+
+    def __init__(self, db, inbox, source, operation):
+        self._db,self._inbox,self._source,self._operation = db,inbox,source,operation
+        self._checks = self._result = None
+        self._attempted = self._published = False
+
+    def execute(self, session, *, evidence=None, group_id=None):
+        require(self._db is not None and not self._attempted)
+        self._attempted = True
+        self._result,self._checks = self._inbox._evaluate_guarded_action(
+            self._db,self._source,self._operation,session,evidence=evidence,group_id=group_id)
+
+    def published(self):
+        require(self._published)
+        return self._result
+
+
 class SyntheticInbox:
     """Exclusive B08 temporary fixture, not a configurable listener service.
 
@@ -186,6 +216,8 @@ class SyntheticInbox:
         self._tls = tls
         self._witness_key = witness_key
         self._local_window = None
+        self._active_writer = None
+        self._writer_lifetime = Lock()
         self.guard = self.path.with_name(".d21-guard.json")
         self.pending = self.path.with_name(".d21-pending.json")
         self.clock = lambda: datetime.fromtimestamp(self.registry.clock(),timezone.utc)
@@ -531,15 +563,80 @@ class SyntheticInbox:
 
     def _domain(self, operation, *, connection, source, session, evidence=None, group_id=None):
         """Shared D21 transaction/guard path; no caller SQL or callback."""
+        with self._guarded_domain_writer(operation,connection=connection,source=source) as action:
+            action.execute(session,evidence=evidence,group_id=group_id)
+        return action.published()
+
+    @contextmanager
+    def _guarded_domain_writer(self, operation, *, connection, source):
+        """Own one verified D21 writer and withhold publication until the guard settles.
+
+        Only the closed action API crosses this private boundary. This does
+        not accept SQL callbacks or borrow a caller's database transaction.
+        """
         ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
         require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain")
                 or (operation in ("group_status","group_mine","congregation_statistics")
                     and self.binding.contract_version == V2 and connection is not None)
                 or (ib_operation and self._synthetic_ib_enabled and connection is not None))
+        write = operation in ("claim","retain","return","physical_retain") or operation in IB_OPERATIONS
+        with self._guarded_transaction(connection=connection,source=source,write=write) as (db, checks):
+            action = _GuardedDomainAction(db,self,source,operation)
+            try:
+                yield action
+                require(action._checks is not None)
+                checks.extend(action._checks)
+            finally:
+                action._db = action._source = action._inbox = action._checks = None
+        action._published = True
+
+    @contextmanager
+    def _owned_writer(self):
+        """Keep connection-local TEMP alive across guarded commits; no app activation."""
+        require(self._writer_lifetime.acquire(blocking=False))
+        try:
+            before = self._file_identity()
+            with self._db() as db:
+                db.execute("PRAGMA temp_store=MEMORY")
+                owner = _OwnedFixtureWriter(self, db, before)
+                self._active_writer = owner
+                self._check_owned_writer(owner)
+                yield owner
+        finally:
+            self._active_writer = None
+            self._writer_lifetime.release()
+
+    def _file_identity(self):
+        info = self.path.stat(follow_symlinks=False)
+        return info.st_dev, info.st_ino
+
+    def _check_owned_writer(self, owner):
+        require(type(owner) is _OwnedFixtureWriter and owner is self._active_writer
+                and owner.inbox is self and self._file_identity() == owner.inode)
+        db = owner.db
+        paths = {name: filename for _,name,filename in db.execute("PRAGMA database_list")}
+        require(paths.keys() <= {"main","temp"} and Path(paths["main"]) == self.path
+                and db.execute("PRAGMA main.journal_mode").fetchone() == ("delete",)
+                and db.execute("PRAGMA main.synchronous").fetchone()[0] >= 2
+                and db.execute("PRAGMA temp_store").fetchone() == (2,)
+                and db.execute("PRAGMA foreign_keys").fetchone() == (1,))
+
+    @contextmanager
+    def _guarded_transaction(self, *, connection, source, write, owner=None):
+        """Private transaction boundary for owned fixture code, never a request adapter.
+
+        No caller connection, SQL callback, or commit hook is accepted. An
+        exact owner allows connection-local TEMP state to survive between
+        separately guarded commits. Trusted callers must keep results private
+        until the context exits successfully.
+        """
+        require(type(write) is bool)
+        if owner is not None:
+            require(connection is not None)
+            self._check_owned_writer(owner)
         start = self.registry.clock()
         window = self.registry.deadlines.capture(start,int(start)+5)
         original = self._proof(source,window)
-        write = operation in ("claim","retain","return","physical_retain") or operation in IB_OPERATIONS
         with _slot_lock(self.path.parent):
             if connection is None:
                 permit = self._local_window
@@ -551,8 +648,12 @@ class SyntheticInbox:
                     self._domain_transport(db,None,source)
             else:
                 self._live_transport(connection)
-            with self._db() as db:
-                require(not os.path.lexists(self.pending))
+            with (self._db() if owner is None else nullcontext(owner.db)) as db:
+                if owner is not None:
+                    _check_files(self.path,startup=True)
+                    _existing_header(self.path)
+                    self._check_owned_writer(owner)
+                require(not db.in_transaction and not os.path.lexists(self.pending))
                 old = _read_guard(self.guard)
                 require(old.get("status") == "committed" and old == _mark(db))
                 self._identity(db,old["state"],domain=True)
@@ -564,43 +665,10 @@ class SyntheticInbox:
                 try:
                     db.execute("BEGIN IMMEDIATE")
                     with _verified_scope(db,self,connection,source,window,original,old,commit_id):
-                        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
-                        api = self._api(db,accounts,source,
-                            material=operation in ("detail","s12","retain","return","physical_retain"))
-                        policy = AccessPolicy(db,api,clock=self.clock)
                         checks = []
-                        if operation == "available":
-                            result = api.available(policy,session,final_checks=checks)
-                        elif operation == "mine":
-                            result = api.mine(policy,session,final_checks=checks)
-                        elif operation == "claim":
-                            result = api.claim(policy,session,evidence,final_checks=checks)
-                        elif operation == "return":
-                            result = api.return_loan(policy,session,evidence,final_checks=checks)
-                        elif operation in ("retain","physical_retain"):
-                            result = api.retain_loan(policy,session,evidence,
-                                physical=operation=="physical_retain",final_checks=checks)
-                        elif operation == "ib_list":
-                            result = api.list_entries(policy,session,evidence,final_checks=checks)
-                        elif ib_operation:
-                            require(evidence is not None and evidence.operation == operation)
-                            handler = api.case_status if operation == "ib.cases" else api.submit
-                            protected = handler(policy,session,evidence)
-                            result = protected.result
-                            checks.append(protected.final_check)
-                        elif operation == "congregation_statistics":
-                            require(group_id is None and evidence is None)
-                            require(db.execute("PRAGMA user_version").fetchone()[0] >= 24)
-                            result = sync_directory.congregation_statistics(api,session,checks)
-                        elif operation in ("group_status","group_mine"):
-                            require((group_id is None) == (operation == "group_mine"))
-                            require(db.execute("PRAGMA user_version").fetchone()[0] >= 22)
-                            result = sync_directory.group_status(api,session,group_id,checks)
-                        else:
-                            require(evidence is not None and evidence.operation == "cards."+operation)
-                            protected = api.deliver(policy,session,evidence)
-                            result = protected.result
-                            checks.append(protected.final_check)
+                        yield db, checks
+                        if owner is not None:
+                            self._check_owned_writer(owner)
                         if write:
                             db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
                             self._identity(db,_state(db),domain=True)
@@ -611,6 +679,8 @@ class SyntheticInbox:
                             require(_mark(db) == old)
                             mark = old
                         deadline = self._final(db,source,window,connection,checks,original)
+                    if owner is not None:
+                        self._check_owned_writer(owner)
                     self._commit_gate(db,connection,window,deadline,source=source)
                     if write:
                         attempted = True
@@ -628,8 +698,60 @@ class SyntheticInbox:
                     _write_guard(self.guard,mark)
                     require(_mark(db) == mark and _read_guard(self.guard) == mark)
                     _clear_pending(self.pending)
+                if owner is not None:
+                    self._check_owned_writer(owner)
                 self._publish_check(db,mark,connection,source,window,deadline,domain=True)
-                return result
+
+    def _evaluate_guarded_action(self, db, source, operation, session, *, evidence, group_id):
+        """Evaluate a closed action only within the verified D21 writer scope.
+
+        This does not start, commit, or publish a transaction and never accepts
+        a caller-provided SQL function. The caller still owns the original
+        deadline and must run every returned check before commit.
+        """
+        require(marked(db))
+        require_domain(db)
+        main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
+        require(Path(main) == self.path)
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
+        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
+        api = self._api(db,accounts,source,
+            material=operation in ("detail","s12","retain","return","physical_retain"))
+        policy = AccessPolicy(db,api,clock=self.clock)
+        checks = []
+        if operation == "available":
+            result = api.available(policy,session,final_checks=checks)
+        elif operation == "mine":
+            result = api.mine(policy,session,final_checks=checks)
+        elif operation == "claim":
+            result = api.claim(policy,session,evidence,final_checks=checks)
+        elif operation == "return":
+            result = api.return_loan(policy,session,evidence,final_checks=checks)
+        elif operation in ("retain","physical_retain"):
+            result = api.retain_loan(policy,session,evidence,
+                physical=operation=="physical_retain",final_checks=checks)
+        elif operation == "ib_list":
+            result = api.list_entries(policy,session,evidence,final_checks=checks)
+        elif ib_operation:
+            require(evidence is not None and evidence.operation == operation)
+            handler = api.case_status if operation == "ib.cases" else api.submit
+            protected = handler(policy,session,evidence)
+            result = protected.result
+            checks.append(protected.final_check)
+        elif operation == "congregation_statistics":
+            require(group_id is None and evidence is None)
+            require(db.execute("PRAGMA user_version").fetchone()[0] >= 24)
+            result = sync_directory.congregation_statistics(api,session,checks)
+        elif operation in ("group_status","group_mine"):
+            require((group_id is None) == (operation == "group_mine"))
+            require(db.execute("PRAGMA user_version").fetchone()[0] >= 22)
+            result = sync_directory.group_status(api,session,group_id,checks)
+        else:
+            require(evidence is not None and evidence.operation == "cards."+operation)
+            protected = api.deliver(policy,session,evidence)
+            result = protected.result
+            checks.append(protected.final_check)
+        return result, checks
 
     def _api(self, db, accounts, source, *, material=False):
         kwargs = dict(authority=source,stream_id=self.portal_stream,clock=self.clock)

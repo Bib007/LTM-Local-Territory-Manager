@@ -224,6 +224,15 @@ class ContentTests(unittest.TestCase):
         else:
             self.assertEqual((reply.status,reply.body),(400,"DENIED"))
 
+    def test_key_provisioning_preserves_a_marked_fixture(self):
+        before = self.f.db.execute("SELECT * FROM b62_server_keys").fetchall()
+        sidecar = self.f.path.with_name(".d21-guard.json")
+        sidecar.write_text("fictional guard marker", encoding="utf-8")
+        with self.assertRaises(p.Denied):
+            self.f.transport._provision_keys(self.f.server)
+        self.assertFalse(self.f.db.in_transaction)
+        self.assertEqual(self.f.db.execute("SELECT * FROM b62_server_keys").fetchall(), before)
+
     def test_bootstrap_confirmation_and_pre_auth_only(self):
         c=Client(self.f)
         out=c.begin(confirm=False)

@@ -20,6 +20,7 @@ from .invitations import PURPOSE as INVITATION, charge_invitation
 from .account_recovery import charge_recovery
 from .storage import APPLICATION_ID, SCHEMA_VERSION
 from .contract_version import fixture_contract, V1
+from .domain_guard import marked
 
 AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
                   "auth.recover", "auth.invitation.verify", "session.rotate", "session.logout"))
@@ -190,6 +191,7 @@ class ContentTransport:
                   and fixture_contract(db) == V1)
         db.execute("BEGIN IMMEDIATE")
         try:
+            p.require(not marked(db))
             instance = db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
             p.require(len(instance) == 1 and instance[0][2] == 0)
             i, e = map(p.uuid, instance[0][:2])
@@ -204,6 +206,7 @@ class ContentTransport:
             db.execute("UPDATE b62_server_keys SET state='revoked' WHERE state='retiring'")
             self._revoked.update(k for s, e in db.execute(
                 "SELECT signing_kid,encryption_kid FROM b62_server_keys WHERE state='revoked'") for k in (s,e))
+            p.require(not marked(db))
             db.execute("COMMIT")
         except BaseException:
             if db.in_transaction:
@@ -418,7 +421,27 @@ class ContentTransport:
         self._store(Binding(new.session_id, binding.client_id, binding.signing,
                             binding.encryption, binding.server_kid, None, 1))
         return dict(session_id=new.session_id, auth_revision=new.revision,
-                    kind=new.kind, csrf=secret.csrf), cookie_header(secret.token)
+                    kind=new.kind, csrf=secret.csrf), self._session_cookie(secret.token)
+
+    def _session_cookie(self, token):
+        return cookie_header(token)
+
+    def _clear_session_cookie(self):
+        return clear_cookie_header()
+
+    def _validate_wire(self, message):
+        return p.validate_message(message, self._time())
+
+    def _verify_wire(self, parsed, signer):
+        return parsed.verify(signer, self._time())
+
+    def _seal_wire(self, message, signer, recipient, now):
+        return p.seal(message, signer, recipient, now)
+
+    def _hold_original_publication_deadline(self, message, bounds=()):
+        # The unpaired V1 transaction already checks its deadline immediately
+        # before SQLite commit. A guarded fixture also checks sidecar publication.
+        pass
 
     def _response(self, m, keys, recipient, result, cookie=None):
         now = self._time()
@@ -426,7 +449,7 @@ class ContentTransport:
             key_id=m["server_signing_kid"], reply_to=p.digest(m), csrf=None,
             nonce_id=str(uuid4()), issued_at=now, expires_at=now+p.TTL,
             payload=result, payload_sha256=p.digest(result))
-        return Reply(200, p.seal(out, keys.signing, recipient, now), cookie, True)
+        return Reply(200, self._seal_wire(out, keys.signing, recipient, now), cookie, True)
 
     def _begin(self, m, keys, signing, encryption, now):
         p.require(keys is self._active and m["auth_revision"] is None and m["session_id"] is None)
@@ -441,7 +464,7 @@ class ContentTransport:
         result = dict(session_id=ctx.session_id, auth_revision=None, kind=ctx.kind,
                       csrf=secret.csrf, client_challenge=m["payload"]["client_challenge"],
                       server_challenge=challenge)
-        return result, cookie_header(secret.token)
+        return result, self._session_cookie(secret.token)
 
     def _dispatch(self, m, ctx, binding, request, evidence, now, final_checks):
         op, payload = m["operation"], m["payload"]
@@ -477,7 +500,7 @@ class ContentTransport:
             p.require(payload == {})
             self._b11._logout_locked(request, now)
             self._cleanup()
-            return {"closed": True}, clear_cookie_header()
+            return {"closed": True}, self._clear_session_cookie()
         p.require(ctx.kind == "authenticated" and op in self._routes)
         route = self._routes[op]
         if op=="groups.publisher.propose":
@@ -544,7 +567,7 @@ class ContentTransport:
                 keys = self._select(p.outer_header(compact)["kid"])
                 descriptor = self._descriptor(keys, self._b11._instance())
                 parsed = p.decrypt(compact, keys.encryption)
-                peek = p.validate_message(parsed.peek(), self._time())
+                peek = self._validate_wire(parsed.peek())
                 p.require(peek["direction"] == p.B2P
                           and self._check_message_deadline(peek) is keys)
                 final_checks = []
@@ -554,7 +577,7 @@ class ContentTransport:
                     signing = peek["payload"]["signing_jwk"]
                     encryption = peek["payload"]["encryption_jwk"]
                     p.unb64(peek["payload"]["client_challenge"], 32)
-                    m = parsed.verify(signing, self._time())
+                    m = self._verify_wire(parsed, signing)
                     self._match(m, descriptor, signing, encryption)
                     p.require(self._check_message_deadline(m) is keys)
                     result, cookie = self._begin(m, keys, signing, encryption, now)
@@ -566,7 +589,7 @@ class ContentTransport:
                                                ("pre_auth", "recovery_only", "authenticated"))
                     binding = self._binding(ctx.session_id)
                     signing, encryption = binding.keys()
-                    m = parsed.verify(signing, self._time())
+                    m = self._verify_wire(parsed, signing)
                     self._match(m, descriptor, signing, encryption, ctx)
                     p.require(m["client_id"] == binding.client_id
                               and binding.server_kid == keys.encryption_kid)
@@ -625,6 +648,7 @@ class ContentTransport:
                               and all(b.monotonic_until is None or mono < b.monotonic_until for b in bounds))
                     if m["server_encryption_kid"] in self._retiring:
                         p.require(mono < self._retiring[m["server_encryption_kid"]][1])
+                self._hold_original_publication_deadline(m, bounds)
                 return response  # contextmanager commits BEFORE the caller receives it.
         except (p.Denied, AccessDenied, RateLimited):
             # No recipient available on unverified/malformed input. If the
@@ -641,6 +665,7 @@ class ContentTransport:
                             {"status": "rejected", "error": {"code": "DENIED", "message": "Denied",
                              "retryable": False, "correlation_id": m["request_id"]}})
                         p.require(self._check_message_deadline(m) is keys)
+                        self._hold_original_publication_deadline(m)
                         return response
             except Exception:
                 pass

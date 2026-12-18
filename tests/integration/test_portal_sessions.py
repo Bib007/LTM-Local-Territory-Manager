@@ -83,6 +83,16 @@ class SessionsTest(unittest.TestCase):
         args.update(overrides)
         return SessionSecurity(db,self.authority(db),**args)
 
+    def test_ordinary_writer_stays_out_of_a_marked_fixture_directory(self):
+        sidecar = self.path.with_name(".d21-pending.json")
+        sidecar.write_text("fictional pending fixture", encoding="utf-8")
+        with self.assertRaises(AccessDenied):
+            self.new_service(self.connect())
+        with self.assertRaises(AccessDenied):
+            self.service.start(ORIGIN)
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM temp.b11_sessions").fetchone(), (0,))
+
     def advance(self, seconds):
         self.now += seconds
         self.utc += timedelta(seconds=seconds)

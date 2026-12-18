@@ -9,7 +9,7 @@ from portal.container.haos_smoke import SUPERVISOR_IP, create_smoke_app
 ROOT = Path(__file__).resolve().parents[2]
 
 
-async def request(app, peer, path, *, method="GET", headers=()):
+async def request(app, peer, path, *, method="GET", headers=(), body=b"", scheme="http"):
     sent = []
     first = True
 
@@ -17,7 +17,7 @@ async def request(app, peer, path, *, method="GET", headers=()):
         nonlocal first
         if first:
             first = False
-            return {"type": "http.request", "body": b"", "more_body": False}
+            return {"type": "http.request", "body": body, "more_body": False}
         await asyncio.Event().wait()
 
     async def send(message):
@@ -27,7 +27,7 @@ async def request(app, peer, path, *, method="GET", headers=()):
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
         "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
         "root_path": "", "query_string": b"", "headers": list(headers),
-        "scheme": "http", "client": (peer, 61234), "server": ("fixture", 8099),
+        "scheme": scheme, "client": (peer, 61234), "server": ("fixture", 8099),
     }, receive, send)
     return sent[0]["status"], dict(sent[0]["headers"]), b"".join(x.get("body", b"") for x in sent[1:])
 
