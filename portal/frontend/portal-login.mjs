@@ -187,7 +187,7 @@ export function projectTerritory(rings) {
 export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
-      || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal || showMine || showAvailable))
+      || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal))
       || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
       || (readS12Back !== null && (typeof readS12Back !== 'function' || !renderS12 || !mountIbList))
@@ -211,7 +211,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
-    ${mountStatistics ? '<section class="mine-territories" data-fixture-stats hidden></section>' : ''}
+    ${mountStatistics && showMine ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-fixture-statistics" hidden></button>' : ''}
+    ${mountStatistics ? '<section id="portal-fixture-statistics" class="mine-territories" data-fixture-stats hidden></section>' : ''}
     <p data-auth-status role="status" tabindex="-1"></p>
     ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
       <h2 id="available-territories-title" data-auth-copy="available"></h2>
@@ -278,6 +279,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const status = q('[data-auth-status]');
   const proposalRoot=q('[data-proposal],[data-fixture-stats]');
   const mountFixturePanel=mountProposal??mountStatistics;
+  const statsToggle=q('[data-stats-toggle]');
+  let statsOpen=false;
   const fixtureOps=mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose'];
   let proposalPanel=null,proposalPending=null;
   const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
@@ -396,24 +399,34 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
+    if (statsToggle) {
+      statsToggle.hidden=stage!=='confirmed' || !!mapRow || !!actionDraft || !!claimRow;
+      statsToggle.disabled=!!(mineRead||mapRead||actionRead||availableRead||proposalPending);
+      statsToggle.setAttribute('aria-expanded',String(statsOpen));
+      statsToggle.textContent=statsOpen
+        ? (lang==='en'?'Back to territories':'Tilbage til distrikter')
+        : (lang==='en'?'Show congregation statistics':'Vis menighedens statistik');
+    }
+    const panelVisible=stage==='confirmed' && (!statsToggle || statsOpen);
     if (proposalRoot) {
-      if (stage==='confirmed' && !proposalPanel) {
+      if (panelVisible && !proposalPanel) {
         proposalPanel=mountFixturePanel(proposalRoot,{language:lang, send(operation,payload){
           if (stage!=='confirmed' || !client || proposalPending || !fixtureOps.includes(operation))
             throw new Error('No current proposal session');
           const pending=client.send(operation,payload);
           proposalPending=pending;
-          const settle=()=>{if(proposalPending===pending) proposalPending=null;};
+          const settle=()=>{if(proposalPending===pending){proposalPending=null;if(statsToggle) paint();}};
           void pending.then(settle,settle);
           return pending;
         }});
       }
-      if (stage==='confirmed') proposalPanel?.setLanguage(lang);
+      if (panelVisible) proposalPanel?.setLanguage(lang);
       else clearProposal();
     }
     paintAvailable(t);
+    if (statsOpen && available) available.hidden=true;
     if (!mine) return;
-    mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft;
+    mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft || statsOpen;
     mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
     mineStatus.textContent = t[mineState] || '';
     mineRetry.hidden = mineState !== 'mineError';
@@ -497,7 +510,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMap(row) {
-    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft) return;
+    if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft) return;
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
     mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:true});
@@ -582,7 +595,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadAvailable() {
-    if (!available || stage!=='confirmed' || !client || disposed || availableRead ||
+    if (statsOpen||!available || stage!=='confirmed' || !client || disposed || availableRead ||
         mineRead || mapRead || actionRead || mapRow || actionDraft) return;
     const current=client, version=++availableVersion, controller=new AbortController();
     const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
@@ -666,14 +679,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMine() {
-    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead || availableRead) return;
+    if (statsOpen||!mine || stage !== 'confirmed' || disposed || mineRead || mapRead || actionRead || availableRead) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
-    mineRows = []; mineState = 'mineLoading'; paint();
+    mineRows = []; mineState = 'mineLoading';
     const controller = new AbortController();
     mineAbort = controller;
     const read = Promise.resolve().then(() => current.send('cards.mine', {}, undefined, controller.signal));
+    // Expose loading controls only after the shared B62 connection is
+    // reserved. In combined mode an early statistics click must wait,
+    // not look enabled and then get silently ignored by the read guard.
     mineRead = read;
+    paint();
     const limit = setTimeout(() => controller.abort(), 10000);
     try {
       const out = await read;
@@ -702,6 +719,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     proposalPanel?.dispose(); proposalPanel=null;
     if (proposalRoot) proposalRoot.hidden=true;
   }
+  statsToggle?.addEventListener('click', ()=>{
+    if(stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||
+       proposalPending||mapRow||actionDraft||claimRow) return;
+    statsOpen=!statsOpen;
+    paint();
+  });
   function leaving() {
     clearMine(); clearAvailable();
     if (proposalRoot && stage==='confirmed') reset('closed');
@@ -717,6 +740,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function drop() {
     clearTimeout(timer);
+    statsOpen=false;
     options = null;
     expires = 0;
     clearMine(); clearAvailable();clearProposal();claimBlocked=false;
