@@ -48,6 +48,8 @@ er testposter uden adresse- eller kortgeometri.
 Start med `--https` for at give Portal et nyt, 12-timers certifikat kun til
 localhost og 127.0.0.1. Startlinjen viser det offentlige certifikat og dets
 SHA-256-fingeraftryk, så en testklient kan verificere netop det certifikat.
+Ved genstart dannes et andet certifikat. En testklient med kun det gamle
+certifikat skal afvise den nye forbindelse; kontrollér det nye fingeraftryk.
 Tilføj ikke certifikatet til maskinens globale tillidslager, og slå ikke
 browserens certifikatkontrol fra. Dette er ikke et certifikat til HAOS eller
 telefoner. Desktop forbliver på lokal HTTP.
