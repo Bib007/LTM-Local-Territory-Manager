@@ -53,7 +53,9 @@ const mapKeys = ['card_id','loan_id','card_revision','loan_revision','cycle_revi
 const mapCopies = {
   da:{open:'Vis kort',title:'Distriktskort',close:'Tilbage til Mine distrikter',loading:'Henter distriktskortet…',
     error:'Kortet kunne ikke hentes sikkert.',retry:'Prøv igen',shape:'Distriktets geografiske afgrænsning',
-    front:'Vis S-12-forside',hideFront:'Skjul S-12-forside',back:'Vis S-12-bagside',
+    front:'Vis S-12-forside',hideFront:'Skjul S-12-forside',frontTitle:'S-12-forside',
+    frontLoading:'Henter S-12-forsiden…',frontError:'S-12-forsiden kunne ikke hentes sikkert.',
+    back:'Vis S-12-bagside',backLoading:'Henter S-12-bagsiden…',
     hideBack:'Skjul S-12-bagside',backTitle:'S-12-bagside · IB',
     backAddress:'Godkendt adresse',backDate:'Dato',backEmpty:'Ingen godkendte IB-adresser.',
     backError:'S-12-bagsiden kunne ikke hentes sikkert.',maps:'Åbn i Google Maps',confirmMaps:'Google Maps modtager distriktets midtpunkt. Der sendes ingen adresser, kortnumre eller IB-oplysninger. Vil du fortsætte?',
@@ -64,7 +66,9 @@ const mapCopies = {
     tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
-    front:'Show S-12 front',hideFront:'Hide S-12 front',back:'Show S-12 back',
+    front:'Show S-12 front',hideFront:'Hide S-12 front',frontTitle:'S-12 front',
+    frontLoading:'Loading the S-12 front…',frontError:'The S-12 front could not be loaded securely.',
+    back:'Show S-12 back',backLoading:'Loading the S-12 back…',
     hideBack:'Hide S-12 back',backTitle:'S-12 back · Do-not-call',
     backAddress:'Approved address',backDate:'Date',backEmpty:'No approved addresses.',
     backError:'The S-12 back could not be loaded securely.',maps:'Open in Google Maps',confirmMaps:'Google Maps will receive the territory center. No addresses, territory numbers or IB details will be shared. Continue?',
@@ -255,10 +259,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
         </svg>
       </div>
-      ${renderS12 ? `<button type="button" data-front hidden></button>
-        ${readS12Back ? '<button type="button" data-back hidden></button>' : ''}
-        <div data-front-view role="status"></div>
-        ${readS12Back ? '<div data-back-view role="status"></div>' : ''}` : ''}
+      ${renderS12 ? `<button type="button" data-front hidden aria-controls="portal-s12-front"></button>
+        ${readS12Back ? '<button type="button" data-back hidden aria-controls="portal-s12-back"></button>' : ''}
+        <p data-s12-status role="status"></p>
+        <div id="portal-s12-front" data-front-view></div>
+        ${readS12Back ? '<div id="portal-s12-back" data-back-view></div>' : ''}` : ''}
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
       ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
@@ -298,6 +303,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const pointers=new Map();
   const frontButton=q('[data-front]'), frontView=q('[data-front-view]');
   const backButton=q('[data-back]'), backView=q('[data-back-view]');
+  const s12Status=q('[data-s12-status]');
   let frontState='',backState='',backRows=[];
   function clearS12() {
     frontState='';backState='';backRows=[];
@@ -311,7 +317,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     backButton.disabled=!!mapRead;
     backButton.textContent=backState==='visible'?t.hideBack:t.back;
     backButton.setAttribute('aria-expanded',String(backState==='visible'));
-    if(backState!=='visible'){backView.textContent=t[backState]||'';return;}
+    if(backState!=='visible'){backView.replaceChildren();return;}
     const doc=backView.ownerDocument,table=doc.createElement('table');
     const caption=table.createCaption();caption.textContent=t.backTitle;
     const heading=table.createTHead().insertRow();
@@ -482,8 +488,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       frontButton.disabled=!!mapRead;
       frontButton.textContent=frontState==='visible'?t.hideFront:t.front;
       frontButton.setAttribute('aria-expanded',String(frontState==='visible'));
-      if(frontState==='visible') frontView.firstChild.setAttribute('aria-label',t.front);
-      else frontView.textContent=t[frontState]||'';
+      if(frontState==='visible') frontView.firstChild.setAttribute('aria-label',t.frontTitle);
+      const message=frontState==='loading'?t.frontLoading:frontState==='error'?t.frontError:
+        backState==='loading'?t.backLoading:backState==='backError'?t.backError:'';
+      if(s12Status.textContent!==message) s12Status.textContent=message;
     }
     paintBack(t);
     mapSize.textContent=mapDialog.open?t.small:t.large;
