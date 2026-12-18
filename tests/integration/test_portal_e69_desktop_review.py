@@ -1,4 +1,4 @@
-"""Synthetic handoff only. SQL fixture copy is not a D21 transport."""
+"""Synthetic handoff only. Direct fixture handoff is not a D21 transport."""
 import os
 from pathlib import Path
 import sys
@@ -15,7 +15,7 @@ class DesktopHandoffTests(unittest.TestCase):
         app=str(Path(__file__).resolve().parents[2]/'distrikt'/'app')
         sys.path.insert(0,app)
         self.addCleanup(sys.path.remove,app)
-        from portal_publisher_review import review, FIXTURE_SCHEMA
+        from portal_publisher_review import review, FIXTURE_SCHEMA, receive_fixture
         from profile_accounts import ProfileAccounts
         from store import Store
         f=ProposalFixture()
@@ -23,7 +23,7 @@ class DesktopHandoffTests(unittest.TestCase):
         client=Client(f).login()
         receipt=client.send(OP,dict(name='TEST-Ada',reason='TEST-Reason',idempotency_key=str(uuid4())))
         self.assertEqual(receipt['status'],'pending_desktop')
-        row=f.db.execute("""SELECT proposal_id,group_id,group_revision,name,reason
+        row=f.db.execute("""SELECT proposal_id,group_id,group_revision,name,reason,epoch_id,actor_account_id,auth_revision
                             FROM e69_publisher_proposals WHERE proposal_id=?""",
                          (receipt['proposal_id'],)).fetchone()
         with tempfile.TemporaryDirectory() as root:
@@ -36,7 +36,10 @@ class DesktopHandoffTests(unittest.TestCase):
                 with store.transaction():
                     store._mutate('portal.setup.enable',{})
                     store.db.execute("INSERT INTO e69_test_groups VALUES (?,1,'TEST-A')",(f.g,))
-                    store.db.execute("INSERT INTO e69_test_inbox VALUES (?,?,?,?,?,NULL,NULL,NULL)",row)
+                    store.db.execute("INSERT INTO e69_test_authority VALUES (?,?,1,?,'group_assistant')",(f.e,f.a,f.g))
+                proposal=dict(zip(('proposal_id','group_id','group_revision','name','reason','epoch_id',
+                                   'actor_account_id','auth_revision'),row))
+                self.assertTrue(receive_fixture(store,proposal)['received'])
                 view=review(store,accounts,token,receipt['proposal_id'])
                 self.assertEqual(view['reason'],'TEST-Reason')
                 self.assertFalse(view['duplicate'])
@@ -55,7 +58,7 @@ class DesktopHandoffTests(unittest.TestCase):
         from unittest.mock import patch
         app=Path(__file__).resolve().parents[2]/'distrikt'/'app'
         with patch.object(sys,'path',[str(app),*sys.path]):
-            from portal_publisher_review import review, FIXTURE_SCHEMA
+            from portal_publisher_review import review, FIXTURE_SCHEMA, receive_fixture
             from profile_accounts import ProfileAccounts
             from store import Store
             with tempfile.TemporaryDirectory() as root, sync_playwright() as pw:
@@ -66,16 +69,17 @@ class DesktopHandoffTests(unittest.TestCase):
                 browser=pw.chromium.launch()
                 try:
                     store.db.executescript(FIXTURE_SCHEMA)
-                    group=str(uuid4())
+                    group,epoch,actor=str(uuid4()),str(uuid4()),str(uuid4())
                     with store.transaction():
                         store._mutate('portal.setup.enable',{})
                         store.db.execute("INSERT INTO e69_test_groups VALUES (?,1,'TEST-A')",(group,))
+                        store.db.execute("INSERT INTO e69_test_authority VALUES (?,?,1,?,'group_overseer')",(epoch,actor,group))
                     store.mutate('publisher.save',dict(name='TEST-Ada',group='TEST-A'))
                     for language in ('da','en'):
                         pid=str(uuid4())
-                        with store.transaction():
-                            store.db.execute("""INSERT INTO e69_test_inbox VALUES
-                                (?, ?,1,'TEST-Ada','TEST-<img src=x>',NULL,NULL,NULL)""",(pid,group))
+                        receive_fixture(store,dict(proposal_id=pid,group_id=group,group_revision=1,
+                            actor_account_id=actor,auth_revision=1,epoch_id=epoch,
+                            name='TEST-Ada',reason='TEST-<img src=x>'))
                         view=review(store,accounts,token,pid)
                         page=browser.new_page(viewport={'width':320,'height':660})
                         page.set_default_timeout(4000)

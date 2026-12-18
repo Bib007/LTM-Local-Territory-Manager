@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from portal_publisher_review import FIXTURE_SCHEMA, review
+from portal_publisher_review import FIXTURE_SCHEMA, review, receive_fixture
 from profile_accounts import ProfileAccounts
 from store import Store
 
@@ -25,8 +25,33 @@ class ReviewTests(unittest.TestCase):
         with self.store.transaction():
             self.store._mutate('portal.setup.enable',{})
             self.db.execute("INSERT INTO e69_test_groups VALUES (?,1,'TEST-A')",(self.gid,))
-            self.db.execute("""INSERT INTO e69_test_inbox VALUES
-                (?,?,1,'TEST-Anne','Fiktivt forslag',NULL,NULL,NULL)""",(self.pid,self.gid))
+            epoch,actor=str(uuid4()),str(uuid4())
+            self.db.execute("INSERT INTO e69_test_authority VALUES (?,?,1,?,'group_assistant')",(epoch,actor,self.gid))
+        self.proposal=dict(proposal_id=self.pid,epoch_id=epoch,actor_account_id=actor,auth_revision=1,
+                           group_id=self.gid,group_revision=1,name='TEST-Anne',reason='Fiktivt forslag')
+        receive_fixture(self.store,self.proposal)
+
+    def test_receipt_replay_and_revocation(self):
+        self.assertTrue(receive_fixture(self.store,self.proposal)['received'])
+        for changes in [dict(name='TEST-Changed'),dict(auth_revision=True),dict(epoch_id=str(uuid4())),
+                        dict(group_id=str(uuid4())),dict(role='group_overseer')]:
+            with self.assertRaises(ValueError):
+                receive_fixture(self.store,dict(self.proposal,**changes))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM e69_test_inbox").fetchone()[0],1)
+        version=self.call()['version']
+        with self.store.transaction():
+            self.db.execute("UPDATE e69_test_authority SET role='publisher'")
+        with self.assertRaises(ValueError):
+            self.call(decision='create',expected=version)
+        with self.assertRaises(ValueError):
+            receive_fixture(self.store,self.proposal)
+        self.assertEqual(self.store.all('publishers'),[])
+
+    def test_changed_inbox_content_blocks_review(self):
+        with self.store.transaction():
+            self.db.execute("UPDATE e69_test_inbox SET reason='Edited'")
+        with self.assertRaises(ValueError):
+            self.call()
 
     def call(self,**kw):
         return review(self.store,self.accounts,self.token,self.pid,**kw)
