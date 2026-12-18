@@ -864,6 +864,8 @@ class PasskeyWireBrowser(unittest.TestCase):
                         address=ib_card["card"]["addresses"][0]
                         ib_label="E68 approved synthetic address"
                         address["label"]=ib_label
+                        other_label="E68 Second fictional address"
+                        ib_card["card"]["addresses"].append(dict(address_id=str(uuid4()),address_revision=1,label=other_label))
                         note="E68 PRIVATE FREE TEXT CANARY"
                         date=f.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date().isoformat()
                         ib_card["ib_entries"]=[
@@ -932,6 +934,20 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_role("button",name="View map · Territory "+ib_number).click()
                         panel.get_by_role("button",name="Show approved addresses").click()
                         panel.get_by_text(ib_label,exact=False).wait_for()
+                        picker=page.get_by_label("Search this territory’s addresses")
+                        self.assertNotIn(other_label,page.content())
+                        picker.fill("unlisted address")
+                        report=page.get_by_role("button",name="Report selected address")
+                        self.assertTrue(report.is_disabled())
+                        picker.fill("Second fic")
+                        page.get_by_role("button",name=other_label).click(timeout=4000)
+                        page.locator("[data-map-address] input[type=date]").fill(date)
+                        report.click()
+                        page.get_by_text("Received by Portal.",exact=True).wait_for(timeout=4000)
+                        self.assertEqual(picker.input_value(),"")
+                        page.get_by_role("button",name="Refresh case status").click()
+                        page.get_by_text("Waiting for Desktop.",exact=True).wait_for(timeout=4000)
+                        self.assertNotIn(other_label,page.content())
                         entry.fill("E68 UNSENT DRAFT")
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()

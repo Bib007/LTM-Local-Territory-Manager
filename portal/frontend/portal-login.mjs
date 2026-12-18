@@ -242,7 +242,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         </svg>
       </div>
       ${renderS12 ? '<button type="button" data-front hidden></button><div data-front-view role="status"></div>' : ''}
-      ${mountIbNote ? '<section data-map-note hidden></section>' : ''}
+      ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
     </section>` : ''}
     ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
@@ -307,8 +307,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   // IB composition. Neither a URL flag nor card payload can activate it.
   const ibPanel=mountIbList ? mountIbList(q('[data-map-ib]'),{read:readMapIb}) : null;
   const ibNote=mountIbNote ? mountIbNote(q('[data-map-note]'),{send:sendMapNote}) : null;
+  const ibAddress=mountIbNote ? mountIbNote(q('[data-map-address]'),{send:sendMapNote,addressMode:true}) : null;
   async function sendMapNote(operation,fields) {
-    if(!['ib.note.requests','ib.cases'].includes(operation)||disposed||stage!=='confirmed'||
+    if(!['ib.note.requests','ib.address.reports','ib.cases'].includes(operation)||disposed||stage!=='confirmed'||
        !client||mapState!=='ready'||mapRow?.type!=='digital'||!mapRow.binding||
        mapDialog.open||mapRead||mineRead||availableRead||actionRead) throw new Error('Unavailable');
     const current=client,row=mapRow,version=mapVersion;
@@ -384,6 +385,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paintMap() {
     if (!map) return;
     const t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+    ibAddress?.setBlocked(!!mapRead);
+    ibAddress?.setLanguage(document.documentElement.lang);
     ibNote?.setBlocked(!!mapRead);
     ibNote?.setLanguage(document.documentElement.lang);
     ibPanel?.setLanguage(document.documentElement.lang);
@@ -420,7 +423,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
     if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
-    ibNote?.clear();clearFront();mapVersion++; mapAbort?.abort();ibPanel?.clear();
+    ibAddress?.clear();ibNote?.clear();clearFront();mapVersion++; mapAbort?.abort();ibPanel?.clear();
     mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
@@ -443,7 +446,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const geometry=projectTerritory(detail.boundary_simplified);
       if(!geometry) throw new Error('Unavailable map');
       path=geometry.outline;mapCenter=geometry.center;mapState='ready';
-      if(row.type==='digital'){ibPanel?.setCard(row.binding);ibNote?.open();}
+      if(row.type==='digital'){ibPanel?.setCard(row.binding);ibNote?.open();ibAddress?.open(detail.addresses);}
     } catch { if(live()) mapState='error'; }
     finally {
       clearTimeout(limit);
@@ -919,7 +922,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   return () => {
-    disposed = true; showForm(false); drop();ibPanel?.dispose();ibNote?.dispose();
+    disposed = true; showForm(false); drop();ibPanel?.dispose();ibNote?.dispose();ibAddress?.dispose();
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);
     window.removeEventListener('pageshow', returned);
