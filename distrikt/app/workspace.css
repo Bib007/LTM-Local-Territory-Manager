@@ -35,6 +35,14 @@ main{max-width:1500px;padding:30px 34px}.top{margin-bottom:22px}.top h1{font-siz
 .territories>*{min-width:0}
 @media(max-width:750px){.territories{grid-template-columns:minmax(0,1fr)}}
 #saveState[data-save-kind=review]:before{background:#d1b268}
+/* Shown only for the initial authorized app load, not during normal refreshes. */
+.initialDataLoading{display:grid;justify-items:center;gap:clamp(16px,4vh,30px);max-width:740px;margin:clamp(24px,8vh,84px) auto;padding:clamp(22px,6vw,48px) clamp(12px,4vw,36px);border:1px solid var(--line);border-radius:16px;background:var(--surface);text-align:center}
+.initialDataStatus{display:grid;justify-items:center;gap:14px;color:var(--text)}
+.initialDataStatus p{margin:0}
+.initialDataSpinner{inline-size:42px;block-size:42px;border:4px solid var(--line);border-block-start-color:var(--accent,var(--link));border-radius:50%;animation:initialDataSpin 1s linear infinite}
+@keyframes initialDataSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.initialDataSpinner{animation:none}}
+
 .startupError{max-width:650px;margin:8vh auto;line-height:1.7}.startupError h1{font-size:25px;line-height:1.3}.startupError button{margin-top:12px;min-height:42px}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid #8fc5ee;outline-offset:3px}
 @media(max-width:1100px){.dashboardLower{grid-template-columns:minmax(0,1fr)}.dashboardHero{padding:26px}.dashboardHero h2{font-size:26px}}
@@ -175,6 +183,7 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
  --dashboard-track:#3a4751;
  --dashboard-target:#ffce33;
  --dashboard-target-edge:#2c2100;
+ --dashboard-progress-height:11px;
  --dashboard-faint:color-mix(in srgb,var(--accent) 11%,var(--surface));
  min-width:0;
 }
@@ -185,7 +194,8 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardPrimary{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}
 .dashboardPrimary>.panel{margin:0;padding:22px 23px;min-width:0;min-height:188px;border:1px solid var(--line);border-radius:13px}
 .dashboardPrimarySummary{grid-template-columns:minmax(0,1fr)}
-.dashboardCoverage{display:flex;flex-direction:column;gap:14px;background:linear-gradient(125deg,var(--dashboard-faint),var(--surface) 65%)}
+.dashboardHome .panel:is(.dashboardCoverage,.dashboardSpotlight){background:linear-gradient(125deg,var(--dashboard-faint),var(--surface) 65%)}
+.dashboardCoverage{display:flex;flex-direction:column;gap:14px}
 .dashboardCoverageTop{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
 .dashboardCoverageTop h3{font-size:15px;font-weight:650;line-height:1.3;margin:5px 0 0}
 .dashboardCoverageTag{font-size:10px;line-height:1.4;padding:4px 7px;border-radius:6px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
@@ -196,7 +206,7 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardCoverageVisits strong{font-size:clamp(30px,3vw,44px);line-height:1.05;letter-spacing:-.045em;color:var(--dashboard-accent);font-variant-numeric:tabular-nums}
 .dashboardCoverageAmount strong{font-size:clamp(43px,4.2vw,59px);font-weight:700;line-height:1;letter-spacing:-.055em;font-variant-numeric:tabular-nums;color:var(--dashboard-accent)}
 .dashboardCoverageAmount>span{font-size:12px;line-height:1.5;color:var(--text);max-width:19ch}
-.dashboardProgressTrack{height:11px;border-radius:99px;background:var(--dashboard-track);overflow:hidden;border:1px solid color-mix(in srgb,var(--line) 45%,transparent)}
+.dashboardProgressTrack{height:var(--dashboard-progress-height);border-radius:99px;background:var(--dashboard-track);overflow:hidden;border:1px solid color-mix(in srgb,var(--line) 45%,transparent)}
 .dashboardProgressTrack>span{display:block;height:100%;background:linear-gradient(90deg,#4e92c3,#a1d6d7);border-radius:inherit}
 .dashboardTargetMarker,.dashboardTargetCaption>span::before{width:5px;background:var(--dashboard-target);border:1px solid var(--dashboard-target-edge);border-radius:2px}
 .dashboardTargetMarker{position:absolute;top:0;bottom:0}
@@ -210,15 +220,19 @@ button.issueAction{background:#245840;color:#e1ffef;border-color:#6ea98d}button.
 .dashboardSpotlightNumber{display:block;font-size:clamp(38px,4vw,56px);letter-spacing:-.045em;line-height:1.02;font-weight:680;font-variant-numeric:tabular-nums;color:var(--text)}
 .dashboardAverageValue{display:block;font-size:clamp(29px,2.75vw,39px);letter-spacing:-.04em;line-height:1.18;font-weight:720;color:var(--dashboard-accent);overflow-wrap:break-word}
 .dashboardQueueValue>button.link{font:inherit;letter-spacing:inherit;max-width:100%;white-space:normal;overflow-wrap:inherit}
-.dashboardAverage .dashboardSpotlightNote,.dashboardQueue .dashboardSpotlightNote{max-width:42ch}
+.dashboardAverage .dashboardSpotlightNote,.dashboardQueue .dashboardGoal{display:grid;gap:4px;width:100%;font-size:.875rem;overflow-wrap:anywhere}
+.dashboardGoal progress{width:100%;accent-color:var(--dashboard-accent,#398364)}
+.dashboardGoalOver progress{accent-color:var(--danger,#b83b32)}
+.dashboardGoal .link{justify-self:start;text-align:start}
+.dashboardSpotlightNote{max-width:42ch}
 .dashboardVisits .dashboardSpotlightNumber{color:var(--dashboard-accent)}
 .dashboardSpotlightNote{font-size:11px;line-height:1.55;color:var(--muted)}
 .dashboardUnknownVisits{font-size:11px;line-height:1.45;color:var(--muted)}
 .dashboardQuickHeader{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:0 2px;margin:15px 0 8px}
 .dashboardQuickHeader h3{margin:0;font-size:12px;font-weight:700;color:var(--text)}
 .dashboardQuickHeader>span{font-size:11px;color:var(--muted)}
-.dashboardQuickFacts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;margin-bottom:18px}
-.dashboardPrimarySummary+.dashboardQuickHeader+.dashboardQuickFacts{grid-template-columns:repeat(3,minmax(0,1fr))}
+.dashboardQuickFacts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:9px 0 16px}
+.dashboardPrimarySummary+.dashboardQuickFacts{grid-template-columns:repeat(3,minmax(0,1fr))}
 .dashboardHome .dashboardFact{min-width:0;min-height:76px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:7px;margin:0;padding:12px 15px;background:var(--surface);border:1px solid var(--line);border-radius:10px;text-align:left;color:var(--text)}
 .dashboardFact>span{font-size:11px;line-height:1.4;color:var(--muted)}
 .dashboardFact strong{font-size:25px;font-weight:650;line-height:1;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--text)}
@@ -240,7 +254,7 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
  .dashboardCoverage{grid-column:1/-1}
  .dashboardPrimary>.panel{min-height:155px}
  .dashboardQuickFacts{grid-template-columns:repeat(3,minmax(0,1fr))}
- .dashboardPrimarySummary+.dashboardQuickHeader+.dashboardQuickFacts{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .dashboardPrimarySummary+.dashboardQuickFacts{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:750px){
  .dashboardHome .dashboardLead{gap:10px;align-items:flex-start}
@@ -257,7 +271,7 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
  .dashboardAverageValue{font-size:clamp(24px,6.1vw,33px)}
  .dashboardSpotlightNumber{font-size:38px}
  .dashboardQuickHeader{margin-top:13px}
- .dashboardQuickFacts,.dashboardPrimarySummary+.dashboardQuickHeader+.dashboardQuickFacts{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:13px}
+ .dashboardQuickFacts,.dashboardPrimarySummary+.dashboardQuickFacts{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:13px}
  .dashboardHome .dashboardFact{min-height:65px;padding:10px 12px}
  .dashboardFact strong{font-size:23px}
  .dashboardHome .dashboardLower{gap:11px}
@@ -339,11 +353,13 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
 @media(prefers-reduced-motion:reduce){.dialogSaveProgress::before{animation:none}}
 
 .tabs.deskTabs{display:flex;justify-content:flex-start;flex-wrap:wrap;gap:8px;border-bottom:0}
-.tabs.deskTabs>button{min-height:48px;min-width:0;padding:10px 16px;font-weight:700;border:1px solid var(--muted);border-radius:6px}
+.tabs.deskTabs>button,.deskLookupButton{min-height:48px;min-width:0;padding:10px 16px;font-size:.875rem;font-weight:700;border:1px solid var(--muted);border-radius:6px}
+:is(.deskTabs,.deskReturnOrder,.deskReturnSelect) button,.deskLookupButton{max-width:100%;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
 .tabs.deskTabs>button.active{border-color:var(--link);border-radius:6px}
-.tabs.deskTabs>button:focus-visible{outline:2px solid var(--link);outline-offset:2px}
-.deskTabs button span{font-size:1.2em}
-.deskReturnOrder{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.tabs.deskTabs>button:focus-visible,.deskLookupButton:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.deskTabs button [aria-hidden=true],.deskLookupButton [aria-hidden=true]{font-size:1.2em;line-height:1}
+.deskReturnOrder button,.deskReturnSelect button{min-width:0;min-height:44px}
+.deskReturnOrder{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .deskReturnOrder button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
 #app [id^="settings-"]>label:not(.check){margin-top:14px}
 #app [id^="settings-"] .actions{gap:8px;flex-wrap:wrap}
@@ -368,18 +384,21 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
 /* The compact sidebar is a desktop/tablet preference, never a mobile drawer state. */
 #nav .sidebarToggle{display:none}
 @media screen and (min-width:751px){
- #nav .sidebarToggle{display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);color:var(--text);min-height:44px;margin:0 0 10px;padding:6px 4px}
- #nav .sidebarToggle .navIcon{font-size:25px;line-height:1;color:inherit}
+ #sidebar:not(:has(#nav .sidebarToggle)) #congregation{padding:5px 4px 14px}
+ body:not(.sidebarCompact) #sidebar:has(#nav .sidebarToggle) #congregation{display:flex;align-items:center;min-height:44px;margin:0 48px 6px 0;padding:4px}
+ #nav .sidebarToggle{position:absolute;inset-block-start:18px;inset-inline-end:12px;display:grid;place-items:center;width:44px;min-height:44px;margin:0;padding:0;border-color:transparent;background:transparent;color:var(--muted)}
+ #nav .sidebarToggle:hover{background:var(--surface);color:var(--text)}
+ #nav .sidebarToggle .navIcon{font-size:17px;line-height:1;color:inherit}
  #nav .sidebarToggle:focus-visible,#nav [data-navigation]:focus-visible,#nav .navExternal:focus-visible{outline:2px solid var(--link);outline-offset:-3px}
  body.sidebarCompact{--compact-sidebar-width:64px}
- body.sidebarCompact #sidebar{width:var(--compact-sidebar-width);padding:12px 6px;overflow-x:hidden}
+ body.sidebarCompact #sidebar{width:var(--compact-sidebar-width);padding:7px 6px 12px;overflow-x:hidden}
  body.sidebarCompact #app{margin-left:var(--compact-sidebar-width)}
  body.sidebarCompact #sidebar :is(#congregation,.localnote,.navcaption,.languageChoice,.navExternalMark){display:none}
  body.sidebarCompact #nav .navGroup{padding:4px 0}
  body.sidebarCompact #nav :is([data-navigation],.navExternal,.sidebarToggle){position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:4px;min-height:56px;padding:7px 2px;white-space:normal}
- body.sidebarCompact #nav .sidebarToggle{width:44px;min-height:44px;margin:0 auto 8px;padding:0}
+ body.sidebarCompact #nav .sidebarToggle{inset:auto;width:44px;min-height:44px;margin:0 auto 13px;padding:0}
  /* Keep names in the accessibility tree while displaying only navigation icons. */
- body.sidebarCompact #nav :is(.sidebarNavLabel,.navExternalLabel,.sidebarToggleLabel){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
+ body.sidebarCompact #nav :is(.sidebarNavLabel,.navExternalLabel){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
  body.sidebarCompact #nav :is(.navTaskCount,.navFollowupCount){position:absolute;top:2px;right:1px;margin:0;padding:1px 4px;font-size:9px;max-width:100%}
  body.sidebarCompact #sidebar .stop{width:100%;margin:12px 0 0;min-height:44px;padding:6px 3px;overflow-wrap:anywhere}
 }
@@ -469,7 +488,7 @@ html[data-theme=light] .dashboardHome button.dashboardFact:hover{background:var(
  .addressExtraFilters,.addressExtraFilters.is-open{display:contents}
 }
 
-.dashboardQuickActions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px 12px}
+.dashboardQuickActions{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px 12px;margin:0 0 16px}
 .dashboardStatsButton{min-height:44px;flex:none}
 .dashboardStatsDialog{padding-right:36px}
 .dashboardStatsShares{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px}
@@ -542,3 +561,81 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .recapEventMeta strong{color:var(--text)}
 .recapEventMeta time{margin-inline-start:auto}
 .recapStatus{font-size:.78rem;color:var(--recap-color);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+
+.deskActions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.deskActions .deskTabs{min-width:0;max-width:100%;margin:0}
+.deskLookupButton{display:inline-flex;align-items:center;gap:7px;max-width:100%;background:transparent;color:var(--muted)}
+.deskLookupButton:hover{background:var(--surface);border-color:var(--link);color:var(--link)}
+.deskLookupButton [aria-hidden=true]{flex:none}
+.deskLookupButton [data-ui]{min-width:0;text-align:start}
+.publisherLookupHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 12px}
+.publisherLookupHeader h3,.publisherLookupCard h4{margin:0;overflow-wrap:anywhere}
+.publisherLookupSort{margin-top:12px;max-width:100%}.publisherLookupSort label{display:block;color:var(--muted);font-size:.875rem}.publisherLookupSort div{display:flex;align-items:center;gap:8px}.publisherLookupSort svg{flex:none}.publisherLookupSort select{max-width:100%;min-width:0;min-height:44px}
+.publisherLookupCards{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.publisherLookupCard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));align-items:start;gap:12px;padding:14px;border:1px solid var(--line);border-radius:8px}
+.publisherLookupCard h4{margin-bottom:4px;color:var(--link)}
+.publisherLookupLoan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr));gap:10px;margin:0;background:var(--bg);border-radius:6px;padding:10px 12px}
+.publisherLookupLoan dt{font-size:.85em;color:var(--muted)}
+.publisherLookupLoan dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere}
+
+/* Compact activity timeline, using existing theme tokens. */
+.activityEvent{padding:10px 0;gap:10px;overflow-wrap:anywhere;align-items:flex-start}.activityEvent[hidden],.activityDay[hidden]{display:none}.activityBody{flex:1;min-width:0}.activityBody>small{display:block;margin:3px 0 6px}.activityDay{font-size:.9rem;margin:16px 0 2px;color:var(--muted)}.activityRecord{margin:5px 0;padding:5px 8px;border-left:2px solid var(--line);font-size:.9rem}.activityRecord>small{display:inline}.activityRecord .link{min-height:32px;padding:2px 0;text-align:left}.activityBody details{margin-top:5px}.activityBody details summary{cursor:pointer}.activityDot{background:var(--line);color:inherit;flex-basis:26px;height:26px}.activityBody time{white-space:normal}@media(max-width:600px){.activityEvent{gap:7px}.activityRecord{padding-left:6px}}
+
+/* Recap uses the same timeline component as activity history. */
+.sinceLogin{margin-bottom:16px;min-width:0;overflow-wrap:anywhere}
+.sinceLogin h2{margin-top:0}.recapTimeline{margin-top:8px}.recapTimeline>summary{cursor:pointer;font-weight:600}
+/* Release highlights come first, but the activity timeline remains separate. */
+.recapReleaseHighlights{margin:0 0 18px;padding:clamp(10px,2.6vw,16px);border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--link) 14%,var(--surface2)),var(--surface2) 70%);overflow-wrap:anywhere}
+.recapReleaseHeading{margin-bottom:12px}
+.recapReleaseHeading h3{margin:0;font-size:clamp(1.15rem,4vw,1.42rem)}
+.recapReleaseGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+.recapNews{padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}
+.recapNews h4{margin:0;color:var(--text);font-size:1rem}
+.recapNews p{margin:6px 0 10px;font-size:.92rem;line-height:1.45}
+.recapNewsPreview{margin:0}
+.recapNewsPreview img{display:block;width:100%;height:auto;border-radius:8px;border:1px solid var(--line)}
+.recapNewsPreview figcaption{margin-top:5px;color:var(--muted);font-size:.76rem}
+
+@media screen and (any-pointer:coarse){.cardActionMenu>summary{min-width:44px;min-height:44px}}
+
+/* Quiet, matching metric cards and clear desktop/touch tool rows. */
+.dashboardSpotlight{justify-content:flex-start;gap:12px;padding:clamp(16px,2vw,24px)}
+.dashboardSpotlight h3{margin:0;color:var(--text);font-size:15px;font-weight:650;line-height:1.3;text-wrap:balance}
+.dashboardSpotlight .dashboardAverageValue{min-width:0;margin:0 0 6px}
+.dashboardGoal{display:grid;gap:6px;inline-size:100%;margin-top:auto;font-size:.92rem;color:var(--muted)}
+.dashboardGoal strong{color:inherit}
+.dashboardGoal progress{height:var(--dashboard-progress-height)}
+@media(forced-colors:none){
+ .dashboardGoal progress{--goal-fill:var(--dashboard-accent);appearance:none;border:0;border-radius:99px;background:var(--dashboard-track);overflow:hidden}
+ .dashboardGoalOver progress{--goal-fill:var(--danger,#b83b32)}
+ .dashboardGoal progress::-webkit-progress-bar{background:var(--dashboard-track)}
+ .dashboardGoal progress::-webkit-progress-value{background:var(--goal-fill);border-radius:99px}
+ .dashboardGoal progress::-moz-progress-bar{background:var(--goal-fill);border-radius:99px}
+}
+.dashboardGoalEdit+.dashboardGoalEdit{margin-top:12px}
+.dashboardGoalEdit>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.dashboardGoalEdit input{inline-size:min(100%,9rem)}
+.deskActions{margin-block:12px 16px}
+.deskActions+.toolbar,.deskActions+.deskReturnOrder,.deskReturnOrder+.toolbar{margin-top:0;margin-bottom:16px}
+.deskActions .deskTabs,.deskReturnOrder,.deskFilters{gap:10px}
+#issueForm .issueQuickPublishers button{min-height:44px;background:color-mix(in srgb,var(--accent) 16%,var(--surface));color:var(--text);border-color:color-mix(in srgb,var(--accent) 55%,var(--line));font-weight:600}
+#issueForm .issueQuickPublishers button:hover,#issueForm .issueQuickPublishers button:focus-visible{background:color-mix(in srgb,var(--accent) 32%,var(--surface));border-color:var(--link)}
+.overviewPage .overviewNav{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-bottom:14px}
+.overviewNav #overviewActiveFilters:empty{display:none}
+.overviewPage .overviewFilters,.overviewPage .overviewAdvanced .toolbar{gap:12px;align-items:end}
+.overviewPage .overviewFilters>label{flex:1 1 11rem}
+.overviewPage .mapBackground{align-items:flex-end;column-gap:8px;row-gap:10px}
+.overviewPage .mapBackground label{margin:0;min-width:0;inline-size:min(100%,15rem)}
+.overviewPage .mapBackground select{display:block;width:100%}
+.overviewPage .mapBackground button{margin:0}
+.activityEventCompact>details{min-width:0;width:100%}
+.activityEventCompact summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;min-height:44px;list-style:none}
+.activityEventCompact summary::-webkit-details-marker{display:none}
+.activitySummaryLines{min-width:0}
+.activitySummaryLines>strong,.activitySummaryLines>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.activityDetailsLabel{flex:none}
+.activityDetailsLabel::before{content:'▸';margin-inline-end:.3em}
+.activityEventCompact details[open] .activityDetailsLabel::before{content:'▾'}
+.activityCompactBody{padding:.35rem 0 0 .75rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}
+
+.activitySummaryLines{flex:1}.activityActor{color:var(--link,#4281bd)}

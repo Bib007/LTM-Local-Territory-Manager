@@ -1,12 +1,86 @@
 # Changelog (English and original historical notes)
 
-## 1.15.3 · 2026-12-05
+## 1.16.0 · 2026-12-18
 
-- **Since your last login:** Separate count tiles show assignments and returns. Open the details for card numbers, timestamps and the names your profile can access.
-- **Private tasks:** Mark a task private when creating it. Only its creator and assignee can see it.
-- **Issuing cards:** Exclude individual publishers from quick suggestions and choose how many to show (0–15).
-- **Settings:** Edit message templates in Settings. Find the do-not-call match threshold under Cards and addresses → DNC.
-- **Google Drive:** New card PDFs contain the digital map and printable front. Update a previous upload to replace the PDF at the same link.
+- **Daily use:** Find a specific publisher’s territories, sort by territory number or oldest assignment, and assign multiple territories to one publisher. Assigned territories opens the filtered list. Quick actions, follow-ups, the loan queue and filters are easier to use on small screens.
+- **Territories and navigation:** Active filters are visible, and search and list position are preserved. Preview and adjust suggested splits and move shared dividers without changing valid boundaries. Temporary Overture source failures are retried within a fixed budget.
+- **Since your last visit and change history:** Open the recap as a dialog with expandable event details and per-account read status. Change history links only to records the role can access. Undo is in Settings.
+- **Usage statistics and sign-in:** Count online users without double-counting tabs and view the latest 200 recorded sign-ins, sign-outs, departures and returns. Sign-in can display the congregation name in a previously authorized browser; a fresh anonymous browser shows only LTM. The seven-day remembered sign-in option is removed.
+- **Home and reports:** Set advisory limits for the oldest available territory and average time on loan. Use the service year or calendar year for the monthly chart. CO visits distinguish planned and completed visits; the printed report has a branded cover.
+- **Settings and access:** Find connections, exports and backups more easily, with more granular permissions for tasks, imports, do-not-call records, printing and areas. Restoring old loans and warnings for unsaved changes preserve existing work.
+
+## 1.16.0-beta.10 · 2026-12-17
+
+- **Sign-in and loading:** The LTM logo is slightly larger on wide screens. Mobile layout and congregation-name privacy are unchanged.
+- **Highlights:** The pop-up now says “New in version 1.16” without a duplicate version badge.
+
+## 1.16.0-beta.9 · 2026-12-17
+
+- **Activity:** Reopening after leaving LTM is recorded and announced without being confused with a new sign-in. Leaving LTM notices also show a ten-second countdown. Usage statistics show the latest 200 events with more space between entries.
+- **Daily use:** Assigned territories opens the territory list filtered to assigned cards. The publisher lookup can sort by oldest assignment or territory number.
+- **Home:** The monthly completion chart can use the service year or calendar year. Both limit cards have clearer headings.
+- **1.16 highlights:** See examples of publisher lookup and the two dashboard limits at the top of the pop-up.
+- **Navigation and startup:** A clearer Settings cog and a centered collapsed sidebar toggle. The logo and congregation name have more room on wide screens.
+
+## 1.16.0-beta.8 · 2026-12-17
+
+- **Usage statistics:** Open activity history from Settings. The list distinguishes signing in, signing out and leaving LTM, even if you sign in again shortly afterwards. Sign-in and sign-out notices show a countdown, and connection status shows the number of online users.
+- **Since your last visit:** Each event has a short summary, with more details on opening it.
+- **Sign-in, loading and navigation:** More room for the logo and congregation name. The sidebar toggle now sits beside the name. The congregation name is still shown only when already known or when the current load is authenticated.
+- **Home and reports:** Limit cards now better match the service-year progress card, and the printed report cover includes the LTM logo and tagline.
+
+## 1.16.0-beta.7 · 2026-12-17
+
+- **Online and activity:** LTM tracks each tab. A received close signal leaves a short grace period for a reload. Otherwise, a tab is considered gone after about 15 seconds without contact. Leaving LTM is not signing out. One remaining tab keeps the account online or in the background.
+- **Since your last visit:** Returning can show changes even without a new sign-in. Unread activity is preserved, and publisher lookup news has no action button.
+- **Sign-in and loading:** The authenticated loading screen shows the congregation name before bulk data loads. A known browser remembers it on the sign-in screen; a new anonymous browser shows only LTM. The logo and name sit side by side.
+- **Change history and undo:** Icons and the blue actor label are back, with details and links under the disclosure arrow. Undo is now in Settings with existing permission checks.
+- **Territories and batch assignments:** Visible filters, selection in the filter row, a split suggestion count, and more flexible dividers. Selected cards stay clear of suggestions, so Remove remains usable. The sidebar toggle is a compact icon.
+- **Home:** Loan and completion limits show days remaining or overdue. More statistics and Popularity sit below Follow-ups.
+
+## 1.16.0-beta.6 · 2026-12-17
+
+- **Sign-in and Since your last sign-in:** The recap now opens only as a dialog. Changes refer to the last verified session with precise timestamps. Release news appears at most once per account and version; read news never returns.
+- **History and activity:** Change history uses compact rows with expandable details and specific links. Usage statistics show the distinct signed-in count and recent recorded sign-ins and sign-outs. Notifications are easier to read.
+- **Reports and targets:** The CO report starts with the last 12 months. Visits are placed according to their date. The two home-page targets have larger headings and less clutter; create follow-up tasks while editing the targets.
+- **Daily use:** More space and alignment for controls. See active and overdue territory counts separately, open the loan queue beside Print list, and scroll it without moving the page behind it. Frequently selected publishers are easier to spot.
+- **Splitting territories:** Preview a split into 3–20 territories before naming them. Handles stay readable while zooming, and an outer dividing line can join a shared divider in a valid split.
+- **Sign-in and loading:** Show the LTM logo and the last authorized congregation on the same browser and installation. Change language from the globe on the sign-in screen. The seven-day sign-in option has been removed.
+- **Batch assignments:** Choose multiple territories for one publisher in a clearer panel. With the folder enabled, suggestions only include other eligible territories in the folder.
+
+## 1.16.0-beta.5 · 2026-12-17
+
+- **After signing in:** Show only relevant activity or product news. The recap has separate counters, details open on request, and older remembered sessions get guidance if their login interval was not saved.
+- **History:** Show the recorded result for new entries when known. Returned assignments show whether the territory was completed and can be corrected with existing permissions and recovery options.
+- **CO visits and reports:** Record a future visit as scheduled without counting it as completed. See more past visits in reports and on the home page.
+- **Dashboard targets:** Set separate guidance targets for the oldest available territory and average time on loan, and create tasks to review them. Targets do not change lending rules.
+- **Daily use:** More room for buttons on phones, visible loading for follow-ups and local data, and a list of up to 25 territories nearing the threshold. Split handles can move around corners.
+- **Activity:** View recently active accounts under Usage statistics. Dismissible notices distinguish sign-in, sign-out and inactivity without repeating routine status updates.
+- **Overture:** Use the configured HTTPS proxy for map data. Temporary source failures are retried within a fixed budget and reported more clearly if they persist.
+
+## 1.16.0-beta.4 · 2026-12-17
+
+- **Settings:** Connections, exports and backups are easier to find. Saved settings are unchanged.
+- **Daily use:** Card and follow-up actions are clearer. Filters, keyboard focus and touch targets work better on small screens.
+- **Maps and navigation:** Search, filters, the selected card and the list position are preserved when returning from the map.
+- **Since your last login:** Relevant changes open in a recap you can mark as read. Read status is saved per account, and the publisher lookup news includes a screenshot with fictional data.
+- **History and drafts:** Publisher history is sorted by return date. Restoring old loans preserves the card’s correct status, and the app warns before discarding unsaved front text and task replies.
+
+## 1.16.0-beta.3 · 2026-12-16
+
+- **Change history:** Read events with timestamps, relevant details and links to records you have permission to view.
+- **Since your last login:** The home page shows changes since your previous login, with details limited to your permissions.
+- **Publisher lookup:** The button is now called View a specific publisher’s cards. The home page shows the news to users with access.
+
+## 1.16.0-beta.2 · 2026-12-11
+
+- **Daily use:** The publisher card lookup now sits alongside Issue and Return and matches their styling. Each card has its own panel showing the issue date and time since issue.
+
+## 1.16.0-beta.1 · 2026-12-11
+
+- **Daily use:** Find a publisher with autocomplete. Review their assigned cards by name and street, or open the map filtered to the publisher.
+- **Since your last login:** Reset the recap per user, including administrators. It now includes new tasks, pending DNC and address follow-ups, and newly overdue assignments.
+- **Users and roles:** Search grouped permissions and control task assignment, phone access, imports, DNC, printing, and areas separately.
 
 ## 1.15.3-beta.2 · 2026-12-05
 

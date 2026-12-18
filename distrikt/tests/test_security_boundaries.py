@@ -39,8 +39,8 @@ class SecurityBoundaryTests(unittest.TestCase):
         mutation(user,'loan.correct',{'id':'fictional-loan','assigned':'2025-01-01'},self.source)
         with self.assertRaises(PermissionError):mutation(user,'loan.correct',{'id':'fictional-loan','assigned':'2025-01-02'},self.source)
 
-    def test_card_import_requires_settings_only_for_new_areas(self):
-        user={'id':'fictional','permissions':{'cards.view','cards.edit','geo.view'}}
+    def test_card_import_requires_area_permission_only_for_new_areas(self):
+        user={'id':'fictional','permissions':{'cards.view','cards.import','geo.view'}}
         for existing in (True,False):
             token=self.source.setup_remember('card-import',{'areas':[{'name':'Fictional','existing':existing}]})
             if existing:mutation(user,'setup.card-import.apply',{'token':token},self.source)

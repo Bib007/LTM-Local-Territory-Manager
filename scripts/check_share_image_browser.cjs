@@ -40,7 +40,8 @@ module.exports=async(browser,out)=>{
    assert.equal(u.hostname,'ltm.image.test','All services are offline');
    if(u.pathname.startsWith('/api/')){
     calls.push(u.pathname);
-    if(u.pathname==='/api/state')return json(state);
+    if(u.pathname==='/api/profiles/since-login')return json({events:[],previous_login_at:null,login_at:'2026-12-15T12:00:00+00:00',first_login:true,issued:0,returned:0,extra:{},forced:false});
+   if(u.pathname==='/api/state')return json(state);
     if(u.pathname==='/api/geo')return json(geo);
     if(u.pathname==='/api/map')return json({image:''});
     if(u.pathname==='/api/geo/job')return json({status:'idle'});

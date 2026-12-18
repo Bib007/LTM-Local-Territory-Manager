@@ -18,7 +18,7 @@ class IntegratedPolicyTests(unittest.TestCase):
             note = store.mutate('note.save', {'card_id': card, 'text': 'Fictional task'})['id']
             store.mutate('note.resolve', {'id': note, 'resolved': True})
             store._undo['actor_id'] = 'user-fictional'
-            user = {'id': 'user-fictional', 'permissions': {'notes.view', 'notes.edit'}}
+            user = {'id': 'user-fictional', 'permissions': {'notes.view', 'notes.complete'}}
             mutation(user, 'workflow.undo', {}, store)
             with self.assertRaises(PermissionError):
                 mutation(dict(user, id='user-other'), 'workflow.undo', {}, store)
@@ -47,14 +47,17 @@ class IntegratedPolicyTests(unittest.TestCase):
             self.assertNotIn('contact_phone',state_for(raw,user)['publishers'][0])
             self.assertNotIn('overdue_message_templates',state_for(raw,user)['settings'])
             self.assertFalse(can_view_conflict_field(user,'publishers','contact_phone'))
-            viewer=dict(user,permissions={'publishers.view','loans.view'})
+            loan_reader=dict(user,permissions={'publishers.view','loans.view'})
+            self.assertNotIn('contact_phone',state_for(raw,loan_reader)['publishers'][0])
+            self.assertFalse(can_view_conflict_field(loan_reader,'publishers','contact_phone'))
+            viewer=dict(user,permissions={'publishers.view','loans.view','publishers.phone_view'})
             self.assertEqual(state_for(raw,viewer)['publishers'][0]['contact_phone'],'+4512345678')
             self.assertEqual(state_for(raw,viewer)['settings']['overdue_message_row_template'],'{kortnummer}')
             self.assertTrue(can_view_conflict_field(viewer,'publishers','contact_phone'))
             with self.assertRaises(PermissionError):mutation(viewer,'publisher.phone.add',{'id':person,'contact_phone':'+4512345678'},store)
-            mutation(dict(viewer,permissions={'publishers.view','publishers.manage','loans.view'}),'publisher.phone.add',{'id':person,'contact_phone':'+4512345678'},store)
+            mutation(dict(viewer,permissions={'publishers.view','publishers.phone','loans.view'}),'publisher.phone.add',{'id':person,'contact_phone':'+4512345678'},store)
             with self.assertRaises(PermissionError):mutation(viewer,'loan.reminder.add',{},store)
-            mutation(dict(viewer,permissions={'cards.view','publishers.view','loans.view','loans.manage'}),'loan.reminder.add',{},store)
+            mutation(dict(viewer,permissions={'cards.view','publishers.view','loans.view','loans.reminders'}),'loan.reminder.add',{},store)
             desk=dict(viewer,desk_only=True,permissions={'publishers.view','loans.view','publishers.manage'})
             self.assertNotIn('contact_phone',state_for(raw,desk)['publishers'][0])
             self.assertFalse(can_view_conflict_field(desk,'publishers','contact_phone'))

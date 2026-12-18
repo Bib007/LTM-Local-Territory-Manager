@@ -1,9 +1,9 @@
-# LTM 1.15.3-beta.2
+# LTM 1.16.0-beta.10
 
-- **Sket siden sidst:** Separate tællebokse og et kort for hver hændelse.
-- **Udlevering:** Udelad enkelte forkyndere fra de oftest valgte, og vælg, hvor mange forslag der vises (0–15).
+- **Login og indlæsning:** LTM-logoet er lidt større på brede skærme. Mobilvisning og privat håndtering af menighedsnavnet er uændret.
+- **Nyheder:** Popupoverskriften er nu »Nyt i version 1.16« uden gentaget versionsmærke.
 
 ## English
 
-- **Since your last login:** Separate count tiles and a card for each event.
-- **Issuing cards:** Exclude individual publishers from quick suggestions and choose how many to show (0–15).
+- **Sign-in and loading:** The LTM logo is slightly larger on wide screens. Mobile layout and congregation-name privacy are unchanged.
+- **Highlights:** The pop-up now says “New in version 1.16” without a duplicate version badge.

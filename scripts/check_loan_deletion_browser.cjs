@@ -74,7 +74,31 @@ const {chromium, webkit} = require(process.env.PLAYWRIGHT_MODULE || 'playwright'
     }, f.active);
     assert.equal(forbidden, 403);
 
+    const returnCheckbox=(page,id)=>page.locator(`.hg-period [data-hg-completed="${id}"]`);
+    assert.equal(await returnCheckbox(reader,f.latest).isDisabled(),true);
+    assert.equal(await returnCheckbox(reader,f.active).count(),0);
+    const completionForbidden=await reader.evaluate(async id=>{
+      const response=await fetch('/api/mutate',{
+        method:'POST',headers:{'Content-Type':'application/json','X-Distrikt-Token':token},
+        body:JSON.stringify({action:'history.grid.edit',data:{id,field:'completed',completed:true,revision:state.revision},
+          profile_snapshot:state.profile.snapshot})
+      });
+      return response.status;
+    },f.latest);
+    assert.equal(completionForbidden,403);
     await history(a);
+    const checkbox=returnCheckbox(a,f.latest);
+    await checkbox.check();
+    await a.waitForFunction(id=>state.completions.some(e=>e.loan_id===id&&e.date==='2025-10-09'),f.latest);
+    assert.equal(await checkbox.isChecked(),true);
+    a.once('dialog',popup=>popup.dismiss());
+    await checkbox.click();
+    assert.equal(await checkbox.isChecked(),true);
+    a.once('dialog',popup=>popup.accept());
+    await checkbox.click();
+    await a.waitForFunction(id=>!state.completions.some(e=>e.loan_id===id),f.latest);
+    assert.equal(await checkbox.isChecked(),false);
+    assert.equal(await a.locator(`[data-hg-completed="${f.mistake}"]`).isChecked(),true);
     const before = await a.evaluate(() => ({completions: state.completions, notes: state.notes}));
     assert.equal(await a.getByText('3 tidligere udleveringer', {exact: true}).count(), 1);
     await clickDelete(a, f.mistake);
@@ -96,6 +120,8 @@ const {chromium, webkit} = require(process.env.PLAYWRIGHT_MODULE || 'playwright'
     }
     assert.deepEqual(await a.evaluate(() => ({completions: state.completions, notes: state.notes})), before);
     await a.locator('[data-work="report-tab"][data-value="Rapport"]').click();
+    assert.equal(await a.locator('#reportPrintPeriod').inputValue(), 'rolling');
+    await a.locator('#reportPrintPeriod').selectOption('service');
     await a.locator('#serviceYear').selectOption('2026');
     await a.locator('[data-work=report-view]').click();
     const s13 = a.locator('.s13Original');
@@ -158,7 +184,7 @@ const {chromium, webkit} = require(process.env.PLAYWRIGHT_MODULE || 'playwright'
     await a.locator('#toast').getByText('The card already has a new active assignment.', {exact: true}).waitFor();
     assert.equal(await a.evaluate(id => publisherName(loanFor(id)?.publisher_id), f.card), 'Fictional new assignment');
     assert.deepEqual(errors, []);
-    console.log('History: exact same-day deletion, cancellation and focus, report and PDF, archived/unknown assignment, profile authorization, stale confirmation, physical location and recovery passed.');
+    console.log('History: returned-loan completion mark and recovery, reader blocked, exact same-day deletion, cancellation and focus, report and PDF, archived/unknown assignment, profile authorization, stale confirmation, physical location and recovery passed.');
   } finally {
     await browser?.close();
     child.kill();

@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from profile_accounts import ProfileAccounts,SESSION_LIFETIME,ONLINE_WINDOW,PERMISSIONS,SPLIT_PERMISSIONS
+from profile_accounts import ProfileAccounts,SESSION_LIFETIME,ONLINE_WINDOW,PERMISSIONS,SPLIT_PERMISSIONS,GRANULAR_PERMISSIONS
 from profile_recovery import validated
 from portable import snapshot
 from store import Store
@@ -69,12 +69,13 @@ class ProfileAccountsTests(unittest.TestCase):
         self.a.path.write_text(json.dumps(legacy))
         upgraded=ProfileAccounts(self.root)
         rights=upgraded._permissions(upgraded.data,upgraded.data['users'][user])
-        self.assertEqual(rights, {'cards.view','loans.view','loans.manage'} | SPLIT_PERMISSIONS['loans.manage'])
+        self.assertEqual(rights, {'cards.view','loans.view','loans.manage'} | SPLIT_PERMISSIONS['loans.manage'] | GRANULAR_PERMISSIONS['loans.manage'] | GRANULAR_PERMISSIONS['loans.view'])
         validated(upgraded._copy())
         admin=upgraded.login('Fiktiv Admin','Fiktiv-Password-123','fictional-client')
-        upgraded.save_role(admin,'Fiktiv rolle',sorted(rights-{'loans.issue'}),role)
+        upgraded.save_role(admin,'Fiktiv rolle',sorted(rights-{'loans.issue','loans.reminders'}),role)
         restarted=ProfileAccounts(self.root)
         self.assertNotIn('loans.issue', restarted.data['roles'][role]['permissions'])
+        self.assertNotIn('loans.reminders', restarted.data['roles'][role]['permissions'])
         self.assertIn('folder.manage', restarted.data['roles'][role]['permissions'])
 
     def test_disabling_or_resetting_an_account_invalidates_all_sessions(self):
@@ -133,6 +134,51 @@ class ProfileAccountsTests(unittest.TestCase):
         self.a.logout(second);self.t+=ONLINE_WINDOW+1
         self.assertEqual([u['id'] for u in self.a.online(self.token)],[self.admin])
         self.a.logout(first)
+
+    def test_presence_history_survives_restart_without_synthetic_events_or_private_credentials(self):
+        _,ident,actor=self.user()
+        self.a.presence_pulse(actor,'a'*32,True)
+        self.a.presence_pulse(actor,'b'*32,True)
+        baseline=self.a.online_with_events(self.token)
+        self.assertEqual(baseline['online_count'],1)
+        self.a.logout(actor)
+        again=self.a.login('Fiktiv bruger','Fiktiv-Password-456','fictional-client-b')
+        self.a.presence_pulse(again,'c'*32,False)
+        self.assertEqual(self.a.online_with_events(self.token)['online_count'],0)
+        self.t+=16
+        background=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
+        self.assertEqual([e['kind'] for e in background['events']],['logout','login'])
+        self.t+=105
+        incremental=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
+        self.assertEqual([e['kind'] for e in incremental['events']],['logout','login','left'])
+        self.t+=ONLINE_WINDOW+1
+        late=self.a.online_with_events(self.token,baseline['epoch'],str(baseline['cursor']))
+        self.assertEqual([e['kind'] for e in late['events']],['logout','login','left'])
+        self.assertFalse(any(e['recent'] for e in late['events']))
+        raw=self.a.presence_history_path.read_text()
+        self.assertNotIn(actor,raw);self.assertNotIn('a'*32,raw);self.assertNotIn('Fiktiv bruger',raw)
+        if os.name!='nt':self.assertEqual(self.a.presence_history_path.stat().st_mode&0o777,0o600)
+        reopened=ProfileAccounts(self.root,clock=lambda:self.t)
+        admin=reopened.login('Fiktiv Admin','Fiktiv-Password-123','fictional-client-a')
+        audit=reopened.online_with_events(admin,incremental['epoch'],str(incremental['cursor']))
+        self.assertEqual(audit['events'],[])
+        self.assertEqual([e['kind'] for e in audit['history'] if e['id']==ident],['login','logout','login','left'])
+
+    def test_presence_return_notifications_and_bounded_history(self):
+        _,ident,actor=self.user()
+        self.a.presence_pulse(actor,'a'*32,True)
+        for i in range(103):
+            self.a.presence_pulse(actor,'a'*32,False,True)
+            self.t+=4
+            self.a.online_with_events(self.token)
+            self.a.presence_pulse(actor,'a'*32,True)
+            self.a.presence_pulse(actor,'a'*32,True)
+        rows=[e for e in self.a.online_with_events(self.token)['history'] if e['id']==ident]
+        self.assertEqual([e['kind'] for e in rows],['left','returned']*100)
+        self.assertEqual(len(json.loads(self.a.presence_history_path.read_text())),200)
+        reloaded=ProfileAccounts(self.root,clock=lambda:self.t)
+        self.assertEqual(len(reloaded.presence_events),200)
+        self.assertEqual(reloaded.presence_events[-1][3],'returned')
 
     def test_unique_names_existing_role_and_short_password_validation(self):
         role,user,_=self.user()

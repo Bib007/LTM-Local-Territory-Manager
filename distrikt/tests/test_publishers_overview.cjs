@@ -126,3 +126,20 @@ assert.match(get('dialog').innerHTML,/name="name" value="Anna Fiktiv"/);
 assert.doesNotMatch(get('dialog').innerHTML,/<option value="a"/);
 run("state.publishers[0].aliases=['gammelt alias'];publisherGroupFilter='';query='gammelt alias'");
 assert.match(run('publishersPage()'),/Anna Fiktiv/);
+
+// Crossed assignment/return dates, with a deterministic tie on the return date.
+run(`state.areas=[];state.cards=['early','late','same-a','same-b','active'].map(id=>({id,number:id}));
+state.loans=[
+ {id:'early',publisher_id:'a',card_id:'early',assigned:'2026-04-04',returned:'2026-04-15'},
+ {id:'same-b',publisher_id:'a',card_id:'same-b',assigned:'2026-04-01',returned:'2026-05-01'},
+ {id:'late',publisher_id:'a',card_id:'late',assigned:'2026-04-02',returned:'2026-05-01'},
+ {id:'same-a',publisher_id:'a',card_id:'same-a',assigned:'2026-04-01',returned:'2026-05-01'},
+ {id:'active',publisher_id:'a',card_id:'active',assigned:'2026-04-03',returned:''}
+];`);
+for(const lang of ['da','en']){
+ run(`I18n.set('${lang}');publisherProfile('a')`);
+ const profile=get('dialog').innerHTML;
+ const ids=[...profile.matchAll(/data-action="detail" data-id="([^"]+)"/g)].map(entry=>entry[1]);
+ assert.deepEqual(ids,['active','late','same-a','same-b','early']);
+}
+console.log('Publisher history is ordered by return date with stable ties in Danish and English.');

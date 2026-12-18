@@ -41,7 +41,7 @@ class RolesGuidesTests(unittest.TestCase):
         import uuid
         second='role-'+uuid.uuid4().hex;data['roles'][second]={'id':second,'name':'Fiktiv geografisk læser','permissions':['geo.view']};data['users'][user]['roles'].append(second);data['permission_schema']=2
         Path(self.a.path).write_text(json.dumps(data));upgraded=ProfileAccounts(self.temp.name);u=upgraded.data['users'][user];rights=upgraded._permissions(upgraded.data,u)
-        self.assertEqual(rights,set(DASHBOARD_LEGACY)|{'dashboard.view','reports.view'})
+        self.assertEqual(rights,set(DASHBOARD_LEGACY)|{'dashboard.view','reports.view','activity.recap','publishers.phone_view'})
         self.assertGreater(len(u['roles']),2);self.assertTrue(any(r['name'].startswith('Bevaret oversigtsadgang') for r in upgraded.data['roles'].values()))
         admin=upgraded.login('Fiktiv admin','Fiktiv-password-123','fictional-c');compat=u['roles'][-1]
         upgraded.save_role(admin,'Fiktiv ændret bevaret rolle',[],compat)

@@ -7,8 +7,11 @@ const UsageStatsUI={
  date(value){return value?new Date(value).toLocaleDateString(I18n.language()==='en'?'en-GB':'da-DK'):I18n.text('Ingen registrering');},
  key(user){return user.actor_id===null?'_shared_':user.actor_id;},
  name(user){return user.actor_id===null?I18n.text('Fælles login / ukendt bruger'):user.actor_name||I18n.text('Tidligere bruger');},
+ allowAnalytics(){return !state?.profile||(typeof ProfilesUI!=='undefined'&&ProfilesUI.has('settings.manage','activity.view'));},
  html(){
-  return '<section class="panel" id="settings-usage"><h2>'+ui('Brugsstatistik')+'</h2>'
+  const heading='<section class="panel" id="settings-usage"><h2>'+ui('Brugsstatistik')+'</h2>'+(typeof PresenceUI!=='undefined'?PresenceUI.details():'');
+  if(!this.allowAnalytics())return heading+'</section>';
+  return heading
    +'<p>'+ui('Se estimeret redigeringstid for hele systemet og for hver bruger, også ud fra tidligere gemte ændringer.')+'</p>'
    +'<p class="hint">'+ui('To gemte redigeringer med højst 15 minutters mellemrum tæller som en aktiv periode. Enkeltstående handlinger og længere pauser giver ingen minutter. Læsetid, ikke-gemte ændringer og tiden før første eller efter sidste handling kan ikke genskabes.')+'</p>'
    +'<div class="actions"><button type="button" data-usage="load" '+(this.busy?'disabled':'')+'>'+ui(this.data?'Opdater statistik':'Beregn statistik')+'</button><button type="button" data-work="activity">'+ui('Ændringshistorik')+'</button></div>'
@@ -41,7 +44,7 @@ const UsageStatsUI={
    +'<p class="hint">'+ui('Månedstal for arbejdstid summerer brugernes intervaller. Et interval over månedsskiftet tilskrives måneden for den sidste redigering.')+'</p>';
  },
  async load(button){
-  if(this.busy)return;
+  if(this.busy||!this.allowAnalytics())return;
   this.busy=true;button.disabled=true;
   const root=document.getElementById('settings-usage');
   const result=document.getElementById('usageStatsResult');
@@ -49,6 +52,7 @@ const UsageStatsUI={
   try{
    const response=await(await api('/api/usage-statistics')).json();
    if(!response||!Array.isArray(response.users)||!Array.isArray(response.months))throw new Error(I18n.text('Statistikken kunne ikke læses.'));
+   if(!this.allowAnalytics())return;
    this.data=response;
    if(root?.isConnected){const node=root.querySelector('#usageStatsResult');if(node)node.innerHTML=this.results();}
   }catch(error){

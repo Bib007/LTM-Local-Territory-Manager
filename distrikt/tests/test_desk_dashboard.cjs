@@ -103,8 +103,9 @@ assert.match(html,/role="progressbar"[^>]*aria-valuenow="60"/,'Summary progress 
 assert.match(html,/3 af 5 forskellige kort gennemgået/);
 assert.doesNotMatch(html,/dashboardLead|dashboardVisits|data-ui="Gennemgange i tjenesteåret"/,'Summary hides redundant title and completion boxes');
 assert.doesNotMatch(html,/dashboardAverageValue|data-work="tasks"/,'Summary role cannot expose restricted history or task controls');
-for(const value of ['Kortenes placering','Dækning i tjenesteåret','Aktuelle distrikter'])
+for(const value of ['Dækning i tjenesteåret','Aktuelle distrikter'])
  assert.ok(html.includes(value),value);
+assert.doesNotMatch(html,/Kortenes placering/);
 for(const value of ['>2</strong>','>3</strong>','>5</strong>','>60%</strong>'])
  assert.ok(html.includes(value),value);
 assert.doesNotMatch(html,/opfølgning|data-work="tasks"|data-work="followups"|taskMetric|recurringTasks|note\.save/i);

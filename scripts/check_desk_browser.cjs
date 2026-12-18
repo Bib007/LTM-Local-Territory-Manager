@@ -10,7 +10,7 @@ initial.notes=[{id:'task-open',card_id:'folder',text:'Fiktiv gammel <opfølgning
 function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;};const x=l(a),y=l(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
 (async()=>{const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{}:{args:['--no-sandbox']});try{for(const width of (touch?[360,390,844,768,1024]:[320,390,768,1440])){
  const height=touch?({360:800,390:844,844:390,768:1024,1024:768}[width]):900;
- const context=await browser.newContext({viewport:{width,height},hasTouch:touch,isMobile:touch}),page=await context.newPage(),state=structuredClone(initial),writes=[],errors=[];let geoReads=0,stateReads=0,rejectReturn=true;page.on('pageerror',e=>errors.push(e.message));
+ const context=await browser.newContext({viewport:{width,height},hasTouch:touch,isMobile:touch}),page=await context.newPage(),state=structuredClone(initial),writes=[],errors=[];let geoReads=0,stateReads=0,rejectReturn=true,holdGeo=null;page.on('pageerror',e=>errors.push(e.message));
  await context.route('**/*',async route=>{const u=new URL(route.request().url());if(u.protocol==='blob:'){assert.equal(u.origin,'http://ltm.desk.test','Only local image blobs are allowed');return route.continue();}if(u.hostname==='tile.openstreetmap.org'&&/^\/\d+\/\d+\/\d+\.png$/.test(u.pathname))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eee"/></svg>'});assert.equal(u.hostname,'ltm.desk.test',u.href);const json=data=>route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
  if(u.pathname==='/s12-template.png')return route.fulfill({path:path.resolve(root,'../templates/S-12-source.png')});
  if(u.pathname==='/s12-template-en.png')return route.fulfill({path:path.resolve(root,'../templates/S-12-E-source.png')});
@@ -23,7 +23,8 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   if(body.action==='setup.ib.preview'){assert.match(body.data.content,/"1";"Fiktivvej";"8";"9999"/);assert.match(body.data.content,/2026-10-24/);return json({result:{token:'fictional-ib-token',new:1,existing:0,errors:0,rows:[{status:'new',label:'Fiktivvej 8',date:'2026-10-24'}]},revision:state.revision});}
   assert.equal(body.data.token,'fictional-ib-token');assert.equal(body.data.confirm,'IMPORTÉR IB');state.cards.find(c=>c.id==='folder').back_revision=true;state.ib.push({id:'fictional-photo-ib',card_id:'folder',address_id:'photo-a'});state.revision+='-photo';return json({result:{count:1},revision:state.revision,state});
  }
- if(u.pathname==='/api/state'){stateReads++;return json(state);}if(u.pathname==='/api/geo'){geoReads++;return json({addresses:[],buildings:[],roads:[],info:{},status:{},main_boundary:null});}if(u.pathname==='/api/geo/job')return json({status:'idle'});if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});if(u.pathname==='/api/connections/drive')return json({connected:false,account:''});if(u.pathname==='/api/share/status')return json({connected:false,cards:[]});
+ if(u.pathname==='/api/profiles/since-login')return json({events:[],previous_login_at:null,login_at:'2026-12-15T12:00:00+00:00',first_login:true,issued:0,returned:0,extra:{},forced:false});
+   if(u.pathname==='/api/state'){stateReads++;return json(state);}if(u.pathname==='/api/geo'){geoReads++;if(holdGeo)await holdGeo;return json({addresses:[],buildings:[],roads:[],info:{},status:{},main_boundary:null});}if(u.pathname==='/api/geo/job')return json({status:'idle'});if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});if(u.pathname==='/api/connections/drive')return json({connected:false,account:''});if(u.pathname==='/api/share/status')return json({connected:false,cards:[]});
  if(u.pathname==='/api/export/backup')return route.fulfill({contentType:'application/zip',body:Buffer.from('fictional-backup-bytes')});
  if(u.pathname==='/api/address-source/status')return json({configured:true,checked_at:'2026-10-24T10:00:00Z'});
  if(u.pathname==='/api/address-source/connect'){assert.deepEqual(route.request().postDataJSON(),{api_key:'FICTIONAL_CONNECTION_KEY'});return json({configured:true,checked_at:'2026-10-24T10:00:00Z'});}
@@ -80,6 +81,9 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
  await page.evaluate(()=>{page='Udlevering';deskTab='Udlever';query='';render();});
  const modes=page.locator('.deskTabs'),issueMode=modes.locator('[data-tab=Udlever]'),returnMode=modes.locator('[data-tab=Aflever]');
  const beforeModeWrites=writes.length;
+ assert.equal(await page.locator('[data-ui="Kassen er derhjemme. Mappen er med i rigssalen."]').count(),0);
+ const issueGroupBox=await page.locator('.deskActions').boundingBox(),deskFilterBox=await page.locator('.deskFilters').boundingBox();
+ assert.ok(deskFilterBox.y>=issueGroupBox.y+issueGroupBox.height+11,'Search is visually separated from the action row');
  for(const mode of ['dark','light']){
   await page.evaluate(mode=>Theme.set(mode),mode);
   assert.equal(await modes.locator('button').count(),2);
@@ -89,7 +93,7 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   assert.equal(await returnMode.getAttribute('aria-pressed'),'false');
   const checkModeLayout=async()=>{
    const layout=await modes.evaluate(n=>{
-    const container=n.getBoundingClientRect(),buttons=[...n.querySelectorAll('button')];
+    const container=n.closest('.deskActions').getBoundingClientRect(),buttons=[...n.querySelectorAll('button')];
     let surface=n;while(surface&&getComputedStyle(surface).backgroundColor==='rgba(0, 0, 0, 0)')surface=surface.parentElement;
     const bg=getComputedStyle(surface||document.body).backgroundColor;
     return {left:container.left,right:container.right,viewport:innerWidth,bg,buttons:buttons.map(b=>{const r=b.getBoundingClientRect(),s=getComputedStyle(b);return {left:r.left,right:r.right,top:r.top,height:r.height,border:s.borderTopColor,style:s.borderTopStyle,width:parseFloat(s.borderTopWidth),background:s.backgroundColor,active:b.classList.contains('active')};})};
@@ -124,6 +128,35 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   await activate(returnMode);assert.equal(await returnMode.getAttribute('aria-pressed'),'true');
   await activate(issueMode);assert.equal(await issueMode.getAttribute('aria-pressed'),'true');
  }
+ // Test visible controls (including the lookup and batch actions) at enlarged text and both languages.
+ const originalDeskLanguage=await page.evaluate(()=>I18n.language());
+ for(const language of ['da','en']){
+  const failures=await page.evaluate(language=>{
+   I18n.set(language);deskTab='Aflever';render();
+   const selectors=['.deskActions','.deskReturnOrder','.deskReturnSelect'];
+   const magnification=document.createElement('style');
+   magnification.textContent=selectors.map(s=>s+' :is(button,[data-ui])').join(',')+'{font-size:30px!important}';
+   document.head.append(magnification);
+   try{
+    const lookup=document.querySelector('.deskLookupButton [data-ui]');
+    lookup.textContent+=' FictionalLongUninterruptedButtonLabel';
+    const failures=[];
+    for(const group of document.querySelectorAll(selectors.join(','))){
+     const bounds=group.getBoundingClientRect(),buttons=[...group.querySelectorAll('button')];
+     const rects=buttons.map(button=>button.getBoundingClientRect());
+     rects.forEach((rect,i)=>{
+      const button=buttons[i],label=button.textContent.trim();
+      if(rect.height<44||rect.left<bounds.left-1||rect.right>Math.min(bounds.right,innerWidth)+1)failures.push(label+': touch target or group bounds');
+      const range=document.createRange();range.selectNodeContents(button);
+      if([...range.getClientRects()].some(text=>text.left<rect.left-1||text.right>rect.right+1||text.top<rect.top-1||text.bottom>rect.bottom+1))failures.push(label+': label escapes button');
+      if(rects.slice(i+1).some(other=>Math.min(rect.right,other.right)-Math.max(rect.left,other.left)>1&&Math.min(rect.bottom,other.bottom)-Math.max(rect.top,other.top)>1))failures.push(label+': overlapping actions');
+     });
+    }return failures;
+   }finally{magnification.remove();}
+  },language);
+  assert.deepEqual(failures,[],`Daily controls fit at 200% text in ${language} (${width}px)`);
+ }
+ await page.evaluate(language=>I18n.set(language),originalDeskLanguage);
  assert.equal(writes.length,beforeModeWrites,'Switching daily mode never writes data');
  await page.evaluate(original=>{Theme.set(original.appearance);page=original.page;deskTab=original.deskTab;query=original.query;render();},originalDesk);
 
@@ -294,9 +327,8 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   state.areas.push({id:'other',name:'Andet fiktivt område'});
   territorySort='number';status='Alle';query='';area='';view='Liste';render();
  });
- if(width<=600){assert.equal(await page.locator('#territorySort').isVisible(),false);await activate(page.locator('[aria-controls=territoryFilterPanel]'));}
   assert.equal(await page.locator('#territorySort').isVisible(),true);
- assert.equal(await page.locator('.territorySortControls').evaluate(n=>{const b=n.getBoundingClientRect();return b.left>=-1&&b.right<=innerWidth+1&&n.scrollWidth<=n.clientWidth+1;}),true,'Sort control fits desktop/mobile');
+ assert.equal(await page.locator('.territoryFilterPanel .pageFilterToolbar').evaluate(n=>{const b=n.getBoundingClientRect();return b.left>=-1&&b.right<=innerWidth+1&&n.scrollWidth<=n.clientWidth+1;}),true,'Sort control fits desktop/mobile');
  const listed=()=>page.locator('.cardRow[data-card-row]').evaluateAll(nodes=>nodes.map(n=>n.dataset.cardRow));
  assert.deepEqual(await listed(),['folder','blocked','box','one','two','three']);
  await assertResponsive('#app','Card inventory');
@@ -319,14 +351,14 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
   assert.deepEqual(await page.locator('.cardRow.selected').evaluateAll(rows=>rows.map(n=>n.dataset.cardRow)),[id]);
  }
 
+ assert.ok(await page.locator('#territoryKind').isVisible());
+ assert.ok(await page.locator('#territoryFilterPanel [data-admin=all]').isVisible());
  await page.locator('#territorySort').selectOption('oldest');
  assert.deepEqual(await listed(),['blocked','one','box','two','three','folder'],'Unknown completions first, then oldest');
  await page.locator('#areaFilter').selectOption('a');
  await page.locator('#statusFilter').selectOption('Kort i mappen');
  await page.locator('#search').fill('fiktivt');
  assert.deepEqual(await listed(),['blocked','folder'],'Age sort works with area, status and search');
-  if(width<=600){const done=page.locator('#territoryFilterPanel [data-action=toggle-territory-filters]');assert.match(await done.textContent(),/2/);await activate(done);assert.equal(await page.locator('#territorySort').isVisible(),false);assert.deepEqual(await listed(),['blocked','folder']);assert.ok(await page.locator('.territoryFilterStatus [data-action=clear-territory-filter]').count()>=3);await activate(page.locator('[aria-controls=territoryFilterPanel]'));}
- await activate(page.locator('.territorySortControls .territoryTools > summary'));
  await activate(page.locator('[data-action=reset-territory-sort]'));
  assert.deepEqual(await listed(),['folder','blocked'],'Reset returns to number order without clearing other filters');
  assert.equal(await page.locator('#territorySort').inputValue(),'number');
@@ -337,7 +369,6 @@ function contrast(a,b){const l=c=>{const rgb=c.match(/[\d.]+/g).slice(0,3).map(N
  assert.equal(await page.locator('.cardRow[data-card-row]').count(),0);
  await page.locator('#territorySort').selectOption('oldest');
  assert.equal(await page.locator('.cardRow[data-card-row]').count(),0,'No cards does not break sorting');
- await activate(page.locator('.territorySortControls .territoryTools > summary'));
  await activate(page.locator('[data-action=reset-territory-sort]'));
  assert.equal(await page.locator('#search').inputValue(),'ingen-fiktive-kort');
  await page.evaluate(()=>{
@@ -417,8 +448,8 @@ await page.locator('#finishForm [name=complete]').selectOption('no');const ibCho
   assert.equal(await page.locator('.dashboardQueue .dashboardQueueValue').count(),1,'Queue age is a separate visible figure');
   assert.equal(await page.locator('.dashboardProgressTrack[role=progressbar]').count(),1);
   assert.match(await page.locator('.dashboardProgressTrack').getAttribute('aria-valuenow'),/^\d+$/);
-  assert.equal(await page.locator('.dashboardAverage .dashboardSpotlightNote').count(),1,'Average explains its issue-to-return definition');
-  assert.equal(await page.locator('.dashboardQueue .dashboardSpotlightNote').count(),1,'Queue age explains the next available card');
+  assert.equal(await page.locator('.dashboardAverage .dashboardSpotlightNote').count(),0,'The average card removes the extra descriptive copy');
+  assert.equal(await page.locator('.dashboardQueue h3').innerText(),language==='da'?'Ældste kort i rækken':'Oldest territory in the queue','Queue age has a clear visible heading');
   const geometry=await page.evaluate(()=>{
    const rect=selector=>{const node=document.querySelector(selector);if(!node)return null;const box=node.getBoundingClientRect();return {top:box.top,bottom:box.bottom,left:box.left,right:box.right};};
    return {primary:rect('.dashboardPrimary'),quick:rect('.dashboardQuickFacts'),chart:rect('.dashboardLower'),below:rect('.dashboardBelow')};
@@ -468,7 +499,10 @@ await page.locator('#finishForm [name=complete]').selectOption('no');const ibCho
  if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:path.join(out,`import-${width}.png`),fullPage:true});}
  // Independent checks count the changed sides here; overdue assignments are under Publishers.
  Object.assign(state.cards.find(c=>c.id==='folder'),{area_id:null,front_revision:true,back_revision:true});Object.assign(state.loans.find(l=>l.id==='loan-one'),{assigned:'2026-01-01',cycle_start:'2026-01-01'});await page.evaluate(async()=>refresh());
- if(width<=750)await activate(page.locator('.mobileMenu'));await activate(page.locator('#nav [data-navigation="1:4"]'));await page.waitForFunction(()=>page==='Opfølgninger');assert.equal(await page.locator('.followupRow').count(),10);assert.equal(await page.locator('#nav [data-navigation="1:4"] .navFollowupCount').innerText(),'10');
+ let releaseFollowupLoad;holdGeo=new Promise(resolve=>{releaseFollowupLoad=resolve;});
+ if(width<=750)await activate(page.locator('.mobileMenu'));await activate(page.locator('#nav [data-navigation="1:4"]'));
+ const loadingFollowups=page.locator('[data-followup-open-feedback=loading]');await loadingFollowups.waitFor();assert.equal(await loadingFollowups.getAttribute('role'),'status');assert.match(await loadingFollowups.innerText(),/Indlæser opfølgninger|Loading follow-ups/);
+ holdGeo=null;releaseFollowupLoad();await page.waitForFunction(()=>page==='Opfølgninger');assert.equal(await loadingFollowups.count(),0);assert.equal(await page.locator('.followupRow').count(),10);assert.equal(await page.locator('#nav [data-navigation="1:4"] .navFollowupCount').innerText(),'10');
  const moreFilters=page.locator('#followupMoreButton'),extraFilters=page.locator('#followupExtraFilters'),reprintFilter=page.locator('[data-work=followup-filter][data-value=reprint]');
  const wideFilters=await page.locator('.followupFilterLayout').evaluate(n=>n.clientWidth>=48*parseFloat(getComputedStyle(document.documentElement).fontSize));
  assert.equal(await moreFilters.isVisible(),!wideFilters);assert.equal(await extraFilters.isVisible(),wideFilters);

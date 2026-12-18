@@ -149,8 +149,8 @@ class ColumnImportTests(unittest.TestCase):
         with patch.object(self.s,'_mutate',side_effect=fail),self.assertRaises(OSError):self.apply(p,'ib',acknowledge=True)
         self.assertEqual(self.s.state(),before)
     def test_policy_requires_current_permissions(self):
-        self.assertEqual(ACTIONS['setup.card-import.preview'],frozenset(['cards.view','cards.edit','geo.view']))
-        self.assertEqual(ACTIONS['setup.ib.preview'],frozenset(['cards.view','ib.view','ib.edit']))
+        self.assertEqual(ACTIONS['setup.card-import.preview'],frozenset(['cards.view','cards.import','geo.view']))
+        self.assertEqual(ACTIONS['setup.ib.preview'],frozenset(['cards.view','ib.view','ib.import']))
         self.assertEqual(ACTIONS['setup.card-import.preview'],ACTIONS['setup.card-import.apply'])
         self.assertEqual(ACTIONS['setup.ib.preview'],ACTIONS['setup.ib.apply'])
 if __name__=='__main__':unittest.main(verbosity=2)

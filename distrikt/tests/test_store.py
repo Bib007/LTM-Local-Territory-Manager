@@ -409,6 +409,48 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.s.all('cards'),[]);self.assertEqual(self.s.all('loans'),[]);self.assertEqual(self.s.all('ib'),[])
         with self.assertRaises(ValueError):self.make_card('120')
         self.s.mutate('restore',deletion);self.assertEqual(self.s.active_loan(c)['id'],l);self.assertEqual(len(self.s.all('ib')),1)
+
+    def test_active_loan_recovery_requires_a_card_available_for_assignment(self):
+        card_id = self.make_card()
+        loan_id = self.issue(card_id, initial=True)
+        deletion = self.s.mutate('delete', {'module': 'loans', 'id': loan_id,
+            'history_revision': self.s.revision, 'location': 'box'})
+        # Older recovery entries do not include overlap metadata and restore
+        # directly without rewriting the loan payload.
+        with self.s.transaction():
+            loan = self.s.get('loans', loan_id, deleted=True)
+            loan.pop('delete_overlaps')
+            self.s.put('loans', loan)
+        self.s.mutate('card.save', dict(self.s.require('cards', card_id), planned=True))
+
+        revision = self.s.revision
+        with self.assertRaisesRegex(ValueError, 'Kortet er under opbygning'):
+            self.s.mutate('restore', deletion)
+
+        self.assertEqual(self.s.revision, revision)
+        self.assertTrue(self.s.require('cards', card_id)['planned'])
+        self.assertIsNone(self.s.active_loan(card_id))
+        self.assertEqual([loan['_batch'] for loan in self.s.all('loans', deleted=True)],
+                         [deletion['batch']])
+
+        self.s.mutate('card.save', dict(self.s.require('cards', card_id), planned=False))
+        self.s.mutate('restore', deletion)
+        self.assertEqual(self.s.active_loan(card_id)['id'], loan_id)
+
+    def test_returned_loan_can_be_recovered_for_a_planned_card(self):
+        card_id = self.make_card()
+        loan_id = self.issue(card_id, initial=True)
+        day = date.today().isoformat()
+        self.s.mutate('loan.finish', {'id': loan_id, 'date': day})
+        deletion = self.s.mutate('delete', {'module': 'loans', 'id': loan_id,
+            'history_revision': self.s.revision})
+        self.s.mutate('card.save', dict(self.s.require('cards', card_id), planned=True))
+
+        self.s.mutate('restore', deletion)
+
+        self.assertIsNone(self.s.active_loan(card_id))
+        self.assertEqual(self.s.require('loans', loan_id)['returned'], day)
+
     def test_ib_only_changes_back(self):
         c=self.make_card();self.s.mutate('ib.save',{'card_id':c,'road':'Testvej','number':'1','date':date.today().isoformat()})
         self.assertTrue(self.s.get('cards',c)['back_revision']);self.assertFalse(self.s.get('cards',c)['front_revision'])

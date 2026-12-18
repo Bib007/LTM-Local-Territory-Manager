@@ -34,6 +34,44 @@ def _known_dates(store, card_id):
     return [e for e in store.all('completions') if e['card_id'] == card_id]
 
 
+def _edit_completed(store, loan, card, completed):
+    from store import new_id
+    if type(completed) is not bool or not loan.get('returned'):
+        raise ValueError('Vælg en afsluttet udlevering og en gyldig gennemgangsstatus.')
+    if card.get('archived'):
+        raise ValueError('Dette kort er arkiveret efter sammenlægning.')
+    returned = loan['returned']
+    events = _known_dates(store, card['id'])
+    same_day = [e for e in events if e['date'] == returned]
+    if len(same_day) > 1 or (same_day and same_day[0].get('loan_id') != loan['id']):
+        raise ValueError('Gennemgangen på denne dato tilhører ikke entydigt denne udlevering.')
+    if bool(same_day) == completed:
+        return {'id': loan['id'], 'unchanged': True}
+    if not completed:
+        result = store._mutate('delete', {'module': 'completions', 'id': same_day[0]['id']})
+        return {'id': loan['id'], **result}
+    if any(e['card_id'] == card['id'] and e['date'] == returned
+           for e in store.all('completions', deleted=True)):
+        raise ValueError('Gennemgangen findes i Gendan ved fejl.')
+    previous = max((d for e in events for d in (e.get('date'), e.get('previous_completed'))
+                    if d and d < returned), default=None)
+    if card.get('last_completed') and card['last_completed'] < returned:
+        previous = max(previous or '', card['last_completed'])
+    store.put('completions', {'id': new_id(), 'card_id': card['id'], 'date': returned,
+        'loan_id': loan['id'], 'assigned': loan.get('cycle_start') or loan['assigned'],
+        'previous_completed': previous, 'visits': 0, 'visits_unknown': True,
+        'source': 'history-grid'})
+    # A later event in the same card's history now follows this restored
+    # chronology. Replace only references that are strictly older.
+    following = min((e['date'] for e in events if e['date'] > returned), default=None)
+    for e in events:
+        if e['date'] == following and e.get('previous_completed') == previous:
+            store.put('completions', dict(e, previous_completed=returned))
+    if returned > (card.get('last_completed') or ''):
+        store.put('cards', dict(card, last_completed=returned))
+    return {'id': loan['id']}
+
+
 def mutate_grid(store, action, data):
     from store import new_id
     _check_revision(store, data)
@@ -85,6 +123,8 @@ def mutate_grid(store, action, data):
         loan = store.require('loans', data.get('id'))
         card = store.require('cards', loan['card_id'])
         field = data.get('field')
+        if field == 'completed':
+            return _edit_completed(store, loan, card, data.get('completed'))
         if field not in ('assigned', 'returned'):
             raise ValueError('Kun udleverings- og indleveringsdato kan rettes her.')
         stamp = _day(data.get('date'), field == 'assigned')

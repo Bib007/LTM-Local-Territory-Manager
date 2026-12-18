@@ -3,8 +3,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const read=name=>fs.readFileSync(path.join(__dirname,'../app',name),'utf8'),nodes=new Map(),writes=[];
 const get=id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',style:{},dataset:{},open:false,querySelector(){return null;},addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}});return nodes.get(id);};
-const c={console,Date,Intl,Math,Map,Set,Array,Object,Number,String,JSON,Promise,writes,setTimeout(){},clearTimeout(){},
- document:{getElementById:get,querySelector:()=>({content:'FICTIONAL_TOKEN'}),addEventListener(){}},window:{addEventListener(){},confirm:()=>true},fetch(){throw Error('Network forbidden');},frontResizeObserver:null,DistrictMap:{dispose(){}}};
+const feedbackNodes=[];get('app').prepend=node=>{node.isConnected=true;feedbackNodes.push(node);};
+const c={console,Date,Intl,Math,Map,Set,Array,Object,Number,String,JSON,Promise,writes,feedbackNodes,setTimeout(){},clearTimeout(){},
+ document:{getElementById:get,querySelector:()=>({content:'FICTIONAL_TOKEN'}),addEventListener(){},createElement(){const node={dataset:{},attributes:{},isConnected:false,innerHTML:'',setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},remove(){this.isConnected=false;},querySelector(){return {addEventListener:(_event,fn)=>{node.retry=fn;}};}};return node;}},window:{addEventListener(){},confirm:()=>true},fetch(){throw Error('Network forbidden');},frontResizeObserver:null,DistrictMap:{dispose(){}}};
 vm.createContext(c);for(const name of ['i18n.js','workspace.js','setup-ui.js','navigation.js'])vm.runInContext(read(name),c);
 const src=read('app.js');vm.runInContext(src.slice(0,src.indexOf('(async()=>{try{await refresh();')),c);const run=s=>vm.runInContext(s,c);
 run(`state={today:'2026-10-23',cards:[
@@ -122,8 +123,24 @@ run(`state={today:'2026-10-23',cards:[
  assert.match(get('dialog').innerHTML,/NEW REVIEW/);
  run('closeDialog();api=originalApi');
  // A late geographic load cannot navigate away from a newer page or dialog.
- let release;c.pending=new Promise(r=>release=r);run("GeoUI.load=()=>pending;page='Forside'");let waiting=run("Workspace.openFollowups('checks')");await new Promise(r=>setImmediate(r));run("page='Opgaver'");release();await waiting;assert.equal(run('page'),'Opgaver');
+ let release;c.pending=new Promise(r=>release=r);run("I18n.set('en');GeoUI.load=()=>pending;page='Forside'");let waiting=run("Workspace.openFollowups('checks')");await new Promise(r=>setImmediate(r));
+ let feedback=feedbackNodes.at(-1);assert.equal(feedback.attributes.role,'status');assert.equal(feedback.isConnected,true);assert.match(feedback.innerHTML,/Loading follow-ups/);assert.equal(run('page'),'Forside');
+ run("page='Opgaver'");release();await waiting;assert.equal(run('page'),'Opgaver');assert.equal(feedback.isConnected,false);
+ c.pending=new Promise(r=>release=r);run("page='Forside'");waiting=run('Workspace.openFollowups()');await new Promise(r=>setImmediate(r));
+ feedbackNodes.at(-1).remove();release();await waiting;assert.equal(run('page'),'Forside','Leaving and returning to the source view does not revive its detached request');
  c.pending=new Promise(r=>release=r);run("page='Forside'");waiting=run('Workspace.openFollowups()');await new Promise(r=>setImmediate(r));run("openDialog('<form>NEWER DRAFT</form>')");release();await waiting;assert.equal(run('page'),'Forside');assert.match(get('dialog').innerHTML,/NEWER DRAFT/);
+ // Failed reads stay on the original page and may be explicitly retried.
+ run("closeDialog();I18n.set('da');GeoUI.load=async()=>{throw Error('fictional private detail');};page='Forside'");
+ await run("Workspace.openFollowups('checks')");feedback=feedbackNodes.at(-1);
+ assert.equal(feedback.dataset.followupOpenFeedback,'error');assert.match(feedback.innerHTML,/role="alert".*Opfølgninger kunne ikke indlæses/);assert.doesNotMatch(feedback.innerHTML,/private detail/);assert.equal(run('page'),'Forside');
+ run("GeoUI.load=async()=>{};");feedback.retry();await new Promise(r=>setImmediate(r));
+ assert.equal(feedback.isConnected,false);assert.equal(run('page'),'Opfølgninger');assert.equal(run('Workspace.followupFilter'),'checks');
+ // A limited but authorized follow-up role never requests restricted geo data.
+ c.ProfilesUI={pageAllowed:()=>true,has:()=>false};const feedbackCount=feedbackNodes.length;
+ run("state.profile={user:{id:'fictional-reader'}};page='Forside';GeoUI.load=async()=>{throw Error('Do not fetch');};");
+ await run('Workspace.openFollowups()');assert.equal(run('page'),'Opfølgninger');assert.equal(feedbackNodes.length,feedbackCount);
+ c.ProfilesUI.pageAllowed=()=>false;run("page='Forside'");await run('Workspace.openFollowups()');assert.equal(run('page'),'Forside');
+ delete c.ProfilesUI;run('delete state.profile;GeoUI.load=()=>pending');
  // Opening local IB import must not override a newer settings tab.
  get('dialog').open=false;c.pending=new Promise(r=>release=r);run("page='Indstillinger';Navigation.settingsSection='import';GeoUI.loaded=false;closeRequested=async()=>{};");waiting=run('SetupUI.open(4)');await new Promise(r=>setImmediate(r));run("Navigation.settingsSection='data'");release();await waiting;assert.equal(run('page'),'Indstillinger');assert.equal(run('Navigation.settingsSection'),'data');
  console.log('Follow-ups: independent issues/sides, duplicate ownership, exact counts, escaped bilingual rows, read-only collection, unchanged approvals and late navigation/import guards passed.');
