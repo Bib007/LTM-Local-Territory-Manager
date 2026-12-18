@@ -39,3 +39,12 @@ er testposter uden adresse- eller kortgeometri.
 - **Senere:** Brug [E67-mobiltjeklisten](E67-mobile-check.md) først på en samlet
   kandidat med godkendt, enhedstilgængelig HTTPS. S-12-bagsiden med IB forbliver
   lukket. Der er ikke testet på fysisk HAOS, iPhone eller Android.
+
+### Til automatiske HTTPS-prøver
+
+Start med `--https` for at give Portal et nyt, 12-timers certifikat kun til
+localhost og 127.0.0.1. Startlinjen viser det offentlige certifikat og dets
+SHA-256-fingeraftryk, så en testklient kan verificere netop det certifikat.
+Tilføj ikke certifikatet til maskinens globale tillidslager, og slå ikke
+browserens certifikatkontrol fra. Dette er ikke et certifikat til HAOS eller
+telefoner. Desktop forbliver på lokal HTTP.
