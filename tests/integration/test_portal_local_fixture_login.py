@@ -169,12 +169,12 @@ class FixtureLoginBrowser(unittest.TestCase):
         self.launch_portal_flow(proposals=False)
 
     def test_group_proposal_from_real_launcher(self):
-        self.launch_portal_flow(proposals=True)
+        self.launch_portal_flow(proposals=True, delivery=True)
 
     def test_statistics_from_real_launcher(self):
         self.launch_portal_flow(proposals=False, statistics=True)
 
-    def launch_portal_flow(self, *, proposals, statistics=False):
+    def launch_portal_flow(self, *, proposals, statistics=False, delivery=False):
         import base64
         import hashlib
         import json
@@ -212,6 +212,8 @@ class FixtureLoginBrowser(unittest.TestCase):
             repo = launch_root
         mode = "--portal-statistics" if statistics else ("--portal-proposals" if proposals else "--portal-ib")
         options = [mode]
+        if delivery:
+            options.append("--portal-proposal-delivery")
         if not (proposals or statistics):
             options.append("--portal-combined")
         child = subprocess.Popen(
@@ -270,11 +272,11 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Continue on this device").click()
                     page.get_by_text(expected_login, exact=True).wait_for()
                     notice = page.locator("[data-fixture-sync-notice]")
-                    expect(notice).to_contain_text("Nothing is sent to Desktop.")
+                    expect(notice).to_contain_text("not approval." if delivery else "Nothing is sent to Desktop.")
                     page.locator("#language").select_option("da")
-                    expect(notice).to_contain_text("Intet sendes til Desktop.")
+                    expect(notice).to_contain_text("ikke godkendelse." if delivery else "Intet sendes til Desktop.")
                     page.locator("#language").select_option("en")
-                    expect(notice).to_contain_text("Nothing is sent to Desktop.")
+                    expect(notice).to_contain_text("not approval." if delivery else "Nothing is sent to Desktop.")
                     if statistics:
                         stats = page.locator("[data-fixture-stats]")
                         stats.get_by_role("heading", name="Congregation statistics").wait_for()
@@ -306,6 +308,35 @@ class FixtureLoginBrowser(unittest.TestCase):
                         proposal.get_by_label("Short reason").fill("Fictional rationale")
                         proposal.get_by_role("button", name="Save proposal").click()
                         proposal.get_by_text("Saved in Portal. Waiting for Desktop.", exact=True).wait_for()
+                        if delivery:
+                            self.assertEqual(ready["proposal_delivery"], "f71-fixture/1")
+                            self.assertIs(ready["sync"], False)
+                            desktop = context.new_page()
+                            origin = ready["desktop"]
+                            before = desktop.request.get(origin + "/api/state")
+                            self.assertEqual(before.status, 401)
+                            login = desktop.request.post(origin + "/api/login",
+                                headers={"Origin": origin},
+                                data={"name": ready["desktop_admin"], "password": ready["desktop_password"]})
+                            self.assertTrue(login.json()["ok"])
+                            from time import monotonic, sleep
+                            end = monotonic() + 8
+                            while True:
+                                state = desktop.request.get(origin + "/api/state").json()
+                                rows = state["settings"]["fixture_proposal_inbox"]
+                                if rows or monotonic() >= end:
+                                    break
+                                sleep(.1)
+                            self.assertEqual(rows, [{"name": "Fictional group person", "reason": "Fictional rationale"}])
+                            self.assertEqual(len(state["publishers"]), 126)
+                            desktop.goto(origin)
+                            desktop.locator('#nav [data-navigation="2:2"]').click()
+                            if desktop.locator(".settingsAdvanced:not([open])").count():
+                                desktop.locator(".settingsAdvanced > summary").click()
+                            desktop.locator("[data-work=settings-tab][data-value=connections]").click()
+                            desktop.locator("[data-fixture-proposal-inbox]").get_by_text(
+                                "Fictional group person", exact=True).wait_for()
+                            desktop.close()
                         self.assertEqual(proposal.get_by_label("Name", exact=True).input_value(), "")
                         proposal.get_by_label("Name", exact=True).fill("Discard this fictional draft")
                         page.get_by_role("button", name="Sign out of the test").click()

@@ -1,0 +1,141 @@
+"""Private F71/1 rehearsal: no A05 change, live peer, account or publisher write."""
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sqlite3
+from threading import Event, Thread
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from . import content_profile as p
+from .domain_guard import marked
+from .fixture_login import FixtureLogin
+
+VERSION = "f71-fixture/1"
+
+
+class _Receiver:
+    def __init__(self, path, sender, signer, scope):
+        self.path, self.sender, self.signer, self.scope = path, sender, signer, scope
+        path.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE inbox (proposal_id TEXT PRIMARY KEY, digest TEXT NOT NULL, "
+                       "group_id TEXT NOT NULL, name TEXT NOT NULL, reason TEXT NOT NULL, "
+                       "request TEXT UNIQUE NOT NULL, operation TEXT UNIQUE NOT NULL)")
+
+    def deliver(self, raw, signature):
+        if type(raw) is not bytes or len(raw) > 4096:
+            raise ValueError("Invalid fixture envelope")
+        self.sender.verify(signature, raw)
+        row = p.loads(raw)
+        if type(row) is not dict or p.canonical(row) != raw or row.keys() != {
+            "version", "installation", "epoch", "actor", "auth_revision", "group",
+            "group_revision", "proposal", "request", "operation", "payload_sha256", "name", "reason",
+        }:
+            raise ValueError("Invalid fixture envelope")
+        bindings = ("installation", "epoch", "actor", "auth_revision", "group", "group_revision")
+        if row["version"] != VERSION or tuple(row[k] for k in bindings) != self.scope:
+            raise ValueError("Wrong fixture scope")
+        for key in ("proposal", "request", "operation"):
+            p.uuid(row[key], random=True)
+        for key, limit in (("name", 100), ("reason", 240)):
+            value = row[key]
+            if type(value) is not str or not 1 <= len(value) <= limit or value.strip() != value or not value.isprintable():
+                raise ValueError("Invalid fictional proposal")
+        payload_hash = row["payload_sha256"]
+        if type(payload_hash) is not str or len(payload_hash) != 64 or any(c not in "0123456789abcdef" for c in payload_hash):
+            raise ValueError("Invalid fixture payload digest")
+        digest = p.digest(row)
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT digest FROM inbox WHERE proposal_id=?", (row["proposal"],)).fetchone()
+            if existing is None:
+                db.execute("INSERT INTO inbox VALUES (?,?,?,?,?,?,?)",
+                           (row["proposal"], digest, row["group"], row["name"], row["reason"],
+                            row["request"], row["operation"]))
+            elif existing != (digest,):
+                raise ValueError("Conflicting fixture retry")
+            db.execute("COMMIT")
+        ack = p.canonical(dict(version=VERSION, proposal=row["proposal"], digest=digest,
+                               state="stored_in_fixture_desktop"))
+        return ack, self.signer.sign(ack)
+
+    def inbox(self):
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
+            return [dict(name=name, reason=reason) for name, reason in
+                    db.execute("SELECT name,reason FROM inbox ORDER BY rowid LIMIT 100")]
+
+
+@contextmanager
+def local_proposal_delivery(login, desktop_fixture_root):
+    """Bridge committed proposals only; both stores are owned disposable fixtures."""
+    if type(login) is not FixtureLogin or not login.has_proposals or login.has_card:
+        raise ValueError("Only the isolated proposal login may use the bridge")
+    if not isinstance(desktop_fixture_root, Path):
+        raise ValueError("Expected a disposable Desktop fixture directory")
+    if not desktop_fixture_root.name.startswith("ltm2-desktop-fictional-"):
+        raise ValueError("Expected a disposable Desktop fixture directory")
+    source = login.path.as_uri()+"?mode=ro"
+    state_query = ("SELECT a.auth_revision,x.group_id FROM accounts a "
+                   "JOIN account_authorization x ON x.account_id=a.account_id "
+                   "JOIN publishers p ON p.publisher_id=a.publisher_id AND p.group_id=x.group_id "
+                   "WHERE a.account_id=? AND a.enabled=1 AND x.state='active' "
+                   "AND x.local_deny=0 AND x.role IN ('group_assistant','group_overseer')")
+    with closing(sqlite3.connect(source, uri=True, timeout=1)) as db:
+        if marked(db) or db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+            raise ValueError("A paired store may not use this fixture")
+        installation, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
+        revision, group = db.execute(state_query, (login.account_id,)).fetchone()
+    sender, desktop = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    desktop_public = desktop.public_key()
+    scope = installation, epoch, login.account_id, revision, group, 1
+    receiver = _Receiver(desktop_fixture_root/"f71-fictional-inbox.sqlite",
+                         sender.public_key(), desktop, scope)
+    stop = Event()
+    deadline = datetime.now(timezone.utc) + timedelta(hours=12)
+    acknowledged = set()
+
+    def pump():
+        with closing(sqlite3.connect(source, uri=True, isolation_level=None, timeout=1)) as db:
+            while not stop.wait(.20):
+                try:
+                    db.execute("BEGIN")
+                    if (marked(db) or datetime.now(timezone.utc) >= deadline or
+                            db.execute(state_query, (login.account_id,)).fetchone() != (revision, group) or
+                            db.execute("SELECT installation_id,epoch_id FROM instance").fetchone() != (installation, epoch)):
+                        return
+                    rows = db.execute(
+                        "SELECT proposal_id,request_id,operation_id,name,reason,payload_sha256 "
+                        "FROM e69_publisher_proposals WHERE epoch_id=? AND actor_account_id=? "
+                        "AND auth_revision=? AND group_id=? AND group_revision=1",
+                        (epoch, login.account_id, revision, group)).fetchall()
+                    for proposal, request, operation, name, reason, digest in rows:
+                        if proposal in acknowledged:
+                            continue
+                        row = dict(version=VERSION, installation=installation, epoch=epoch,
+                                   actor=login.account_id, auth_revision=revision, group=group, group_revision=1,
+                                   proposal=proposal, request=request, operation=operation, payload_sha256=digest,
+                                   name=name, reason=reason)
+                        raw = p.canonical(row)
+                        ack, signature = receiver.deliver(raw, sender.sign(raw))
+                        desktop_public.verify(signature, ack)
+                        if ack == p.canonical(dict(version=VERSION, proposal=proposal, digest=p.digest(row),
+                                                    state="stored_in_fixture_desktop")):
+                            acknowledged.add(proposal)
+                except sqlite3.OperationalError:
+                    # Fixture writes can briefly hold the source lock. Only committed rows are eligible.
+                    pass
+                finally:
+                    if db.in_transaction:
+                        db.rollback()
+
+    worker = Thread(target=pump, name="fictional-f71", daemon=True)
+    worker.start()
+    try:
+        yield receiver.inbox
+    finally:
+        stop.set()
+        worker.join(timeout=10)
+        if worker.is_alive():
+            raise RuntimeError("The fictional delivery worker did not stop")

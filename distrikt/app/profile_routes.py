@@ -70,6 +70,9 @@ class ProfileRuntime:
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
             setup=result.get('settings',{}).get('portal_setup')
+            inbox = getattr(self.server, 'fixture_proposal_inbox', None)
+            if setup and callable(inbox):
+                result['settings']['fixture_proposal_inbox'] = inbox()
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe
