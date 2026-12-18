@@ -55,7 +55,9 @@ def local_fixture_login(config, *, with_card=False):
                  state.revision, state.role) == (installation, epoch, account, publisher,
                                                 group, 1, "publisher")
                     and started <= now < valid_until):
-                return Freshness(i, e, started, valid_until, True)
+                # Account and card witnesses use one in-process UTC clock
+                # in this fixture. A real Desktop skew is not measured here.
+                return Freshness(i, e, started, valid_until, True, clock_skew_seconds=0)
             return None
 
         authority = AccountAdministration(db, verify_desktop=verify_seed,

@@ -64,6 +64,13 @@ class LocalFixtureLogin(unittest.TestCase):
             pre_auth = Client(Clock())
             pre_auth.begin()
             self.assertNotIn("cards", pre_auth.send("cards.available", {}) or {})
+            # Exercise the actual card authority in B11 after C13 redemption.
+            # Recovery-only still cannot read cards, and does not replace B12.
+            result = pre_auth.send("auth.invitation.verify", {"invitation_token": auth.invitation})
+            self.assertEqual(result["kind"], "recovery_only")
+            self.assertNotIn("cards", pre_auth.send("cards.available", {}) or {})
+            opts = pre_auth.send("auth.options", {"account_id": auth.account_id})
+            self.assertEqual(opts["kind"], "registration")
 
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
