@@ -123,8 +123,12 @@ def kid(obj):
 
 
 def validate_descriptor(obj):
+    return _validate_descriptor(obj, PROFILE, VERSION)
+
+
+def _validate_descriptor(obj, profile, version):
     require(type(obj) is dict and set(obj) == DESCRIPTOR_FIELDS
-            and obj["profile"] == PROFILE and obj["contract_version"] == VERSION)
+            and obj["profile"] == profile and obj["contract_version"] == version)
     from .session_security import _origin
     _origin(obj["origin"])
     uuid(obj["installation_id"])
@@ -136,8 +140,12 @@ def validate_descriptor(obj):
 
 
 def validate_message(obj, now):
-    require(type(obj) is dict and set(obj) == FIELDS and obj["profile"] == PROFILE
-            and obj["contract_version"] == VERSION and obj["endpoint"] == ENDPOINT)
+    return _validate_message(obj, now, PROFILE, VERSION, ENDPOINT)
+
+
+def _validate_message(obj, now, profile, version, endpoint):
+    require(type(obj) is dict and set(obj) == FIELDS and obj["profile"] == profile
+            and obj["contract_version"] == version and obj["endpoint"] == endpoint)
     require(obj["direction"] in (B2P, P2B))
     for k in ("installation_id", "security_epoch_id"):
         uuid(obj[k])
@@ -210,6 +218,9 @@ class Parsed:
         return loads(self.raw)
 
     def verify(self, signer_jwk, now):
+        return self._verify(signer_jwk, now, validate_message)
+
+    def _verify(self, signer_jwk, now, validator):
         try:
             require(kid(signer_jwk) == self.signing_kid)
             verified = jws.deserialize_compact(self.inner, public_key(signer_jwk),
@@ -217,7 +228,7 @@ class Parsed:
             require(verified == self.raw)
             obj = loads(verified)
             require(canonical(obj) == verified)
-            validate_message(obj, now)
+            validator(obj, now)
             require(obj["key_id"] == self.signing_kid)
             return obj
         except Exception:
@@ -241,8 +252,12 @@ def decrypt(token, recipient):
 
 
 def seal(obj, signer, recipient_jwk, now):
+    return _seal(obj, signer, recipient_jwk, now, validate_message)
+
+
+def _seal(obj, signer, recipient_jwk, now, validator):
     try:
-        validate_message(obj, now)
+        validator(obj, now)
         require(obj["key_id"] == kid(public_jwk(signer)))
         expected = obj["server_encryption_kid"] if obj["direction"] == B2P else obj["client_encryption_kid"]
         require(kid(recipient_jwk) == expected)

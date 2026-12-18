@@ -11,6 +11,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
+import os
 import secrets
 from pathlib import Path
 import socket
@@ -60,7 +61,7 @@ def digest(value):
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
         lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
-        self.ib_enabled = self._testMethodName.startswith("test_d66_c65_")
+        self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_paired_v2_passkey_and_card_"))
         ib_updates = self._testMethodName.startswith("test_d66_c65_r2_")
         self.directory_enabled = self._testMethodName.startswith("test_d66_directory_")
         self.CONTRACT_VERSION = "2.0.0" if lifecycle or self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
@@ -1720,6 +1721,506 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         loan = self.store.active_loan(self.digital)
         external = self.store.db.execute("SELECT object_id FROM d20_objects WHERE module='loans' AND local_id=?",(loan["id"],)).fetchone()[0]
         return dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
+
+    def test_d66_guarded_action_requires_verified_scope_not_just_writer(self):
+        before = self.snapshot_portal()
+        guard = self.inbox.guard.read_bytes()
+        with self.inbox._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaises(AccessDenied):
+                    self.inbox._evaluate_guarded_action(
+                        db, None, "mine", self.session(), evidence=None, group_id=None)
+            finally:
+                db.rollback()
+        self.assertEqual(self.snapshot_portal(), before)
+        self.assertEqual(self.inbox.guard.read_bytes(), guard)
+        self.assertFalse(self.inbox.pending.exists())
+
+    def test_d66_writer_publishes_only_after_verified_exit(self):
+        source,digital = self.d23_claim()
+        before = self.snapshot_portal()
+        guard = self.inbox.guard.read_bytes()
+        with self.assertRaises(AccessDenied):
+            with self.inbox._guarded_domain_writer("return",connection=self.server,source=source):
+                pass  # An empty writer cannot settle a commit.
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertEqual(self.inbox.guard.read_bytes(),guard)
+        self.assertFalse(self.inbox.pending.exists())
+
+        evidence = self.d22_action_evidence(source,digital,"loans.return",complete=False)
+        with self.inbox._guarded_domain_writer("return",connection=self.server,source=source) as action:
+            with self.assertRaises(AccessDenied):
+                action.published()
+            action.execute(self.session(),evidence=evidence)
+            self.assertTrue(self.inbox.pending.exists())
+            with self.assertRaises(AccessDenied):
+                action.published()
+            with self.assertRaises(AccessDenied):
+                action.execute(self.session(),evidence=evidence)
+        self.assertIsInstance(action.published(),dict)
+        self.assertFalse(self.inbox.pending.exists())
+        self.assertNotEqual(self.inbox.guard.read_bytes(),guard)
+        with self.assertRaises(AccessDenied):
+            action.execute(self.session(),evidence=evidence)
+
+    def test_d66_writer_cannot_commit_a_caught_action_failure(self):
+        source,digital = self.d23_claim()
+        before = self.snapshot_portal()
+        guard = self.inbox.guard.read_bytes()
+        evidence = self.d22_action_evidence(source,digital,"loans.return",complete=False)
+        evaluate = self.inbox._evaluate_guarded_action
+
+        def fail_after_writing(*args, **kwargs):
+            evaluate(*args, **kwargs)
+            raise AccessDenied()
+
+        with patch.object(self.inbox,"_evaluate_guarded_action",side_effect=fail_after_writing) as evaluator:
+            with self.assertRaises(AccessDenied):
+                with self.inbox._guarded_domain_writer("return",connection=self.server,source=source) as action:
+                    with self.assertRaises(AccessDenied):
+                        action.execute(self.session(),evidence=evidence)
+                    with self.assertRaises(AccessDenied):
+                        action.execute(self.session(),evidence=evidence)
+            self.assertEqual(evaluator.call_count,1)
+        with self.assertRaises(AccessDenied):
+            action.published()
+        self.assertEqual(self.snapshot_portal(),before)
+        self.assertEqual(self.inbox.guard.read_bytes(),guard)
+        self.assertFalse(self.inbox.pending.exists())
+
+    def test_d66_writer_does_not_publish_when_final_guard_fails(self):
+        source,digital = self.d23_claim()
+        evidence = self.d22_action_evidence(source,digital,"loans.return",complete=False)
+        with patch.object(self.inbox,"_publish_check",side_effect=AccessDenied()), self.assertRaises(AccessDenied):
+            with self.inbox._guarded_domain_writer("return",connection=self.server,source=source) as action:
+                action.execute(self.session(),evidence=evidence)
+        with self.assertRaises(AccessDenied):
+            action.published()
+        with self.assertRaises(AccessDenied):
+            action.execute(self.session(),evidence=evidence)
+        # A committed but unpublished result must survive exact durable retry;
+        # withholding delivery must not cause another event.
+        before = self.snapshot_portal()
+        self.assertIsInstance(self.domain(source,"return",evidence=evidence),dict)
+        self.assertEqual(self.snapshot_portal()["c64_outbox"],before["c64_outbox"])
+
+    def test_d66_fixture_v2_keys_are_fresh_bound_and_guarded(self):
+        from portal import content_profile as p, fixture_content_v2 as codec
+        from portal.fixture_v2_channel import _open_fixture_v2_channel
+        from portal.peer_deadlines import DeadlineError
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        origin = "https://ltm-portal-fixture.test:18443"
+
+        def open_channel(url=origin):
+            return _open_fixture_v2_channel(self.inbox, connection=self.server, source=source,
+                                            origin=url)
+
+        def rows():
+            with closing(sqlite3.connect(self.path)) as db:
+                return db.execute("SELECT signing_kid,encryption_kid,state FROM b62_server_keys").fetchall()
+
+        with self.assertRaises(p.Denied):
+            with open_channel("https://localhost:18443"):
+                pass
+        self.assertEqual(rows(), [])
+        with open_channel() as first:
+            old = first.descriptor()
+            self.assertEqual(codec.pinned_descriptor(old,p.digest(old),origin=origin),old)
+        with self.assertRaises(AccessDenied):
+            first.descriptor()
+        with open_channel() as second:
+            current = second.descriptor()
+            self.assertNotEqual(old["signing_kid"],current["signing_kid"])
+            self.assertNotEqual(old["encryption_kid"],current["encryption_kid"])
+            self.assertCountEqual(rows(),[(old["signing_kid"],old["encryption_kid"],"revoked"),
+                (current["signing_kid"],current["encryption_kid"],"active")])
+            self.now += 60
+            with self.assertRaises(DeadlineError):
+                second.descriptor()
+        self.assertFalse(self.inbox.pending.exists())
+
+    def test_d66_paired_v2_passkey_and_card_lifecycle_commits_before_publication(self):
+        import cbor2
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from portal import content_profile as p, fixture_content_v2 as codec
+        from portal.fixture_v2_channel import (_open_fixture_v2_channel,
+            _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        origin = "https://ltm-portal-fixture.test:18443"
+        sign, enc = (p.ECKey.generate_key("P-256") for _ in range(2))
+        signing, encryption = p.public_jwk(sign), p.public_jwk(enc)
+        cid = str(uuid4())
+        now = int(self.now)
+
+        def rows(table):
+            with closing(sqlite3.connect(self.path)) as db:
+                return db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+
+        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                      origin=origin) as channel:
+            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+            descriptor = wire.descriptor()
+            base = dict(profile=codec.PROFILE,contract_version=codec.VERSION,endpoint=codec.ENDPOINT,
+                origin=origin,installation_id=descriptor["installation_id"],
+                security_epoch_id=descriptor["security_epoch_id"],direction=p.B2P,client_id=cid,
+                client_signing_kid=p.kid(signing),client_encryption_kid=p.kid(encryption),
+                server_signing_kid=descriptor["signing_kid"],server_encryption_kid=descriptor["encryption_kid"],
+                sender_id=cid,recipient_id=descriptor["installation_id"],key_id=p.kid(signing),
+                auth_revision=None,reply_to=None,issued_at=now,expires_at=now+p.TTL)
+
+            def send(operation,payload,*,cookie=None,sid=None,csrf=None,revision=None,ids=None):
+                m = dict(base,operation=operation,payload=payload,payload_sha256=p.digest(payload),
+                    nonce_id=str(uuid4()),operation_id=ids[0] if ids else str(uuid4()),
+                    request_id=ids[1] if ids else str(uuid4()),
+                    session_id=sid,csrf=csrf,auth_revision=revision)
+                wrapped = codec.seal(m,sign,descriptor["encryption_jwk"],now,origin=origin,direction=p.B2P)
+                reply = wire.exchange(origin,cookie,wrapped)
+                self.assertEqual(reply.status,200)
+                self.assertTrue(reply.encrypted)
+                out = codec.open_message(reply.body,enc,descriptor["signing_jwk"],now,
+                                        origin=origin,direction=p.P2B)
+                self.assertEqual(out["reply_to"],p.digest(m))
+                return reply,out["payload"]
+
+            def bootstrap():
+                reply,start = send("bootstrap.begin",dict(signing_jwk=signing,encryption_jwk=encryption,
+                                                client_challenge=p.b64(bytes(32))))
+                self.assertEqual(start["kind"],"pre_auth")
+                name, token = reply.cookie.split(";",1)[0].split("=",1)
+                self.assertEqual(name,FIXTURE_V2_COOKIE)
+                _, confirmed = send("bootstrap.confirm",{"server_challenge":start["server_challenge"]},
+                                    cookie=token,sid=start["session_id"],csrf=start["csrf"])
+                self.assertEqual(confirmed,{"confirmed":True})
+                return token, start
+
+            def follow(context, token, operation, payload, *, ids=None):
+                return send(operation,payload,cookie=token,sid=context["session_id"],csrf=context["csrf"],
+                            revision=context["auth_revision"],ids=ids)
+
+            actor = self.session()
+            invitation = wire._issue_fixture_invitation(actor.account_id)
+            token, start = bootstrap()
+            self.assertEqual(rows("b62_auth_requests"),2)
+            self.assertEqual(rows("b62_nonces"),2)
+            reply, recovery = follow(start,token,"auth.invitation.verify",{"invitation_token":invitation})
+            self.assertEqual(recovery["kind"],"recovery_only")
+            token = reply.cookie.split("=",1)[1].split(";",1)[0]
+            _, options = follow(recovery,token,"auth.options",{"account_id":actor.account_id})
+            self.assertEqual(options["kind"],"registration")
+
+            rp = options["publicKey"]["rp"]["id"]
+            authenticator = ec.generate_private_key(ec.SECP256R1())
+            xy = authenticator.public_key().public_numbers()
+            cred_id = uuid4().bytes
+            encoded_id = p.b64(cred_id)
+            cose = cbor2.dumps({1:2,3:-7,-1:1,-2:xy.x.to_bytes(32,"big"),-3:xy.y.to_bytes(32,"big")})
+            rp_hash = hashlib.sha256(rp.encode()).digest()
+
+            def client_data(kind, challenge):
+                return p.canonical({"type":kind,"challenge":challenge,"origin":origin,"crossOrigin":False})
+
+            created = client_data("webauthn.create",options["publicKey"]["challenge"])
+            registered = rp_hash + bytes([0x45]) + bytes(4) + bytes(16) + len(cred_id).to_bytes(2,"big") + cred_id + cose
+            raw = dict(id=encoded_id,rawId=encoded_id,type="public-key",response={
+                "clientDataJSON":p.b64(created),"attestationObject":p.b64(cbor2.dumps(
+                    {"fmt":"none","attStmt":{},"authData":registered}))})
+            reply, authorized = follow(recovery,token,"auth.complete",{"credential":raw})
+            self.assertEqual(authorized["kind"],"authenticated")
+            self.assertEqual(rows("b12_credentials"),1)
+            token = reply.cookie.split("=",1)[1].split(";",1)[0]
+            reply, logout = follow(authorized,token,"session.logout",{})
+            self.assertTrue(logout["closed"])
+            self.assertIn("Max-Age=0",reply.cookie)
+
+            # A fresh content keypair is needed for a new browser session.
+            sign, enc = (p.ECKey.generate_key("P-256") for _ in range(2))
+            signing, encryption = p.public_jwk(sign), p.public_jwk(enc)
+            cid = str(uuid4())
+            base.update(client_id=cid,sender_id=cid,client_signing_kid=p.kid(signing),
+                        client_encryption_kid=p.kid(encryption),key_id=p.kid(signing))
+            token, start = bootstrap()
+            _, options = follow(start,token,"auth.options",{"account_id":actor.account_id})
+            self.assertEqual(options["kind"],"authentication")
+            asserted = client_data("webauthn.get",options["publicKey"]["challenge"])
+            auth_data = rp_hash + bytes([0x05]) + (1).to_bytes(4,"big")
+            sig = authenticator.sign(auth_data+hashlib.sha256(asserted).digest(),ec.ECDSA(hashes.SHA256()))
+            raw = dict(id=encoded_id,rawId=encoded_id,type="public-key",response={
+                "clientDataJSON":p.b64(asserted),"authenticatorData":p.b64(auth_data),"signature":p.b64(sig)})
+            reply, authorized = follow(start,token,"auth.complete",{"credential":raw})
+            self.assertEqual(authorized["kind"],"authenticated")
+            token = reply.cookie.split("=",1)[1].split(";",1)[0]
+            self.assertEqual(rows("b12_credentials"),1)
+            self.assertEqual(rows("c13_attempts"),1)
+            self.assertEqual(rows("c64_outbox"),0)
+            _, available = follow(authorized,token,"cards.available",{})
+            offered, = available["cards"]
+            claim_body = {name:offered[name] for name in
+                          ("card_id","generation","card_revision","projection_revision")}
+            claim_body["idempotency_key"] = str(uuid4())
+            claim_ids = (str(uuid4()),str(uuid4()))
+            _, claim = follow(authorized,token,"cards.claim",claim_body,ids=claim_ids)
+            _, retry = follow(authorized,token,"cards.claim",claim_body,ids=claim_ids)
+            self.assertEqual(retry,claim)
+            self.assertEqual(rows("c64_outbox"),1)
+            _, mine = follow(authorized,token,"cards.mine",{})
+            mine_card, = mine["assignments"]
+            self.assertEqual(mine_card["loan_id"],claim["loan_id"])
+            detail_keys = ("card_id","loan_id","generation","card_revision","projection_revision",
+                           "loan_revision","cycle_revision","auth_revision")
+            card_ref = {name:mine_card[name] for name in detail_keys}
+            _, detail = follow(authorized,token,"cards.detail",card_ref)
+            self.assertEqual(detail["card_id"],offered["card_id"])
+            _, retained = follow(authorized,token,"loans.retain",
+                                 dict(card_ref,idempotency_key=str(uuid4())))
+            self.assertTrue(retained["retained"])
+            _, updated = follow(authorized,token,"cards.mine",{})
+            current, = updated["assignments"]
+            ret_body = {name:current[name] for name in detail_keys}
+            ret_body.update(idempotency_key=str(uuid4()),complete=False)
+            _, returned = follow(authorized,token,"loans.return",ret_body)
+            self.assertTrue(returned["closed"])
+            _, mine = follow(authorized,token,"cards.mine",{})
+            self.assertEqual(mine["assignments"],[])
+            self.assertEqual(rows("c64_outbox"),3)
+            self.assertFalse(self.inbox.pending.exists())
+
+        # Independent Desktop transaction adopts the committed Portal stream.
+        receipt = adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(receipt["contiguous_sequence"],3)
+        imported = [row[0] for row in self.store.db.execute(
+                    "SELECT json_extract(envelope,'$.event_type') FROM d23_inbox ORDER BY sequence")]
+        self.assertEqual(imported,["digital.claim","digital.retain","digital.return"])
+
+    @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
+                         and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium fixture")
+    def test_d66_paired_v2_passkey_and_card_browser_journey(self):
+        from playwright.sync_api import sync_playwright
+        from portal import content_profile as p
+        from portal.fixture_v2_channel import (_open_fixture_v2_channel,
+            _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
+        from portal.fixture_content_v2 import ENDPOINT
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        origin = "https://ltm-portal-fixture.test:18443"
+        frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
+        modules = {"/login.mjs": frontend/"portal-login.mjs",
+                   "/passkey.mjs": frontend/"passkey.mjs",
+                   "/crypto.mjs": Path(os.environ["B62_BROWSER_BUNDLE"])}
+        steps = []
+
+        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                      origin=origin) as channel:
+            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+            descriptor = wire.descriptor()
+            account = self.session().account_id
+            invitation = wire._issue_fixture_invitation(account)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
+                try:
+                    context = browser.new_context(locale="en-US",ignore_https_errors=False)
+                    page = context.new_page()
+                    page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
+
+                    def route(request_route):
+                        request = request_route.request
+                        if request.method == "GET" and request.url == origin + "/":
+                            return request_route.fulfill(status=200,content_type="text/html",
+                                body='<html lang="en"><title>Private fictional V2</title><main id="login"></main></html>')
+                        if request.method == "GET" and request.url.startswith(origin + "/"):
+                            module = modules.get(request.url[len(origin):])
+                            if module is not None:
+                                return request_route.fulfill(status=200,content_type="text/javascript",path=str(module))
+                        if request.method != "POST" or request.url != origin + ENDPOINT:
+                            return request_route.abort()
+                        cookie = request.header_value("cookie") or ""
+                        matches = [part.partition("=")[2].strip() for part in cookie.split(";")
+                                   if part.partition("=")[0].strip() == FIXTURE_V2_COOKIE]
+                        self.assertLessEqual(len(matches),1)
+                        self.assertEqual(request.header_value("content-type"),"application/jose")
+                        reply = wire.exchange(request.header_value("origin"),
+                                              matches[0] if matches else None,request.post_data)
+                        headers = {"content-type": "application/jose" if reply.encrypted else "text/plain",
+                                   "cache-control": "no-store"}
+                        if reply.cookie:
+                            headers["set-cookie"] = reply.cookie
+                        steps.append(reply.status)
+                        return request_route.fulfill(status=reply.status,headers=headers,body=reply.body)
+
+                    # All browser HTTP is intercepted inside this CI fixture, no
+                    # public network. The paired Desktop mTLS below is real.
+                    page.route("**/*",route)
+                    page.goto(origin)
+                    self.assertTrue(page.evaluate("window.isSecureContext"))
+                    cdp = context.new_cdp_session(page)
+                    cdp.send("WebAuthn.enable")
+                    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+                      "protocol":"ctap2","transport":"internal","hasResidentKey":True,
+                      "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})
+                    page.evaluate("""async ([descriptor, pin, account]) => {
+                      const mod = await import('/crypto.mjs');
+                      const login = await import('/login.mjs');
+                      login.mountPortalLogin(document.querySelector('#login'), {
+                        accountId: account,
+                        createReadyClient: async () => {
+                          const c = await mod.createFixtureV2ContentClient(descriptor,pin);
+                          await c.bootstrap();
+                          window.latestFixtureClient = c;
+                          return c;
+                        },
+                      });
+                    }""", [descriptor,p.digest(descriptor),account])
+                    page.get_by_role("button",name="I have an invitation").click()
+                    page.get_by_label("Invitation code").fill(invitation)
+                    page.get_by_role("button",name="Verify invitation").click()
+                    page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
+                    page.get_by_role("button",name="Continue on this device").click()
+                    confirmed = page.get_by_text("Sign-in confirmed. This test does not display territory data.")
+                    confirmed.wait_for()
+                    page.get_by_role("button",name="Sign out of the test").click()
+                    page.get_by_text("Test sign-in ended.").wait_for()
+                    page.get_by_role("button",name="Sign in with a passkey").click()
+                    page.get_by_role("button",name="Continue on this device").click()
+                    confirmed.wait_for()
+                    result = page.evaluate("""async () => {
+                      const c = window.latestFixtureClient;
+                      const available = await c.send('cards.available',{});
+                      const card = available.cards[0];
+                      const claimBody = Object.fromEntries(['card_id','generation','card_revision','projection_revision']
+                        .map(k=>[k, card[k]]));
+                      claimBody.idempotency_key = crypto.randomUUID();
+                      const claim = await c.send('cards.claim',claimBody);
+                      const binding = a => Object.fromEntries(
+                        ['card_id','loan_id','generation','card_revision','projection_revision',
+                         'loan_revision','cycle_revision','auth_revision'].map(k=>[k,a[k]]));
+                      const old = binding((await c.send('cards.mine',{})).assignments[0]);
+                      const detail = await c.send('cards.detail',old);
+                      const retained = await c.send('loans.retain', {...old,idempotency_key:crypto.randomUUID()});
+                      const current = binding((await c.send('cards.mine',{})).assignments[0]);
+                      const returned = await c.send('loans.return', {...current,complete:false,idempotency_key:crypto.randomUUID()});
+                      const remaining = await c.send('cards.mine',{});
+                      return {matching:claim.loan_id===old.loan_id && detail.card_id===card.card_id,
+                        retained:retained.retained, closed:returned.closed, remaining:remaining.assignments.length};
+                    }""")
+                    self.assertEqual(result,{"matching":True,"retained":True,"closed":True,"remaining":0})
+                    self.assertTrue(steps and all(status == 200 for status in steps))
+                finally:
+                    browser.close()
+
+        receipt = adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(receipt["contiguous_sequence"],3)
+
+    def test_d66_owned_writer_cohorts_ingress_replay_and_domain(self):
+        # Rehearse the transaction boundary, not a browser or WebAuthn login.
+        from portal.content_replay import ReplayJournal
+        from portal.content_profile import Denied
+        from portal.passkey_auth import PasskeyAuth
+        from portal.session_security import Context
+
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        session = self.session()
+        evidence = self.claim_evidence(source,source.snapshot["events"][1]["payload"])
+        ctx = Context(evidence.session_id,"authenticated",session.installation_id,session.epoch_id,
+                      session.account_id,session.publisher_id,session.auth_revision,evidence.client_id)
+        message = {key:getattr(evidence,key) for key in ("installation_id","client_id",
+            "session_id","nonce_id","expires_at","request_id","operation_id","operation","payload_sha256")}
+        message["security_epoch_id"] = evidence.epoch_id
+        idem = _load(evidence.body)["idempotency_key"]
+
+        def persisted():
+            with closing(sqlite3.connect(self.path)) as db:
+                return {table:db.execute("SELECT * FROM "+table).fetchall() for table in
+                    ("b12_rate_state","b12_rate_tokens","b62_nonces","b62_domain_requests",
+                     "b62_server_keys","b12_credentials","c64_loans","c64_outbox")}
+
+        def write(owner, *, durable=True):
+            return self.inbox._guarded_transaction(connection=self.server,source=source,
+                                                   owner=owner,write=durable)
+
+        with self.inbox._owned_writer() as owner:
+            db = owner.db
+            auth = PasskeyAuth(db,origin=evidence.origin,rp_id="test.invalid",
+                               clock=lambda:datetime.fromtimestamp(self.now,timezone.utc),
+                               monotonic=lambda:self.ticks)
+            journal = ReplayJournal(db)
+            before = persisted()
+            with write(owner) as (active,checks):
+                self.assertIs(active,db)
+                self.assertTrue(auth.charge("a"*43))
+                # Exercise a genuine B12 connection-local row without faking a login.
+                auth._deadline(evidence,self.ticks+10,self.now+10)
+            charged = persisted()
+            self.assertEqual(len(charged["b12_rate_tokens"]),1)
+            self.assertEqual(charged["b12_rate_tokens"][0][-1],1)
+            for table in before.keys()-{"b12_rate_state","b12_rate_tokens"}:
+                self.assertEqual(charged[table],before[table])
+            self.assertEqual(db.execute("SELECT count(*) FROM temp.b12_final_deadlines").fetchone(),(1,))
+
+            with self.assertRaises(AccessDenied):
+                with write(owner,durable=False):
+                    journal.reserve(message)
+            self.assertEqual(persisted(),charged)
+
+            def claim(checks):
+                journal.reserve(message)
+                self.assertFalse(journal.domain(ctx,message,idem))
+                result, domain_checks = self.inbox._evaluate_guarded_action(
+                    db,source,"claim",session,evidence=evidence,group_id=None)
+                checks.extend(domain_checks)
+                return result
+
+            guard = self.inbox.guard.read_bytes()
+            with self.assertRaisesRegex(RuntimeError,"before mixed commit"):
+                with write(owner) as (_,checks):
+                    claim(checks)
+                    auth.finalize(evidence)
+                    raise RuntimeError("before mixed commit")
+            self.assertEqual(persisted(),charged)
+            self.assertEqual(self.inbox.guard.read_bytes(),guard)
+            self.assertEqual(db.execute("SELECT count(*) FROM temp.b12_final_deadlines").fetchone(),(1,))
+
+            with write(owner) as (_,checks):
+                result = claim(checks)
+                auth.finalize(evidence)
+            after = persisted()
+            self.assertEqual(result["card_id"],_load(evidence.body)["card_id"])
+            for table in ("b62_nonces","b62_domain_requests","c64_loans","c64_outbox"):
+                self.assertEqual(len(after[table]),1)
+            for table in ("b12_rate_tokens","b62_server_keys","b12_credentials"):
+                self.assertEqual(after[table],charged[table])
+            self.assertEqual(db.execute("SELECT count(*) FROM temp.b12_final_deadlines").fetchone(),(0,))
+
+            with self.assertRaises(Denied):  # Exact nonce cannot be reused.
+                with write(owner):
+                    journal.reserve(message)
+            self.assertEqual(persisted(),after)
+            # Later trusted key operations must also use the verified writer;
+            # ordinary B62 constructor is still fenced off a marked slot.
+            with self.assertRaises(AccessDenied):
+                with write(replace(owner)):
+                    pass
+            with self.assertRaises(AccessDenied):
+                with self.inbox._owned_writer():
+                    pass
+
+        with self.assertRaises(AccessDenied):
+            with write(owner):
+                pass
+        with self.inbox._owned_writer() as reopened:
+            self.assertIsNot(reopened.db,db)
+            self.assertEqual(reopened.db.execute("PRAGMA temp_store").fetchone(),(2,))
+            self.assertIsNone(reopened.db.execute(
+                "SELECT 1 FROM sqlite_temp_schema WHERE name='b12_final_deadlines'").fetchone())
+        self.assertEqual(persisted(),after)
+        self.assertFalse(self.inbox.pending.exists())
 
     def test_d66_witness_capture_requires_current_socket_and_exact_stream(self):
         from distrikt.app.peer_binding import PeerDenied

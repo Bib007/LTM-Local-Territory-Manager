@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .access_policy import require, uuid
+from .domain_guard import marked, require_domain
 from .session_security import VerifiedBinding
 
 PURPOSE = "auth.invitation.verify"
@@ -104,34 +105,43 @@ class Invitations:
         require(not db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
         db.execute("BEGIN IMMEDIATE")
         try:
-            self._authorize(decision)
-            # Do not overlap a live reset or its recovery_only session.
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
-                require(db.execute("""SELECT 1 FROM c14_grants
-                    WHERE account_id=? AND expires_at>?""",
-                    (decision.account_id, decision.issued)).fetchone() is None)
-            token = secrets.token_hex(32)
-            # Supersede unused invitations. Never overlap a redeemed B11 grant.
-            changed = db.execute("""INSERT INTO c13_invitations VALUES
-                (:account_id,:publisher_id,:installation_id,:epoch_id,:revision,
-                 :purpose,:sequence,:issued,:expires,:digest,NULL)
-                ON CONFLICT(account_id) DO UPDATE SET
-                    publisher_id=excluded.publisher_id, installation_id=excluded.installation_id,
-                    epoch_id=excluded.epoch_id, revision=excluded.revision,
-                    purpose=excluded.purpose, sequence=excluded.sequence, issued=excluded.issued,
-                    expires=excluded.expires, token_hash=excluded.token_hash, redemption_hash=NULL
-                WHERE excluded.sequence>sequence AND excluded.issued>=issued
-                  AND (redemption_hash IS NULL OR excluded.issued>=expires)""",
-                dict(vars(decision), digest=_digest(token))).rowcount
-            require(changed == 1)
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
-                db.execute("DELETE FROM c15_codes WHERE account_id=?", (decision.account_id,))
+            require(not marked(db))
+            token, _ = self._issue_locked(decision)
+            require(not marked(db))
             db.execute("COMMIT")
             return token
         except BaseException:
             if db.in_transaction:
                 db.execute("ROLLBACK")
             raise
+
+    def _issue_locked(self, decision):
+        """For the exact owned commit coordinator; never returns a wire response."""
+        db = self.db
+        require_domain(db)
+        deadline = self._authorize(decision)
+        # Do not overlap a live reset or its recovery_only session.
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
+            require(db.execute("""SELECT 1 FROM c14_grants
+                WHERE account_id=? AND expires_at>?""",
+                (decision.account_id, decision.issued)).fetchone() is None)
+        token = secrets.token_hex(32)
+        # Supersede unused invitations. Never overlap a redeemed B11 grant.
+        changed = db.execute("""INSERT INTO c13_invitations VALUES
+            (:account_id,:publisher_id,:installation_id,:epoch_id,:revision,
+             :purpose,:sequence,:issued,:expires,:digest,NULL)
+            ON CONFLICT(account_id) DO UPDATE SET
+                publisher_id=excluded.publisher_id, installation_id=excluded.installation_id,
+                epoch_id=excluded.epoch_id, revision=excluded.revision,
+                purpose=excluded.purpose, sequence=excluded.sequence, issued=excluded.issued,
+                expires=excluded.expires, token_hash=excluded.token_hash, redemption_hash=NULL
+            WHERE excluded.sequence>sequence AND excluded.issued>=issued
+              AND (redemption_hash IS NULL OR excluded.issued>=expires)""",
+            dict(vars(decision), digest=_digest(token))).rowcount
+        require(changed == 1)
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
+            db.execute("DELETE FROM c15_codes WHERE account_id=?", (decision.account_id,))
+        return token, deadline
 
     def verify_grant(self, ctx, evidence):
         """Only from PasskeyAuth.recover after _context and committed charge."""

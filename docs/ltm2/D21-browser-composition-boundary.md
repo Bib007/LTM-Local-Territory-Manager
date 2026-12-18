@@ -24,3 +24,100 @@ oprindelige frist stadig gælder før både domænecommit og udlevering af det
 krypterede svar. Test tilbagekaldelse, udløb, genstart og tabt kvittering fra
 den virkelige browserindgang. Den lokale protokolprøve forbinder endnu ikke
 browseren eller HAOS med Desktop.
+
+Den interne, lukkede handlingsdel `SyntheticInbox._evaluate_guarded_action`
+kan nu køres i den allerede verificerede D21-transaktion uden at forsøge at
+åbne en ny skriver. En almindelig SQLite-skriver på samme database er ikke
+tilstrækkelig. Funktionen kan ikke selv åbne en session, commite, opdatere
+sidecar eller udlevere et svar. Kaldet i den eksisterende D21-dispatcher
+bevarer alle disse trin og de oprindelige tidsgrænser. B62 er endnu ikke
+koblet på den samme skriver og kan stadig ikke bruges til en parret
+browserprøve.
+
+Den private D21-skriver er trukket ud i `_guarded_domain_writer`. Den ejer
+stadig sin egen SQLite-forbindelse, slotlås og pending-markør. Den giver kun
+adgang til én på forhånd fastlagt D21-handling. Kaldet modtager ikke SQL
+eller en ekstern transaktion. Resultatet kan først hentes, når de oprindelige
+frister, commit, sidecar og slutkontrol er gennemført. En afbrudt handling
+kan ikke genbruges eller committes ved at fange dens fejl inde i skriveren.
+Det er et trin mod en fælles skriver, ikke en B62-forbindelse: den særskilte
+budgettering, bootstrap, replay og WebAuthn skal stadig integreres.
+
+Den almindelige B11/B62-skriver er lukket for en D21-markeret testdatabase.
+Det gælder også allerede oprettede sessionstjenester og den særskilte
+installation af B62-nøgler. Dette åbner ikke en alternativ skriver. En
+senere prøve skal bevare D21's lås og commitbevis for alle varige ændringer,
+herunder nøglemetadata, adgangsforsøg og gentagelsesjournal, samt beholde
+de eksisterende særskilte commits for forsøg, der skal tælle ved afvisning.
+
+### Samme forbindelse, adskilte commits
+
+Den private `_owned_writer` holder én bestemt SQLite-forbindelse åben til den
+fiktive B08-slot, så TEMP kan leve mellem transaktioner. Den fælles
+`_guarded_transaction` accepterer kun den aktive ejer udstedt af selve
+indbakken og bevarer slotlås, filidentitet, synkroniseringskontroller,
+pending-markør og originale frister. En lukket, kopieret eller vilkårlig
+forbindelse er ikke en ejer. Overfladen er intern Python, ikke en B62-handler.
+
+En målrettet prøve viser, at B12's budgetpost kan committe separat, at B62's
+nonce og domæne-replay kan committe sammen med en egentlig D21-tildeling, og
+at afbrudt tildeling ruller både replay og tildeling tilbage uden at refundere
+budgetposten. Den viser også, at B12's TEMP-frist overlever næste transaktion
+på samme forbindelse, men ikke skrives i det varige lager. Prøven bruger
+en betroet, fiktiv kontekst, ikke et browserlogin.
+
+Almindelig B11/B62 er fortsat afskåret fra denne slot. B62's eksisterende
+v1-gate åbnes ikke for v2. En browserkobling mangler fortsat fast ansvar for
+nøgleprovisionering og -rotation, invitation og WebAuthn, samt budgettering
+før browserautorisation, også når D-beviset ikke længere kan bruges. I
+prøven bruges stadig den aktive, parrede D19-forbindelse til hver commit.
+
+## Særskilt V2-codec til den fiktive browserprøve
+
+Ejerens valg omfatter kun den private fiktive prøve. Et særskilt
+`ltm-content-fixture-v2`-profilnavn, version og endepunkt er underskrevet i
+beskeden. Koden vælger profilen eksplicit på både Python- og JavaScript-siden;
+ingen forhandling, mærkning af allerede verificerede V1-beskeder eller
+tilbagefald til V1. Den kontrollerer den uafhængige descriptor-pin og det eksakte
+fiktive HTTPS-origin inkl. port. V1 og Desktop/Portal-peerformatet i A05
+ændres ikke.
+
+Codec-prøven udveksler to signeret-krypterede bootstrapbeskeder mellem
+Node/Web Crypto og Python over en lokal testpipe. Den er ikke en HTTP-,
+TLS-, passkey- eller Desktop-brugerprøve. Intet V2-endepunkt er monteret.
+Det næste trin skal bruge adskilte friske nøgler, den samme ejede D21-skriver
+og et aktuelt Desktop-bevis; ingen produktionsinitialisering eller aktivering.
+
+Kanalprøven opretter nye, adskilte V2-nøgler med en aktuel Desktop-forbindelse
+og committer kun de offentlige fingeraftryk i det bevogtede fiktive lager.
+Genåbning bruger friske nøgler og tilbagekalder forrige generation i samme
+commit. En lukket forbindelse eller et udløbet Desktop-bevis kan ikke udgive
+en descriptor. Nøglerne bindes stadig ikke til en HTTP-rute i denne del.
+
+Den interne V2-transport kan nu gennemføre de to krypterede bootstraptrin
+mod den parrede fiktive database. Browserens anonyme session lever i samme
+midlertidige skriver som dens binding; den sender ingen kort- eller
+kontodata. Forsøgsregnskab committes separat, og svar med sessionscookie
+frigives først efter bevogtet commit med den oprindelige beskedfrist.
+V2-cookien har et særskilt værtsbundet navn. Bootstraptrinnet alene giver
+hverken login eller kortadgang. Der er fortsat ingen monteret HTTP-rute.
+
+Den interne kanal kan også indløse én fiktiv C13-invitation, registrere en
+fiktiv adgangsnøgle, afslutte sessionen og verificere en ny signatur ved
+genlogin under samme D21-lagringskontrol. Testlauncheren vælger en konkret,
+allerede autoriseret forkynder i den parrede testdatabase. Dette er ikke
+Desktop-administratorens invitation eller maillevering (F33). Prøven bruger
+WebAuthn-verifikatoren med en testautentifikator i Python, ikke en browser.
+
+Den samme parrede, krypterede protokolprøve trækker listen over ledige kort,
+tager et fiktivt kort, genforsøger uden dobbelt udlevering, åbner det, melder
+det gennemgået og afleverer det. Desktop importerer de tre journalhændelser
+via den eksisterende bevogtede mTLS-synkronisering. Den bruger kun en
+godkendt fiktiv forside og aktiverer ingen IB-ruter. Det er en integreret
+Python-protokolprøve, endnu ikke en brugertest i browser eller HAOS.
+
+En separat Chromium-CI-prøve kører den eksisterende loginflade med virtuel
+passkey og sender derefter de fiktive kortkommandoer fra browseren. Alt
+browser-HTTP opsnappes lokalt i testen; kun Desktop↔Portal-forbindelsen
+bruger rigtig loopback-mTLS. Den dokumenterer ikke en kørende HAOS-rute,
+ekstern adresse, fysisk telefon eller uafhængig gendannelseskontrol.

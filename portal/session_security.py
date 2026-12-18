@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from .access_policy import AccessDenied, AccessPolicy, Session, emergency_stopped, require, uuid, positive
 from .account_administration import AccountAdministration
+from .domain_guard import marked
 
 IDLE = 30 * 60
 ABSOLUTE = 12 * 60 * 60
@@ -138,6 +139,17 @@ class SessionSecurity:
     def __init__(self, db, authority, *, origin, verify_passkey=None,
                  verify_recovery=None, challenge=None, verify_client=None,
                  monotonic=None, clock=None, request_deadline=None):
+        # A paired fixture owns its persistent auth and session writes too.
+        # The ordinary B11 writer cannot participate in its commit fence.
+        require(not marked(db))
+        self._initialize(db, authority, origin=origin, verify_passkey=verify_passkey,
+                         verify_recovery=verify_recovery, challenge=challenge,
+                         verify_client=verify_client, monotonic=monotonic, clock=clock,
+                         request_deadline=request_deadline)
+
+    def _initialize(self, db, authority, *, origin, verify_passkey=None, verify_recovery=None,
+                    challenge=None, verify_client=None, monotonic=None, clock=None,
+                    request_deadline=None):
         self._origin = _origin(origin)
         require(not db.in_transaction and db.execute("PRAGMA foreign_keys").fetchone()[0] == 1)
         self._db = db
@@ -211,11 +223,13 @@ class SessionSecurity:
             require(not self._db.in_transaction)
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                require(not marked(self._db))
                 # Deadline sampled after acquiring the database writer lock.
                 now = self._now()
                 self._db.execute("DELETE FROM temp.b11_sessions WHERE absolute_until<=? OR idle_until<=?",
                                  (now, now))
                 yield now
+                require(not marked(self._db))
                 self._db.execute("COMMIT")
             except BaseException:
                 if self._db.in_transaction:
