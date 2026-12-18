@@ -29,6 +29,8 @@ jobs:
       - name: D66 focused synchronization regressions
         run: python -m unittest discover -s tests/integration -p test_portal_d21_durable_sync.py -k d66 -v
       - run: python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+      - name: Portal own-group presentation regressions
+        run: node --test tests/integration/portal-group-roster.test.mjs
       - name: A05 exact contract regression
         run: |
           python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"
