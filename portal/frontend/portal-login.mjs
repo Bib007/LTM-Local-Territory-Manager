@@ -53,11 +53,17 @@ const mapKeys = ['card_id','loan_id','card_revision','loan_revision','cycle_revi
 const mapCopies = {
   da:{open:'Vis kort',title:'Distriktskort',close:'Tilbage til Mine distrikter',loading:'Henter distriktskortet…',
     error:'Kortet kunne ikke hentes sikkert.',retry:'Prøv igen',shape:'Distriktets geografiske afgrænsning',
+    maps:'Åbn i Google Maps',confirmMaps:'Google Maps modtager distriktets midtpunkt. Der sendes ingen adresser, kortnumre eller IB-oplysninger. Vil du fortsætte?',
+    large:'Stor visning',small:'Luk stor visning',rotateHint:'Drej telefonen for et bredere kort.',
+    zoomHint:'Du ser kun en del af kortet. Nulstil visningen for at se hele distriktet.',
     lock:'Lås kort',unlock:'Lås kort op',locked:'Kortet er låst. Stryg for at rulle på siden.',
     instructions:'Træk for at flytte kortet. Zoom med to fingre eller brug knapperne. Lås kortet for at rulle på siden.',
     tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
+    maps:'Open in Google Maps',confirmMaps:'Google Maps will receive the territory center. No addresses, territory numbers or IB details will be shared. Continue?',
+    large:'Large map',small:'Close large map',rotateHint:'Turn your phone for a wider map.',
+    zoomHint:'Only part of the map may be visible. Reset the view to see the whole territory.',
     lock:'Lock map',unlock:'Unlock map',locked:'Map locked. Swipe to scroll the page.',
     instructions:'Drag to pan. Pinch or use the controls to zoom. Lock the map to scroll the page.',
     tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
@@ -140,6 +146,10 @@ function cardMapBinding(row) {
 }
 
 export function projectMapOutline(rings) {
+  return projectTerritory(rings)?.outline ?? null;
+}
+
+export function projectTerritory(rings) {
   if(!Array.isArray(rings)||rings.length<1||rings.length>64) return null;
   let total=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,anchor;
   const projected=[];
@@ -161,8 +171,11 @@ export function projectMapOutline(rings) {
   if(maxX===minX||maxY===minY) return null;
   const cosine=Math.max(.05,Math.cos((minY+maxY)*Math.PI/360)),
     scale=Math.min(306/((maxX-minX)*cosine),206/(maxY-minY)),cx=(minX+maxX)/2,cy=(minY+maxY)/2;
-  return projected.map(ring=>ring.map(([x,y],i)=>(i?'L':'M')
+  const outline=projected.map(ring=>ring.map(([x,y],i)=>(i?'L':'M')
     +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
+  // Midpoint of the unwrapped bounds, independent of pan and zoom.
+  const longitude=((cx+540)%360)-180;
+  return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
 export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null}={}) {
@@ -208,9 +221,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <h2 id="territory-map-title" tabindex="-1"></h2>
       <p data-map-status role="status"></p>
       <button type="button" data-map-retry data-map-copy="retry" hidden></button>
+      <dialog data-map-dialog aria-labelledby="territory-map-title"></dialog>
       <div data-map-body hidden>
+        <button type="button" data-map-size></button>
+        <p data-map-rotate data-map-copy="rotateHint"></p>
+        <p data-map-zoom data-map-copy="zoomHint" role="status" hidden></p>
         <p id="territory-map-help" data-map-copy="instructions"></p>
         <div class="territory-map-tools" role="group">
+          <button type="button" data-map-google data-map-copy="maps"></button>
           <button type="button" data-map-lock></button>
           <button type="button" data-map-command="plus" data-map-copy="plus"></button>
           <button type="button" data-map-command="minus" data-map-copy="minus"></button>
@@ -248,8 +266,23 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   let claimRow=null, claimMessage='', claimBlocked=false;
   const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
-  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false;
+  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null;
   const pointers=new Map();
+  const mapDialog=q('[data-map-dialog]'), mapBody=q('[data-map-body]'), mapSize=q('[data-map-size]');
+  function resizeMap(large) {
+    pointers.clear();
+    if(large) {
+      ibPanel?.clear();
+      mapDialog.append(mapBody);
+      mapDialog.showModal();
+    } else {
+      mapDialog.close();
+      mapDialog.after(mapBody);
+      if(mapState==='ready' && mapRow?.type==='digital') ibPanel?.setCard(mapRow.binding);
+    }
+    paintMap();
+    mapSize.focus({preventScroll:true});
+  }
   const actions=q('.territory-actions'), actionQuestion=q('#territory-action-title');
   const actionDescription=q('[data-loan-description]'), actionComplete=q('[data-loan-complete]');
   const actionProgress=q('[data-loan-progress]'), actionResult=q('[data-loan-result]');
@@ -335,6 +368,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelector('[data-map-lock]').textContent=mapLocked?t.unlock:t.lock;
     map.querySelector('[data-map-copy="instructions"]').textContent=mapLocked?t.locked:t.instructions;
     map.querySelectorAll('[data-map-command]').forEach(button=>{button.disabled=mapLocked;});
+    mapSize.textContent=mapDialog.open?t.small:t.large;
     mapView.classList.toggle('locked',mapLocked);
     mapView.setAttribute('aria-label',t.shape);
     map.querySelector('.territory-map-tools').setAttribute('aria-label',t.tools);
@@ -343,13 +377,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function paintMapTransform() {
     const {x,y,z,a}=mapPosition;
+    map.querySelector('[data-map-zoom]').hidden=z<=1;
     mapTransform.setAttribute('transform','translate('+x+' '+y+') translate(180 130) rotate('+a+') scale('+z+') translate(-180 -130)');
   }
   function closeMap(refocus=true) {
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
+    if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
     mapVersion++; mapAbort?.abort();ibPanel?.clear();
-    mapRow=null;mapState='';path='';pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
+    mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
       paint();mineList.querySelector('[data-map-index="'+idx+'"]')?.focus({preventScroll:true});
@@ -359,7 +395,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft) return;
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
-    mapAbort=controller;mapRow=row;mapState='loading';path='';paint();mapTitle.focus({preventScroll:true});
+    mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:true});
     const read=Promise.resolve().then(()=>current.send('cards.detail',row.binding,undefined,controller.signal));
     mapRead=read;
     const limit=setTimeout(()=>controller.abort(),10000);
@@ -368,9 +404,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(!live()) return;
       if(controller.signal.aborted||detail?.number!==row.number||
         mapKeys.some(key=>detail[key]!==row.binding[key])) throw new Error('Unconfirmed map');
-      const outline=projectMapOutline(detail.boundary_simplified);
-      if(!outline) throw new Error('Unavailable map');
-      path=outline;mapState='ready';
+      const geometry=projectTerritory(detail.boundary_simplified);
+      if(!geometry) throw new Error('Unavailable map');
+      path=geometry.outline;mapCenter=geometry.center;mapState='ready';
       if(row.type==='digital') ibPanel?.setCard(row.binding);
     } catch { if(live()) mapState='error'; }
     finally {
@@ -765,7 +801,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const button=event.target.closest('[data-map-command]');
       if(button) commandMap(button.dataset.mapCommand);
     });
+    map.querySelector('[data-map-google]').addEventListener('click',event=>{
+      if(!event.isTrusted || disposed || stage!=='confirmed' || !mapCenter || mapState!=='ready') return;
+      const version=mapVersion, t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+      if(!window.confirm(t.confirmMaps) || version!==mapVersion || !mapCenter || disposed) return;
+      window.open('https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(mapCenter),
+                  '_blank','noopener,noreferrer');
+    });
+    mapSize.addEventListener('click',()=>resizeMap(!mapDialog.open));
+    mapDialog.addEventListener('cancel',event=>{event.preventDefault();resizeMap(false);});
     map.addEventListener('keydown',event=>{
+      if(mapDialog.open) return;
       if(event.key==='Escape'){event.preventDefault();closeMap();}
     });
     mapView.addEventListener('keydown',event=>{

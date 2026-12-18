@@ -11,7 +11,10 @@ class AvailableSummaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         script = """
 import assert from 'node:assert/strict';
-import {availableTerritoryRows as rows, claimReceiptMatches as matches} from './portal/frontend/portal-login.mjs';
+import {projectTerritory, availableTerritoryRows as rows, claimReceiptMatches as matches} from './portal/frontend/portal-login.mjs';
+assert.equal(projectTerritory([[[10,54],[12,54],[12,55],[10,54]]]).center,'54.50000,11.00000');
+assert.equal(projectTerritory([[[179,1],[-179,1],[-179,3],[179,1]]]).center,'2.00000,-180.00000');
+assert.equal(projectTerritory([[[10,54],[12,54],[12,55],[11,54]]]),null);
 const card={card_id:'00000000-0000-4000-8000-000000000001', number:'E67', name:'Fictional',
             area:'Test', boundary_simplified:[[[1,2]]], visit_count:0, last_completed_date:'2026-12-01',
             card_revision:1, projection_revision:1, generation:1};

@@ -120,3 +120,13 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .group-roster-members > li + li { margin-top: .5rem; }
 .group-roster-members ul li { display: flex; flex-wrap: wrap; gap: .2rem .7rem; }
 .group-roster-members ul li span + span { color: var(--muted); }
+
+.territory-map [data-map-dialog] {
+  width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh;
+  padding: .8rem; border: 0; color: var(--text); background: var(--surface);
+}
+.territory-map [data-map-dialog] [data-map-viewport] { height: max(14rem, 68dvh); }
+.territory-map [data-map-rotate] { display: none; }
+@media (orientation: portrait) and (max-width: 42rem) {
+  .territory-map dialog[open] [data-map-rotate] { display: block; color: var(--muted); }
+}
