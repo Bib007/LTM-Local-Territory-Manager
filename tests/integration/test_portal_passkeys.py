@@ -588,12 +588,19 @@ class PasskeyWireBrowser(unittest.TestCase):
                         own=delivery.projection(physical=True,index=2)
                         delivery.ingest("physical.loan.project",own)
                         number=own["card"]["base"]["number"]
+                        # E67: a free card is an authorized C17 projection, not
+                        # a public preview or the browser's own inferred list.
+                        ready=delivery.projection(index=8)
+                        ready["card"]["base"]["name"]="E67 Fictional available territory"
+                        delivery.ingest("card.projection.upsert",ready)
+                        delivery.ingest("reservation.grant",{k:ready[k] for k in
+                            ("card_id","generation","handover_id","card_revision","projection_revision")})
                         mount_mine='''async ([d,p,accountId,mode])=>{
                           const {mountPortalLogin}=await import('/portal-login.mjs');
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showActions:true,createReadyClient:async()=>{
+                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
                               return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
                                 mineOps.push(op);
@@ -635,6 +642,16 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.evaluate("()=>releaseMine()")
                         page.get_by_text("Territory "+number,exact=True).wait_for()
                         page.get_by_text("Active · Paper",exact=True).wait_for()
+                        self.assertNotIn("cards.available",page.evaluate("()=>mineOps"))
+                        page.get_by_role("button",name="Load available territories").click()
+                        available=page.locator("[data-available]")
+                        available.get_by_text("E67 Fictional available territory",exact=False).wait_for()
+                        self.assertNotIn(ready["card_id"],available.inner_html())
+                        self.assertNotIn(ADDRESS,available.inner_html())
+                        self.assertNotIn(STREET,available.inner_html())
+                        self.assertNotIn(number,available.inner_text())
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.available').length"),1)
+                        self.assertEqual(page.evaluate("()=>document.documentElement.scrollWidth"),320)
                         # E28 reads C17 details only when the owner opens this card.
                         self.assertNotIn("cards.detail",page.evaluate("()=>mineOps"))
                         page.get_by_role("button",name="View map · Territory "+number).click()
@@ -677,6 +694,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_text("Distrikt "+number,exact=True).wait_for()
                         page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
                         self.assertNotIn(number,page.content())
+                        self.assertNotIn("E67 Fictional available territory",page.content())
                         page.evaluate("()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
                         page.get_by_text("Distrikt "+number,exact=True).wait_for()
                         page.get_by_role("button",name="Vis kort · Distrikt "+number).click()
