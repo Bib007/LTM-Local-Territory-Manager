@@ -132,3 +132,26 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 }
 
 .territory-map [data-front-view] canvas { width: 100%; height: auto; display: block; }
+
+.territory-map :is([data-map-address], [data-map-note], [data-map-ib]) {
+  overflow-wrap: anywhere;
+  margin-block: 1rem;
+  padding-block: .5rem;
+  border-top: 1px solid var(--line);
+}
+.territory-map :is([data-map-address], [data-map-note]) form > * { min-width: 0; }
+.territory-map :is([data-map-address], [data-map-ib]) button {
+  max-width: 100%; overflow-wrap: anywhere; white-space: normal; margin-block: .25rem;
+}
+.territory-map [data-map-address] form div button { width: 100%; text-align: start; }
+.territory-map [data-map-ib] ul { list-style: none; padding: 0; }
+.territory-map [data-map-ib] li {
+  max-width: 30rem; padding: .8rem; margin-block: .6rem;
+  background: var(--surface); border-radius: .6rem; border: 1px solid var(--line);
+}
+.territory-map [data-map-ib] input { display: block; margin-block: .5rem; }
+.territory-map [data-map-note] textarea {
+  display: block; font: inherit; width: 100%; min-height: 6rem; resize: vertical;
+  padding: .6rem; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: .5rem;
+}
