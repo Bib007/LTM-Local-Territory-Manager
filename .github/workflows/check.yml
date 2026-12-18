@@ -64,6 +64,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ltm-browser" --no-audit --no-fund --ignore-scripts playwright@1.56.1
           node "$RUNNER_TEMP/ltm-browser/node_modules/playwright/cli.js" install --with-deps chromium --only-shell
           node "$RUNNER_TEMP/ltm-browser/node_modules/playwright/cli.js" install --with-deps webkit
+      - name: Fictional Portal own-group view on mobile and desktop
+        if: github.base_ref == 'develop-2.0.0' || github.ref_name == 'develop-2.0.0'
+        run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/ltm-browser/node_modules/playwright" node tests/integration/portal-group-roster.browser.cjs
       - name: Navigation during delayed saves and uncertain receipts
         run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/ltm-browser/node_modules/playwright" node scripts/check_save_navigation_browser.cjs
       - name: Collapsible sidebar on desktop and touch WebKit

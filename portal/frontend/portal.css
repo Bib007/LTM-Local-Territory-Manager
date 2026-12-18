@@ -100,3 +100,22 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .portal-shortcut dl { margin-top: .2rem; }
 .portal-shortcut dt { font-weight: 700; }
 .portal-shortcut dd { margin: 0 0 .65rem; color: var(--muted); }
+
+.group-roster { margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
+.group-roster-controls:not([hidden]), .group-roster-totals:not([hidden]) {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .55rem; margin-block: .7rem;
+}
+.group-roster-controls label { display: grid; align-content: end; gap: .25rem; min-width: 0; }
+.group-roster-controls input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px;
+  font: inherit; background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: .5rem; padding: .3rem .6rem; }
+.group-roster-controls input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.group-roster-totals > div, .group-roster-members > li {
+  min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .55rem .7rem;
+}
+.group-roster-totals dd { margin: .15rem 0 0; font-weight: 700; }
+.group-roster-members, .group-roster-members ul { list-style: none; padding: 0; margin: .5rem 0 0; }
+.group-roster-members > li + li { margin-top: .5rem; }
+.group-roster-members ul li { display: flex; flex-wrap: wrap; gap: .2rem .7rem; }
+.group-roster-members ul li span + span { color: var(--muted); }
