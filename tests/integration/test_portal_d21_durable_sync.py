@@ -2041,7 +2041,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                   const mod = await import('/crypto.mjs');
                   const login = await import('/login.mjs');
                   login.mountPortalLogin(document.querySelector('#login'), {
-                    accountId: account,
+                    accountId: account, showMine:true, showAvailable:true, showMap:true, showActions:true,
                     createReadyClient: async () => {
                       const c = await mod.createFixtureV2ContentClient(descriptor,pin);
                       await c.bootstrap();
