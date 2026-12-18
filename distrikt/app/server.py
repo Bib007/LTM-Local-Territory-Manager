@@ -68,6 +68,7 @@ class Server(ThreadingHTTPServer):
         self.store=store
         self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
         self.portal_probe_lock=threading.Lock()
+        self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()

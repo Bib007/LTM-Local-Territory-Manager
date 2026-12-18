@@ -55,3 +55,9 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     await stale;
     assert.match(output.textContent,/Tester Portalforbindelsen/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+for(const [last_probe,copy] of [['verified','Seneste test bekræftede forbindelsen.'],
+    ['unverified','Forbindelsen kunne ikke bekræftes ved seneste test.'],
+    ['unreachable','Portal svarede ikke ved seneste test.']]){
+    assert.ok(show({portal_setup:{state:'setup',can_test_connection:true,last_probe}}).includes(copy));
+}
+assert.doesNotMatch(show({portal_setup:{state:'setup',can_test_connection:true,last_probe:'<test>'}}),/<test>/);

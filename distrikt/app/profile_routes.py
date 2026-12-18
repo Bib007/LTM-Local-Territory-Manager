@@ -72,6 +72,13 @@ class ProfileRuntime:
             setup=result.get('settings',{}).get('portal_setup')
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
+                previous=self.server.portal_last_probe
+                if previous:
+                    actor, generation, origin, provider, observed, result_status=previous
+                    if (actor==user['id'] and generation==user['revision']
+                            and origin==setup['origin'] and provider is self.server.portal_transport_probe
+                            and 0 <= time.monotonic()-observed < 300):
+                        setup['last_probe']=result_status
             from workflow_store import task_visible
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])
@@ -205,6 +212,9 @@ class ProfileRoutes:
                 with self.server.store.lock:
                     current=self._portal_probe_input()
                     unchanged=current[:3]==request[:3] and current[3] is request[3]
+                    self.server.portal_last_probe=(
+                        request[0],self.server.accounts.generation,request[2],request[3],
+                        time.monotonic(),transport) if unchanged else None
                     self.preview_authorization=self.server.accounts.generation
             if unchanged:
                 self.send({'ok':True,'result':{'transport':transport}})

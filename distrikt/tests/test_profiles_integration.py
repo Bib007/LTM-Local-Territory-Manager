@@ -135,6 +135,30 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(self.state(self.admin)['settings']['portal_setup'], expected)
         self.assertNotIn('portal_setup', self.state(reader)['settings'])
 
+    def test_f31_recent_manual_probe_is_ephemeral_and_never_automatic(self):
+        calls=[]
+        self.server.portal_transport_probe=lambda: calls.append(1) or 'verified'
+        self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+        def setup():
+            return self.state(self.admin)['settings']['portal_setup']
+        self.assertNotIn('last_probe',setup())
+        self.assertEqual(calls,[])
+        self.value('/api/portal/connection-test',{},self.admin)
+        self.assertEqual(setup()['last_probe'],'verified')
+        self.assertEqual(setup()['state'],'setup')
+        self.assertNotIn('last_probe',self.store.require('settings','config'))
+        last=self.server.portal_last_probe
+        self.server.portal_last_probe=(*last[:-2],last[-2]-301,last[-1])
+        self.assertNotIn('last_probe',setup())
+        self.server.portal_last_probe=last
+        self.server.portal_transport_probe=lambda: 'unverified'
+        self.assertNotIn('last_probe',setup())
+        self.value('/api/portal/connection-test',{},self.admin)
+        self.assertEqual(setup()['last_probe'],'unverified')
+        self.change(self.admin,self.state(self.admin),'portal.setup.address',{'origin':'https://example.test'})
+        self.assertNotIn('last_probe',setup())
+        self.assertEqual(calls,[1])
+
     def test_f31_explicit_transport_route_is_admin_only_and_unlocked(self):
         def probe(session, data=None):
             return self.value('/api/portal/connection-test', {} if data is None else data, session)

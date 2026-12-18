@@ -688,6 +688,9 @@ const SettingsViewDrafts={
 function portalSetupSettings(cfg){
  const setup=cfg.portal_setup;
  if(!setup)return '';
+ const last=setup.last_probe==='verified'?ui('Seneste test bekræftede forbindelsen.'):
+  setup.last_probe==='unreachable'?ui('Portal svarede ikke ved seneste test.'):
+  setup.last_probe==='unverified'?ui('Forbindelsen kunne ikke bekræftes ved seneste test.') : '';
  return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
  <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
@@ -696,7 +699,7 @@ function portalSetupSettings(cfg){
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
- <p class="hint" role="status" data-portal-connection-result></p>`:''}`}</section>`;
+ <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}`}</section>`;
 }
 async function testPortalConnection(button){
  const output=button.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
