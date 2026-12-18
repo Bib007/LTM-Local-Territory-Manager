@@ -232,7 +232,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
-  const mine = q('.mine-territories'), mineStatus = q('[data-mine-status]');
+  const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
   const available=q('[data-available]'), availableStatus=q('[data-available-status]');
