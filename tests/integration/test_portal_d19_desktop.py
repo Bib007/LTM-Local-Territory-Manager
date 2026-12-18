@@ -1,12 +1,19 @@
 """D19 Desktop persistence and real local mTLS, isolated from real profiles."""
 from dataclasses import replace
+from functools import partial
 import hashlib
 import hmac
+import json
 from pathlib import Path
 import secrets
+import socket
+import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 from distrikt.app.peer_binding import (
     DesktopPeerStore, LocalBinding, PeerDenied, PeerQuarantined, admin_message,
@@ -91,6 +98,97 @@ class DesktopBindingTests(fixture.PairingTests):
         return self.desktop.open_transport(credential, ca_file=self.folder / "ca.pem",
                                            cert_file=self.folder / (name + ".pem"),
                                            key_file=self.folder / (name + ".key"))
+
+    def test_f31_desktop_http_probe_rechecks_real_local_pairing(self):
+        from distrikt.app.portal_setup import verify_local_transport
+
+        # The Desktop server uses flat imports in its installed layout.
+        self.enterContext(patch.object(sys, "path", [str(fixture.ROOT / "distrikt/app"), *sys.path]))
+        from server import Server
+        from store import Store
+
+        credential = self.pair()
+        binding = self.local_binding(credential, self.listener())
+        transport = partial(verify_local_transport, self.desktop, credential,
+                            ca_file=self.folder / "ca.pem",
+                            cert_file=self.folder / "desktop.pem",
+                            key_file=self.folder / "desktop.key")
+        calls = []
+
+        def probe():
+            calls.append(True)
+            return transport()
+
+        store = Store(str(self.local_root / "app-state"))
+        self.addCleanup(store.close)
+        server = Server(("127.0.0.1", 0), store, portal_transport_probe=probe)
+        admin_name, password = "Fiktiv F31 administrator", "Fiktiv-Portal-123"
+        server.accounts.bootstrap(admin_name, password)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def shutdown():
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(shutdown)
+        headers = {"Origin": server.origin, "Content-Type": "application/json"}
+
+        def request(path, data=None):
+            body = json.dumps(data).encode() if data is not None else None
+            return urlopen(Request(server.origin + path, data=body, headers=headers), timeout=10)
+
+        def fetch(path, data=None):
+            with request(path, data) as response:
+                return json.load(response)
+
+        with request("/api/login", {"name": admin_name, "password": password}) as response:
+            self.assertTrue(json.load(response)["ok"])
+            headers["Cookie"] = response.headers["Set-Cookie"].split(";", 1)[0]
+        headers["X-Distrikt-Token"] = server.profiles.csrf(headers["Cookie"].split("=", 1)[1])
+
+        route = "/api/portal/connection-test"
+        state = fetch("/api/state")
+        self.assertEqual(fetch(route, {})["result"], {"transport": "unavailable"})
+        self.assertFalse(calls)
+        fetch("/api/mutate", {"action": "portal.setup.enable", "data": {},
+                              "profile_snapshot": state["profile"]["snapshot"]})
+        state = fetch("/api/state")
+        self.assertEqual(state["settings"]["portal_setup"]["state"], "setup")
+        self.assertIs(state["settings"]["portal_setup"]["can_test_connection"], True)
+        self.assertFalse(calls)
+        revision = store.revision
+        self.assertEqual(fetch(route, {})["result"], {"transport": "unverified"})
+        self.desktop.provision(binding, **self.signed_local("pair", binding))
+        self.assertEqual(fetch(route, {})["result"], {"transport": "verified"})
+        with self.local_connect(credential) as connection:
+            with self.assertRaises(PeerQuarantined):
+                self.desktop.authorize_sync(connection, credential)
+        self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+        self.assertEqual(fetch(route, {})["result"], {"transport": "unverified"})
+        self.assertEqual(calls, [True, True, True])
+        self.assertEqual(store.revision, revision)
+        self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],
+                         state["settings"]["portal_setup"])
+
+    def test_f31_signed_binding_with_no_listener_is_not_a_trust_failure(self):
+        from distrikt.app.portal_setup import probe_local_transport
+
+        credential = self.pair()
+        with socket.socket() as stopped:
+            stopped.bind(("127.0.0.1", 0))
+            binding = self.local_binding(credential, stopped.getsockname()[1])
+            files = dict(ca_file=self.folder / "ca.pem", cert_file=self.folder / "desktop.pem",
+                         key_file=self.folder / "desktop.key")
+            self.assertEqual(probe_local_transport(self.desktop, credential, **files), "unverified")
+            self.desktop.provision(binding, **self.signed_local("pair", binding))
+            # The port is reserved but has no listening socket; no TLS bytes are sent.
+            self.assertEqual(probe_local_transport(self.desktop, credential, **files), "unreachable")
+            self.assertEqual(probe_local_transport(self.desktop, credential,
+                             **{**files,"cert_file":self.folder / "desktop2.pem"}), "unverified")
+            self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+            self.assertEqual(probe_local_transport(self.desktop, credential, **files), "unverified")
 
     def test_desktop_requires_explicit_authorized_provisioning(self):
         credential = self.pair()

@@ -23,10 +23,10 @@ import weakref
 from uuid import UUID
 
 if __package__:
-    from .peer_tls import connect_local_peer, private_key_path
+    from .peer_tls import connect_local_peer, private_key_path, PeerSocketUnreachable
     from .peer_deadlines import PROCESS_DEADLINES, Window
 else:
-    from peer_tls import connect_local_peer, private_key_path
+    from peer_tls import connect_local_peer, private_key_path, PeerSocketUnreachable
     from peer_deadlines import PROCESS_DEADLINES, Window
 
 VERSION = "1.0.0"
@@ -40,6 +40,10 @@ COMMAND_SECONDS = 120
 class PeerDenied(PermissionError):
     def __init__(self):
         super().__init__("Peer access denied")
+
+
+class PeerUnreachable(PeerDenied):
+    """A still-current binding could not reach its local TCP listener."""
 
 
 class PeerQuarantined(PeerDenied):
@@ -592,6 +596,14 @@ class DesktopPeerStore:
                 with self._socket_lock:
                     self._sockets.pop(connection, None)
                 connection.close()
+            if type(exc) is PeerSocketUnreachable:
+                # A revocation, rotation, or local certificate expiry during
+                # I/O remains denial, not a transient reachability result.
+                require(self.binding(credential_id) == binding)
+                now = self.clock()
+                require(local_before <= now < local_after)
+                self.deadlines.check(validity, now)
+                raise PeerUnreachable() from None
             if isinstance(exc, (OSError, ValueError, KeyError)):
                 raise PeerDenied() from None
             raise

@@ -80,6 +80,106 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def change(self,session,base,action,data):
         return self.value('/api/mutate',{'action':action,'data':data,'profile_snapshot':base['profile']['snapshot'],'include_state':True},session)
+    def test_f31_portal_opt_in_requires_admin_and_only_changes_local_setup(self):
+        admin = self.state(self.admin)
+        self.assertEqual(admin['settings']['portal_setup'], {'state': 'disabled'})
+        reader, _, _ = self.reader(['settings.manage', 'cards.view'])
+        restricted = self.state(reader)
+        self.assertNotIn('portal_setup', restricted['settings'])
+        with self.assertRaises(PermissionError):
+            self.store.mutate('portal.setup.enable', {})
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(reader, restricted, 'portal.setup.enable', {})
+        self.assertEqual(denied.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {'state': 'paired'})
+        self.assertEqual(invalid.exception.code, 400)
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], {'state': 'disabled'})
+        self.assertIsNone(self.store.get('settings', 'config').get('portal_opt_in'))
+        with patch('socket.create_connection', wraps=socket.create_connection) as network:
+            result = self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+            self.assertTrue(all(call.args[0] == self.server.server_address for call in network.call_args_list))
+        self.assertEqual(result['result'], {'state': 'setup'})
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], {'state': 'setup', 'origin': ''})
+        self.assertNotIn('portal_opt_in', self.state(self.admin)['settings'])
+        self.assertNotIn('portal_setup', self.state(reader)['settings'])
+        self.assertEqual(self.state(reader)['cards'][0]['id'], self.card)
+        reopened = Store(self.temp.name)
+        try:
+            self.assertIs(reopened.get('settings', 'config').get('portal_opt_in'), True)
+        finally:
+            reopened.close()
+
+    def test_f31_portal_address_is_local_setup_only(self):
+        action = 'portal.setup.address'
+        origin = {'origin': 'https://Fictional-Portal.test:443/'}
+        with self.assertRaises(urllib.error.HTTPError) as disabled:
+            self.change(self.admin, self.state(self.admin), action, origin)
+        self.assertEqual(disabled.exception.code, 400)
+        self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+        for value in ('http://fictional.test', 'https://fictional.test/settings',
+                      'https://fictional.test:0', 'https://fictional.test?x=1',
+                      'https://fictional.test/#top', 'https://[::1]junk'):
+            with self.subTest(value=value), self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.change(self.admin, self.state(self.admin), action, {'origin': value})
+            self.assertEqual(invalid.exception.code, 400)
+        reader, _, _ = self.reader(['settings.manage', 'cards.view'])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(reader, self.state(reader), action, origin)
+        self.assertEqual(denied.exception.code, 403)
+        with patch('socket.create_connection', wraps=socket.create_connection) as network:
+            result = self.change(self.admin, self.state(self.admin), action, origin)
+            self.assertTrue(all(call.args[0] == self.server.server_address for call in network.call_args_list))
+        expected = {'state': 'setup', 'origin': 'https://fictional-portal.test'}
+        self.assertEqual(result['result'], expected)
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], expected)
+        self.assertNotIn('portal_setup', self.state(reader)['settings'])
+
+    def test_f31_explicit_transport_route_is_admin_only_and_unlocked(self):
+        def probe(session, data=None):
+            return self.value('/api/portal/connection-test', {} if data is None else data, session)
+        calls = []
+        def check():
+            self.assertTrue(self.server.accounts.lock.acquire(blocking=False))
+            self.server.accounts.lock.release()
+            self.assertFalse(self.server.accounts.lock._is_owned())
+            self.assertFalse(self.store.lock._is_owned())
+            calls.append(True)
+            return True
+
+        self.server.portal_transport_probe = check
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'unavailable'})
+        self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+        self.assertFalse(calls)
+        reader, _, _ = self.reader(['settings.manage', 'cards.view'])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            probe(reader)
+        self.assertEqual(denied.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            probe(self.admin, {'origin': 'https://fictional.test'})
+        self.assertEqual(invalid.exception.code, 400)
+        self.assertFalse(calls)
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'verified'})
+        self.assertEqual(calls, [True])
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], 'setup')
+        self.assertIs(self.state(self.admin)['settings']['portal_setup']['can_test_connection'], True)
+        self.server.portal_transport_probe = lambda: 'unreachable'
+        revision = self.store.revision
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'unreachable'})
+        self.assertEqual(self.store.revision, revision)
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], 'setup')
+        def changed_during_probe():
+            self.change(self.admin, self.state(self.admin), 'portal.setup.address',
+                        {'origin': 'https://other.example.test'})
+            return True
+
+        self.server.portal_transport_probe = changed_during_probe
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            probe(self.admin)
+        self.assertEqual(stale.exception.code, 403)
+        self.server.portal_transport_probe = None
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'unavailable'})
+
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
         reader, role, account = self.reader(['cards.view'])
         desk_role = self.value('/api/profiles/roles/save', {
