@@ -53,7 +53,10 @@ const mapKeys = ['card_id','loan_id','card_revision','loan_revision','cycle_revi
 const mapCopies = {
   da:{open:'Vis kort',title:'Distriktskort',close:'Tilbage til Mine distrikter',loading:'Henter distriktskortet…',
     error:'Kortet kunne ikke hentes sikkert.',retry:'Prøv igen',shape:'Distriktets geografiske afgrænsning',
-    front:'Vis S-12-forside',hideFront:'Skjul S-12-forside',maps:'Åbn i Google Maps',confirmMaps:'Google Maps modtager distriktets midtpunkt. Der sendes ingen adresser, kortnumre eller IB-oplysninger. Vil du fortsætte?',
+    front:'Vis S-12-forside',hideFront:'Skjul S-12-forside',back:'Vis S-12-bagside',
+    hideBack:'Skjul S-12-bagside',backTitle:'S-12-bagside · IB',
+    backAddress:'Godkendt adresse',backDate:'Dato',backEmpty:'Ingen godkendte IB-adresser.',
+    backError:'S-12-bagsiden kunne ikke hentes sikkert.',maps:'Åbn i Google Maps',confirmMaps:'Google Maps modtager distriktets midtpunkt. Der sendes ingen adresser, kortnumre eller IB-oplysninger. Vil du fortsætte?',
     large:'Stor visning',small:'Luk stor visning',rotateHint:'Drej telefonen for et bredere kort.',
     zoomHint:'Du ser kun en del af kortet. Nulstil visningen for at se hele distriktet.',
     lock:'Lås kort',unlock:'Lås kort op',locked:'Kortet er låst. Stryg for at rulle på siden.',
@@ -61,7 +64,10 @@ const mapCopies = {
     tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
-    front:'Show S-12 front',hideFront:'Hide S-12 front',maps:'Open in Google Maps',confirmMaps:'Google Maps will receive the territory center. No addresses, territory numbers or IB details will be shared. Continue?',
+    front:'Show S-12 front',hideFront:'Hide S-12 front',back:'Show S-12 back',
+    hideBack:'Hide S-12 back',backTitle:'S-12 back · Do-not-call',
+    backAddress:'Approved address',backDate:'Date',backEmpty:'No approved addresses.',
+    backError:'The S-12 back could not be loaded securely.',maps:'Open in Google Maps',confirmMaps:'Google Maps will receive the territory center. No addresses, territory numbers or IB details will be shared. Continue?',
     large:'Large map',small:'Close large map',rotateHint:'Turn your phone for a wider map.',
     zoomHint:'Only part of the map may be visible. Reset the view to see the whole territory.',
     lock:'Lock map',unlock:'Unlock map',locked:'Map locked. Swipe to scroll the page.',
@@ -178,11 +184,12 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, renderS12=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
+      || (readS12Back !== null && (typeof readS12Back !== 'function' || !renderS12 || !mountIbList))
       || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
       || (mountIbCases !== null && (typeof mountIbCases !== 'function' || !mountIbList))
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
@@ -245,7 +252,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
         </svg>
       </div>
-      ${renderS12 ? '<button type="button" data-front hidden></button><div data-front-view role="status"></div>' : ''}
+      ${renderS12 ? `<button type="button" data-front hidden></button>
+        ${readS12Back ? '<button type="button" data-back hidden></button>' : ''}
+        <div data-front-view role="status"></div>
+        ${readS12Back ? '<div data-back-view role="status"></div>' : ''}` : ''}
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
       ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
@@ -280,18 +290,41 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null;
   const pointers=new Map();
   const frontButton=q('[data-front]'), frontView=q('[data-front-view]');
-  let frontState='';
-  function clearFront() {
-    frontState='';
+  const backButton=q('[data-back]'), backView=q('[data-back-view]');
+  let frontState='',backState='',backRows=[];
+  function clearS12() {
+    frontState='';backState='';backRows=[];
     const canvas=frontView?.querySelector('canvas');
     if(canvas) canvas.width=0;
-    frontView?.replaceChildren();
+    frontView?.replaceChildren();backView?.replaceChildren();
+  }
+  function paintBack(t) {
+    if(!backButton)return;
+    backButton.hidden=mapState!=='ready'||mapRow?.type!=='digital'||mapDialog.open;
+    backButton.disabled=!!mapRead;
+    backButton.textContent=backState==='visible'?t.hideBack:t.back;
+    backButton.setAttribute('aria-expanded',String(backState==='visible'));
+    if(backState!=='visible'){backView.textContent=t[backState]||'';return;}
+    const doc=backView.ownerDocument,table=doc.createElement('table');
+    const caption=table.createCaption();caption.textContent=t.backTitle;
+    const heading=table.createTHead().insertRow();
+    for(const text of [t.backAddress,t.backDate]){
+      const cell=doc.createElement('th');cell.scope='col';cell.textContent=text;heading.append(cell);
+    }
+    const body=table.createTBody();
+    for(const {address,date} of backRows){
+      const row=body.insertRow(),time=doc.createElement('time');
+      row.insertCell().textContent=address;time.dateTime=time.textContent=date;
+      row.insertCell().append(time);
+    }
+    if(!backRows.length){const cell=body.insertRow().insertCell();cell.colSpan=2;cell.textContent=t.backEmpty;}
+    backView.replaceChildren(table);
   }
   const mapDialog=q('[data-map-dialog]'), mapBody=q('[data-map-body]'), mapSize=q('[data-map-size]');
   function resizeMap(large) {
     pointers.clear();
     if(large) {
-      clearFront();ibPanel?.clear();ibCases?.clear();
+      clearS12();ibPanel?.clear();ibCases?.clear();
       mapDialog.append(mapBody);
       mapDialog.showModal();
     } else {
@@ -431,9 +464,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       frontButton.hidden=mapState!=='ready';
       frontButton.disabled=!!mapRead;
       frontButton.textContent=frontState==='visible'?t.hideFront:t.front;
+      frontButton.setAttribute('aria-expanded',String(frontState==='visible'));
       if(frontState==='visible') frontView.firstChild.setAttribute('aria-label',t.front);
       else frontView.textContent=t[frontState]||'';
     }
+    paintBack(t);
     mapSize.textContent=mapDialog.open?t.small:t.large;
     mapView.classList.toggle('locked',mapLocked);
     mapView.setAttribute('aria-label',t.shape);
@@ -450,7 +485,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
     if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
-    ibAddress?.clear();ibNote?.clear();clearFront();mapVersion++; mapAbort?.abort();ibPanel?.clear();ibCases?.clear();
+    ibAddress?.clear();ibNote?.clear();clearS12();mapVersion++; mapAbort?.abort();ibPanel?.clear();ibCases?.clear();
     mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
@@ -874,31 +909,44 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const button=event.target.closest('[data-map-command]');
       if(button) commandMap(button.dataset.mapCommand);
     });
-    frontButton?.addEventListener('click',async()=>{
-      if(frontState==='visible'){clearFront();paintMap();return;}
-      if(disposed||stage!=='confirmed'||!client||mapRead||mapState!=='ready'||mapDialog.open) return;
+    async function toggleS12(back) {
+      if((back?backState:frontState)==='visible'){clearS12();paintMap();return;}
+      if(disposed||stage!=='confirmed'||!client||mapRead||mapState!=='ready'||mapDialog.open||
+        (back&&mapRow?.type!=='digital')) return;
+      clearS12();
       const version=mapVersion,current=client,row=mapRow,controller=new AbortController();
       const live=()=>!disposed&&stage==='confirmed'&&client===current&&mapVersion===version&&mapRow===row;
       mapAbort=controller;
-      const read=Promise.resolve().then(()=>current.send('cards.s12',row.binding,undefined,controller.signal));
-      mapRead=read;frontState='loading';paintMap();
+      const read=Promise.resolve().then(()=>current.send(back?'ib.entries':'cards.s12',row.binding,undefined,controller.signal));
+      mapRead=read;
+      if(back)backState='loading';else frontState='loading';
+      paintMap();
       const timeout=setTimeout(()=>controller.abort(),10000);
       try {
         const response=await read;
         if(!live()||mapDialog.open) return;
-        if(controller.signal.aborted || Object.keys(response).length!==mapKeys.length+1 ||
-           mapKeys.some(k=>response[k]!==row.binding[k])) throw new Error('Unconfirmed S-12');
-        const canvas=await renderS12(response.s12_front);
-        if(!live()||mapDialog.open||frontState!=='loading') return;
-        canvas.setAttribute('role','img');
-        frontView.replaceChildren(canvas);frontState='visible';
-      } catch { if(live()) frontState='error'; }
-      finally {
+        if(controller.signal.aborted)throw new Error('Unconfirmed S-12');
+        if(back){
+          const rows=readS12Back(response);
+          if(backState==='loading'){backRows=rows;backState='visible';}
+        }else{
+          if(Object.keys(response).length!==mapKeys.length+1 ||
+             mapKeys.some(k=>response[k]!==row.binding[k]))throw new Error('Unconfirmed S-12');
+          const canvas=await renderS12(response.s12_front);
+          if(!live()||mapDialog.open||frontState!=='loading')return;
+          canvas.setAttribute('role','img');
+          frontView.replaceChildren(canvas);frontState='visible';
+        }
+      } catch {
+        if(live()){if(back)backState='backError';else frontState='error';}
+      } finally {
         clearTimeout(timeout);
         if(mapRead===read){mapRead=null;mapAbort=null;}
-        if(!disposed) paintMap();
+        if(!disposed)paintMap();
       }
-    });
+    }
+    frontButton?.addEventListener('click',()=>toggleS12(false));
+    backButton?.addEventListener('click',()=>toggleS12(true));
     map.querySelector('[data-map-google]').addEventListener('click',event=>{
       if(!event.isTrusted || disposed || stage!=='confirmed' || !mapCenter || mapState!=='ready') return;
       const version=mapVersion, t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
