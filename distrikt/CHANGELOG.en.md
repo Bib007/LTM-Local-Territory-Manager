@@ -1,5 +1,14 @@
 # Changelog (English and original historical notes)
 
+## 1.16.0 · 2026-12-18
+
+- **Daily use:** Find a specific publisher’s territories, sort by territory number or oldest assignment, and assign multiple territories to one publisher. Assigned territories opens the filtered list. Quick actions, follow-ups, the loan queue and filters are easier to use on small screens.
+- **Territories and navigation:** Active filters are visible, and search and list position are preserved. Preview and adjust suggested splits and move shared dividers without changing valid boundaries. Temporary Overture source failures are retried within a fixed budget.
+- **Since your last visit and change history:** Open the recap as a dialog with expandable event details and per-account read status. Change history links only to records the role can access. Undo is in Settings.
+- **Usage statistics and sign-in:** Count online users without double-counting tabs and view the latest 200 recorded sign-ins, sign-outs, departures and returns. Sign-in can display the congregation name in a previously authorized browser; a fresh anonymous browser shows only LTM. The seven-day remembered sign-in option is removed.
+- **Home and reports:** Set advisory limits for the oldest available territory and average time on loan. Use the service year or calendar year for the monthly chart. CO visits distinguish planned and completed visits; the printed report has a branded cover.
+- **Settings and access:** Find connections, exports and backups more easily, with more granular permissions for tasks, imports, do-not-call records, printing and areas. Restoring old loans and warnings for unsaved changes preserve existing work.
+
 ## 1.16.0-beta.10 · 2026-12-17
 
 - **Sign-in and loading:** The LTM logo is slightly larger on wide screens. Mobile layout and congregation-name privacy are unchanged.
