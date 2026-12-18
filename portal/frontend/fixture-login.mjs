@@ -20,7 +20,7 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
     const proposal = has_proposals === true && !show
       ? (await import('/fixture-group.mjs')).mountFixtureGroup : null;
-    const stats = has_statistics === true && !show && !proposal
+    const stats = has_statistics === true && !proposal
       ? (await import('/fixture-statistics.mjs')).mountFixtureStatistics : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,
       showMap:show, showActions:show, renderS12:show ? renderS12Front : null,

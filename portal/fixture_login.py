@@ -38,8 +38,8 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         raise ValueError("IB requires the explicit synthetic card fixture")
     if type(with_proposals) is not bool or (with_proposals and with_card):
         raise ValueError("The synthetic group role is a separate explicit fixture")
-    if type(with_statistics) is not bool or (with_statistics and (with_card or with_proposals)):
-        raise ValueError("The synthetic statistics mode is a separate explicit fixture")
+    if type(with_statistics) is not bool or (with_statistics and with_proposals):
+        raise ValueError("Statistics cannot be combined with the separate group fixture")
     role = "group_assistant" if with_proposals else "publisher"
     origin = f"https://localhost:{config.port}"
     with development_store(config.profile) as path, closing(sqlite3.connect(
@@ -99,15 +99,16 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
             routes = compose_group_fixture(db, authority, group=group, installation=installation,
                                            epoch=epoch, started=started, valid_until=valid_until)
             proposals = SyntheticPublisherProposalQueue(db, synthetic_enabled=True)
-        if with_statistics:
-            from .fixture_statistics import compose_statistics_fixture
-            routes = compose_statistics_fixture(db, authority, installation=installation, epoch=epoch,
-                                                started=started, valid_until=valid_until)
         if with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
                                         started=started, valid_until=valid_until, with_ib=with_ib)
             routes = content.routes()
+        if with_statistics:
+            from .fixture_statistics import compose_statistics_fixture
+            statistic_routes = compose_statistics_fixture(db, content, installation=installation, epoch=epoch,
+                                                          started=started, valid_until=valid_until)
+            routes = {**(routes or {}), **statistic_routes}
         transport = create_passkey_transport(
             db, content, origin=origin, rp_id="localhost", keys=keys, routes=routes,
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
