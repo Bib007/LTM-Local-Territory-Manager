@@ -91,3 +91,12 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .territory-actions [data-loan-confirm], [data-loan-result] { margin-top: .65rem; }
 
 .territory-actions label[hidden] { display: none; }
+
+.portal-help-steps { margin-block: .75rem; padding-inline-start: 1.4rem; }
+.portal-help-steps li + li { margin-top: .7rem; }
+.portal-shortcut { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .4rem; }
+.portal-shortcut summary { min-height: 44px; padding: .55rem .1rem; font-weight: 700; cursor: pointer; }
+.portal-shortcut summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.portal-shortcut dl { margin-top: .2rem; }
+.portal-shortcut dt { font-weight: 700; }
+.portal-shortcut dd { margin: 0 0 .65rem; color: var(--muted); }
