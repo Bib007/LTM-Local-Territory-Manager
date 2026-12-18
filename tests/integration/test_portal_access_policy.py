@@ -373,5 +373,65 @@ class AccessPolicyTest(unittest.TestCase):
         self.denied(self.policy.congregation_statistics, self.s1)
 
 
+class GroupRosterScaleTest(unittest.TestCase):
+    def test_six_groups_126_people_and_paper_members(self):
+        fixture = generate("load")
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(db.close)
+        initialize_fresh(db, fixture)
+        db.execute("BEGIN IMMEDIATE")
+        install, epoch, _ = db.execute("SELECT * FROM instance").fetchone()
+        fresh = Freshness(install, epoch, NOW - timedelta(minutes=5),
+                          NOW + timedelta(minutes=5), True)
+        evidence = Evidence()
+        policy = AccessPolicy(db, evidence, clock=lambda: NOW)
+        sessions, expected, paper_cards = {}, {}, {}
+        for index, group in enumerate(fixture["groups"], 1):
+            gid = group["group_id"]
+            people = [person for person in fixture["publishers"] if person["group_id"] == gid]
+            expected[gid] = {person["publisher_id"] for person in people}
+            leader, paper = [person["publisher_id"] for person in people[:2]]
+            account = fixture_id("account", index)
+            card = fixture["cards"][index - 1]
+            cid = card["card_id"]
+            paper_cards[gid] = (paper, card["number"])
+            db.execute("INSERT INTO accounts VALUES (?,?,1,1)", (account, leader))
+            role = "group_assistant" if index % 2 else "group_overseer"
+            evidence.auth[account] = Authorization(account, leader, gid, role, 1, True, False, fresh)
+            sessions[gid] = Session(account, leader, install, epoch, 1, "authenticated")
+            evidence.deadlines[cid] = OverdueDeadline(
+                gid, 1, paper, cid, "physical", "2026-07-01", "2026-07-01",
+                "2026-12-11", "2026-11-01", DESKTOP_CALENDAR_RULE, 1, 1, fresh)
+            members = [{"publisher_id": person["publisher_id"], "display_name": person["label"],
+                        "physical_loans": [{"card_id": cid, "card_number": card["number"],
+                            "issued_date": "2026-07-01", "loan_type": "physical"}]
+                        if person["publisher_id"] == paper else []} for person in people]
+            evidence.groups[gid] = Projection({
+                "projection_version": "1.0.0", "group_id": gid, "group_revision": 1,
+                "as_of": "2026-12-11", "overdue_days": 120, "members": members,
+            }, 1, fresh, True)
+
+        self.assertEqual(len(fixture["publishers"]), 126)
+        self.assertEqual(len(sessions), 6)
+        for gid, session in sessions.items():
+            with self.subTest(group=gid):
+                roster = policy.own_group_status(session)
+                self.assertEqual(len(roster), 21)
+                self.assertEqual({row["publisher_id"] for row in roster}, expected[gid])
+                self.assertEqual({row["group_id"] for row in roster}, {gid})
+                loans = [(row["publisher_id"], loan["card_number"], loan["loan_type"],
+                          loan["overdue_boolean"]) for row in roster for loan in row["loans"]]
+                self.assertEqual(loans, [(*paper_cards[gid], "physical", True)])
+                for other in sessions.keys() - {gid}:
+                    with self.assertRaises(AccessDenied):
+                        policy.group_status(session, other)
+                for role in ("publisher", "administrator"):
+                    original = evidence.auth[session.account_id]
+                    evidence.auth[session.account_id] = replace(original, role=role)
+                    with self.assertRaises(AccessDenied):
+                        policy.own_group_status(session)
+                    evidence.auth[session.account_id] = original
+
+
 if __name__ == "__main__":
     unittest.main()
