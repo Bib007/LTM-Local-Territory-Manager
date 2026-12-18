@@ -9,7 +9,7 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
   try {
     const response = await fetch('/fixture-sign-in', {cache:'no-store', credentials:'omit'});
     if (!response.ok) throw new Error('fixture unavailable');
-    const {account_id, descriptor, has_card, has_ib} = await response.json();
+    const {account_id, descriptor, has_card, has_ib, has_proposals} = await response.json();
     // The fingerprint comes from the launcher, never from this response.
     const makeClient = () => createContentClient(descriptor, fingerprint);
     (await makeClient()).discard(); // Reject a wrong pin before exposing sign-in controls.
@@ -18,9 +18,11 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const ibModule = ib ? await import('/protected-ib-list.mjs') : null;
     const ibCases = ib ? (await import('/ib-case-summary.mjs')).mountIbCaseSummary : null;
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
+    const proposal = has_proposals === true && !show
+      ? (await import('/group-publisher-proposal.mjs')).mountPublisherProposal : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,
       showMap:show, showActions:show, renderS12:show ? renderS12Front : null,
-      mountIbList:ibModule?.mountProtectedIbList ?? null, readS12Back:ibModule ? response=>{
+      mountProposal:proposal, mountIbList:ibModule?.mountProtectedIbList ?? null, readS12Back:ibModule ? response=>{
         const result=ibModule.readIbDisplay(response,true);
         if(result.state!=='ready')throw new Error('Unconfirmed S-12 back');
         return result.entries.map(({address,date})=>({address,date}));
