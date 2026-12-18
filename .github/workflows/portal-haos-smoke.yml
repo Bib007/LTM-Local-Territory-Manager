@@ -8,6 +8,7 @@ on:
       - 'scripts/stage_haos_preview.py'
       - 'scripts/preflight_ltm2_private_https.py'
       - 'tests/integration/test_portal_haos_preview.py'
+      - 'tests/integration/haos_preview_restore_probe.py'
       - 'tests/integration/test_portal_private_https_preflight.py'
       - '.github/workflows/portal-haos-smoke.yml'
   workflow_dispatch:
@@ -101,18 +102,19 @@ jobs:
           docker build --platform linux/${{ matrix.arch }} -t ltm-haos-preview:ci "$stage"
           test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-preview:ci)" = "${{ matrix.arch }}"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-preview:ci)" = "$(git rev-parse HEAD)"
-      - name: Verify the fictional store survives container replacement without exposing a port
+      - name: Verify fictional storage across replacement and isolated restore without a port
         shell: bash
         run: |
           set -euo pipefail
           volume="$(docker volume create)"
+          restored="$(docker volume create)"
           container=
           cleanup() {
             if [ -n "$container" ]; then
               docker logs "$container" || true
               docker rm -f "$container" >/dev/null || true
             fi
-            docker volume rm "$volume" >/dev/null
+            docker volume rm "$volume" "$restored" >/dev/null
           }
           trap cleanup EXIT
           start() {
@@ -120,7 +122,7 @@ jobs:
               --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
               --security-opt no-new-privileges --pids-limit 128 \
               --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m \
-              --mount "type=volume,source=$volume,target=/data" ltm-haos-preview:ci)"
+              --mount "type=volume,source=${1:-$volume},target=/data" ltm-haos-preview:ci)"
             test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$container")" = 0
             test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
             for _ in {1..30}; do
@@ -135,11 +137,27 @@ jobs:
           identity() {
             docker exec --user 10001:10001 "$container" python -c 'from pathlib import Path; import sqlite3; p, = Path.home().rglob("*.sqlite3"); db = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True); assert db.execute("SELECT COUNT(*) FROM publishers").fetchone() == (126,); installation, = db.execute("SELECT installation_id FROM instance").fetchone(); assert installation; print(installation)'
           }
+          stop() {
+            docker stop "$container" >/dev/null
+            docker rm "$container" >/dev/null
+            container=
+          }
           start
           initial="$(identity)"
-          docker stop "$container" >/dev/null
-          docker rm "$container" >/dev/null
-          container=
+          stop
           start
           test "$(identity)" = "$initial"
-          echo 'Verified persistent fictional storage across two separate private containers.'
+          stop
+          start "$restored"
+          test "$(identity)" != "$initial"
+          stop
+          result="$(docker run --rm -i --network none --read-only --cap-drop ALL \
+            --user 10001:10001 --security-opt no-new-privileges --pids-limit 128 \
+            --mount "type=volume,source=$volume,target=/source,readonly" \
+            --mount "type=volume,source=$restored,target=/restored" \
+            --entrypoint python ltm-haos-preview:ci - \
+            < tests/integration/haos_preview_restore_probe.py)"
+          test "$result" = "$initial"
+          start "$restored"
+          test "$(identity)" = "$initial"
+          echo 'Verified replacement and restored fictional storage after a fresh private container start.'
