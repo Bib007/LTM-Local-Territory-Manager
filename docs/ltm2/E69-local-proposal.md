@@ -39,7 +39,9 @@ kvitteringen. Et nyt forsøg med ændrede data afvises.
 Desktop-administratoren kan gennem **Indstillinger → Forbindelser** se
 **Fiktive forslag modtaget i Desktop**. Opdatér siden for at se nye forslag.
 En post her er en modtagelse, ikke en godkendelse eller oprettelse.
-Portalens formular kvitterer stadig kun for dens egen kø. Broen er ikke A05
+Portalens formular kvitterer først for dens egen kø. Med **Tjek modtagelse**
+kan afsenderen hente den verificerede Desktop-kvittering for eget forslag.
+Broen er ikke A05
 v1/v2, et nyt netværksendepunkt, rigtig D21/G41-parring eller et nødstop.
 Ingen konto, person, invitation eller mail oprettes. Uden tilvalget vises
 ingen prøveindbakke. Stop med Ctrl+C for at fjerne begge testlagre.

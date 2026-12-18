@@ -4,11 +4,15 @@ const copy = {
   da:{title:'Foreslå ny forkynder', name:'Navn', reason:'Kort begrundelse', submit:'Gem forslag',
       hint:'Forslaget bliver i din gruppe. Der oprettes ingen konto, og der sendes ingen invitation.',
       pending:'Gemmer forslaget…', done:'Gemt i Portal. Afventer Desktop.',
+      check:'Tjek modtagelse', delivered:'Modtaget i Desktop-prøven. Ikke godkendt.',
+      checkError:'Modtagelsen kunne ikke bekræftes. Forslaget er ikke sendt igen.',
       invalid:'Angiv navn og en kort begrundelse uden linjeskift.',
       unknown:'Portal kunne ikke bekræfte forslaget. Tjek status, før du prøver igen.'},
   en:{title:'Suggest a new publisher', name:'Name', reason:'Short reason', submit:'Save proposal',
       hint:'The proposal stays in your group. It does not create an account or send an invitation.',
       pending:'Saving the proposal…', done:'Saved in Portal. Waiting for Desktop.',
+      check:'Check receipt', delivered:'Received by the Desktop test. Not approved.',
+      checkError:'Receipt could not be confirmed. The proposal was not resent.',
       invalid:'Enter a name and a short reason without line breaks.',
       unknown:'Portal could not confirm the proposal. Check its status before trying again.'}
 };
@@ -32,14 +36,15 @@ export function publisherProposalQueued(receipt) {
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(receipt.proposal_id);
 }
 
-export function mountPublisherProposal(root,{send,language='da'}={}) {
+export function mountPublisherProposal(root,{send,language='da',delivery=false}={}) {
   if (!root?.ownerDocument || typeof send!=='function') throw new TypeError('Trusted proposal sender required');
   const doc=root.ownerDocument;
   const title=doc.createElement('h3'), hint=doc.createElement('p'), status=doc.createElement('p');
   const form=doc.createElement('form'), name=doc.createElement('input'), reason=doc.createElement('input');
   const nameLabel=doc.createElement('label'), reasonLabel=doc.createElement('label');
   const nameText=doc.createElement('span'), reasonText=doc.createElement('span');
-  const submit=doc.createElement('button');
+  const submit=doc.createElement('button'), check=doc.createElement('button');
+  check.type='button';
   form.autocomplete='off'; name.autocomplete=reason.autocomplete='off';
   name.type=reason.type='text';name.required=reason.required=true;
   name.maxLength=100;reason.maxLength=240;submit.type='submit';
@@ -47,7 +52,8 @@ export function mountPublisherProposal(root,{send,language='da'}={}) {
   nameLabel.append(nameText,name);reasonLabel.append(reasonText,reason);
   form.append(nameLabel,reasonLabel,submit);
   root.replaceChildren(title,hint,form,status);
-  let live=true,pending=false,locked=false,state='';
+  if(delivery) root.append(check);
+  let live=true,pending=false,locked=false,state='',proposalId=null;
 
   function paint() {
     const t=copy[language==='en'?'en':'da'];
@@ -57,9 +63,10 @@ export function mountPublisherProposal(root,{send,language='da'}={}) {
     submit.textContent=t.submit;
     submit.disabled=name.disabled=reason.disabled=!live||pending||locked;
     status.textContent=t[state]||'';
+    check.textContent=t.check;check.hidden=!live||!proposalId||state==='delivered';check.disabled=pending;
   }
   function hide() {
-    live=false;name.value=reason.value='';state='';paint();
+    live=false;name.value=reason.value='';state='';proposalId=null;paint();
   }
   async function submitForm(event) {
     event.preventDefault();
@@ -72,15 +79,30 @@ export function mountPublisherProposal(root,{send,language='da'}={}) {
       const result=await send('groups.publisher.propose',{...input,idempotency_key:crypto.randomUUID()});
       if(!live) return;
       if(!publisherProposalQueued(result)) throw new Error('Unconfirmed proposal');
-      name.value=reason.value='';state='done';
+      name.value=reason.value='';proposalId=delivery?result.proposal_id:null;state='done';
     } catch {
       // A transport failure may occur after commit. No automatic resend and
       // no second proposal with new identifiers while outcome is unknown.
       if(live) {name.value=reason.value='';locked=true;state='unknown';}
     } finally {pending=false;if(live) paint();}
   }
+  async function checkReceipt() {
+    if (!live || pending || !proposalId) return;
+    const id=proposalId;
+    pending=true;paint();
+    try {
+      const result=await send('groups.publisher.fixture_receipt',{proposal_id:id});
+      if(!live||proposalId!==id) return;
+      if(Object.keys(result??{}).length!==2 || result.proposal_id!==id ||
+         !['pending_desktop','stored_in_fixture_desktop'].includes(result.status))
+        throw new Error('Unconfirmed receipt');
+      state=result.status==='stored_in_fixture_desktop'?'delivered':'done';
+    } catch { if(live) state='checkError'; }
+    finally { pending=false;if(live)paint(); }
+  }
+  if(delivery) check.addEventListener('click',checkReceipt);
   form.addEventListener('submit',submitForm);
   paint();
   return {clear:hide, setLanguage(next){if(language!==next){language=next;paint();}},
-          dispose(){hide();form.removeEventListener('submit',submitForm);root.replaceChildren();}};
+          dispose(){hide();form.removeEventListener('submit',submitForm);check.removeEventListener('click',checkReceipt);root.replaceChildren();}};
 }

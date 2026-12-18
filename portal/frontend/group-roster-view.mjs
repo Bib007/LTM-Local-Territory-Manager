@@ -20,7 +20,7 @@ const COPY = {
 };
 const FILTERS = ['all', 'overdue', 'physical', 'digital', 'no-loans'];
 
-export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null}={}) {
+export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, syntheticProposalDelivery=false}={}) {
   if (!root || root.children.length || typeof onFilter !== 'function' ||
       (syntheticProposalSender!==null && typeof syntheticProposalSender!=='function')) {
     throw new TypeError('Group roster composition requires an empty root and a filter callback');
@@ -70,7 +70,7 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null}=
     // A cleared group scope must be re-composed by the authenticated host.
     // Mere repaint after a transient fault must not allow a second submit.
     if (proposalScopeClosed) return;
-    if (!proposalView) proposalView=mountPublisherProposal(proposal,{send:syntheticProposalSender,language:locale});
+    if (!proposalView) proposalView=mountPublisherProposal(proposal,{send:syntheticProposalSender,language:locale,delivery:syntheticProposalDelivery});
     else proposalView.setLanguage(locale);
   }
 

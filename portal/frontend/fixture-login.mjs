@@ -18,8 +18,9 @@ if (root && location.protocol === 'https:' && location.hostname === 'localhost'
     const ibModule = ib ? await import('/protected-ib-list.mjs') : null;
     const ibCases = ib ? (await import('/ib-case-summary.mjs')).mountIbCaseSummary : null;
     const ibNote = ib ? (await import('/ib-note.mjs')).mountIbNote : null;
-    const proposal = has_proposals === true && !show
-      ? (await import('/fixture-group.mjs')).mountFixtureGroup : null;
+    const groupModule = has_proposals === true && !show ? await import('/fixture-group.mjs') : null;
+    const proposal = groupModule ? (target, options)=>groupModule.mountFixtureGroup(target,
+      {...options, delivery:has_proposal_delivery===true}) : null;
     const stats = has_statistics === true && !proposal
       ? (await import('/fixture-statistics.mjs')).mountFixtureStatistics : null;
     mountPortalLogin(root, {accountId:account_id, showMine:show, showAvailable:show,

@@ -337,6 +337,9 @@ class FixtureLoginBrowser(unittest.TestCase):
                             desktop.locator("[data-fixture-proposal-inbox]").get_by_text(
                                 "Fictional group person", exact=True).wait_for()
                             desktop.close()
+                            proposal.get_by_role("button", name="Check receipt").click()
+                            proposal.get_by_text("Received by the Desktop test. Not approved.",
+                                                 exact=True).wait_for()
                         self.assertEqual(proposal.get_by_label("Name", exact=True).input_value(), "")
                         proposal.get_by_label("Name", exact=True).fill("Discard this fictional draft")
                         page.get_by_role("button", name="Sign out of the test").click()

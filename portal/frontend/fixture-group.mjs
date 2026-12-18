@@ -1,14 +1,14 @@
 import {groupRoster} from './group-roster.mjs';
 import {mountGroupRoster} from './group-roster-view.mjs';
 
-export function mountFixtureGroup(root, {send, language='da'}) {
+export function mountFixtureGroup(root, {send, language='da', delivery=false}) {
   const view=root.ownerDocument.createElement('section');
   root.append(view);
   let live=true, members=null, options={};
   const roster=mountGroupRoster(view, filter=>{
     options=filter;
     paint();
-  }, {syntheticProposalSender:send});
+  }, {syntheticProposalSender:send, syntheticProposalDelivery:delivery});
   function paint() {
     if (live) roster.paint(groupRoster(members,{...options,language}),language);
   }

@@ -26,7 +26,7 @@ AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
 DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "cards.s12",
                     "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                     "requests.status", "groups.mine", "groups.proposals", "groups.publisher.propose",
-                    "statistics.congregation", "ib.address.reports", "ib.note.requests",
+                    "groups.publisher.fixture_receipt", "statistics.congregation", "ib.address.reports", "ib.note.requests",
                     "ib.delete.requests", "ib.date.requests", "ib.cases", "ib.cases.mine", "ib.entries"))
 MUTATIONS = frozenset(("cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                       "groups.proposals", "groups.publisher.propose", "ib.address.reports", "ib.note.requests",
@@ -148,6 +148,7 @@ class ContentTransport:
             for r in self._routes.values()))
         # This mutation cannot be supplied by an arbitrary route map.
         p.require("groups.publisher.propose" not in self._routes)
+        p.require("groups.publisher.fixture_receipt" not in self._routes or publisher_proposals is not None)
         self._publisher_proposal_route = None
         if publisher_proposals is not None:
             from .publisher_proposals import SyntheticPublisherProposalQueue
@@ -502,10 +503,10 @@ class ContentTransport:
             self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
-            if op in ("cards.detail", "cards.s12", "loans.retain", "groups.mine", "groups.publisher.propose", "statistics.congregation") or op.startswith("ib."):
+            if op in ("groups.publisher.fixture_receipt", "cards.detail", "cards.s12", "loans.retain", "groups.mine", "groups.publisher.propose", "statistics.congregation") or op.startswith("ib."):
                 p.require(type(result) is ProtectedResult)
             if type(result) is ProtectedResult:
-                p.require((op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain",
+                p.require((op in ("groups.publisher.fixture_receipt", "cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain",
                                          "groups.mine", "groups.publisher.propose", "statistics.congregation") or op.startswith("ib.")) and callable(result.final_check))
                 guard = result.final_check
                 def final_check():

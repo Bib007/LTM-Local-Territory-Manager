@@ -151,9 +151,14 @@ def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_p
         if portal_login:
             from portal import content_profile
             from portal.fixture_login import local_fixture_login
+            acknowledged = {}
+            def observed(proposal_id):
+                return acknowledged["read"](proposal_id)
+
             login = stack.enter_context(local_fixture_login(config, with_card=not (portal_proposals or portal_statistics),
                                                             with_ib=portal_ib, with_proposals=portal_proposals,
-                                                            with_statistics=portal_statistics or portal_combined))
+                                                            with_statistics=portal_statistics or portal_combined,
+                                                            proposal_receipt=observed if portal_proposal_delivery else None))
             descriptor = login.transport.descriptor()
             info.update(portal_login=True, portal_ib=login.has_ib, portal_invitation=login.invitation,
                         portal_statistics=login.has_statistics,
@@ -161,7 +166,8 @@ def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_p
                         portal=descriptor["origin"] + "/#fixture-key=" + content_profile.digest(descriptor))
             if portal_proposal_delivery:
                 from portal.fixture_proposal_delivery import VERSION, local_proposal_delivery
-                desktop.fixture_proposal_inbox = stack.enter_context(local_proposal_delivery(login, Path(root)))
+                desktop.fixture_proposal_inbox, acknowledged["read"] = stack.enter_context(
+                    local_proposal_delivery(login, Path(root)))
                 info["proposal_delivery"] = VERSION
             app = create_app(config=config, synthetic_login=login, synthetic_bundle=bundle,
                              synthetic_proposal_delivery=portal_proposal_delivery)

@@ -3,15 +3,51 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import content_profile as p
 from .domain_guard import marked
-from .fixture_login import FixtureLogin
 
 VERSION = "f71-fixture/1"
+STATUS_OPERATION = "groups.publisher.fixture_receipt"
+
+
+def receipt_route(db, observed, expires):
+    """Encrypted, exact current owner status; never expose intake content."""
+    from .content_transport import ProtectedResult, Route, VerifiedEnvelope
+
+    def request(raw):
+        body = p.loads(raw)
+        p.require(type(body) is dict and body.keys() == {"proposal_id"} and p.canonical(body) == raw)
+        return p.uuid(body["proposal_id"], random=True)
+
+    def validate(raw):
+        request(raw)
+        return True
+
+    def handle(policy, session, evidence):
+        p.require(type(evidence) is VerifiedEnvelope and evidence.operation == STATUS_OPERATION)
+        proposal_id = request(evidence.body)
+
+        def own_scope():
+            p.require(db.in_transaction and not marked(db))
+            auth, instance = policy._actor(session)
+            proof = policy._authority.group(auth.group_id)
+            _, _, group = policy._group_scope(auth, instance, proof=proof)
+            p.require(db.execute(
+                "SELECT 1 FROM e69_publisher_proposals WHERE proposal_id=? AND epoch_id=? "
+                "AND actor_account_id=? AND auth_revision=? AND group_id=? AND group_revision=?",
+                (proposal_id, evidence.epoch_id, auth.account_id, auth.revision,
+                 auth.group_id, group["group_revision"])).fetchone() == (1,))
+            return min(expires, auth.freshness.expires_at, proof.freshness.expires_at)
+
+        own_scope()
+        status = "stored_in_fixture_desktop" if observed(proposal_id) else "pending_desktop"
+        return ProtectedResult({"proposal_id": proposal_id, "status": status}, own_scope)
+
+    return Route(validate, handle, handle)
 
 
 class _Receiver:
@@ -70,6 +106,7 @@ class _Receiver:
 @contextmanager
 def local_proposal_delivery(login, desktop_fixture_root):
     """Bridge committed proposals only; both stores are owned disposable fixtures."""
+    from .fixture_login import FixtureLogin
     if type(login) is not FixtureLogin or not login.has_proposals or login.has_card:
         raise ValueError("Only the isolated proposal login may use the bridge")
     if not isinstance(desktop_fixture_root, Path):
@@ -95,6 +132,11 @@ def local_proposal_delivery(login, desktop_fixture_root):
     stop = Event()
     deadline = datetime.now(timezone.utc) + timedelta(hours=12)
     acknowledged = set()
+    lock = Lock()
+
+    def observed(proposal_id):
+        with lock:
+            return proposal_id in acknowledged
 
     def pump():
         with closing(sqlite3.connect(source, uri=True, isolation_level=None, timeout=1)) as db:
@@ -111,7 +153,7 @@ def local_proposal_delivery(login, desktop_fixture_root):
                         "AND auth_revision=? AND group_id=? AND group_revision=1",
                         (epoch, login.account_id, revision, group)).fetchall()
                     for proposal, request, operation, name, reason, digest in rows:
-                        if proposal in acknowledged:
+                        if observed(proposal):
                             continue
                         row = dict(version=VERSION, installation=installation, epoch=epoch,
                                    actor=login.account_id, auth_revision=revision, group=group, group_revision=1,
@@ -122,7 +164,8 @@ def local_proposal_delivery(login, desktop_fixture_root):
                         desktop_public.verify(signature, ack)
                         if ack == p.canonical(dict(version=VERSION, proposal=proposal, digest=p.digest(row),
                                                     state="stored_in_fixture_desktop")):
-                            acknowledged.add(proposal)
+                            with lock:
+                                acknowledged.add(proposal)
                 except sqlite3.OperationalError:
                     # Fixture writes can briefly hold the source lock. Only committed rows are eligible.
                     pass
@@ -133,7 +176,7 @@ def local_proposal_delivery(login, desktop_fixture_root):
     worker = Thread(target=pump, name="fictional-f71", daemon=True)
     worker.start()
     try:
-        yield receiver.inbox
+        yield receiver.inbox, observed
     finally:
         stop.set()
         worker.join(timeout=10)
