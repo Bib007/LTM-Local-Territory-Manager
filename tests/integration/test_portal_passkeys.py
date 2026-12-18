@@ -798,12 +798,21 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertNotIn(number,page.content())
                         page.evaluate("()=>unmountLogin()")
                         page.evaluate("""() => {
-                            const schedule=window.setTimeout.bind(window);
-                            window.setTimeout=(fn,ms,...a)=>schedule(fn,ms===10000?250:ms,...a);
+                            // Shorten only the deliberately stalled read. Restore
+                            // the normal timer before retrying against real HTTPS.
+                            const schedule=window.setTimeout;
+                            window.originalMineTimeout=schedule;
+                            window.setTimeout=(fn,ms,...a)=>{
+                              if(ms!==10000) return schedule.call(window,fn,ms,...a);
+                              window.setTimeout=schedule;
+                              return schedule.call(window,fn,250,...a);
+                            };
                         }""")
                         sign_in(second,"timeout-once")
                         page.get_by_text("Your territories could not be loaded securely.").wait_for()
                         self.assertTrue(page.evaluate("()=>observedMineAbort"))
+                        self.assertTrue(page.evaluate("()=>window.setTimeout===window.originalMineTimeout"))
+                        page.evaluate("()=>{delete window.originalMineTimeout;}")
                         self.assertNotIn("PRIVATE_RAW_ERROR_CANARY",page.content())
                         self.assertNotIn(number,page.content())
                         page.get_by_role("button",name="Try again").click()

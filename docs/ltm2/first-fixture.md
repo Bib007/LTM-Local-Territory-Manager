@@ -39,8 +39,9 @@ er testposter uden adresse- eller kortgeometri.
   lager. Beskyttet fiktiv IB kan tilvælges som beskrevet nedenfor;
   synkronisering med Desktop er ikke koblet på.
 - **Senere:** Brug [E67-mobiltjeklisten](E67-mobile-check.md) først på en samlet
-  kandidat med godkendt, enhedstilgængelig HTTPS. S-12-bagsiden med IB forbliver
-  lukket. Der er ikke testet på fysisk HAOS, iPhone eller Android.
+  kandidat med godkendt, enhedstilgængelig HTTPS. S-12-bagsiden kan allerede
+  prøves lokalt med fiktive adresser; G02 blokerer rigtige oplysninger. Der er
+  ikke testet på fysisk HAOS, iPhone eller Android.
 
 ### Til automatiske HTTPS-prøver
 
@@ -110,3 +111,16 @@ Når du lukker siden, skifter kort, åbner stor kortvisning eller logger ud,
 ryddes bagsiden. Portalens eksisterende IB-panel til indberetninger og
 godkendelser er uændret. G02 og godkendt levering med rigtige oplysninger
 er fortsat åbne.
+
+### Fiktiv gruppeassistent
+
+Start en separat kørsel med `--https --portal-login --portal-proposals`.
+Se [prøven med forkynderforslag](E69-local-proposal.md). Denne tilstand er
+ikke den almindelige forkynders kort- og IB-prøve. Forslag bekræftes kun
+som gemt i Portal; der er ingen levering til Desktop eller rigtig mail.
+
+### Fiktive menighedstal
+
+Start en separat kørsel med `--https --portal-login --portal-statistics`.
+[Statistikprøven](E69-local-statistics.md) viser faste, fiktive totaler uden
+filtre. Den er hverken koblet til Desktop eller godkendt til rigtige data.
