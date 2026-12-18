@@ -4,7 +4,8 @@ Kun fiktive data. Denne kildepakke er ikke en udgivelse eller en HAOS-installati
 Prøven åbner udelukkende på denne computers IPv4-loopback og sletter sine
 midlertidige Portal- og Desktop-data, når den afsluttes. Desktop udsteder en
 fiktiv invitation over den eksisterende synkronisering. Kortændringer gemmes
-i Portal; denne lokalstarter afstemmer dem endnu ikke tilbage til Desktop.
+i Portal først. Prøvens afsluttende Desktop-tjek bruger den eksisterende
+mTLS-forbindelse og viser kun, hvad Desktop har bekræftet.
 
 1. Byg den separate kildepakke med
    `python scripts/stage_ltm2_candidate.py --private-fictional-v2`. Sammenlign
@@ -20,8 +21,10 @@ i Portal; denne lokalstarter afstemmer dem endnu ikke tilbage til Desktop.
    profil med egen tillid og lokal navneopløsning.
 4. Start med `--private-fictional` i en privat lokal terminal. Brug den
    viste prøveadresse og invitation i den klargjorte browserprofil.
-   Videregiv ikke invitationen. Det nuværende korte vidnevindue er ikke
-   forlænget og genåbnes ikke automatisk; efter udløb startes en ny tom prøve.
+   Videregiv ikke invitationen. Prøven lukker efter 45 sekunder som standard
+   (kan sættes med `--finish-in`), så Desktop kan nå at tjekke ændringer.
+   Hvis det oprindelige vidnevindue udløber, vises ingen Desktop-bekræftelse.
+   Efter udløb startes en ny tom prøve.
 
 Der er ingen mailafsendelse, ingen HAOS Ingress-login og ingen adgang
 fra en telefon på netværket. Godkendt IB på S-12-bagsiden er fiktiv og

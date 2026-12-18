@@ -59,7 +59,7 @@ class TrialPairTest(unittest.TestCase):
             args = dict(peer_ca=folder / "ca.pem",
                         desktop_cert=folder / "desktop.pem", desktop_key=folder / "desktop.key",
                         portal_cert=folder / "portal.pem", portal_key=folder / "portal.key")
-            with fictional_workspace(**args) as (inbox, peer, source, account):
+            with fictional_workspace(**args) as (inbox, peer, source, account, reconcile):
                 event = source.snapshot["events"][-1]
                 self.assertEqual(event["event_type"], "account.invite")
                 self.assertEqual(event["payload"]["account_id"], account)
@@ -67,6 +67,69 @@ class TrialPairTest(unittest.TestCase):
                                               origin="https://ltm-portal-fixture.test:18443") as channel:
                     transport = _FixtureV2AuthTransport(channel, synthetic_ib_display=True)
                     self.assertTrue(transport._issue_committed_desktop_invitation(_pack(event)))
+                self.assertIsNone(reconcile())
+
+    def test_real_clock_workspace_delivers_three_committed_card_actions_to_desktop(self):
+        from dataclasses import replace
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from hashlib import sha256
+        from uuid import uuid4
+
+        from portal.access_policy import Session
+        from portal.card_assignments import _pack
+        from portal.content_transport import VerifiedEnvelope
+        from portal.fixtures import fixture_id
+        from scripts.ltm2_v2_fictional_workspace import fictional_workspace
+
+        def uid():
+            return str(uuid4())
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            material(folder)
+            args = dict(peer_ca=folder / "ca.pem",
+                        desktop_cert=folder / "desktop.pem", desktop_key=folder / "desktop.key",
+                        portal_cert=folder / "portal.pem", portal_key=folder / "portal.key")
+            with fictional_workspace(**args) as (inbox, peer, source, account, reconcile):
+                binding = source.binding
+                projection = next(e["payload"] for e in source.snapshot["events"]
+                                  if e["event_type"] == "card.projection.upsert")
+                body = {key: projection[key] for key in
+                        ("card_id", "generation", "card_revision", "projection_revision")}
+                raw = _pack(dict(body, idempotency_key=uid()))
+                now = int(time.time())
+                revision = source.snapshot["events"][-1]["payload"]["auth_revision"]
+                evidence = VerifiedEnvelope(
+                    operation="cards.claim", body=raw, payload_sha256=sha256(raw).hexdigest(),
+                    request_id=uid(), operation_id=uid(), client_id=uid(), signing_kid="test",
+                    encryption_kid="test", installation_id=binding.portal_id, epoch_id=binding.epoch_id,
+                    session_id=uid(), auth_revision=revision, origin="https://test.invalid",
+                    server_signing_kid="test", server_encryption_kid="test", nonce_id=uid(),
+                    issued_at=now, expires_at=now+30, request_hash="test", contract_version="2.0.0",
+                )
+                session = Session(account, fixture_id("publisher", 1), binding.portal_id,
+                                  binding.epoch_id, revision, "authenticated")
+                def execute(operation, proof):
+                    return inbox.domain(operation, connection=peer, source=source, session=session, evidence=proof)
+
+                def action(name, loan, **extra):
+                    payload = _pack(dict(body, loan_id=loan["loan_id"], loan_revision=loan["loan_revision"],
+                                         cycle_revision=loan["cycle_revision"], auth_revision=revision,
+                                         idempotency_key=uid(), **extra))
+                    return replace(evidence, operation=name, body=payload, payload_sha256=sha256(payload).hexdigest(),
+                                   request_id=uid(), operation_id=uid(), nonce_id=uid())
+
+                loan = execute("claim", evidence)
+                day = datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat()
+                kept = execute("retain", action("loans.retain", loan, completion_date=day))
+                latest = dict(loan, loan_revision=kept["loan_revision"], cycle_revision=kept["cycle_revision"])
+                closed = execute("return", action("loans.return", latest, complete=False))
+                self.assertTrue(closed["closed"])
+                receipt = reconcile()
+                self.assertEqual(receipt["contiguous_sequence"], 3)
+                self.assertEqual(receipt["committed_watermark"], 3)
+                self.assertTrue(receipt["commit_id"])
 
     def test_trial_starts_real_https_without_serving_the_invitation_or_pin(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -168,7 +231,7 @@ class TrialPairTest(unittest.TestCase):
 
         jobs = []
         with ThreadPoolExecutor(max_workers=1) as pool:
-            run_trial(certificate=chain, key=ca.key_path, ca_bundle=ca.ca_path,
+            result = run_trial(certificate=chain, key=ca.key_path, ca_bundle=ca.ca_path,
                       bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes(),
                       peer_ca=ca.root / "ca.pem",
                       desktop_cert=ca.root / "desktop.pem", desktop_key=ca.root / "desktop.key",
@@ -176,3 +239,4 @@ class TrialPairTest(unittest.TestCase):
                       on_ready=lambda *values: jobs.append(pool.submit(browser_flow, *values)))
             self.assertEqual(len(jobs), 1)
             jobs[0].result(timeout=3)
+            self.assertEqual(result, {"desktop_confirmed": True, "desktop_committed_through": 3})

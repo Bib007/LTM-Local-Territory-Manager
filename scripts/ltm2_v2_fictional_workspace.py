@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 from uuid import uuid4
 
+from desktop_inbox import adopt_portal_poll, prepare_portal_poll
 from distrikt.app.assignment_sync import prepare_synthetic_exchange, accept_synthetic_ack
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.assignment_inbox import SyntheticInbox
@@ -81,20 +82,43 @@ def fictional_workspace(**peer_material):
                                          accounts=[(account, publisher)], ib_enabled=True)
         events = source.snapshot["events"]
         endpoint = "/v1/sync/exchange"
-        body = dict(receive_after=dict(stream_id=portal_stream, sequence=0), max_events=100,
-                    batch=dict(contract_version=binding.contract_version, installation_id=binding.desktop_id,
-                               peer_id=binding.portal_id, security_epoch_id=binding.epoch_id,
-                               stream_id=desktop_stream, from_sequence=1, to_sequence=len(events), events=events))
-        raw = _pack(dict(contract_version=binding.contract_version, installation_id=binding.desktop_id,
-                         peer_id=binding.portal_id, security_epoch_id=binding.epoch_id,
-                         request_id=str(uuid4()), operation_id=str(uuid4()), idempotency_key=str(uuid4()),
-                         occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-                         endpoint=endpoint, body=body, payload_sha256=sha256(_pack(body)).hexdigest()))
+        cursor = dict(receive_after=dict(stream_id=portal_stream, sequence=0), max_events=100)
+
+        def request(body):
+            return _pack(dict(contract_version=binding.contract_version, installation_id=binding.desktop_id,
+                              peer_id=binding.portal_id, security_epoch_id=binding.epoch_id,
+                              request_id=str(uuid4()), operation_id=str(uuid4()), idempotency_key=str(uuid4()),
+                              occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                              endpoint=endpoint, body=body, payload_sha256=sha256(_pack(body)).hexdigest()))
+
+        def exchange(message):
+            client.sendall(message)
+            response = inbox.receive(_read_exact(server, len(message)), endpoint=endpoint,
+                                     connection=server, source=source)
+            server.sendall(response)
+            received = _read_exact(client, len(response))
+            if response != received:
+                raise RuntimeError("The fictional Desktop transport returned an inconsistent reply")
+            return received
+
+        body = dict(**cursor, batch=dict(
+            contract_version=binding.contract_version, installation_id=binding.desktop_id,
+            peer_id=binding.portal_id, security_epoch_id=binding.epoch_id,
+            stream_id=desktop_stream, from_sequence=1, to_sequence=len(events), events=events))
+        raw = request(body)
         attempt = prepare_synthetic_exchange(store, desktop, client, credential, raw, witness_key=witness_key)
-        client.sendall(raw)
-        response = inbox.receive(_read_exact(server, len(raw)), endpoint=endpoint, connection=server, source=source)
-        server.sendall(response)
-        received = _read_exact(client, len(response))
-        receipt = inbox.committed_receipt(raw, response, connection=server)
+        received = exchange(raw)
+        receipt = inbox.committed_receipt(raw, received, connection=server)
         accept_synthetic_ack(attempt, received, receipt)
-        yield inbox, server, source, account
+
+        def reconcile():
+            # No extra lifetime is inferred from a new Desktop poll.
+            source.check()
+            raw_poll = request(cursor)
+            poll = prepare_portal_poll(store, desktop, client, credential, raw_poll, witness_key=witness_key)
+            reply = exchange(raw_poll)
+            receipt = inbox.committed_poll_receipt(raw_poll, reply, connection=server)
+            source.check()
+            return adopt_portal_poll(poll, reply, receipt)
+
+        yield inbox, server, source, account, reconcile
