@@ -11,7 +11,7 @@ class AvailableSummaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         script = """
 import assert from 'node:assert/strict';
-import {availableTerritoryRows as rows} from './portal/frontend/portal-login.mjs';
+import {availableTerritoryRows as rows, claimReceiptMatches as matches} from './portal/frontend/portal-login.mjs';
 const card={card_id:'00000000-0000-4000-8000-000000000001', number:'E67', name:'Fictional',
             area:'Test', boundary_simplified:[[[1,2]]], visit_count:0, last_completed_date:'2026-12-01',
             card_revision:1, projection_revision:1, generation:1};
@@ -22,6 +22,15 @@ for(const cards of [[{...card,addresses:['synthetic canary']}],[{...card,generat
   assert.throws(()=>rows({cards}),/Unconfirmed/);
 }
 assert.equal(rows({cards:[{...card,visit_count:null,last_completed_date:null}]})[0].visits,null);
+const {binding}=rows({cards:[card]},true)[0];
+assert.deepEqual(Object.keys(binding),['card_id','card_revision','projection_revision','generation']);
+const receipt={loan_id:'00000000-0000-4000-8000-000000000002', card_id:card.card_id,
+               generation:1, loan_revision:1, cycle_revision:1};
+assert.equal(matches(receipt,binding),true);
+assert.equal(matches({...receipt,generation:2},binding),false);
+assert.equal(matches({...receipt,unwanted:'should fail'},binding),false);
+assert.equal(matches({...receipt,loan_id:'not a loan'},binding),false);
+
 """
         subprocess.run(["node", "--input-type=module", "-e", script], cwd=root,
                        check=True, capture_output=True, text=True)
