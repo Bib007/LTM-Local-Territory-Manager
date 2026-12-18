@@ -1889,6 +1889,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         return dict(card_id=digital["card_id"],generation=1,loan_id=external,reason="admin")
 
     def test_d66_c64_offline_return_interrupted_import_and_lost_ack(self):
+        # The local CLI runs this same regression with the same isolated fixture.
+        self.rehearsal_summary = self.exercise_d66_offline_lifecycle()
+
+    def exercise_d66_offline_lifecycle(self):
         self.stage(self.digital,digital=True)
         source = self.witness()
         self.deliver(source,self.exchange(source,1,3))
@@ -1989,6 +1993,16 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 "ON e.event_id=o.event_id WHERE e.stream_sequence<=3 ORDER BY e.stream_sequence").fetchall(),history)
             self.assertEqual(db.execute("SELECT count(*) FROM c64_closures WHERE release_event_id IS NOT NULL"
                 ).fetchone(),(1,))
+
+        # Report only verified, non-identifying outcomes. Never export fixture keys,
+        # database locations, recorded envelopes, IDs or auth/session data.
+        return {
+            "desktop_issue": "delivered",
+            "portal_actions": [e["event_type"] for e in events],
+            "desktop_imported_actions": len(imported[:3]),
+            "desktop_completions": len(self.store.all("completions")),
+            "reservation": "released_to_desktop",
+        }
 
     def test_d66_c65_mixed_journal_and_admin_rejection_after_return(self):
         self.stage(self.digital,digital=True)

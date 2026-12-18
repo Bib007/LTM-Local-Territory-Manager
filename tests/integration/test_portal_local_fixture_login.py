@@ -319,10 +319,18 @@ class FixtureLoginBrowser(unittest.TestCase):
                                 headers={"Origin": origin},
                                 data={"name": ready["desktop_admin"], "password": ready["desktop_password"]})
                             self.assertTrue(login.json()["ok"])
+                            # This is the same per-session token the real Desktop UI
+                            # reads from its authenticated HTML and sends with API calls.
+                            desktop.goto(origin)
+                            token = desktop.locator('meta[name="app-token"]').get_attribute("content")
+                            self.assertTrue(token)
+                            headers = {"Origin": origin, "X-Distrikt-Token": token}
                             from time import monotonic, sleep
                             end = monotonic() + 8
                             while True:
-                                state = desktop.request.get(origin + "/api/state").json()
+                                response = desktop.request.get(origin + "/api/state", headers=headers)
+                                self.assertEqual(response.status, 200, "Desktop inbox state request was denied")
+                                state = response.json()
                                 rows = state["settings"]["fixture_proposal_inbox"]
                                 if rows or monotonic() >= end:
                                     break
