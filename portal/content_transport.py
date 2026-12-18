@@ -491,10 +491,10 @@ class ContentTransport:
             self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
-            if op in ("cards.detail", "cards.s12") or op.startswith("ib."):
+            if op in ("cards.detail", "cards.s12", "loans.retain") or op.startswith("ib."):
                 p.require(type(result) is ProtectedResult)
             if type(result) is ProtectedResult:
-                p.require((op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return")
+                p.require((op in ("cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain")
                            or op.startswith("ib.")) and callable(result.final_check))
                 guard = result.final_check
                 def final_check():
