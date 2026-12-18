@@ -45,3 +45,29 @@ Broen er ikke A05
 v1/v2, et nyt netværksendepunkt, rigtig D21/G41-parring eller et nødstop.
 Ingen konto, person, invitation eller mail oprettes. Uden tilvalget vises
 ingen prøveindbakke. Stop med Ctrl+C for at fjerne begge testlagre.
+
+### Forberedelse til administratorens behandling
+
+Prøvestarteren opretter desuden en lokal beslutningsjournal ved modtagelsen.
+Den bruger den faktiske Desktop-profil og kræver en aktiv administrator.
+Ét modtaget forslag kan afvises, knyttes til en person med præcis samme
+navn i gruppen eller få noteret et nyt, ledigt navn. Beslutningen er bundet
+til modtagelsens ID og hash. Identisk gentagelse fra samme administrator
+giver samme resultat. Ændrede beslutninger, forskellige grupper og
+dubletter afvises. Navne sammenlignes uden forskel på store og små
+bogstaver samt variantmellemrum.
+
+Dette grundlag har endnu ingen knapper eller HTTP-rute til beslutninger.
+Portal viser fortsat kun modtagelse, ikke godkendelse. Beslutningsjournalen
+ændrer ikke personlisten og opretter ikke en bruger, invitation eller mail.
+
+### Fiktiv afgørelse i Desktop
+
+I **Indstillinger → Forbindelser** kan administratoren nu registrere et
+eksakt match fra samme gruppe, notere et entydigt nyt testnavn eller afvise
+forslaget. Det ændrer ikke forkynderlisten, opretter ikke en bruger og
+flytter ikke nogen. I Portal vælges først **Tjek modtagelse**, derefter
+**Tjek afgørelse**. Portal ser kun den signerede status for afsenderens
+eget forslag, aldrig det valgte navn, forkynder-ID eller en begrundelse.
+Dette er fortsat én privat, fiktiv prøve, ikke en ny A05-protokol eller
+del af en virkelig HAOS-installation.

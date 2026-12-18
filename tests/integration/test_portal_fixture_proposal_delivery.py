@@ -52,7 +52,8 @@ class FixtureProposalDelivery(unittest.TestCase):
         state = {}
         with (local_fixture_login(cfg, with_proposals=True, proposal_receipt=lambda key: state["observed"](key)) as auth,
               tempfile.TemporaryDirectory(prefix="ltm2-desktop-fictional-") as root,
-              local_proposal_delivery(auth, Path(root)) as (inbox, observed)):
+              local_proposal_delivery(auth, Path(root)) as delivery):
+            inbox, observed = delivery.inbox, delivery.observed
             state["observed"] = observed
             transport = auth.transport
             db = transport._db
@@ -113,7 +114,8 @@ class FixtureProposalDelivery(unittest.TestCase):
         with (local_fixture_login(cfg, with_proposals=True,
                                   proposal_receipt=lambda key: observed["lookup"](key)) as auth,
               tempfile.TemporaryDirectory(prefix="ltm2-desktop-fictional-") as root,
-              local_proposal_delivery(auth, Path(root)) as (_, lookup)):
+              local_proposal_delivery(auth, Path(root)) as delivery):
+            lookup = delivery.observed
             observed["lookup"] = lookup
             initial = auth.transport
             d = initial.descriptor()

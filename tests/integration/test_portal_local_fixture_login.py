@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
+import re
 import unittest
 
 from portal.config import PortalConfig
@@ -344,10 +345,16 @@ class FixtureLoginBrowser(unittest.TestCase):
                             desktop.locator("[data-work=settings-tab][data-value=connections]").click()
                             desktop.locator("[data-fixture-proposal-inbox]").get_by_text(
                                 "Fictional group person", exact=True).wait_for()
-                            desktop.close()
                             proposal.get_by_role("button", name="Check receipt").click()
                             proposal.get_by_text("Received by the Desktop test. Not approved.",
                                                  exact=True).wait_for()
+                            desktop.locator("[data-fixture-proposal-inbox]").get_by_role(
+                                "button", name=re.compile("Afvis fiktivt forslag|Reject fictional proposal")).click()
+                            desktop.locator("[data-fixture-proposal-inbox]").get_by_text(
+                                re.compile("Fiktivt forslag afvist|Fictional proposal rejected")).wait_for()
+                            desktop.close()
+                            proposal.get_by_role("button", name="Check decision").click()
+                            proposal.get_by_text("Rejected by the Desktop test.", exact=True).wait_for()
                         self.assertEqual(proposal.get_by_label("Name", exact=True).input_value(), "")
                         proposal.get_by_label("Name", exact=True).fill("Discard this fictional draft")
                         page.get_by_role("button", name="Sign out of the test").click()
