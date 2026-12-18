@@ -750,34 +750,6 @@ document.addEventListener('click',event=>{
  const button=event.target.closest?.('[data-portal-connection-test]');
  if(button){event.preventDefault();void testPortalConnection(button);}
 });
-document.addEventListener('submit',async event=>{
- const form=event.target;
- if(!form.matches?.('[data-fixture-decision]'))return;
- event.preventDefault();
- const section=form.closest('[data-fixture-proposal-inbox]');
- const output=section?.querySelector('[data-fixture-decision-status]');
- if(!output||section.dataset.saving==='yes'||!form.reportValidity())return;
- const value=new FormData(form),action=form.dataset.fixtureDecision;
- const data={proposal_id:form.dataset.proposal,digest:form.dataset.digest,action};
- if(action==='existing')data.publisher_id=value.get('publisher_id');
- if(action==='new_name')data.new_name=String(value.get('new_name')||'').trim();
- section.dataset.saving='yes';
- const buttons=[...section.querySelectorAll('button')];
- buttons.forEach(button=>button.disabled=true);
- let confirmed=false;
- try{
-  const result=await (await api('/api/portal/fixture-proposal-decision',data)).json();
-  if(result?.ok!==true||result.action!==action)throw new Error('Afgørelsen er ikke bekræftet.');
-  confirmed=true;
-  await refresh();
-  toast(I18n.text('Fiktiv afgørelse gemt. Ingen person er oprettet eller flyttet.'));
- }catch(error){
-  if(confirmed)WriteGuard.requireRefresh(error);
-  if(output.isConnected)I18n.errorContent(output,error);
- }finally{
-  if(section.isConnected){delete section.dataset.saving;buttons.forEach(button=>button.disabled=false);}
- }
-});
 function settingsPage(){
  const cfg=state.settings,historyYears=cfg.history_years??2;
  Workspace.normalizeSettingsSection();
@@ -1278,6 +1250,34 @@ case 'printForm':await printCard(form);break;
 case 'deleteLoanForm':await mutate('delete',{module:'loans',id:form.dataset.id,history_revision:form.dataset.historyRevision,...(form.dataset.historyToken?{history_token:form.dataset.historyToken}:{}),location:fields.location},{message:I18n.text('Slettet · kan gendannes i 48 timer ved fejl')});break;
 case 'completionForm':await mutate('completion.record',{card_id:form.dataset.id,date:fields.date,note:fields.note},{message:I18n.text('Gennemgang gemt')});break;
 }if(form.id!=='cardForm'&&confirmedSignature!==null)FormDrafts.forms.get(form).confirmed=confirmedSignature;if(settingsSignature!==null)SettingsViewDrafts.baselines.set(form,settingsSignature);}catch(e){const err=el('formError');if(err&&generation===openDialog.generation&&page===origin&&form.isConnected!==false)I18n.errorContent(err,e);else toast(e);failed(e);}finally{delete form.dataset.saving;if(submitButton)submitButton.disabled=false;}});
+document.addEventListener('submit',async event=>{
+ const form=event.target;
+ if(!form.matches?.('[data-fixture-decision]'))return;
+ event.preventDefault();
+ const section=form.closest('[data-fixture-proposal-inbox]');
+ const output=section?.querySelector('[data-fixture-decision-status]');
+ if(!output||section.dataset.saving==='yes'||!form.reportValidity())return;
+ const value=new FormData(form),action=form.dataset.fixtureDecision;
+ const data={proposal_id:form.dataset.proposal,digest:form.dataset.digest,action};
+ if(action==='existing')data.publisher_id=value.get('publisher_id');
+ if(action==='new_name')data.new_name=String(value.get('new_name')||'').trim();
+ section.dataset.saving='yes';
+ const buttons=[...section.querySelectorAll('button')];
+ buttons.forEach(button=>button.disabled=true);
+ let confirmed=false;
+ try{
+  const result=await (await api('/api/portal/fixture-proposal-decision',data)).json();
+  if(result?.ok!==true||result.action!==action)throw new Error('Afgørelsen er ikke bekræftet.');
+  confirmed=true;
+  await refresh();
+  toast(I18n.text('Fiktiv afgørelse gemt. Ingen person er oprettet eller flyttet.'));
+ }catch(error){
+  if(confirmed)WriteGuard.requireRefresh(error);
+  if(output.isConnected)I18n.errorContent(output,error);
+ }finally{
+  if(section.isConnected){delete section.dataset.saving;buttons.forEach(button=>button.disabled=false);}
+ }
+});
 el('dialog').addEventListener('keydown',e=>DialogFocus.keydown(e,el('dialog')));
 el('dialog').addEventListener('cancel',e=>{e.preventDefault();closeRequested();});
 window.addEventListener('beforeunload',e=>{if(dialogDirty||PendingSaves.count||PendingSaves.protectedDraft()||WriteGuard.uncertain||WriteGuard.needsReview){e.preventDefault();e.returnValue='';}});
