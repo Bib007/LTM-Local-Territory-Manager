@@ -22,7 +22,7 @@ export function publisherProposalInput(name,reason) {
       throw new Error('Invalid proposal');
     return value.trim();
   }
-  return {name:field(name,120),reason:field(reason,240)};
+  return {name:field(name,100),reason:field(reason,240)};
 }
 
 export function publisherProposalQueued(receipt) {
@@ -42,7 +42,7 @@ export function mountPublisherProposal(root,{send,language='da'}={}) {
   const submit=doc.createElement('button');
   form.autocomplete='off'; name.autocomplete=reason.autocomplete='off';
   name.type=reason.type='text';name.required=reason.required=true;
-  name.maxLength=120;reason.maxLength=240;submit.type='submit';
+  name.maxLength=100;reason.maxLength=240;submit.type='submit';
   status.setAttribute('role','status');
   nameLabel.append(nameText,name);reasonLabel.append(reasonText,reason);
   form.append(nameLabel,reasonLabel,submit);

@@ -26,7 +26,8 @@ function fixture() {
 }
 test('proposal uses two visible fields and accepts only a pending receipt',()=>{
   assert.deepEqual(publisherProposalInput(' Test ',' A reason '),{name:'Test',reason:'A reason'});
-  for(const name of [' ', 'One\nTwo', 'Invisible\u200bName', 'x'.repeat(121)]){
+  assert.equal(publisherProposalInput('x'.repeat(100),'Reason').name.length,100);
+  for(const name of [' ', 'One\nTwo', 'Invisible\u200bName', 'x'.repeat(101)]){
     assert.throws(()=>publisherProposalInput(name,'Reason'));
   }
   assert.equal(publisherProposalQueued(receipt),true);

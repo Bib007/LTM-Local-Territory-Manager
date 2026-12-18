@@ -556,7 +556,7 @@ class AccessPolicy:
         require(type(request) is dict and request.keys() == {"name", "reason"})
         name, reason = fields(request, ("name", "reason"))
         clean = []
-        for value, limit in ((name,120),(reason,240)):
+        for value, limit in ((name,100),(reason,240)):
             value = string(value,limit)
             require(not any(not ch.isprintable() for ch in value))
             value = value.strip()
