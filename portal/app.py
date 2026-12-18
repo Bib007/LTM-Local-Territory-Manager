@@ -120,7 +120,8 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
                                  "descriptor": synthetic_login.transport.descriptor(),
                                  "has_card": synthetic_login.has_card,
                                  "has_ib": synthetic_login.has_ib,
-                                 "has_proposals": synthetic_login.has_proposals})
+                                 "has_proposals": synthetic_login.has_proposals,
+                                 "has_statistics": synthetic_login.has_statistics})
 
         @app.get("/s12-front.mjs")
         async def fixture_front():
@@ -142,6 +143,15 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
             @app.get("/group-publisher-proposal.mjs")
             async def fixture_proposal():
                 return FileResponse(FRONTEND / "group-publisher-proposal.mjs", media_type="text/javascript")
+
+        if synthetic_login.has_statistics:
+            @app.get("/fixture-statistics.mjs")
+            async def fixture_statistics():
+                return FileResponse(FRONTEND / "fixture-statistics.mjs", media_type="text/javascript")
+
+            @app.get("/congregation-stats-view.mjs")
+            async def fixture_statistics_view():
+                return FileResponse(FRONTEND / "congregation-stats-view.mjs", media_type="text/javascript")
 
         if synthetic_login.has_ib:
             @app.get("/protected-ib-list.mjs")

@@ -26,10 +26,11 @@ class FixtureLogin:
     has_card: bool = False
     has_ib: bool = False
     has_proposals: bool = False
+    has_statistics: bool = False
 
 
 @contextmanager
-def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False):
+def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False, with_statistics=False):
     """Own a new fixture; no path, externally provisioned authorizer, mail or sync."""
     if type(config) is not PortalConfig or config.mode != "test" or config.persistent_slot is not None:
         raise ValueError("An ephemeral test configuration is required")
@@ -37,6 +38,8 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         raise ValueError("IB requires the explicit synthetic card fixture")
     if type(with_proposals) is not bool or (with_proposals and with_card):
         raise ValueError("The synthetic group role is a separate explicit fixture")
+    if type(with_statistics) is not bool or (with_statistics and (with_card or with_proposals)):
+        raise ValueError("The synthetic statistics mode is a separate explicit fixture")
     role = "group_assistant" if with_proposals else "publisher"
     origin = f"https://localhost:{config.port}"
     with development_store(config.profile) as path, closing(sqlite3.connect(
@@ -96,6 +99,10 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
             routes = compose_group_fixture(db, authority, group=group, installation=installation,
                                            epoch=epoch, started=started, valid_until=valid_until)
             proposals = SyntheticPublisherProposalQueue(db, synthetic_enabled=True)
+        if with_statistics:
+            from .fixture_statistics import compose_statistics_fixture
+            routes = compose_statistics_fixture(db, authority, installation=installation, epoch=epoch,
+                                                started=started, valid_until=valid_until)
         if with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
@@ -108,4 +115,4 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         invitation = invitations.issue(decision)
         if re.fullmatch(r"[a-f0-9]{64}", invitation) is None:
             raise RuntimeError("Unexpected local fixture invitation")
-        yield FixtureLogin(path, account, transport, invitation, with_card, with_ib, with_proposals)
+        yield FixtureLogin(path, account, transport, invitation, with_card, with_ib, with_proposals, with_statistics)
