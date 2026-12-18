@@ -73,3 +73,13 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .mine-territories li span { color: var(--muted); font-size: .9rem; }
 .mine-territories [data-mine-status]:empty { display: none; }
 .mine-territories [data-mine-retry] { margin-top: .6rem; }
+
+.territory-map { margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
+.territory-map h2 { overflow-wrap: anywhere; }
+.territory-map [data-map-status]:empty { display: none; }
+.territory-map-tools { display: flex; flex-wrap: wrap; gap: .45rem; margin: .55rem 0; }
+.territory-map [data-map-viewport] { display: block; width: 100%; height: clamp(13rem, 50vh, 30rem);
+  border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); touch-action: none; cursor: grab; }
+.territory-map [data-map-viewport]:active { cursor: grabbing; }
+.territory-map [data-map-outline] { fill: color-mix(in srgb, var(--accent) 20%, transparent);
+  stroke: var(--accent); stroke-width: 2px; fill-rule: evenodd; }

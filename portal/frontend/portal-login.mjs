@@ -48,10 +48,55 @@ const words = {
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = /^[0-9a-f]{64}$/;
 const digits = /^[0-9]{8}$/;
+const mapKeys = ['card_id','loan_id','card_revision','loan_revision','cycle_revision',
+  'projection_revision','auth_revision','generation'];
+const mapCopies = {
+  da:{open:'Vis kort',title:'Distriktskort',close:'Tilbage til Mine distrikter',loading:'Henter distriktskortet…',
+    error:'Kortet kunne ikke hentes sikkert.',retry:'Prøv igen',shape:'Distriktets geografiske afgrænsning',
+    instructions:'Træk kortet for at flytte det. Brug pilene, plus og minus eller knapperne til at navigere.',
+    tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
+  en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
+    error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
+    instructions:'Drag to pan. Use arrow keys, plus and minus, or the controls to navigate.',
+    tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
+};
+function cardMapBinding(row) {
+  const out = Object.fromEntries(mapKeys.map(key=>[key,row[key]]));
+  for(const key of ['card_id','loan_id']) if(typeof out[key]!=='string'||!uuid.test(out[key])) return null;
+  for(const key of mapKeys.slice(2,-1)) if(!Number.isSafeInteger(out[key])||out[key]<1) return null;
+  if(row.loan_type==='physical' ? out.generation!==null : !Number.isSafeInteger(out.generation)||out.generation<1) return null;
+  return out;
+}
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false}={}) {
+export function projectMapOutline(rings) {
+  if(!Array.isArray(rings)||rings.length<1||rings.length>64) return null;
+  let total=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,anchor;
+  const projected=[];
+  for(const ring of rings) {
+    if(!Array.isArray(ring)||ring.length<4||ring.length>10000||(total+=ring.length)>40000) return null;
+    const points=[];
+    for(const point of ring) {
+      if(!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite)) return null;
+      const [lon,lat]=point;
+      if(Math.abs(lon)>180||Math.abs(lat)>90) return null;
+      anchor??=lon;
+      const x=anchor+((lon-anchor+540)%360)-180;
+      minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,lat);maxY=Math.max(maxY,lat);
+      points.push([x,lat]);
+    }
+    if(points[0][0]!==points.at(-1)[0]||points[0][1]!==points.at(-1)[1]) return null;
+    projected.push(points);
+  }
+  if(maxX===minX||maxY===minY) return null;
+  const cosine=Math.max(.05,Math.cos((minY+maxY)*Math.PI/360)),
+    scale=Math.min(306/((maxX-minX)*cosine),206/(maxY-minY)),cx=(minX+maxX)/2,cy=(minY+maxY)/2;
+  return projected.map(ring=>ring.map(([x,y],i)=>(i?'L':'M')
+    +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
+}
+
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
-      || typeof showMine !== 'boolean' || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || (showMap && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -73,6 +118,24 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <p data-mine-status role="status"></p>
       <ul data-mine-list hidden></ul>
       <button type="button" data-mine-retry data-auth-copy="mineRetry" hidden></button>
+    </section>` : ''}
+    ${showMap ? `<section class="territory-map" aria-labelledby="territory-map-title" hidden>
+      <button type="button" data-map-close data-map-copy="close"></button>
+      <h2 id="territory-map-title" tabindex="-1"></h2>
+      <p data-map-status role="status"></p>
+      <button type="button" data-map-retry data-map-copy="retry" hidden></button>
+      <div data-map-body hidden>
+        <p id="territory-map-help" data-map-copy="instructions"></p>
+        <div class="territory-map-tools" role="group">
+          <button type="button" data-map-command="plus" data-map-copy="plus"></button>
+          <button type="button" data-map-command="minus" data-map-copy="minus"></button>
+          <button type="button" data-map-command="turn" data-map-copy="turn"></button>
+          <button type="button" data-map-command="reset" data-map-copy="reset"></button>
+        </div>
+        <svg data-map-viewport viewBox="0 0 360 260" role="img" tabindex="0" aria-describedby="territory-map-help">
+          <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
+        </svg>
+      </div>
     </section>` : ''}`;
   const q = key => root.querySelector(key);
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
@@ -81,6 +144,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mine = q('.mine-territories'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
+  const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
+  const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
+  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},drag=null;
   let client = null, options = null, expires = 0, timer = null, stage = 'idle', note = '', disposed = false;
 
   function paint() {
@@ -93,21 +159,94 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     next.hidden = stage !== 'ready';
     logout.hidden = stage !== 'confirmed';
     if (!mine) return;
-    mine.hidden = stage !== 'confirmed' || !mineState;
+    mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow;
     mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
     mineStatus.textContent = t[mineState] || '';
     mineRetry.hidden = mineState !== 'mineError';
     mineRetry.disabled = !!mineRead;
     mineList.hidden = !mineRows.length;
-    mineList.replaceChildren(...mineRows.map(({number,type}) => {
+    mineList.replaceChildren(...mineRows.map((item,index) => {
+      const {number,type,binding}=item;
       const row=document.createElement('li'), label=document.createElement('strong');
       const badge=document.createElement('span');
       label.textContent = `${t.territory} ${number}`; badge.textContent=t[type];
       row.append(label,badge);
+      if(binding){
+        const button=document.createElement('button'), mt=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+        button.type='button';button.dataset.mapIndex=String(index);button.textContent=mt.open;
+        button.setAttribute('aria-label',mt.open+' · '+label.textContent);row.append(button);
+      }
       return row;
     }));
+    paintMap();
+  }
+  function paintMap() {
+    if (!map) return;
+    const t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+    map.querySelectorAll('[data-map-copy]').forEach(el=>{el.textContent=t[el.dataset.mapCopy];});
+    map.hidden=!mapRow||stage!=='confirmed';
+    mapTitle.textContent=mapRow?t.title+' · '+mapRow.number:t.title;
+    mapStatus.textContent=t[mapState]||'';
+    map.querySelector('[data-map-retry]').hidden=mapState!=='error';
+    map.querySelector('[data-map-retry]').disabled=!!mapRead;
+    map.querySelector('[data-map-body]').hidden=mapState!=='ready';
+    mapView.setAttribute('aria-label',t.shape);
+    map.querySelector('.territory-map-tools').setAttribute('aria-label',t.tools);
+    if(mapPath.getAttribute('d')!==path) mapPath.setAttribute('d',path);
+    paintMapTransform();
+  }
+  function paintMapTransform() {
+    const {x,y,z,a}=mapPosition;
+    mapTransform.setAttribute('transform','translate('+x+' '+y+') translate(180 130) rotate('+a+') scale('+z+') translate(-180 -130)');
+  }
+  function closeMap(refocus=true) {
+    if (!map) return;
+    const idx=mineRows.indexOf(mapRow);
+    mapVersion++; mapAbort?.abort();
+    mapRow=null;mapState='';path='';drag=null;mapPosition={x:0,y:0,z:1,a:0};
+    paintMap();
+    if (refocus) {
+      paint();mineList.querySelector('[data-map-index="'+idx+'"]')?.focus({preventScroll:true});
+    }
+  }
+  async function loadMap(row) {
+    if (!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead) return;
+    const current=client,version=++mapVersion,controller=new AbortController();
+    const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
+    mapAbort=controller;mapRow=row;mapState='loading';path='';paint();mapTitle.focus({preventScroll:true});
+    const read=Promise.resolve().then(()=>current.send('cards.detail',row.binding,undefined,controller.signal));
+    mapRead=read;
+    const limit=setTimeout(()=>controller.abort(),10000);
+    try {
+      const detail=await read;
+      if(!live()) return;
+      if(controller.signal.aborted||detail?.number!==row.number||
+        mapKeys.some(key=>detail[key]!==row.binding[key])) throw new Error('Unconfirmed map');
+      const outline=projectMapOutline(detail.boundary_simplified);
+      if(!outline) throw new Error('Unavailable map');
+      path=outline;mapState='ready';
+    } catch { if(live()) mapState='error'; }
+    finally {
+      clearTimeout(limit);
+      if(mapRead===read){mapRead=null;mapAbort=null;}
+      if(!disposed&&client===current&&stage==='confirmed') paint();
+    }
+  }
+  function moveMap(dx,dy) {
+    const clamp=n=>Math.max(-480,Math.min(480,n));
+    mapPosition.x=clamp(mapPosition.x+dx);mapPosition.y=clamp(mapPosition.y+dy);
+    paintMapTransform();
+  }
+  function commandMap(action) {
+    if (mapState!=='ready') return;
+    if(action==='plus') mapPosition.z=Math.min(6,mapPosition.z*1.25);
+    if(action==='minus') mapPosition.z=Math.max(.55,mapPosition.z/1.25);
+    if(action==='turn') mapPosition.a=(mapPosition.a+45)%360;
+    if(action==='reset') mapPosition={x:0,y:0,z:1,a:0};
+    paintMapTransform();
   }
   function clearMine() {
+    closeMap(false);
     mineVersion++;
     mineAbort?.abort();
     mineRows = []; mineState = '';
@@ -119,7 +258,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMine() {
-    if (!mine || stage !== 'confirmed' || disposed || mineRead) return;
+    if (!mine || stage !== 'confirmed' || disposed || mineRead || mapRead) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
     mineRows = []; mineState = 'mineLoading'; paint();
@@ -140,7 +279,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         if (row?.status !== 'active' || typeof row.number !== 'string' ||
             !row.number.trim() || Array.from(row.number).length > 40 ||
             !['digital', 'physical'].includes(row.loan_type)) throw new Error('Unconfirmed assignment');
-        return {number:row.number,type:row.loan_type};
+        return {number:row.number,type:row.loan_type,binding:showMap?cardMapBinding(row):null};
       });
       mineState = mineRows.length ? 'mineReady' : 'mineEmpty';
     } catch { if (live()) mineState = 'mineError'; }
@@ -154,7 +293,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function returned(event) {
     if (!event.persisted || disposed || stage !== 'confirmed') return;
     const current = client;
-    if (mineRead) mineRead.catch(() => {}).finally(() => {
+    const read=mineRead??mapRead;
+    if (read) read.catch(() => {}).finally(() => {
       if (client === current) loadMine();
     });
     else loadMine();
@@ -164,8 +304,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     options = null;
     expires = 0;
     clearMine();
-    const current = client, read = mineRead;
-    client = null; mineRead = null; mineAbort = null;
+    const current = client, read = mineRead ?? mapRead;
+    client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;
     const discard = () => { try { current?.discard(); } catch {} };
     if (read) read.catch(() => {}).finally(discard);
     else discard();
@@ -252,8 +392,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     try {
       // The B62 client handles one request at a time. Hide rows immediately
       // and try to close the authenticated transport after the read finishes.
-      if (mineRead) await Promise.race([
-        mineRead.catch(() => {}),
+      const pending=mineRead??mapRead;
+      if (pending) await Promise.race([
+        pending.catch(() => {}),
         new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
       ]);
       if (disposed || current !== client) return;
@@ -263,6 +404,42 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     finally { clearTimeout(wait); }
   });
   mineRetry?.addEventListener('click', loadMine);
+  if (map) {
+    mineList.addEventListener('click',event=>{
+      const button=event.target.closest('[data-map-index]');
+      if(button) void loadMap(mineRows[Number(button.dataset.mapIndex)]);
+    });
+    map.addEventListener('click',event=>{
+      if(event.target.closest('[data-map-close]')) closeMap();
+      if(event.target.closest('[data-map-retry]')) void loadMap(mapRow);
+      const button=event.target.closest('[data-map-command]');
+      if(button) commandMap(button.dataset.mapCommand);
+    });
+    map.addEventListener('keydown',event=>{
+      if(event.key==='Escape'){event.preventDefault();closeMap();}
+    });
+    mapView.addEventListener('keydown',event=>{
+      const deltas={ArrowLeft:[-18,0],ArrowRight:[18,0],ArrowUp:[0,-18],ArrowDown:[0,18]};
+      const action={'+':'plus','=':'plus','-':'minus',r:'turn',R:'turn',Home:'reset'}[event.key];
+      if(deltas[event.key]){event.preventDefault();moveMap(...deltas[event.key]);}
+      else if(action){event.preventDefault();commandMap(action);}
+    });
+    mapView.addEventListener('pointerdown',event=>{
+      if(!event.isPrimary||event.button!==0||mapState!=='ready') return;
+      drag={id:event.pointerId,x:event.clientX,y:event.clientY};
+      mapView.setPointerCapture(event.pointerId);
+      mapView.focus({preventScroll:true});
+    });
+    mapView.addEventListener('pointermove',event=>{
+      if(drag?.id!==event.pointerId) return;
+      const bounds=mapView.getBoundingClientRect(), scale=Math.min(bounds.width/360,bounds.height/260);
+      if(scale>0) moveMap((event.clientX-drag.x)/scale,(event.clientY-drag.y)/scale);
+      drag.x=event.clientX;drag.y=event.clientY;
+    });
+    for(const name of ['pointerup','pointercancel','lostpointercapture']) mapView.addEventListener(name,event=>{
+      if(drag?.id===event.pointerId) drag=null;
+    });
+  }
   if (mine) {
     window.addEventListener('pagehide', leaving);
     window.addEventListener('pageshow', returned);
