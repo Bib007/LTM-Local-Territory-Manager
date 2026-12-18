@@ -166,8 +166,11 @@ def start(profile, *, https=False, portal_login=False, portal_ib=False, portal_p
                         portal=descriptor["origin"] + "/#fixture-key=" + content_profile.digest(descriptor))
             if portal_proposal_delivery:
                 from portal.fixture_proposal_delivery import VERSION, local_proposal_delivery
-                desktop.fixture_proposal_inbox, acknowledged["read"] = stack.enter_context(
-                    local_proposal_delivery(login, Path(root)))
+                delivery = stack.enter_context(local_proposal_delivery(
+                    login, Path(root), desktop=desktop, profile=profile))
+                desktop.fixture_proposal_inbox = delivery.inbox
+                desktop.fixture_proposal_decisions = delivery.decisions
+                acknowledged["read"] = delivery.status
                 info["proposal_delivery"] = VERSION
             app = create_app(config=config, synthetic_login=login, synthetic_bundle=bundle,
                              synthetic_proposal_delivery=portal_proposal_delivery)

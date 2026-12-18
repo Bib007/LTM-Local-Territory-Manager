@@ -427,6 +427,25 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
             if self.path=='/api/portal/connection-test':
                 return self.prepare_portal_probe(data)
+            if self.path=='/api/portal/fixture-proposal-decision':
+                decisions=getattr(self.server,'fixture_proposal_decisions',None)
+                if decisions is None or self.client_address[0]!='127.0.0.1':
+                    return self.send({'error':'Den fiktive prøve er ikke aktiv.'},status=404)
+                if not self.profile_user or self.profile_user.get('desk_only'):
+                    raise PermissionError()
+                action=data.get('action')
+                fields={'proposal_id','digest','action'}
+                if action=='existing':fields.add('publisher_id')
+                if action=='new_name':fields.add('new_name')
+                if (action not in ('existing','new_name','reject') or set(data)!=fields
+                        or any(type(value) is not str for value in data.values())):
+                    raise ValueError('Vælg en gyldig afgørelse i den fiktive prøve.')
+                try:
+                    result=decisions.decide(self.profile_token(),**data)
+                except ValueError:
+                    return self.send({'error':'Afgørelsen kunne ikke gemmes. Opdatér den fiktive liste.'},status=400)
+                return self.send({'ok':True,'action':result['action']})
+
             if self.path=='/api/mutate' and data.get('action')=='geo.preview':
                 return self.prepare_geo_preview(data.get('data',{}))
             if self.path=='/api/mutate' and data.get('action') in (

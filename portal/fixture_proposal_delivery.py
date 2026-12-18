@@ -1,14 +1,20 @@
 """Private F71/1 rehearsal: no A05 change, live peer, account or publisher write."""
+from collections.abc import Callable
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 from threading import Event, Lock, Thread
+from typing import TYPE_CHECKING
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import content_profile as p
 from .domain_guard import marked
+
+if TYPE_CHECKING:
+    from .fixture_proposal_decisions import FixtureProposalDecisions
 
 VERSION = "f71-fixture/1"
 STATUS_OPERATION = "groups.publisher.fixture.receipt"
@@ -44,7 +50,13 @@ def receipt_route(db, observed, expires):
             return min(expires, auth.freshness.expires_at, proof.freshness.expires_at)
 
         own_scope()
-        status = "stored_in_fixture_desktop" if observed(proposal_id) else "pending_desktop"
+        receipt = observed(proposal_id)
+        if type(receipt) is bool:  # Existing receipt-only test fixture.
+            status = "stored_in_fixture_desktop" if receipt else "pending_desktop"
+        else:
+            p.require(receipt in ("pending_desktop", "stored_in_fixture_desktop",
+                                  "processed_in_fixture_desktop", "rejected_in_fixture_desktop"))
+            status = receipt
         return ProtectedResult({"proposal_id": proposal_id, "status": status}, own_scope)
 
     return Route(validate, handle, handle)
@@ -97,14 +109,36 @@ class _Receiver:
                                state="stored_in_fixture_desktop"))
         return ack, self.signer.sign(ack)
 
+    def signed_decision(self, proposal):
+        """Read a committed decision; only a terminal state crosses the bridge."""
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT d.digest,d.action FROM fixture_decisions d JOIN inbox i "
+                "ON i.proposal_id=d.proposal_id AND i.digest=d.digest "
+                "AND i.group_id=d.group_id WHERE d.proposal_id=?", (proposal,)).fetchone()
+        if row is None:
+            return None
+        digest, action = row
+        state = "rejected_in_fixture_desktop" if action == "reject" else "processed_in_fixture_desktop"
+        raw = p.canonical(dict(version=VERSION, proposal=proposal, digest=digest, state=state))
+        return raw, self.signer.sign(raw)
+
     def inbox(self):
         with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
             return [dict(name=name, reason=reason) for name, reason in
                     db.execute("SELECT name,reason FROM inbox ORDER BY rowid LIMIT 100")]
 
 
+@dataclass(frozen=True)
+class LocalProposalDelivery:
+    inbox: Callable[[], list[dict[str, str]]]
+    observed: Callable[[str], bool]
+    decisions: "FixtureProposalDecisions | None" = None
+    status: "Callable[[str], str] | None" = None
+
+
 @contextmanager
-def local_proposal_delivery(login, desktop_fixture_root):
+def local_proposal_delivery(login, desktop_fixture_root, *, desktop=None, profile=None):
     """Bridge committed proposals only; both stores are owned disposable fixtures."""
     from .fixture_login import FixtureLogin
     if type(login) is not FixtureLogin or not login.has_proposals or login.has_card:
@@ -124,19 +158,42 @@ def local_proposal_delivery(login, desktop_fixture_root):
             raise ValueError("A paired store may not use this fixture")
         installation, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
         revision, group = db.execute(state_query, (login.account_id,)).fetchone()
-    sender, desktop = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
-    desktop_public = desktop.public_key()
+    sender, desktop_signer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    desktop_public = desktop_signer.public_key()
     scope = installation, epoch, login.account_id, revision, group, 1
     receiver = _Receiver(desktop_fixture_root/"f71-fictional-inbox.sqlite",
-                         sender.public_key(), desktop, scope)
+                         sender.public_key(), desktop_signer, scope)
+    decisions = None
+    if desktop is not None:
+        from .fixture_proposal_decisions import FixtureProposalDecisions
+
+        decisions = FixtureProposalDecisions(receiver, desktop.accounts, desktop.store, profile)
+    elif profile is not None:
+        raise ValueError("A Desktop fixture is required for decisions")
     stop = Event()
     deadline = datetime.now(timezone.utc) + timedelta(hours=12)
-    acknowledged = set()
+    acknowledged = {}
     lock = Lock()
 
     def observed(proposal_id):
         with lock:
             return proposal_id in acknowledged
+
+    def status(proposal):
+        with lock:
+            digest = acknowledged.get(proposal)
+        if digest is None:
+            return "pending_desktop"
+        outcome = receiver.signed_decision(proposal) if decisions is not None else None
+        if outcome is None:
+            return "stored_in_fixture_desktop"
+        raw, sig = outcome
+        desktop_public.verify(sig, raw)
+        row = p.loads(raw)
+        allowed = ("processed_in_fixture_desktop", "rejected_in_fixture_desktop")
+        p.require(type(row) is dict and row.get("state") in allowed and
+                  raw == p.canonical(dict(version=VERSION, proposal=proposal, digest=digest, state=row["state"])))
+        return row["state"]
 
     def pump():
         with closing(sqlite3.connect(source, uri=True, isolation_level=None, timeout=1)) as db:
@@ -165,7 +222,7 @@ def local_proposal_delivery(login, desktop_fixture_root):
                         if ack == p.canonical(dict(version=VERSION, proposal=proposal, digest=p.digest(row),
                                                     state="stored_in_fixture_desktop")):
                             with lock:
-                                acknowledged.add(proposal)
+                                acknowledged[proposal] = p.digest(row)
                 except sqlite3.OperationalError:
                     # Fixture writes can briefly hold the source lock. Only committed rows are eligible.
                     pass
@@ -176,7 +233,7 @@ def local_proposal_delivery(login, desktop_fixture_root):
     worker = Thread(target=pump, name="fictional-f71", daemon=True)
     worker.start()
     try:
-        yield receiver.inbox, observed
+        yield LocalProposalDelivery(receiver.inbox, observed, decisions, status)
     finally:
         stop.set()
         worker.join(timeout=10)
