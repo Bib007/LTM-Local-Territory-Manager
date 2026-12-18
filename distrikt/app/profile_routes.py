@@ -166,6 +166,47 @@ class ProfileRoutes:
             self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
             if not handed:yield False
 
+    def _portal_probe_input(self):
+        store=self.server.store
+        if not self.server.profiles.enabled or not self.profile_user:
+            raise PermissionError()
+        mutation(self.profile_user,'portal.setup.test',{},store)
+        config=store.get('settings','config') or {}
+        return (self.profile_user['id'],config.get('portal_opt_in') is True,
+                config.get('portal_browser_origin',''),self.server.portal_transport_probe)
+
+    def prepare_portal_probe(self,data):
+        if type(data) is not dict or data:
+            raise ValueError('Ugyldige data.')
+        with self.server.store.lock:
+            request=self._portal_probe_input()
+        if not request[1] or request[3] is None:
+            return self.send({'ok':True,'result':{'transport':'unavailable'}})
+        self.portal_probe_work=request
+
+    def finish_portal_probe(self):
+        request=self.portal_probe_work
+        self.portal_probe_work=None
+        lock=self.server.portal_probe_lock
+        if not lock.acquire(blocking=False):
+            return self.send({'ok':True,'result':{'transport':'busy'}})
+        try:
+            # The probe does not run with the account or Desktop Store lock held.
+            try:verified=request[3]() is True
+            except OSError:verified=False
+            with self.profile_scope(post=True) as permitted:
+                if not permitted or not self.allowed(token=True):return
+                with self.server.store.lock:
+                    current=self._portal_probe_input()
+                    unchanged=current[:3]==request[:3] and current[3] is request[3]
+                    self.preview_authorization=self.server.accounts.generation
+            if unchanged:
+                self.send({'ok':True,'result':{'transport':'verified' if verified else 'unverified'}})
+            else:
+                self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
+        finally:lock.release()
+
     def prepare_geo_preview(self,data):
         # Called inside the normal authenticated request scope. No transaction,
         # expiry purge, profile-base claim or other write is permitted here.

@@ -115,7 +115,7 @@ GROUPS={
  ('cards.view','ib.view','ib.bulk'):'ib.bulk.preview ib.bulk.apply ib.global.preview ib.global.apply',
  ('cards.view','ib.view','ib.import'):'setup.ib.inspect setup.ib.preview setup.ib.apply',
  ('settings.manage',):'settings.save split.suggestion.ignore split.suggestion.restore setup.onboarding.save setup.onboarding.task setup.defaults',
- ('settings.manage','users.manage','roles.manage'):'portal.setup.enable portal.setup.address',
+ ('settings.manage','users.manage','roles.manage'):'portal.setup.enable portal.setup.address portal.setup.test',
  ('print.profiles',):'print.profile.save',
  ('areas.manage',):'area.save area.delete area.numbering.preview area.numbering.save',
  ('views.manage',):'filter.save filter.delete',

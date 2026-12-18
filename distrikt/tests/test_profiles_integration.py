@@ -135,6 +135,46 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(self.state(self.admin)['settings']['portal_setup'], expected)
         self.assertNotIn('portal_setup', self.state(reader)['settings'])
 
+    def test_f31_explicit_transport_route_is_admin_only_and_unlocked(self):
+        def probe(session, data=None):
+            return self.value('/api/mutate', {'action': 'portal.setup.test',
+                                              'data': {} if data is None else data}, session)
+        calls = []
+        def check():
+            self.assertTrue(self.server.accounts.lock.acquire(blocking=False))
+            self.server.accounts.lock.release()
+            self.assertFalse(self.server.accounts.lock._is_owned())
+            self.assertFalse(self.store.lock._is_owned())
+            calls.append(True)
+            return True
+
+        self.server.portal_transport_probe = check
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'unavailable'})
+        self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+        self.assertFalse(calls)
+        reader, _, _ = self.reader(['settings.manage', 'cards.view'])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            probe(reader)
+        self.assertEqual(denied.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            probe(self.admin, {'origin': 'https://fictional.test'})
+        self.assertEqual(invalid.exception.code, 400)
+        self.assertFalse(calls)
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'verified'})
+        self.assertEqual(calls, [True])
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], 'setup')
+        def changed_during_probe():
+            self.change(self.admin, self.state(self.admin), 'portal.setup.address',
+                        {'origin': 'https://other.example.test'})
+            return True
+
+        self.server.portal_transport_probe = changed_during_probe
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            probe(self.admin)
+        self.assertEqual(stale.exception.code, 403)
+        self.server.portal_transport_probe = None
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'unavailable'})
+
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
         reader, role, account = self.reader(['cards.view'])
         desk_role = self.value('/api/profiles/roles/save', {
