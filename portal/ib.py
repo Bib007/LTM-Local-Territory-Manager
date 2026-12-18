@@ -55,11 +55,13 @@ class IBChanges(ProtectedCardDelivery):
     _event_types = ProtectedCardDelivery._event_types | {"ib.case.result"}
 
     def __init__(self, db, accounts, *, authority, stream_id, clock=None,
-                 synthetic_ib_enabled=False, authoritative_snapshots=False):
+                 synthetic_ib_enabled=False, authoritative_snapshots=False, synthetic_ib_display=False):
         super().__init__(db, accounts, authority=authority, stream_id=stream_id, clock=clock)
         require(type(synthetic_ib_enabled) is bool)
         require(type(authoritative_snapshots) is bool and (not authoritative_snapshots or synthetic_ib_enabled))
+        require(type(synthetic_ib_display) is bool and (not synthetic_ib_display or synthetic_ib_enabled))
         self._authoritative_snapshots = authoritative_snapshots
+        self._synthetic_ib_display = synthetic_ib_display
         # Keep the existing instance/config/B09/B10/B11 production IB gate
         # closed. This separate trusted service opt-in is for synthetic
         # fixtures ONLY and is never read from a browser or environment.
@@ -68,6 +70,9 @@ class IBChanges(ProtectedCardDelivery):
             op: Route(self._validator(op), self.submit, self.retry_submit) for op in OPS
         }
         self._ib_routes["ib.cases"] = Route(self._validator("ib.cases"), self.case_status, self.case_status)
+        if synthetic_ib_display:
+            self._ib_routes["ib.entries"] = Route(self._validator("ib.entries"),
+                                                  self.display_read, self.display_read)
 
     def _ib_gate(self):
         require_domain(self._db)
@@ -211,6 +216,9 @@ class IBChanges(ProtectedCardDelivery):
     def _request_body(cls, op, raw):
         data = profile.loads(raw)
         cls._binding(data)
+        if op == "ib.entries":
+            require(data.keys() == REQUEST_KEYS)
+            return data
         if op == "ib.cases":
             require(data.keys() == REQUEST_KEYS | {"case_id"})
             uuid(data["case_id"])
@@ -375,25 +383,40 @@ class IBChanges(ProtectedCardDelivery):
     def display_entries(self, policy, session, binding, *, final_checks):
         """Minimized E68 read for a future protected synthetic composition.
 
-        This does not register a route or change the existing production IB
-        gate. Only a current own digital assignment can receive this list.
+        This internal seam never changes the production IB gate. Only a
+        current own digital assignment can receive this list.
         An unavailable snapshot is not the same as an authoritative empty list.
         """
         require(type(final_checks) is list and type(binding) is dict and binding.keys() == REQUEST_KEYS)
         binding = self._binding(binding)
         with self._atomic():
-            before, proofs, entries, addresses = self._authorized(policy, session, binding)
-            entries, refresh = self._overlay(binding, entries)
-            if refresh:
-                payload = {"state":"unavailable"}
-            else:
-                labels = {row["address_id"]:row["label"] for row in addresses}
-                rows = [{"address":labels[entry["address_id"]],"date":entry["ib_date"]}
-                        for entry in entries if "address_id" in entry]
-                payload = {"state":"ready","entries":rows}
-            result = self._finish(policy, session, binding, before, proofs, payload)
+            result = self._display_locked(policy, session, binding)
             final_checks.append(result.final_check)
             return result.result
+
+    def _display_locked(self, policy, session, binding, evidence=None):
+        before, proofs, entries, addresses = self._authorized(policy, session, binding)
+        entries, refresh = self._overlay(binding, entries)
+        if refresh:
+            payload = {"state":"unavailable"}
+        else:
+            labels = {row["address_id"]:row["label"] for row in addresses}
+            rows = [{"address":labels[entry["address_id"]],"date":entry["ib_date"]}
+                    for entry in entries if "address_id" in entry]
+            payload = {"state":"ready","entries":rows}
+        return self._finish(policy, session, binding, before, proofs, payload, evidence)
+
+    def display_read(self, policy, session, evidence):
+        """Explicit synthetic B62 read, never an HTTP endpoint on its own."""
+        with self._atomic():
+            require(self._synthetic_ib_display is True and evidence.operation == "ib.entries")
+            data = self._evidence(session, evidence)
+            result = self._display_locked(policy, session, self._binding(data), evidence)
+            def guard():
+                require(self._synthetic_ib_display is True)
+                return result.final_check()
+            guard()
+            return ProtectedResult(result.result, guard)
 
     def _ib_receipt(self, session, evidence, data):
         rows = self._db.execute("""SELECT case_id,request_id,operation_id,idempotency_key,payload_sha256

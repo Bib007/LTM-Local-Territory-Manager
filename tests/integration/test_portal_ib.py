@@ -47,7 +47,8 @@ class Setup(c17.Setup):
                                     self.result_admin,self.fresh())
         source.verify_ib_result = verify
         return IBChanges(db,self.accounts(db),authority=source,stream_id=self.pstream,
-                         clock=self.clock,synthetic_ib_enabled=self.enabled)
+                         clock=self.clock,synthetic_ib_enabled=self.enabled,
+                         synthetic_ib_display=getattr(self,"display_enabled",False))
 
     def today(self):
         return self.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date()
@@ -196,6 +197,25 @@ class IBTests(unittest.TestCase):
         request = self.client.send("ib.date.requests",self.target(new_date=self.f.today().isoformat()))
         self.f.apply_event(self.result(request["case_id"],"approved"))
         self.assertEqual(self.display(),{"state":"unavailable"})
+
+    def test_e68_encrypted_display_requires_explicit_synthetic_composition(self):
+        self.reject("ib.entries",self.binding)
+        self.f.display_enabled = True
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.bind()
+        expected = {"state":"ready","entries":[
+            {"address":"TEST-C65-SECOND-ADDRESS","date":self.entry["ib_date"]}]}
+        msg = self.client.prepare("ib.entries",self.binding)
+        reply = self.client.wire(msg)
+        self.assertTrue(reply.encrypted)
+        self.assertNotIn("TEST-C65-SECOND-ADDRESS",reply.body)
+        self.assertEqual(self.client.open(reply,msg),expected)
+        self.reject("ib.entries",dict(self.binding,include_notes=True))
+        self.fixture.a,self.fixture.pub = self.f.a2,self.f.pub2
+        other = c16.Client(self.fixture).login()
+        self.reject("ib.entries",self.binding,client=other)
+        self.f.api._synthetic_ib_display=False
+        self.reject("ib.entries",self.binding)
 
     def case(self, case):
         return self.client.send("ib.cases",dict(self.binding,case_id=case))

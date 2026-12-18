@@ -27,7 +27,7 @@ DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "card
                     "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                     "requests.status", "groups.mine", "groups.proposals",
                     "statistics.congregation", "ib.address.reports", "ib.note.requests",
-                    "ib.delete.requests", "ib.date.requests", "ib.cases"))
+                    "ib.delete.requests", "ib.date.requests", "ib.cases", "ib.entries"))
 MUTATIONS = frozenset(("cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                       "groups.proposals", "ib.address.reports", "ib.note.requests",
                       "ib.delete.requests", "ib.date.requests"))
