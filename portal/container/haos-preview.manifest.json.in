@@ -1,0 +1,18 @@
+{
+  "name": "LTM Portal · privat fiktiv HAOS-visning",
+  "description": "Privat Supervisor-app med fiktivt lager og Portal-forside, uden login eller synkronisering",
+  "version": "0.1.0",
+  "slug": "ltm_portal_fixture_preview",
+  "arch": ["amd64", "aarch64"],
+  "stage": "experimental",
+  "startup": "application",
+  "boot": "manual_only",
+  "init": true,
+  "ingress": true,
+  "ingress_port": 8099,
+  "ingress_panel": false,
+  "watchdog": "http://[HOST]:[PORT:8099]/health",
+  "tmpfs": true,
+  "options": {},
+  "schema": {}
+}

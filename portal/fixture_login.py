@@ -43,7 +43,7 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
     if proposal_receipt is not None and (not with_proposals or not callable(proposal_receipt)):
         raise ValueError("Synthetic receipts require the explicit proposal fixture")
     role = "group_assistant" if with_proposals else "publisher"
-    origin = f"https://localhost:{config.port}"
+    origin = config.fixture_origin
     with development_store(config.profile) as path, closing(sqlite3.connect(
         path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
     )) as db:
@@ -115,7 +115,7 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
                                                           started=started, valid_until=valid_until)
             routes = {**(routes or {}), **statistic_routes}
         transport = create_passkey_transport(
-            db, content, origin=origin, rp_id="localhost", keys=keys, routes=routes,
+            db, content, origin=origin, rp_id=config.fixture_rp, keys=keys, routes=routes,
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
         )
         invitation = invitations.issue(decision)

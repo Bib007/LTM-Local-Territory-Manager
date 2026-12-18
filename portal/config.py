@@ -9,6 +9,7 @@ DEFAULT_PORT = 8790
 DESKTOP_PORTS = frozenset({8787, 8788})
 LOOPBACK = "127.0.0.1"
 ALLOWED_HOSTS = (LOOPBACK, "localhost")
+PRIVATE_FIXTURE_RP = "ltm-portal-fixture.test"
 
 
 def validate_slot(slot):
@@ -31,6 +32,7 @@ class PortalConfig:
     synthetic_only: bool = True
     ib_enabled: bool = False
     persistent_slot: str | None = None
+    private_fixture_dns: bool = False
 
     def __post_init__(self):
         validate_slot(self.persistent_slot)
@@ -49,6 +51,18 @@ class PortalConfig:
         if (self.reload is not False or self.proxy_headers is not False
                 or self.synthetic_only is not True or self.ib_enabled is not False):
             raise ValueError("Unsafe synthetic portal configuration")
+
+        if (type(self.private_fixture_dns) is not bool
+                or (self.private_fixture_dns and (self.mode != "test" or self.persistent_slot is not None))):
+            raise ValueError("Dedicated fixture DNS is restricted to ephemeral testing")
+
+    @property
+    def fixture_rp(self):
+        return PRIVATE_FIXTURE_RP if self.private_fixture_dns else "localhost"
+
+    @property
+    def fixture_origin(self):
+        return f"https://{self.fixture_rp}:{self.port}"
 
     def uvicorn_options(self):
         return dict(host=self.host, port=self.port, workers=self.workers,

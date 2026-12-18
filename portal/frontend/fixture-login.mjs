@@ -4,12 +4,13 @@ import {mountPortalLogin} from '/portal-login.mjs';
 
 const root = document.querySelector('#portal-login');
 const fingerprint = new URLSearchParams(location.hash.slice(1)).get('fixture-key');
-if (root && location.protocol === 'https:' && location.hostname === 'localhost'
+if (root && location.protocol === 'https:' && ['localhost', 'ltm-portal-fixture.test'].includes(location.hostname)
     && /^[a-f0-9]{64}$/.test(fingerprint ?? '')) {
   try {
     const response = await fetch('/fixture-sign-in', {cache:'no-store', credentials:'omit'});
     if (!response.ok) throw new Error('fixture unavailable');
     const {account_id, descriptor, has_card, has_ib, has_proposals, has_statistics, has_proposal_delivery} = await response.json();
+    if (descriptor.origin !== location.origin) throw new Error('fixture origin mismatch');
     // The fingerprint comes from the launcher, never from this response.
     const makeClient = () => createContentClient(descriptor, fingerprint);
     (await makeClient()).discard(); // Reject a wrong pin before exposing sign-in controls.

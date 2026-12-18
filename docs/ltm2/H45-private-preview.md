@@ -1,0 +1,108 @@
+# Privat HAOS-visning med fiktivt lager
+
+Dette er den første installationsdel, ikke den færdige testversion. Den
+viser Portalens eksisterende startside og sundhedsstatus via Home Assistants
+Ingress. Den har sit eget fiktive lager med 126 forkyndere og bevarer det ved
+stop/start. De enkelte personer og kort udstilles ikke i visningen. Appen
+tilbyder intet Portal-login, ingen passkeys, ingen IB og ingen Desktop-sync.
+
+Fra den kontrollerede Git-commit, kør:
+
+```sh
+python scripts/stage_haos_preview.py --private-fictional
+```
+
+Staging læser kun de angivne filer fra Git og skriver en separat lokal
+appmappe. Ingen installation eller udgivelse sker med kommandoen. På en
+**disponibel, privat HAOS-testmaskine** placeres resultatet som én ny mappe
+i det lokale apps-område (`local_apps`, som appen til filadgang kan vise
+under `/addons`). Følg [Home Assistants lokale app-forløb](https://contributors.home-assistant.io/apps/guides/testing/).
+Genindlæs de lokale apps, byg og start appen manuelt, og åbn den via Home
+Assistant. Brug ikke en eksisterende installation, rigtige data eller
+offentlig adgang.
+
+Der er tre særskilte verifikationer:
+
+| Prøve | Det den kan bevise | Det den ikke erstatter |
+| --- | --- | --- |
+| GitHub Actions, amd64 og arm64 | Byg fra eksakt commit, loopback-sundhedsstatus og samme fiktive lager efter udskiftning af containeren | Supervisor og Ingress |
+| Separat Home Assistant-udviklingsmiljø | Supervisor opdager og bygger den lokale mappe; Ingress åbner appens forside og ressourcer; registrér også genstart og watchdog | Fysisk HAOS og telefoner |
+| Isoleret fysisk HAOS-test | Lokal installation, Ingress og genstart på den pågældende HAOS-enhed | Portal-login, passkeys, datagendannelse og synkronisering |
+
+Hvis der bruges den officielle devcontainer til anden række, skal den
+ligge i en særskilt disponibel udviklings-VM og kun tilgås lokalt. Brug ikke
+værtsnetværk, et rigtigt HA-lager eller en eksisterende Supervisor. Notér
+kildecommit og Supervisor-version, samt om forsiden, dens stil og
+sundhedsstatus alle blev vist. Et almindeligt Docker-start er ikke en
+bestået Supervisor-prøve.
+
+Appen accepterer kun Ingress fra Supervisorens lokale socket-peer.
+Loopback kan kun hente sundhedsstatus; videresendte hovedfelter tillægges
+ingen autoritet. Der er ingen eksponeret værtsport, API-tilladelser eller
+mapninger til brugerfiler. Under containerstart oprettes kun en privat
+undermappe i denne apps egen `/data`; derefter kører serveren uden
+root-rettigheder. Staging ændrer ikke H44-proben.
+
+**Ved fysisk prøve:** Bekræft Supervisor-build, Ingress-startside, watchdog
+og stop/start med samme fiktive lager. En anden maskines adgang,
+produktionsdata, backup-/gendannelse og komplet integration er ikke dækket.
+Hvis en separat lokal testinstallation skal nulstilles, fjernes netop den
+fiktive app og dens erstatningsbare data via Supervisor. Ingen automatisk
+datasletning eller genbrug af rigtige data.
+
+### Før en godkendt HTTPS-loginprøve
+
+Previewet bag Supervisor Ingress er **stadig uden passkeys**. Browseren
+ser Home Assistants origin, mens LTM-fixturen i dag binder både origin og
+RP ID til henholdsvis `https://localhost:<port>` og `localhost`. Et
+Ingress-link eller et certifikat alene gør dem ikke kompatible. Brug ikke
+Home Assistants origin til LTM-passkeys og tilsidesæt ikke browserens
+certifikatkontrol.
+
+En mulig næste arkitektur er en separat, privat LTM-origin, som de
+godkendte testenheder kan nå. Den skal have sin egen tillid og RP ID,
+adskilt fra Home Assistant og fra Beta/Stable. Valg af adgangsvej, origin
+og faktisk enhedstillid kommer før wiring; denne pakke tilføjer ikke en
+ekstern adgangsvej.
+
+En administrator kan kvalificere en allerede udstedt testidentitet fra
+kildecheckouten, uden at ændre HAOS eller DNS:
+
+```sh
+python3 scripts/preflight_ltm2_private_https.py --private-fictional \
+  --origin https://portal.example.test \
+  --certificate /sti/til/fiktiv-serverkaede.pem \
+  --key /sti/til/fiktiv-servernoegle.pem \
+  --ca-bundle /sti/til/uafhaengig-fiktiv-tillidsrod.pem
+```
+
+Brug den forventede, uafhængigt leverede tillidsrod, ikke serverens
+certifikat som tillidsrod. `portal.example.test` er kun et eksempel;
+kommandoen foretager intet opslag. Prøven opretter kortvarigt en
+TLS-forbindelse på loopback og kontrollerer kæde, gyldighed, nøgle og
+præcist SAN. Ingen nøgle kopieres, ingen certifikater installeres, og
+ingen port åbnes uden for loopback. En bestået prøve beviser kun TLS med
+den angivne tillidsrod, ikke browserens tillid til den, fysisk adgang
+eller passkeys. Rapporten markerer altid `haos_passkey_ready: false`.
+
+### Separat, fiktiv prøve af LTM's passkey-origin
+
+`scripts/start_ltm2_private_dns_fixture.py --private-fictional` går ét
+skridt videre: den starter den rigtige, isolerede Portal-loginflade på
+loopback med `ltm-portal-fixture.test` som fast RP ID. Det er en
+testidentitet og **ikke** den kommende HAOS-adresse. Slå certifikatets
+præcise SAN op mod `ltm-portal-fixture.test` og angiv de tre TLS-filer
+med de samme flag som i forhåndskontrollen. CLI'en vælger selv en
+loopback-port og skriver URL og fiktiv engangsinvitation til terminalen.
+Eksisterende Node-afhængigheder i `portal/` skal være installeret.
+Der importeres ingen data, genbruges ingen konto og sendes ingen mail.
+Testdatabasen og passkey-tilknytningen fjernes ved normal afslutning.
+
+Browserprøven bruger en midlertidig Chromium-tillidsdatabase med
+den fiktive CA og en processpecifik løkkeadresse for dette ene navn.
+Ingen programkode ændrer DNS, maskinens tillidslager eller reglen om
+certifikatvalidering. Der er fortsat ingen forbindelse fra din fysiske
+iPhone, Android eller HAOS via denne CLI. Til den samlede HAOS-brugerprøve
+mangler stadig en godkendt privat adgangsvej med en dedikeret origin,
+et certifikat enhederne allerede stoler på eller en særskilt aftale om
+enhedstillid, og en test af den faktiske Supervisor-installation.
