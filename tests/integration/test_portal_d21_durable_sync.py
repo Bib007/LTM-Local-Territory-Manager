@@ -2023,7 +2023,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
                                          **(launch_args or {}))
             try:
-                context = browser.new_context(locale="en-US",ignore_https_errors=False)
+                context = browser.new_context(locale="en-US",ignore_https_errors=False,
+                                              viewport={"width":390,"height":780},has_touch=True)
                 page = context.new_page()
                 page.set_default_timeout(10000)
                 page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
@@ -2054,34 +2055,37 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 page.get_by_role("button",name="Verify invitation").click()
                 page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
                 page.get_by_role("button",name="Continue on this device").click()
-                confirmed = page.get_by_text("Sign-in confirmed. This test does not display territory data.")
+                confirmed = page.get_by_text("Sign-in confirmed.",exact=True)
                 confirmed.wait_for()
                 page.get_by_role("button",name="Sign out of the test").click()
                 page.get_by_text("Test sign-in ended.").wait_for()
                 page.get_by_role("button",name="Sign in with a passkey").click()
                 page.get_by_role("button",name="Continue on this device").click()
                 confirmed.wait_for()
-                result = page.evaluate("""async () => {
-                  const c = window.latestFixtureClient;
-                  const available = await c.send('cards.available',{});
-                  const card = available.cards[0];
-                  const claimBody = Object.fromEntries(['card_id','generation','card_revision','projection_revision']
-                    .map(k=>[k, card[k]]));
-                  claimBody.idempotency_key = crypto.randomUUID();
-                  const claim = await c.send('cards.claim',claimBody);
-                  const binding = a => Object.fromEntries(
-                    ['card_id','loan_id','generation','card_revision','projection_revision',
-                     'loan_revision','cycle_revision','auth_revision'].map(k=>[k,a[k]]));
-                  const old = binding((await c.send('cards.mine',{})).assignments[0]);
-                  const detail = await c.send('cards.detail',old);
-                  const retained = await c.send('loans.retain', {...old,idempotency_key:crypto.randomUUID()});
-                  const current = binding((await c.send('cards.mine',{})).assignments[0]);
-                  const returned = await c.send('loans.return', {...current,complete:false,idempotency_key:crypto.randomUUID()});
-                  const remaining = await c.send('cards.mine',{});
-                  return {matching:claim.loan_id===old.loan_id && detail.card_id===card.card_id,
-                    retained:retained.retained, closed:returned.closed, remaining:remaining.assignments.length};
-                }""")
-                self.assertEqual(result,{"matching":True,"retained":True,"closed":True,"remaining":0})
+                page.get_by_text("You have no active territories.",exact=True).wait_for()
+                page.get_by_role("button",name="Load available territories").click()
+                take = page.get_by_role("button",name="Take territory · Territory D21-D")
+                take.click()
+                page.get_by_role("button",name="Cancel",exact=True).click()
+                self.assertTrue(take.is_visible())
+                take.click()
+                page.get_by_role("button",name="Confirm assignment").click()
+                page.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
+                page.get_by_role("button",name="View map · Territory D21-D").click()
+                page.get_by_role("heading",name="Territory map · D21-D",exact=True).wait_for()
+                page.get_by_text("Loading the territory map…",exact=True).wait_for(state="hidden")
+                self.assertFalse(page.get_by_text("The map could not be loaded securely.").is_visible())
+                page.get_by_role("button",name="Back to My territories",exact=True).click()
+                page.get_by_role("button",name="Report completed and keep territory · Territory D21-D").click()
+                page.get_by_role("button",name="Confirm completion",exact=True).click()
+                page.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
+                                 exact=True).wait_for()
+                page.get_by_role("button",name="Return territory · Territory D21-D").click()
+                page.get_by_role("checkbox",name="Mark as completed").uncheck()
+                page.get_by_role("button",name="Confirm return",exact=True).click()
+                page.get_by_text("The return is saved in Portal. Desktop sync happens separately.",exact=True).wait_for()
+                page.get_by_text("You have no active territories.",exact=True).wait_for()
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
             finally:
                 browser.close()
 
@@ -2098,6 +2102,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
         modules = {"/login.mjs": frontend/"portal-login.mjs",
                    "/passkey.mjs": frontend/"passkey.mjs",
+                   "/portal.css": frontend/"portal.css",
                    "/crypto.mjs": Path(os.environ["B62_BROWSER_BUNDLE"])}
         steps = []
 
@@ -2111,11 +2116,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 request = request_route.request
                 if request.method == "GET" and request.url == origin + "/":
                     return request_route.fulfill(status=200,content_type="text/html",
-                        body='<html lang="en"><title>Private fictional V2</title><main id="login"></main></html>')
+                        body='<html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                             '<link rel="stylesheet" href="/portal.css"><title>Private fictional V2</title>'
+                             '<main id="login"></main></html>')
                 if request.method == "GET" and request.url.startswith(origin + "/"):
                     module = modules.get(request.url[len(origin):])
                     if module is not None:
-                        return request_route.fulfill(status=200,content_type="text/javascript",path=str(module))
+                        kind = "text/css" if module.suffix == ".css" else "text/javascript"
+                        return request_route.fulfill(status=200,content_type=kind,path=str(module))
                 if request.method != "POST" or request.url != origin + ENDPOINT:
                     return request_route.abort()
                 cookie = request.header_value("cookie") or ""
@@ -2193,7 +2201,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
             @app.get("/")
             async def index():
-                return HTMLResponse('<html lang="en"><title>Private fictional V2</title><main id="login"></main></html>')
+                return HTMLResponse('<html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                                    '<link rel="stylesheet" href="/portal.css"><title>Private fictional V2</title>'
+                                    '<main id="login"></main></html>')
+
+            @app.get("/portal.css")
+            async def css():
+                return FileResponse(frontend/"portal.css",media_type="text/css")
 
             @app.get("/login.mjs")
             async def login():
