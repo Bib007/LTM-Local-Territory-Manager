@@ -372,6 +372,29 @@ class IBChanges(ProtectedCardDelivery):
             final_checks.append(result.final_check)
             return result.result
 
+    def display_entries(self, policy, session, binding, *, final_checks):
+        """Minimized E68 read for a future protected synthetic composition.
+
+        This does not register a route or change the existing production IB
+        gate. Only a current own digital assignment can receive this list.
+        An unavailable snapshot is not the same as an authoritative empty list.
+        """
+        require(type(final_checks) is list and type(binding) is dict and binding.keys() == REQUEST_KEYS)
+        binding = self._binding(binding)
+        with self._atomic():
+            before, proofs, entries, addresses = self._authorized(policy, session, binding)
+            entries, refresh = self._overlay(binding, entries)
+            if refresh:
+                payload = {"state":"unavailable"}
+            else:
+                labels = {row["address_id"]:row["label"] for row in addresses}
+                rows = [{"address":labels[entry["address_id"]],"date":entry["ib_date"]}
+                        for entry in entries if "address_id" in entry]
+                payload = {"state":"ready","entries":rows}
+            result = self._finish(policy, session, binding, before, proofs, payload)
+            final_checks.append(result.final_check)
+            return result.result
+
     def _ib_receipt(self, session, evidence, data):
         rows = self._db.execute("""SELECT case_id,request_id,operation_id,idempotency_key,payload_sha256
             FROM c65_cases WHERE account_id=? AND epoch_id=? AND
