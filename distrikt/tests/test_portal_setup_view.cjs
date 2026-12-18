@@ -43,6 +43,11 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     await request;
     assert.equal(button.disabled,false);
     assert.match(output.textContent,/Synkronisering er ikke aktiveret/);
+    const unreachable = scope.testPortalConnection(button);
+    await Promise.resolve();
+    release({ok:true,result:{transport:'unreachable'}});
+    await unreachable;
+    assert.equal(output.textContent,'Portalens lokale forbindelse svarer ikke. Prøv igen senere.');
     const stale = scope.testPortalConnection(button);
     await Promise.resolve();
     output.isConnected=false;

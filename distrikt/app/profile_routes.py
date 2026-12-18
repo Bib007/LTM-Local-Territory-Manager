@@ -195,8 +195,11 @@ class ProfileRoutes:
             return self.send({'ok':True,'result':{'transport':'busy'}})
         try:
             # The probe does not run with the account or Desktop Store lock held.
-            try:verified=request[3]() is True
-            except OSError:verified=False
+            try:observation=request[3]()
+            except OSError:observation=False
+            transport='verified' if observation is True else 'unverified'
+            if type(observation) is str and observation in ('verified','unverified','unreachable'):
+                transport=observation
             with self.profile_scope(post=True) as permitted:
                 if not permitted or not self.allowed(token=True):return
                 with self.server.store.lock:
@@ -204,7 +207,7 @@ class ProfileRoutes:
                     unchanged=current[:3]==request[:3] and current[3] is request[3]
                     self.preview_authorization=self.server.accounts.generation
             if unchanged:
-                self.send({'ok':True,'result':{'transport':'verified' if verified else 'unverified'}})
+                self.send({'ok':True,'result':{'transport':transport}})
             else:
                 self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):pass

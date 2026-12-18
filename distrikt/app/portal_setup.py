@@ -35,17 +35,24 @@ def browser_origin(value):
         raise ValueError(message) from None
 
 
-def verify_local_transport(peer_store, credential_id, *, ca_file, cert_file, key_file):
-    """Probe an OS-provisioned D19 transport, not remote readiness or sync.
-
-    Only server-side composition may supply the binding and file paths.
-    This is an explicit probe; do not call under account/store locks or on
-    startup/state reads. No app request is sent and no status is persisted.
-    """
+def probe_local_transport(peer_store, credential_id, *, ca_file, cert_file, key_file):
+    """One explicit D19 probe, not a health monitor or sync authorization."""
+    if __package__:
+        from .peer_binding import PeerUnreachable
+    else:
+        from peer_binding import PeerUnreachable
     try:
         with peer_store.open_transport(credential_id, ca_file=ca_file,
                                        cert_file=cert_file, key_file=key_file) as connection:
             peer_store.authorize_transport(connection, credential_id)
+    except PeerUnreachable:
+        return "unreachable"
     except OSError:
-        return False
-    return True
+        return "unverified"
+    return "verified"
+
+
+def verify_local_transport(peer_store, credential_id, *, ca_file, cert_file, key_file):
+    """Compatibility helper for callers that only need verified/not verified."""
+    return probe_local_transport(peer_store, credential_id, ca_file=ca_file, cert_file=cert_file,
+                                 key_file=key_file) == "verified"

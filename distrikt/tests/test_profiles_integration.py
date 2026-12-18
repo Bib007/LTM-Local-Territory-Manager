@@ -163,6 +163,11 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(calls, [True])
         self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], 'setup')
         self.assertIs(self.state(self.admin)['settings']['portal_setup']['can_test_connection'], True)
+        self.server.portal_transport_probe = lambda: 'unreachable'
+        revision = self.store.revision
+        self.assertEqual(probe(self.admin)['result'], {'transport': 'unreachable'})
+        self.assertEqual(self.store.revision, revision)
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], 'setup')
         def changed_during_probe():
             self.change(self.admin, self.state(self.admin), 'portal.setup.address',
                         {'origin': 'https://other.example.test'})

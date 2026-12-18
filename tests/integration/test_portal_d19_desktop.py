@@ -6,6 +6,7 @@ import hmac
 import json
 from pathlib import Path
 import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -170,6 +171,24 @@ class DesktopBindingTests(fixture.PairingTests):
         self.assertEqual(store.revision, revision)
         self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],
                          state["settings"]["portal_setup"])
+
+    def test_f31_signed_binding_with_no_listener_is_not_a_trust_failure(self):
+        from distrikt.app.portal_setup import probe_local_transport
+
+        credential = self.pair()
+        with socket.socket() as stopped:
+            stopped.bind(("127.0.0.1", 0))
+            binding = self.local_binding(credential, stopped.getsockname()[1])
+            files = dict(ca_file=self.folder / "ca.pem", cert_file=self.folder / "desktop.pem",
+                         key_file=self.folder / "desktop.key")
+            self.assertEqual(probe_local_transport(self.desktop, credential, **files), "unverified")
+            self.desktop.provision(binding, **self.signed_local("pair", binding))
+            # The port is reserved but has no listening socket; no TLS bytes are sent.
+            self.assertEqual(probe_local_transport(self.desktop, credential, **files), "unreachable")
+            self.assertEqual(probe_local_transport(self.desktop, credential,
+                             **{**files,"cert_file":self.folder / "desktop2.pem"}), "unverified")
+            self.desktop.revoke(binding, **self.signed_local("revoke", binding))
+            self.assertEqual(probe_local_transport(self.desktop, credential, **files), "unverified")
 
     def test_desktop_requires_explicit_authorized_provisioning(self):
         credential = self.pair()

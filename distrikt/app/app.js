@@ -710,6 +710,7 @@ async function testPortalConnection(button){
   const messages={
    verified:'Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.',
    unverified:'Den sikre Portalforbindelse kunne ikke bekræftes.',
+   unreachable:'Portalens lokale forbindelse svarer ikke. Prøv igen senere.',
    unavailable:'Forbindelsestest er ikke tilgængelig.',
    busy:'En forbindelsestest kører allerede.',
   };

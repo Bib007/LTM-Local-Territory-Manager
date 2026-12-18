@@ -577,6 +577,7 @@ const I18n={
   "Tester Portalforbindelsen…":"Testing the Portal connection…",
   "Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.":"Secure connection verified. Sync is not enabled.",
   "Den sikre Portalforbindelse kunne ikke bekræftes.":"The secure Portal connection could not be verified.",
+  "Portalens lokale forbindelse svarer ikke. Prøv igen senere.":"The local Portal connection is not responding. Try again later.",
   "Forbindelsestest er ikke tilgængelig.":"Connection testing is unavailable.",
   "En forbindelsestest kører allerede.":"A connection test is already running.",
   "Husnumre i denne vejlinje: {numbers}":"House numbers on this street line: {numbers}",
