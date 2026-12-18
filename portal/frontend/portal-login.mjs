@@ -114,8 +114,9 @@ export function projectMapOutline(rings) {
     +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, mountIbList=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
+      || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
       || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
@@ -156,6 +157,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
         </svg>
       </div>
+      ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
     </section>` : ''}
     ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
       <h2 id="territory-action-title" tabindex="-1"></h2>
@@ -184,6 +186,25 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const actionRefresh=q('[data-loan-refresh]');
   let actionDraft=null,actionMessage='',actionRead=null,actionVersion=0;
   let client = null, options = null, expires = 0, timer = null, stage = 'idle', note = '', disposed = false;
+
+  // The host may install this only alongside its explicitly enabled synthetic
+  // IB composition. Neither a URL flag nor card payload can activate it.
+  const ibPanel=mountIbList ? mountIbList(q('[data-map-ib]'),{read:readMapIb}) : null;
+  async function readMapIb(binding, signal) {
+    if (disposed || stage!=='confirmed' || !client || mapState!=='ready' ||
+        mapRow?.type!=='digital' || !mapRow.binding || mineRead || mapRead || actionRead ||
+        actionDraft || signal.aborted || !mapKeys.every(key=>binding[key]===mapRow.binding[key]))
+      throw new Error('Unconfirmed IB context');
+    const current=client, row=mapRow, version=mapVersion;
+    const read=Promise.resolve().then(()=>current.send('ib.entries',row.binding,undefined,signal));
+    mapRead=read;
+    try {
+      const result=await read;
+      if(disposed||stage!=='confirmed'||client!==current||mapRow!==row||mapVersion!==version||signal.aborted)
+        throw new Error('Unconfirmed IB context');
+      return result;
+    } finally { if(mapRead===read) mapRead=null; }
+  }
 
   function paint() {
     const t = document.documentElement.lang === 'en' ? words.en : words.da;
@@ -230,6 +251,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paintMap() {
     if (!map) return;
     const t=mapCopies[document.documentElement.lang==='en'?'en':'da'];
+    ibPanel?.setLanguage(document.documentElement.lang);
     map.querySelectorAll('[data-map-copy]').forEach(el=>{el.textContent=t[el.dataset.mapCopy];});
     map.hidden=!mapRow||stage!=='confirmed';
     mapTitle.textContent=mapRow?t.title+' · '+mapRow.number:t.title;
@@ -249,7 +271,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function closeMap(refocus=true) {
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
-    mapVersion++; mapAbort?.abort();
+    mapVersion++; mapAbort?.abort();ibPanel?.clear();
     mapRow=null;mapState='';path='';drag=null;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
@@ -272,6 +294,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const outline=projectMapOutline(detail.boundary_simplified);
       if(!outline) throw new Error('Unavailable map');
       path=outline;mapState='ready';
+      if(row.type==='digital') ibPanel?.setCard(row.binding);
     } catch { if(live()) mapState='error'; }
     finally {
       clearTimeout(limit);
@@ -573,7 +596,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   return () => {
-    disposed = true; showForm(false); drop();
+    disposed = true; showForm(false); drop();ibPanel?.dispose();
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);
     window.removeEventListener('pageshow', returned);

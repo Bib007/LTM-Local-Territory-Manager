@@ -111,7 +111,7 @@ export function mountProtectedIbList(root, {read, language='da'}={}) {
       binding = disposed || !next ? null : Object.freeze({...next});
       clearList();
     },
-    setLanguage(next) { language=next; paint(); },
+    setLanguage(next) { if(next!==language){language=next;paint();} },
     clear() { binding=null;clearList(); },
     dispose() {
       disposed=true; binding=null; clearList();
