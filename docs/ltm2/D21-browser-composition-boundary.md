@@ -134,3 +134,42 @@ loopbackserver med et præcist fiktivt TLS-certifikat. Den uafhængige test-CA
 lægges kun i en midlertidig Chromium-tillidsdatabase. HTTP opsnappes ikke i
 denne prøve, og browseren accepterer ikke certifikatfejl. Normal Portal og
 HAOS installerer fortsat ikke V2-testendepunktet.
+
+## Fiktiv Desktop-godkendelse til invitation
+
+Den afgrænsede F33-prøve anvender den eksisterende A05 V2-hændelse
+`account.invite`. Kun en godkendt Desktop-administrator i det fiktive
+testlager kan udstede den for en aktiv forkynder med den aktuelle
+autorisationsrevision. Den indeholder en reference og en frist, aldrig
+en kode. Portal gemmer og kvitterer først for den signerede hændelse.
+Derefter kan den lokale testlauncher hente én engangskode i en separat
+bevogtet commit, hvis autorisation og invitation stadig gælder. Gentaget
+levering, genstart og udløb udsteder ikke en ny kode. Prøven sender ingen
+mail og åbner ikke nogen almindelig Desktop- eller Portal-rute.
+
+Den samlede lokale HTTPS-protokolprøve bruger også den Desktop-godkendte
+kode: den registrerer og genbruger en fiktiv passkey og afleverer
+udlevering, gennemgang og aflevering til Desktop. Denne variant kontrollerer
+den rigtige ASGI-rute med en fiktiv forespørgsel, ikke en fysisk telefon.
+
+## Fiktiv S-12-visning i testsporet
+
+V2 kan nu udlevere den beskyttede S-12-forside. En særskilt intern
+visningsprøve kan også hente syntetiske, godkendte IB-adresser og datoer
+til bagsiden for eget aktive digitale kort. Efter aflevering afvises
+den tidligere visning. V2 sender ingen rå IB-id'er, redigeringsreferencer
+eller IB-PDF. Læseruten er slået fra som standard; ændringer, rigtige
+IB-data og G02-godkendelse er ikke en del af denne prøve.
+
+Chromium-prøven for denne variant bruger den Desktop-godkendte fiktive
+invitation over ægte lokal HTTPS. Den åbner forsiden og bagsiden gennem
+de faktiske Portal-knapper ved 390 px, skifter kun én side ad gangen og
+kontrollerer, at de fiktive adresser ryddes, når kortet lukkes. Ingen
+produktions-IB, handlinger til redigering eller fysisk telefon bruges.
+
+Den faste, private V2-side monterer selv Portalens brugerflade fra
+testlinket. Fingeraftrykket i linket kommer fra den lokale launcher og
+udleveres ikke af browserens HTTP-endepunkt. Engangskoden findes kun hos
+testoperatøren. Uden korrekt separat fingeraftryk forbliver siden lukket.
+Chromium-prøven behøver derfor ikke længere at injicere loginopsætningen
+i den rigtige HTTPS-prøve. HAOS-installation og fjernadgang er ikke slået til.

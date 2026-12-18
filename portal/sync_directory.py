@@ -11,7 +11,8 @@ from .domain_guard import require_sync_domain
 GROUP = "group.status.project"
 ACCOUNT_EVENTS = frozenset(("authorization.snapshot", "authorization.revoke", "account.disable"))
 STATISTICS = "congregation.statistics.project"
-EVENTS = ACCOUNT_EVENTS | {GROUP, STATISTICS}
+INVITE = "account.invite"
+EVENTS = ACCOUNT_EVENTS | {GROUP, STATISTICS, INVITE}
 
 
 def account_freshness(db, source, clock):
@@ -48,6 +49,13 @@ def apply_event(db, api, event, checks):
     original_deadline = None
     if kind == GROUP:
         _apply_group(db, event, raw)
+    elif kind == INVITE:
+        verify = getattr(api._source,"verify_invitation_event",None)
+        require(callable(verify) and verify(raw) is True)
+        occurred, expires = _time(event["occurred_at"]), _time(data["expires_at"])
+        require(occurred <= api._clock() and timedelta(0) < expires-occurred <= timedelta(seconds=60))
+        # A committed invite is only a nonsecret receipt, not a local grant.
+        # Expired events may drain through the sequence without issuing anything.
     elif kind == STATISTICS:
         require(db.execute("PRAGMA user_version").fetchone()[0] >= 24)
         revision = _revision(data["statistics_revision"])

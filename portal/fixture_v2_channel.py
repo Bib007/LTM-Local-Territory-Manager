@@ -15,11 +15,14 @@ from .content_replay import ReplayJournal
 from .passkey_auth import PasskeyAuth
 from .config import PRIVATE_FIXTURE_RP
 from .invitations import Decision, Invitations, PURPOSE, TTL as INVITATION_TTL
+from .card_assignments import _load, _pack, _time
 from .card_delivery import ProtectedCardDelivery
+from .ib import IBChanges
 from .contract_version import V2, fixture_contract
 from .session_security import COOKIE, SessionSecurity, TOKEN, cookie_header, clear_cookie_header
 
 FIXTURE_V2_COOKIE = "__Host-ltm_portal_fixture_v2"
+_DESKTOP_INVITE = "account.invite"
 
 
 @dataclass(frozen=True, repr=False)
@@ -121,11 +124,12 @@ class _FixtureV2AuthTransport(ContentTransport):
 
     _AUTH_OPERATIONS = frozenset(("bootstrap.begin", "bootstrap.confirm", PURPOSE,
                             "auth.options", "auth.complete", "session.logout", "session.rotate"))
-    _CARD_OPERATIONS = frozenset(("cards.available", "cards.mine", "cards.detail", "cards.claim",
-                                  "loans.retain", "loans.return"))
+    _CARD_OPERATIONS = frozenset(("cards.available", "cards.mine", "cards.detail", "cards.s12",
+                                  "cards.claim", "loans.retain", "loans.return"))
 
-    def __init__(self, channel, *, monotonic=None):
-        require(type(channel) is _FixtureV2Channel)
+    def __init__(self, channel, *, monotonic=None, synthetic_ib_display=False):
+        require(type(channel) is _FixtureV2Channel and type(synthetic_ib_display) is bool
+                and (not synthetic_ib_display or channel.inbox._synthetic_ib_enabled))
         self._channel = channel
         self._db = channel.owner.db
         self._active = channel.keys
@@ -138,16 +142,26 @@ class _FixtureV2AuthTransport(ContentTransport):
         self._b11 = _GuardedV2Sessions(channel, monotonic=monotonic)
         self._journal = ReplayJournal(self._db)
         self._approved_invitation = None
+        self._desktop_invitation = None
         accounts = self._b11._authority
         self._invitations = Invitations(self._db, accounts,
                                         verify_admin=self._matches_fixture_invitation,
                                         clock=self._clock)
         # Use the exact guarded C17/D21 material provider, including its
-        # envelope shape. Only the closed card allowlist is wired, never IB.
-        api = channel.inbox._api(self._db, accounts, channel.source, material=True)
+        # envelope shape. Only the closed fixture allowlist can be wired.
+        permitted = self._CARD_OPERATIONS
+        if synthetic_ib_display:
+            # Explicitly opted-in fictional own-card read only: no edits,
+            # references, case submissions, IB PDFs, or production switch.
+            api = IBChanges(self._db, accounts, authority=channel.source,
+                stream_id=channel.inbox.portal_stream, clock=self._clock, synthetic_ib_enabled=True,
+                authoritative_snapshots=True, synthetic_ib_display=True)
+            permitted = permitted | {"ib.entries"}
+        else:
+            api = channel.inbox._api(self._db, accounts, channel.source, material=True)
         require(isinstance(api, ProtectedCardDelivery))
         routes = api.routes()
-        self._routes = {operation: routes[operation] for operation in self._CARD_OPERATIONS}
+        self._routes = {operation: routes[operation] for operation in permitted}
         self._b11._authority = api
         self._auth = PasskeyAuth(self._db, origin=self._origin, rp_id=PRIVATE_FIXTURE_RP,
                                  verify_grant=self._invitations.verify_grant,
@@ -168,7 +182,39 @@ class _FixtureV2AuthTransport(ContentTransport):
     def _matches_fixture_invitation(self, decision):
         # The test launcher selected one exact decision; this is not proof of
         # F33 Desktop administration or delivery. Nothing in HTTP can call it.
-        return type(decision) is Decision and decision == self._approved_invitation
+        if type(decision) is not Decision or decision != self._approved_invitation:
+            return False
+        if self._desktop_invitation is not None:
+            verify = getattr(self._channel.source, "verify_invitation_event", None)
+            return callable(verify) and verify(self._desktop_invitation, latest=True) is True
+        return True
+
+    def _issue_committed_desktop_invitation(self, raw):
+        """Mint one local test token from an exact already-committed bound Desktop event."""
+        require(self._approved_invitation is None)
+        event = _load(raw)
+        require(_pack(event) == raw and event["event_type"] == _DESKTOP_INVITE)
+        data = event["payload"]
+        with self._b11._transaction(None, self._origin):
+            installation, epoch = self._b11._instance()
+            verified = self._db.execute("""SELECT e.stream_sequence,r.envelope_sha256
+                FROM events e JOIN c16_receipts r ON e.event_id=r.event_id
+                JOIN d21_inbox d ON d.event_id=e.event_id AND d.sequence=e.stream_sequence
+                  AND d.envelope_sha256=r.envelope_sha256
+                WHERE e.event_id=? AND e.event_type=? AND e.installation_id=? AND e.peer_id=?
+                  AND e.security_epoch_id=? AND e.stream_id=?""",
+                (event["event_id"], _DESKTOP_INVITE, self._channel.inbox.binding.desktop_id,
+                 installation, epoch, self._channel.inbox.desktop_stream)).fetchone()
+            require(verified == (event["stream_sequence"],p.digest(event)))
+            self._desktop_invitation = raw
+            issued, expires = _time(event["occurred_at"]), _time(data["expires_at"])
+            decision = Decision(data["account_id"],data["publisher_id"],installation,epoch,
+                data["auth_revision"],PURPOSE,event["stream_sequence"],
+                int(issued.timestamp()),int(expires.timestamp()))
+            self._approved_invitation = decision
+            invitation, deadline = self._invitations._issue_locked(decision)
+            self._b11._guard_checks.append(lambda: min(deadline,self._invitations._authorize(decision)))
+        return invitation
 
     def _issue_fixture_invitation(self, account_id):
         """One local token for an existing, currently authorized paired test account."""

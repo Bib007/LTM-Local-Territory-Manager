@@ -66,3 +66,61 @@ def create_fixture_v2_content_app(transport):
             return denied()
 
     return app
+
+
+def create_fixture_v2_trial_app(transport, *, account_id, bundle):
+    """Fixed fictional login/card shell. Its trusted launch pin is never served."""
+    from pathlib import Path
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+    from .content_profile import uuid
+
+    uuid(account_id)
+    if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
+        raise ValueError("An exact locally staged V2 browser bundle is required")
+    app = create_fixture_v2_content_app(transport)
+    frontend = Path(__file__).resolve().parent / "frontend"
+    display = "ib.entries" in transport._routes
+
+    @app.get("/")
+    async def index():
+        return HTMLResponse("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private fictional LTM V2 trial</title><link rel="stylesheet" href="/portal.css">
+<script type="module" src="/fixture-v2-start.mjs"></script>
+</head><body><main class="frame content">
+<p>Private fictional trial. Do not enter real names or addresses.</p>
+<p id="fixture-state">Open the exact private URL supplied by the test launcher.</p>
+<section class="panel" id="login"></section>
+</main></body></html>""")
+
+    @app.get("/fixture-v2-sign-in")
+    async def sign_in():
+        # This is public descriptor metadata inside a private loopback app,
+        # not a trust root, passkey proof, invitation or session secret.
+        return JSONResponse({"descriptor":transport.descriptor(), "account_id":account_id,
+                             "synthetic_ib_display":display})
+
+    @app.get("/crypto.mjs")
+    async def crypto():
+        return Response(bundle, media_type="text/javascript")
+
+    assets = {"/fixture-v2-start.mjs": ("fixture-v2-start.mjs","text/javascript"),
+              "/login.mjs": ("portal-login.mjs","text/javascript"),
+              "/passkey.mjs": ("passkey.mjs","text/javascript"),
+              "/s12-front.mjs": ("s12-front.mjs","text/javascript"),
+              "/portal.css": ("portal.css","text/css")}
+    if display:
+        assets["/protected-ib-list.mjs"] = ("protected-ib-list.mjs","text/javascript")
+
+    # Capture an exact file and MIME per route. Never resolve a request path
+    # to an arbitrary file, and do not expose fixture artifacts or secrets.
+    def serve(name, media):
+        async def route():
+            return FileResponse(frontend/name, media_type=media)
+        return route
+
+    for url, (name, media) in assets.items():
+        app.add_api_route(url,serve(name,media),methods=["GET"])
+    return app

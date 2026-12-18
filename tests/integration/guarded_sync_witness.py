@@ -168,6 +168,34 @@ class CommittedSource:
                 and event["payload"]["account_id"] == command.account_id
                 and event["payload"]["auth_revision"] == command.revision)
 
+    def verify_invitation_event(self,raw,*,latest=False):
+        self.check()
+        event = self.events.get(raw)
+        if (event is None or event["event_type"] != "account.invite"
+                or event["event_id"] not in self.snapshot["directory_admin"]):
+            return False
+        invite = event["payload"]
+        account = invite["account_id"]
+        if (account,invite["publisher_id"]) not in self._accounts:
+            return False
+        prior = [candidate for candidate in self.events.values()
+                 if candidate["stream_sequence"] < event["stream_sequence"]
+                 and candidate["event_type"] in ("authorization.snapshot","authorization.revoke","account.disable")
+                 and candidate["payload"]["account_id"] == account]
+        if not prior or prior[-1]["event_type"] != "authorization.snapshot":
+            return False
+        auth = prior[-1]["payload"]
+        if (auth["publisher_id"] != invite["publisher_id"] or auth["auth_revision"] != invite["auth_revision"]
+                or auth["role"] != "publisher" or auth["enabled"] is not True
+                or invite["expires_at"] > auth["expires_at"]):
+            return False
+        if latest and any(candidate["stream_sequence"] > event["stream_sequence"]
+                          and candidate["event_type"] in ("authorization.snapshot","authorization.revoke",
+                                                           "account.disable","account.invite")
+                          and candidate["payload"]["account_id"] == account for candidate in self.events.values()):
+            return False
+        return True
+
     def verify_group_projection(self,raw):
         self.check()
         event = self.events.get(raw)

@@ -1,6 +1,7 @@
 """Private D66 directory publishers for an explicitly provisioned D20 fixture."""
 import json
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from desktop_outbox import DesktopOutbox, checked_uuid, require
@@ -8,6 +9,7 @@ from profile_accounts import ProfileAccounts
 from portal_statistics import congregation_projection
 
 STATISTICS = "congregation.statistics.project"
+INVITE = "account.invite"
 
 
 SCHEMA = """CREATE TABLE main.d66_directory_groups (
@@ -86,9 +88,33 @@ def _account(store, kind, account_id, events, now):
     return data
 
 
+def _invite(store, account_id, events, now):
+    row = store.db.execute("SELECT local_publisher_id,publisher_id FROM main.d20_accounts WHERE account_id=?",
+                           (account_id,)).fetchone()
+    require(row is not None)
+    local_id, publisher_id = row
+    require(store.require("publishers",local_id)["name"].startswith("TEST-"))
+    decisions = [event for event in events
+                 if event["event_type"] in ("authorization.snapshot","authorization.revoke","account.disable")
+                 and event["payload"]["account_id"] == account_id]
+    require(bool(decisions) and decisions[-1]["event_type"] == "authorization.snapshot")
+    authority = decisions[-1]["payload"]
+    require(authority["publisher_id"] == publisher_id and authority["enabled"] is True
+            and authority["role"] == "publisher")
+    expiry = min(datetime.fromisoformat(authority["expires_at"].replace("Z","+00:00")),
+                 now+timedelta(seconds=60))
+    require(now < expiry)
+    for event in reversed(events):
+        if event["event_type"] == INVITE and event["payload"]["account_id"] == account_id:
+            require(event["payload"]["expires_at"] <= _time(now))
+            break
+    return dict(account_id=account_id,publisher_id=publisher_id,auth_revision=authority["auth_revision"],
+                invitation_id=str(uuid4()),expires_at=_time(expiry))
+
+
 def publish(store, accounts, token, *, kind, target_id=None):
     """Derive one event from current locked Desktop records and stable mappings."""
-    require(kind in ("group.status.project","authorization.snapshot","account.disable",STATISTICS))
+    require(kind in ("group.status.project","authorization.snapshot","account.disable",STATISTICS,INVITE))
     if kind == STATISTICS:
         require(target_id is None)
     else:
@@ -111,6 +137,8 @@ def publish(store, accounts, token, *, kind, target_id=None):
                              if event["event_type"] == STATISTICS]
                 payload = congregation_projection(store,statistics_revision=max(revisions,default=0)+1,
                     as_of=now.astimezone(ZoneInfo("Europe/Copenhagen")).date(),projection_version="1.0.0")
+            elif kind == INVITE:
+                payload = _invite(store,target_id,events,now)
             else:
                 payload = (_group(store,target_id,events,now) if kind == "group.status.project"
                            else _account(store,kind,target_id,events,now))

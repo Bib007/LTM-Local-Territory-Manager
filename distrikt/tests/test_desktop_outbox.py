@@ -26,7 +26,7 @@ SUPPORTED = sys.platform.startswith("linux") and all(importlib.util.find_spec(na
 
 def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None,
               inbound=False, contract_version='1.0.0', reconciliation=False, ib_front=None,
-              directory_groups=(), publisher_ids=None, ib_addresses=()):
+              directory_groups=(), publisher_ids=None, ib_addresses=(), ib_entries=()):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
     store.db.executescript(SCHEMA)
     if delivery is not None:
@@ -81,6 +81,14 @@ def provision(store, cards, projected=(), *, identity=None, account_mappings=Non
         assert ib_front is not None
         store.db.executescript("".join(TABLES.values()))
         store.db.executemany("INSERT INTO d66_ib_addresses VALUES(?,?,?,?)",ib_addresses)
+    for local_card, address_id, ib_date in ib_entries:
+        # Seed explicitly approved synthetic read examples before sealing
+        # the initial Desktop state. Do not write to a provisioned fixture.
+        assert any(row[:2] == (local_card,address_id) for row in ib_addresses)
+        card_id, = store.db.execute("SELECT card_id FROM main.d20_cards WHERE local_id=?",
+                                    (local_card,)).fetchone()
+        store.db.execute("INSERT INTO main.d66_ib_entries VALUES(?,?,1,?,?,NULL,0)",
+                         (new_uuid(),card_id,ib_date,address_id))
     first = initial_state(store.db, *(identity if identity is not None else
                                       (new_uuid() for _ in range(4))),contract_version=contract_version)
     store.db.execute("INSERT INTO main.d20_state VALUES(1,?)", (canonical(first).decode(),))

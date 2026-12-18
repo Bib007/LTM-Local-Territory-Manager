@@ -7,7 +7,7 @@ const V1 = Object.freeze(['ltm-content-v1', '1.0.0', '/v1/content']);
 const FIXTURE_V2 = Object.freeze(['ltm-content-fixture-v2', '2.0.0', '/fixture/v2/content']);
 const fixtureV2Operations = new Set(('bootstrap.begin bootstrap.confirm auth.options auth.complete '+
   'auth.invitation.verify session.rotate session.logout cards.available cards.mine cards.detail '+
-  'cards.claim loans.retain loans.return').split(' '));
+  'cards.s12 cards.claim loans.retain loans.return ib.entries').split(' '));
 const B2P = 'browser_to_portal', P2B = 'portal_to_browser', LIMIT = 65536, TTL = 30;
 const fields = 'profile contract_version origin installation_id security_epoch_id direction client_id client_signing_kid client_encryption_kid server_signing_kid server_encryption_kid sender_id recipient_id key_id session_id auth_revision endpoint operation operation_id request_id nonce_id reply_to issued_at expires_at csrf payload_sha256 payload'.split(' ');
 const descriptorFields = 'profile contract_version origin installation_id security_epoch_id signing_jwk encryption_jwk signing_kid encryption_kid'.split(' ');
