@@ -86,7 +86,7 @@ def browser_bundle():
     return result.stdout
 
 
-def start(profile, *, https=False, portal_login=False):
+def start(profile, *, https=False, portal_login=False, portal_ib=False):
     import uvicorn
     from portal.app import create_app
     from portal.config import PortalConfig
@@ -143,9 +143,9 @@ def start(profile, *, https=False, portal_login=False):
         if portal_login:
             from portal import content_profile
             from portal.fixture_login import local_fixture_login
-            login = stack.enter_context(local_fixture_login(config, with_card=True))
+            login = stack.enter_context(local_fixture_login(config, with_card=True, with_ib=portal_ib))
             descriptor = login.transport.descriptor()
-            info.update(portal_login=True, portal_invitation=login.invitation,
+            info.update(portal_login=True, portal_ib=login.has_ib, portal_invitation=login.invitation,
                         portal=descriptor["origin"] + "/#fixture-key=" + content_profile.digest(descriptor))
             app = create_app(config=config, synthetic_login=login, synthetic_bundle=bundle)
         else:
@@ -173,7 +173,10 @@ if __name__ == "__main__":
     parser.add_argument("--fixture", choices=("small", "load"), default="load")
     parser.add_argument("--https", action="store_true", help="Use ephemeral loopback Portal HTTPS")
     parser.add_argument("--portal-login", action="store_true", help="Enable only the fictional publisher's passkey flow")
+    parser.add_argument("--portal-ib", action="store_true", help="Enable protected fictional IB on the test card")
     args = parser.parse_args()
+    if args.portal_ib and not args.portal_login:
+        parser.error("--portal-ib requires --portal-login")
     if args.portal_login and not args.https:
         parser.error("--portal-login requires --https")
-    start(args.fixture, https=args.https, portal_login=args.portal_login)
+    start(args.fixture, https=args.https, portal_login=args.portal_login, portal_ib=args.portal_ib)

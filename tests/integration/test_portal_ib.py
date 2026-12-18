@@ -49,7 +49,8 @@ class Setup(c17.Setup):
         return IBChanges(db,self.accounts(db),authority=source,stream_id=self.pstream,
                          clock=self.clock,synthetic_ib_enabled=self.enabled,
                          synthetic_ib_display=getattr(self,"display_enabled",False),
-                         synthetic_ib_edit=getattr(self,"edit_enabled",False))
+                         synthetic_ib_edit=getattr(self,"edit_enabled",False),
+                         synthetic_ib_case_list=getattr(self,"case_list_enabled",False))
 
     def today(self):
         return self.clock().astimezone(ZoneInfo("Europe/Copenhagen")).date()
@@ -252,6 +253,25 @@ class IBTests(unittest.TestCase):
         self.f.api=self.f.service(self.f.db,self.f.source)
         self.bind()
         self.reject("ib.delete.requests",self.body(entry_ref=ref))
+
+    def test_synthetic_own_case_counts_after_fresh_sign_in(self):
+        self.reject("ib.cases.mine", self.binding)
+        self.f.display_enabled = self.f.case_list_enabled = True
+        self.f.api = self.f.service(self.f.db,self.f.source)
+        self.bind()
+        self.assertEqual(self.client.send("ib.cases.mine",self.binding),{"statuses":[]})
+        receipt = self.client.send("ib.note.requests",self.note())
+        self.assertTrue(receipt["accepted"])
+        self.assertEqual(self.client.send("session.logout",{}),{"closed":True})
+        self.client = c16.Client(self.fixture).login()
+        actual = self.client.send("ib.cases.mine",self.binding)
+        self.assertEqual(actual,{"statuses":[{"status":"pending_admin","count":1}]})
+        self.assertNotIn(receipt["case_id"],str(actual))
+        self.assertNotIn(NOTE,str(actual))
+        self.reject("ib.cases.mine",dict(self.binding,case_id=receipt["case_id"]))
+        self.fixture.a,self.fixture.pub = self.f.a2,self.f.pub2
+        other = c16.Client(self.fixture).login()
+        self.reject("ib.cases.mine",self.binding,client=other)
 
     def case(self, case):
         return self.client.send("ib.cases",dict(self.binding,case_id=case))
