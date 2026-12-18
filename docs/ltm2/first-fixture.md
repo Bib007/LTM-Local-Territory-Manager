@@ -89,3 +89,8 @@ administrator; startprøven har endnu ingen Desktop-behandling af dem.
 S-12-bagsiden er fortsat lukket. Den almindelige IB-indstilling forbliver
 slået fra, også når den beskyttede prøve er valgt. Brug ikke faktiske
 adresser eller noter.
+
+Du kan logge ud, logge ind igen og vælge **Hent mine sagers status** på
+samme aktive kort. Listen viser kun antal pr. status for dine egne fiktive
+sager, ingen noter eller sagsnumre. Efter aflevering er dette kort og dets
+sagsoversigt ikke længere tilgængelige i prøven.

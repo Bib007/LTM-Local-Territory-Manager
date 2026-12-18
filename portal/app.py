@@ -130,6 +130,10 @@ def create_app(*, mode=None, profile="small", config=None, peer_listener=None,
             async def fixture_ib_list():
                 return FileResponse(FRONTEND / "protected-ib-list.mjs", media_type="text/javascript")
 
+            @app.get("/ib-case-summary.mjs")
+            async def fixture_ib_cases():
+                return FileResponse(FRONTEND / "ib-case-summary.mjs", media_type="text/javascript")
+
             @app.get("/ib-note.mjs")
             async def fixture_ib_note():
                 return FileResponse(FRONTEND / "ib-note.mjs", media_type="text/javascript")

@@ -178,11 +178,12 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, editIb=false, renderS12=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, renderS12=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
       || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
+      || (mountIbCases !== null && (typeof mountIbCases !== 'function' || !mountIbList))
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
       || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof showAvailable !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
@@ -245,6 +246,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       ${renderS12 ? '<button type="button" data-front hidden></button><div data-front-view role="status"></div>' : ''}
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
+      ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
     </section>` : ''}
     ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
       <h2 id="territory-action-title" tabindex="-1"></h2>
@@ -285,13 +287,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function resizeMap(large) {
     pointers.clear();
     if(large) {
-      clearFront();ibPanel?.clear();
+      clearFront();ibPanel?.clear();ibCases?.clear();
       mapDialog.append(mapBody);
       mapDialog.showModal();
     } else {
       mapDialog.close();
       mapDialog.after(mapBody);
-      if(mapState==='ready' && mapRow?.type==='digital') ibPanel?.setCard(mapRow.binding);
+      if(mapState==='ready' && mapRow?.type==='digital') {ibPanel?.setCard(mapRow.binding);ibCases?.setCard(mapRow.binding);}
     }
     paintMap();
     mapSize.focus({preventScroll:true});
@@ -309,6 +311,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const ibPanel=mountIbList ? mountIbList(q('[data-map-ib]'),{read:readMapIb,edit:editIb?sendMapNote:null}) : null;
   const ibNote=mountIbNote ? mountIbNote(q('[data-map-note]'),{send:sendMapNote}) : null;
   const ibAddress=mountIbNote ? mountIbNote(q('[data-map-address]'),{send:sendMapNote,addressMode:true}) : null;
+  const ibCases=mountIbCases ? mountIbCases(q('[data-map-ib-cases]'),
+    {read:(binding,signal)=>readMapIb(binding,signal,'ib.cases.mine')}) : null;
   async function sendMapNote(operation,fields) {
     const allowed=['ib.note.requests','ib.address.reports','ib.cases'];
     if(editIb) allowed.push('ib.date.requests','ib.delete.requests');
@@ -325,13 +329,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       return result;
     } finally { if(mapRead===request){mapRead=null;if(!disposed) paintMap();} }
   }
-  async function readMapIb(binding, signal) {
+  async function readMapIb(binding, signal, operation='ib.entries') {
     if (disposed || stage!=='confirmed' || !client || mapState!=='ready' ||
-        mapRow?.type!=='digital' || !mapRow.binding || mineRead || mapRead || actionRead ||
+        mapRow?.type!=='digital' || !mapRow.binding || mineRead || mapRead || availableRead || actionRead || mapDialog.open ||
         actionDraft || signal.aborted || !mapKeys.every(key=>binding[key]===mapRow.binding[key]))
       throw new Error('Unconfirmed IB context');
     const current=client, row=mapRow, version=mapVersion;
-    const read=Promise.resolve().then(()=>current.send('ib.entries',row.binding,undefined,signal));
+    const read=Promise.resolve().then(()=>current.send(operation,row.binding,undefined,signal));
     mapRead=read;paintMap();
     try {
       const result=await read;
@@ -393,6 +397,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     ibNote?.setBlocked(!!mapRead);
     ibNote?.setLanguage(document.documentElement.lang);
     ibPanel?.setLanguage(document.documentElement.lang);
+    ibCases?.setLanguage(document.documentElement.lang);
     map.querySelectorAll('[data-map-copy]').forEach(el=>{el.textContent=t[el.dataset.mapCopy];});
     map.hidden=!mapRow||stage!=='confirmed';
     mapTitle.textContent=mapRow?t.title+' · '+mapRow.number:t.title;
@@ -426,7 +431,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
     if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
-    ibAddress?.clear();ibNote?.clear();clearFront();mapVersion++; mapAbort?.abort();ibPanel?.clear();
+    ibAddress?.clear();ibNote?.clear();clearFront();mapVersion++; mapAbort?.abort();ibPanel?.clear();ibCases?.clear();
     mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
@@ -449,7 +454,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const geometry=projectTerritory(detail.boundary_simplified);
       if(!geometry) throw new Error('Unavailable map');
       path=geometry.outline;mapCenter=geometry.center;mapState='ready';
-      if(row.type==='digital'){ibPanel?.setCard(row.binding);ibNote?.open();ibAddress?.open(detail.addresses);}
+      if(row.type==='digital'){ibPanel?.setCard(row.binding);ibCases?.setCard(row.binding);ibNote?.open();ibAddress?.open(detail.addresses);}
     } catch { if(live()) mapState='error'; }
     finally {
       clearTimeout(limit);
@@ -925,7 +930,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   return () => {
-    disposed = true; showForm(false); drop();ibPanel?.dispose();ibNote?.dispose();ibAddress?.dispose();
+    disposed = true; showForm(false); drop();ibPanel?.dispose();ibCases?.dispose();ibNote?.dispose();ibAddress?.dispose();
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);
     window.removeEventListener('pageshow', returned);

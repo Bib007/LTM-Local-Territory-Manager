@@ -93,7 +93,7 @@ def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until
         from .ib import IBChanges
         service = IBChanges(db, accounts, authority=proof, stream_id=p_stream,
                             synthetic_ib_enabled=True, synthetic_ib_display=True,
-                            synthetic_ib_edit=True)
+                            synthetic_ib_edit=True, synthetic_ib_case_list=True)
     else:
         service = ProtectedCardDelivery(db, accounts, authority=proof, stream_id=p_stream)
     db.execute("BEGIN IMMEDIATE")
