@@ -69,6 +69,14 @@ class ProposalTransportTests(unittest.TestCase):
         self.denied(client.send(OP,body,**ids))
         self.assertEqual(f.count("e69_publisher_proposals"),0)
 
+    def test_name_must_fit_desktop_without_truncation(self):
+        f,client=self.client()
+        self.denied(client.send(OP,dict(self.body(),name="ø"*101)))
+        self.assertEqual(f.count("e69_publisher_proposals"),0)
+        receipt=client.send(OP,dict(self.body(),name="ø"*100))
+        self.assertEqual(receipt["status"],"pending_desktop")
+        self.assertEqual(f.db.execute("SELECT name FROM e69_publisher_proposals").fetchone()[0],"ø"*100)
+
     def test_off_and_non_group_roles_cannot_submit(self):
         for restriction in ({"enabled":False},{"role":"publisher"},{"role":"administrator"}):
             with self.subTest(restriction=restriction):
