@@ -100,7 +100,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
             result = self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
             self.assertTrue(all(call.args[0] == self.server.server_address for call in network.call_args_list))
         self.assertEqual(result['result'], {'state': 'setup'})
-        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], {'state': 'setup'})
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], {'state': 'setup', 'origin': ''})
         self.assertNotIn('portal_opt_in', self.state(self.admin)['settings'])
         self.assertNotIn('portal_setup', self.state(reader)['settings'])
         self.assertEqual(self.state(reader)['cards'][0]['id'], self.card)
@@ -109,6 +109,31 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.assertIs(reopened.get('settings', 'config').get('portal_opt_in'), True)
         finally:
             reopened.close()
+
+    def test_f31_portal_address_is_local_setup_only(self):
+        action = 'portal.setup.address'
+        origin = {'origin': 'https://Fictional-Portal.test:443/'}
+        with self.assertRaises(urllib.error.HTTPError) as disabled:
+            self.change(self.admin, self.state(self.admin), action, origin)
+        self.assertEqual(disabled.exception.code, 400)
+        self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+        for value in ('http://fictional.test', 'https://fictional.test/settings',
+                      'https://fictional.test:0', 'https://fictional.test?x=1',
+                      'https://fictional.test/#top', 'https://[::1]junk'):
+            with self.subTest(value=value), self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.change(self.admin, self.state(self.admin), action, {'origin': value})
+            self.assertEqual(invalid.exception.code, 400)
+        reader, _, _ = self.reader(['settings.manage', 'cards.view'])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.change(reader, self.state(reader), action, origin)
+        self.assertEqual(denied.exception.code, 403)
+        with patch('socket.create_connection', wraps=socket.create_connection) as network:
+            result = self.change(self.admin, self.state(self.admin), action, origin)
+            self.assertTrue(all(call.args[0] == self.server.server_address for call in network.call_args_list))
+        expected = {'state': 'setup', 'origin': 'https://fictional-portal.test'}
+        self.assertEqual(result['result'], expected)
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'], expected)
+        self.assertNotIn('portal_setup', self.state(reader)['settings'])
 
     def test_promoted_tools_keep_access_controls_in_both_channels(self):
         reader, role, account = self.reader(['cards.view'])

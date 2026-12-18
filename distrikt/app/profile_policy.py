@@ -115,7 +115,7 @@ GROUPS={
  ('cards.view','ib.view','ib.bulk'):'ib.bulk.preview ib.bulk.apply ib.global.preview ib.global.apply',
  ('cards.view','ib.view','ib.import'):'setup.ib.inspect setup.ib.preview setup.ib.apply',
  ('settings.manage',):'settings.save split.suggestion.ignore split.suggestion.restore setup.onboarding.save setup.onboarding.task setup.defaults',
- ('settings.manage','users.manage','roles.manage'):'portal.setup.enable',
+ ('settings.manage','users.manage','roles.manage'):'portal.setup.enable portal.setup.address',
  ('print.profiles',):'print.profile.save',
  ('areas.manage',):'area.save area.delete area.numbering.preview area.numbering.save',
  ('views.manage',):'filter.save filter.delete',
@@ -262,6 +262,8 @@ def state_for(raw,user):
         result['settings']['portal_setup'] = {
             'state': 'setup' if raw['settings'].get('portal_opt_in') is True else 'disabled',
         }
+        if raw['settings'].get('portal_opt_in') is True:
+            result['settings']['portal_setup']['origin'] = raw['settings'].get('portal_browser_origin', '')
     if 'sharing.manage' in p:result['settings']['drive_map_transparency']=raw['settings'].get('drive_map_transparency',70)
     # Congregation-facing terms and folder workflow are visible to all card readers,
     # including restricted desk accounts, without granting settings.manage.

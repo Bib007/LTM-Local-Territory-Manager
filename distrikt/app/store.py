@@ -577,7 +577,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 previous_note=self.get('notes',data.get('id')) if note_action else None
                 if not task_visible(previous_note,review.actor if review else None):
                     raise PermissionError('Du har ikke rettighed til denne handling.')
-                if action == 'portal.setup.enable' and not (review and review.actor):
+                if action in ('portal.setup.enable', 'portal.setup.address') and not (review and review.actor):
                     raise PermissionError('Kun en administrator med brugerprofil kan aktivere Portal.')
                 if review:data=review.prepare(self,action,data)
                 if action == 'followup.ignore':
@@ -1106,6 +1106,19 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             # This command changes only local configuration. D19 pairing and
             # connection rights must not be inferred from this result.
             return {'state': 'setup'}
+        if action == 'portal.setup.address':
+            from portal_setup import browser_origin
+            config = dict(self.require('settings', 'config'))
+            if config.get('portal_opt_in') is not True:
+                raise ValueError('Aktivér Portal før opsætning.')
+            if type(data) is not dict or set(data) != {'origin'}:
+                raise ValueError('Angiv en HTTPS-adresse til Portal uden sti eller login.')
+            # This is presentation configuration only. It is never dialed.
+            origin = browser_origin(data['origin'])
+            if config.get('portal_browser_origin') != origin:
+                config['portal_browser_origin'] = origin
+                self.put('settings', config)
+            return {'state': 'setup', 'origin': origin}
         if action == 'settings.save':
             c = dict(self.require('settings', 'config'))
             if 'address_provider' in data:
