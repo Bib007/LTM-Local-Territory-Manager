@@ -533,7 +533,8 @@ class SyntheticInbox:
         """Shared D21 transaction/guard path; no caller SQL or callback."""
         ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
         require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain")
-                or (operation == "group_status" and self.binding.contract_version == V2 and connection is not None)
+                or (operation in ("group_status","group_mine")
+                    and self.binding.contract_version == V2 and connection is not None)
                 or (ib_operation and self._synthetic_ib_enabled and connection is not None))
         start = self.registry.clock()
         window = self.registry.deadlines.capture(start,int(start)+5)
@@ -587,7 +588,8 @@ class SyntheticInbox:
                             protected = handler(policy,session,evidence)
                             result = protected.result
                             checks.append(protected.final_check)
-                        elif operation == "group_status":
+                        elif operation in ("group_status","group_mine"):
+                            require((group_id is None) == (operation == "group_mine"))
                             require(db.execute("PRAGMA user_version").fetchone()[0] >= 22)
                             result = sync_directory.group_status(api,session,group_id,checks)
                         else:

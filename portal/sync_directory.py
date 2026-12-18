@@ -166,12 +166,17 @@ class _GroupAuthority:
 def group_status(api, session, group_id, checks):
     authority = _GroupAuthority(api)
     policy = AccessPolicy(api._db,authority,clock=api._clock)
-    result = policy.group_status(session,group_id)
+    def read():
+        if group_id is None:
+            return policy.own_group_status(session)
+        return policy.group_status(session,group_id)
+
+    result = read()
     proofs = tuple(authority.proofs)
 
     def final():
         authority.proofs.clear()
-        require(policy.group_status(session,group_id) == result)
+        require(read() == result)
         return api._fresh_all((*proofs,*authority.proofs))
 
     checks.append(final)

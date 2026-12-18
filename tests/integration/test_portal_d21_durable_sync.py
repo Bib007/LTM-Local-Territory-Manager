@@ -2255,6 +2255,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             return self.inbox.domain("group_status",connection=self.server,source=source,
                                      session=session,group_id=group_id)
 
+        def mine(source,session,**kwargs):
+            return self.inbox.domain("group_mine",connection=self.server,source=source,
+                                     session=session,**kwargs)
+
         self.stage(self.physical)
         source = self.witness()
         self.deliver(source,self.exchange(source,1,1),adopt=True)
@@ -2278,7 +2282,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 with self.assertRaises(AccessDenied):
                     group(source,group_id,session)
             verify.assert_not_called()
-        roster = group(source,first,assistant)
+        with self.assertRaises(AccessDenied):
+            mine(source,assistant,group_id=second)
+        with self.assertRaises(AccessDenied):
+            mine(source,self.session(1))
+        roster = mine(source,assistant)
+        self.assertEqual(roster,group(source,first,assistant))
         self.assertEqual(len(roster),count_first)
         own = next(member for member in roster if member["publisher_id"] == assistant.publisher_id)
         self.assertEqual(set(own),{"publisher_id","display_name","group_id","loans"})
@@ -2301,7 +2310,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             group(source,first,assistant)
         with self.assertRaises(AccessDenied):
             group(source,first,mover)
-        self.assertEqual(len(group(source,second,mover)),count_second+1)
+        with self.assertRaises(AccessDenied):
+            mine(source,assistant)
+        self.assertEqual(mine(source,mover),group(source,second,mover))
+        self.assertEqual(len(mine(source,mover)),count_second+1)
 
         publish("account.disable",account_id)
         source = self.witness()
@@ -2314,6 +2326,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         for session in (mover,replace(mover,auth_revision=4)):
             with self.assertRaises(AccessDenied):
                 group(source,second,session)
+            with self.assertRaises(AccessDenied):
+                mine(source,session)
         with self.assertRaises(OutboxQuarantined):
             publish("authorization.snapshot",account_id)
 

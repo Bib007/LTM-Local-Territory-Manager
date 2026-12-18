@@ -466,6 +466,11 @@ class AccessPolicy:
         # Strict Desktop predicate: the deadline day itself is not overdue.
         return as_of > deadline
 
+    def own_group_status(self, session):
+        # Resolve membership from current, validated authority, not a request ID.
+        auth, _ = self._actor(session)
+        return self.group_status(session, auth.group_id)
+
     def group_status(self, session, group_id):
         auth, instance, data = self._group(session, group_id)
         as_of = day(data["as_of"])
