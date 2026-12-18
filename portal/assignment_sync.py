@@ -23,7 +23,7 @@ EVENT_TYPES = frozenset(("reservation.freeze", "card.projection.upsert",
                          "projection.invalidate", "digital.revoke", "reservation.fence",
                          "reservation.release", "physical.retain.result"))
 D66_EVENT_TYPES = frozenset(("ib.case.result", "authorization.snapshot", "authorization.revoke",
-                            "account.disable", "group.status.project", "congregation.statistics.project"))
+                            "account.disable", "account.invite", "group.status.project", "congregation.statistics.project"))
 IDENTITY = ("installation_id", "peer_id", "security_epoch_id", "contract_version")
 REVISIONS = ("generation", "card_revision", "loan_revision", "cycle_revision", "auth_revision")
 

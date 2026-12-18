@@ -13,7 +13,7 @@ VERSION = "2.0.0"
 ENDPOINT = "/fixture/v2/content"
 _OPERATIONS = frozenset(("bootstrap.begin", "bootstrap.confirm", "auth.options", "auth.complete",
     "auth.invitation.verify", "session.rotate", "session.logout", "cards.available", "cards.mine",
-    "cards.detail", "cards.claim", "loans.retain", "loans.return"))
+    "cards.detail", "cards.s12", "cards.claim", "loans.retain", "loans.return", "ib.entries"))
 _ORIGIN = re.compile(r"https://" + re.escape(PRIVATE_FIXTURE_RP) + r":([1-9][0-9]{3,4})\Z")
 
 

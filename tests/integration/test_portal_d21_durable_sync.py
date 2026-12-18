@@ -62,8 +62,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
         lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
         self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_paired_v2_passkey_and_card_"))
-        ib_updates = self._testMethodName.startswith("test_d66_c65_r2_")
-        self.directory_enabled = self._testMethodName.startswith("test_d66_directory_")
+        ib_updates = self._testMethodName.startswith(
+            ("test_d66_c65_r2_", "test_d66_paired_v2_passkey_and_card_synthetic_ib_"))
+        self.desktop_invite_fixture = self._testMethodName.startswith(
+            ("test_d66_paired_v2_passkey_and_card_desktop_",
+             "test_d66_paired_v2_passkey_and_card_synthetic_ib_loopback_"))
+        self.directory_enabled = self.desktop_invite_fixture or self._testMethodName.startswith("test_d66_directory_")
         self.CONTRACT_VERSION = "2.0.0" if lifecycle or self._testMethodName.startswith("test_d23_v2_") else "1.0.0"
         if self._testMethodName == "test_d23_v2_service_year_split_return_delayed_sync":
             instant = datetime(date.today().year-1,8,31,21,59,50,tzinfo=timezone.utc)
@@ -107,7 +111,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 fixture_data = generate("small")
                 directory_groups = [(group["group_id"],group["label"],120) for group in fixture_data["groups"]]
                 groups = {group[0]:group[1] for group in directory_groups}
-                person.update(group=directory_groups[0][1],group_role="assistant",contact_phone="+4512345678")
+                person.update(group=directory_groups[0][1],contact_phone="+4512345678")
+                if not (self.desktop_invite_fixture or self._testMethodName.startswith("test_d66_directory_invitation_")):
+                    person["group_role"] = "assistant"
                 for publisher in fixture_data["publishers"][1:]:
                     values = dict(name=publisher["label"],group=groups[publisher["group_id"]])
                     if publisher["publisher_id"] == self.accounts[1][1]:
@@ -137,7 +143,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 contract_version=self.CONTRACT_VERSION,reconciliation=lifecycle,
                 ib_front=static_pdf(b"BT /F1 14 Tf 30 40 Td (TEST-D66) Tj ET\n") if self.ib_enabled else None,
                 directory_groups=directory_groups,publisher_ids=publisher_ids,
-                ib_addresses=[(self.digital,self.ib_address,1,"TEST-D66 Address 1")] if ib_updates else ())
+                ib_addresses=[(self.digital,self.ib_address,1,"TEST-D66 Address 1")] if ib_updates else (),
+                ib_entries=[(self.digital,self.ib_address,date.today().isoformat())]
+                if self._testMethodName.startswith("test_d66_paired_v2_passkey_and_card_synthetic_ib_") else ())
         finally:
             store.close()
         self.store = fixture.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
@@ -1843,19 +1851,36 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertFalse(self.inbox.pending.exists())
 
     def test_d66_paired_v2_passkey_and_card_lifecycle_commits_before_publication(self):
+        self._paired_v2_passkey_and_card_lifecycle()
+
+    def test_d66_paired_v2_passkey_and_card_desktop_invitation_lifecycle(self):
+        self._paired_v2_passkey_and_card_lifecycle(desktop_invitation=True)
+
+    def test_d66_paired_v2_passkey_and_card_synthetic_ib_display(self):
+        self._paired_v2_passkey_and_card_lifecycle(synthetic_ib_display=True)
+
+    def _paired_v2_passkey_and_card_lifecycle(self, *, desktop_invitation=False, synthetic_ib_display=False):
         import asyncio
         import cbor2
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec
         from portal import content_profile as p, fixture_content_v2 as codec
-        from portal.fixture_v2_http import create_fixture_v2_content_app
+        from portal.fixture_v2_http import create_fixture_v2_trial_app
         from portal.content_transport import Reply
         from test_portal_haos_smoke import request as asgi_request
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         self.stage(self.digital,digital=True)
+        if desktop_invitation:
+            accounts = ProfileAccounts(self.root)
+            accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+            session = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+            aid = self.session().account_id
+            publish_directory(self.store,accounts,session,kind="authorization.snapshot",target_id=aid)
+            publish_directory(self.store,accounts,session,kind="account.invite",target_id=aid)
+            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
         source = self.witness()
-        self.deliver(source,self.exchange(source,1,3))
+        self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=desktop_invitation)
         origin = "https://ltm-portal-fixture.test:18443"
         sign, enc = (p.ECKey.generate_key("P-256") for _ in range(2))
         signing, encryption = p.public_jwk(sign), p.public_jwk(enc)
@@ -1868,14 +1893,26 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
         with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
                                       origin=origin) as channel:
-            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks,
+                                            synthetic_ib_display=synthetic_ib_display)
+            self.assertEqual("ib.entries" in wire._routes,synthetic_ib_display)
+            self.assertNotIn("ib.address.reports",wire._routes)
+            self.assertNotIn("ib.delete.requests",wire._routes)
             descriptor = wire.descriptor()
-            app = create_fixture_v2_content_app(wire)
+            app = create_fixture_v2_trial_app(wire,account_id=self.session().account_id,
+                                               bundle=b"// fixture ASGI-only test")
             headers = [(b"host", origin.removeprefix("https://").encode()), (b"origin", origin.encode()),
                        (b"content-type", b"application/jose")]
             def post(path=codec.ENDPOINT, *, peer="127.0.0.1", scheme="https", extra=(), raw=b""):
                 return asyncio.run(asgi_request(app,peer,path,method="POST",
                     headers=[*headers,*extra],body=raw,scheme=scheme))
+            home = asyncio.run(asgi_request(app,"127.0.0.1","/",headers=[headers[0]],scheme="https"))
+            self.assertEqual(home[0],200)
+            self.assertIn(b"/fixture-v2-start.mjs",home[2])
+            metadata = asyncio.run(asgi_request(app,"127.0.0.1","/fixture-v2-sign-in",headers=[headers[0]],scheme="https"))
+            self.assertEqual(json.loads(metadata[2]),{"descriptor":descriptor,
+                "account_id":self.session().account_id,"synthetic_ib_display":synthetic_ib_display})
+            self.assertNotIn(p.digest(descriptor).encode(),metadata[2])
             self.assertEqual(post("/v1/content")[0],404)
             self.assertEqual(post(peer="127.0.0.2")[0],400)
             self.assertEqual(post(scheme="http")[0],400)
@@ -1923,7 +1960,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                             revision=context["auth_revision"],ids=ids)
 
             actor = self.session()
-            invitation = wire._issue_fixture_invitation(actor.account_id)
+            invitation = (wire._issue_committed_desktop_invitation(_pack(source.snapshot["events"][-1]))
+                          if desktop_invitation else wire._issue_fixture_invitation(actor.account_id))
             token, start = bootstrap()
             self.assertEqual(rows("b62_auth_requests"),2)
             self.assertEqual(rows("b62_nonces"),2)
@@ -1995,6 +2033,16 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             card_ref = {name:mine_card[name] for name in detail_keys}
             _, detail = follow(authorized,token,"cards.detail",card_ref)
             self.assertEqual(detail["card_id"],offered["card_id"])
+            _, pdf = follow(authorized,token,"cards.s12",card_ref)
+            self.assertEqual(pdf["card_id"],offered["card_id"])
+            self.assertIn("s12_front",pdf)
+            self.assertNotIn("s12_back",pdf)
+            if synthetic_ib_display:
+                _, private = follow(authorized,token,"ib.entries",card_ref)
+                self.assertEqual(private["state"],"ready")
+                entry, = private["entries"]
+                self.assertEqual(set(entry),{"address","date"})
+                self.assertEqual(entry["address"],"TEST-D66 Address 1")
             _, retained = follow(authorized,token,"loans.retain",
                                  dict(card_ref,idempotency_key=str(uuid4())))
             self.assertTrue(retained["retained"])
@@ -2006,6 +2054,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.assertTrue(returned["closed"])
             _, mine = follow(authorized,token,"cards.mine",{})
             self.assertEqual(mine["assignments"],[])
+            if synthetic_ib_display:
+                _, dismissed = follow(authorized,token,"ib.entries",{name:current[name] for name in detail_keys})
+                self.assertEqual(dismissed["status"],"rejected")
+                self.assertNotIn("TEST-D66 Address 1",json.dumps(dismissed))
             self.assertEqual(rows("c64_outbox"),3)
             self.assertFalse(self.inbox.pending.exists())
 
@@ -2016,7 +2068,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     "SELECT json_extract(envelope,'$.event_type') FROM d23_inbox ORDER BY sequence")]
         self.assertEqual(imported,["digital.claim","digital.retain","digital.return"])
 
-    def _v2_browser_journey(self, origin, descriptor, account, invitation, *, route=None, launch_args=None):
+    def _v2_browser_journey(self, origin, descriptor, account, invitation, *, route=None, launch_args=None,
+                            synthetic_ib_display=False):
         from playwright.sync_api import sync_playwright
         from portal import content_profile as p
         with sync_playwright() as pw:
@@ -2030,26 +2083,39 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
                 if route is not None:
                     page.route("**/*",route)
-                page.goto(origin)
+                page.goto(origin if route is not None else origin+"/#fixture-key="+p.digest(descriptor))
                 self.assertTrue(page.evaluate("window.isSecureContext"))
                 cdp = context.new_cdp_session(page)
                 cdp.send("WebAuthn.enable")
                 cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
                   "protocol":"ctap2","transport":"internal","hasResidentKey":True,
                   "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})
-                page.evaluate("""async ([descriptor, pin, account]) => {
-                  const mod = await import('/crypto.mjs');
-                  const login = await import('/login.mjs');
-                  login.mountPortalLogin(document.querySelector('#login'), {
-                    accountId: account, showMine:true, showAvailable:true, showMap:true, showActions:true,
-                    createReadyClient: async () => {
-                      const c = await mod.createFixtureV2ContentClient(descriptor,pin);
-                      await c.bootstrap();
-                      window.latestFixtureClient = c;
-                      return c;
-                    },
-                  });
-                }""", [descriptor,p.digest(descriptor),account])
+                if route is not None:
+                    page.evaluate("""async ([descriptor, pin, account, showFictionalIB]) => {
+                      const mod = await import('/crypto.mjs');
+                      const login = await import('/login.mjs');
+                      let options = {};
+                      if (showFictionalIB) {
+                        const {renderS12Front} = await import('/s12-front.mjs');
+                        const ib = await import('/protected-ib-list.mjs');
+                        options = {renderS12:renderS12Front, mountIbList:ib.mountProtectedIbList,
+                          readS12Back:(result) => {
+                            const checked = ib.readIbDisplay(result);
+                            if (checked.state !== 'ready') throw new Error('Unconfirmed fictional IB');
+                            return checked.entries;
+                          }};
+                      }
+                      login.mountPortalLogin(document.querySelector('#login'), {
+                        accountId: account, showMine:true, showAvailable:true, showMap:true, showActions:true,
+                        ...options,
+                        createReadyClient: async () => {
+                          const c = await mod.createFixtureV2ContentClient(descriptor,pin);
+                          await c.bootstrap();
+                          window.latestFixtureClient = c;
+                          return c;
+                        },
+                      });
+                    }""", [descriptor,p.digest(descriptor),account,synthetic_ib_display])
                 page.get_by_role("button",name="I have an invitation").click()
                 page.get_by_label("Invitation code").fill(invitation)
                 page.get_by_role("button",name="Verify invitation").click()
@@ -2075,7 +2141,16 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 page.get_by_role("heading",name="Territory map · D21-D",exact=True).wait_for()
                 page.get_by_text("Loading the territory map…",exact=True).wait_for(state="hidden")
                 self.assertFalse(page.get_by_text("The map could not be loaded securely.").is_visible())
+                if synthetic_ib_display:
+                    page.get_by_role("button",name="Show S-12 front",exact=True).click()
+                    page.locator("[data-front-view] canvas").wait_for()
+                    page.get_by_role("button",name="Show S-12 back",exact=True).click()
+                    page.get_by_text("TEST-D66 Address 1",exact=True).wait_for()
+                    self.assertFalse(page.locator("[data-front-view] canvas").is_visible())
+                    self.assertFalse(page.get_by_role("button",name="Request date change").is_visible())
                 page.get_by_role("button",name="Back to My territories",exact=True).click()
+                if synthetic_ib_display:
+                    self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
                 page.get_by_role("button",name="Report completed and keep territory · Territory D21-D").click()
                 page.get_by_role("button",name="Confirm completion",exact=True).click()
                 page.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
@@ -2151,21 +2226,36 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
                          and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium TLS fixture")
     def test_d66_paired_v2_passkey_and_card_loopback_tls(self):
+        self._paired_v2_loopback_tls()
+
+    @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
+                         and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium TLS fixture")
+    def test_d66_paired_v2_passkey_and_card_synthetic_ib_loopback_tls(self):
+        self._paired_v2_loopback_tls(synthetic_ib_display=True)
+
+    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False):
         import time
 
         from cryptography.hazmat.primitives import serialization
-        from fastapi.responses import FileResponse, HTMLResponse
         import uvicorn
 
         from portal.config import PRIVATE_FIXTURE_RP
         from portal.fixture_v2_channel import _open_fixture_v2_channel, _FixtureV2AuthTransport
-        from portal.fixture_v2_http import create_fixture_v2_content_app
+        from portal.fixture_v2_http import create_fixture_v2_trial_app
         from scripts.preflight_ltm2_private_https import verified_server_context
         from test_portal_private_https_preflight import FixtureCA, issue
 
         self.stage(self.digital,digital=True)
+        if synthetic_ib_display:
+            users = ProfileAccounts(self.root)
+            users.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+            actor = users.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+            aid = self.session().account_id
+            publish_directory(self.store,users,actor,kind="authorization.snapshot",target_id=aid)
+            publish_directory(self.store,users,actor,kind="account.invite",target_id=aid)
+            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
         source = self.witness()
-        self.deliver(source,self.exchange(source,1,3))
+        self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
         listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
         listener.bind(("127.0.0.1",0))
         listener.listen(64)
@@ -2192,35 +2282,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
         with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
                                       origin=origin) as channel:
-            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks,
+                                            synthetic_ib_display=synthetic_ib_display)
             descriptor = wire.descriptor()
             account = self.session().account_id
-            invitation = wire._issue_fixture_invitation(account)
-            app = create_fixture_v2_content_app(wire)
-            frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
-
-            @app.get("/")
-            async def index():
-                return HTMLResponse('<html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">'
-                                    '<link rel="stylesheet" href="/portal.css"><title>Private fictional V2</title>'
-                                    '<main id="login"></main></html>')
-
-            @app.get("/portal.css")
-            async def css():
-                return FileResponse(frontend/"portal.css",media_type="text/css")
-
-            @app.get("/login.mjs")
-            async def login():
-                return FileResponse(frontend/"portal-login.mjs",media_type="text/javascript")
-
-            @app.get("/passkey.mjs")
-            async def passkey():
-                return FileResponse(frontend/"passkey.mjs",media_type="text/javascript")
-
-            @app.get("/crypto.mjs")
-            async def crypto():
-                return FileResponse(os.environ["B62_BROWSER_BUNDLE"],media_type="text/javascript")
-
+            invitation = (wire._issue_committed_desktop_invitation(_pack(source.snapshot["events"][-1]))
+                          if synthetic_ib_display else wire._issue_fixture_invitation(account))
+            app = create_fixture_v2_trial_app(wire,account_id=account,
+                    bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes())
             config = uvicorn.Config(app,host="127.0.0.1",port=port,workers=1,loop="asyncio",
                 proxy_headers=False,forwarded_allow_ips="",lifespan="off",access_log=False,
                 server_header=False,ws="none",timeout_graceful_shutdown=5,log_level="critical")
@@ -2235,7 +2304,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                         time.sleep(.025)
                     self.assertTrue(server.started)
                     # No browser request interception or TLS error override.
-                    self._v2_browser_journey(origin,descriptor,account,invitation,launch_args=launch)
+                    self._v2_browser_journey(origin,descriptor,account,invitation,launch_args=launch,
+                                             synthetic_ib_display=synthetic_ib_display)
                 finally:
                     server.should_exit = True
 
@@ -2783,6 +2853,77 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with patch.object(current,"verify_statistics_projection",side_effect=lambda raw: verify(current,raw),create=True):
             with patch.object(current,"disclosure_safe",return_value=True,create=True):
                 self.assertEqual(read(current)["statistics_revision"],2)
+
+    def test_d66_directory_invitation_commits_only_metadata_before_one_local_token(self):
+        from portal.fixture_v2_channel import _open_fixture_v2_channel, _FixtureV2AuthTransport
+
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+        token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+        account_id = self.accounts[0][0]
+        publish_directory(self.store,accounts,token,kind="authorization.snapshot",target_id=account_id)
+        publish_directory(self.store,accounts,token,kind="account.invite",target_id=account_id)
+        with self.assertRaises(OutboxQuarantined):
+            publish_directory(self.store,accounts,token,kind="account.invite",target_id=account_id)
+        self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
+        source = self.witness()
+        event = source.snapshot["events"][-1]
+        self.assertEqual(event["event_type"],"account.invite")
+        self.assertEqual(set(event["payload"]),
+            {"account_id","publisher_id","auth_revision","invitation_id","expires_at"})
+        self.assertEqual(event["payload"]["auth_revision"],2)
+        raw = _pack(event)
+
+        def channel():
+            return _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                            origin="https://ltm-portal-fixture.test:18443")
+
+        with channel() as before:
+            wire = _FixtureV2AuthTransport(before,monotonic=lambda:self.ticks)
+            with self.assertRaises(AccessDenied):
+                wire._issue_committed_desktop_invitation(raw)
+        batch = self.exchange(source,1,2)
+        response = self.deliver(source,batch,drop=True)
+        self.assertEqual(self.deliver(source,batch,adopt=True),response)
+        with channel() as after:
+            wire = _FixtureV2AuthTransport(after,monotonic=lambda:self.ticks)
+            secret = wire._issue_committed_desktop_invitation(raw)
+            self.assertRegex(secret,r"^[0-9a-f]{64}$")
+            self.assertNotIn(secret.encode(),response)
+            self.assertNotIn(secret.encode(),raw)
+            self.assertNotIn(secret.encode(),self.path.read_bytes())
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT account_id,sequence,revision FROM c13_invitations").fetchall(),
+                             [(account_id,2,2)])
+        with channel() as restarted:
+            wire = _FixtureV2AuthTransport(restarted,monotonic=lambda:self.ticks)
+            with self.assertRaises(AccessDenied):
+                wire._issue_committed_desktop_invitation(raw)
+        self.assertFalse(self.inbox.pending.exists())
+
+    def test_d66_directory_invitation_expired_metadata_drains_without_grant(self):
+        from portal.fixture_v2_channel import _open_fixture_v2_channel, _FixtureV2AuthTransport
+
+        accounts = ProfileAccounts(self.root)
+        accounts.bootstrap("TEST-D66 Directory","Fictional test password 20!")
+        token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
+        account_id = self.accounts[0][0]
+        publish_directory(self.store,accounts,token,kind="authorization.snapshot",target_id=account_id)
+        publish_directory(self.store,accounts,token,kind="account.invite",target_id=account_id)
+        self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
+        self.d23_v2_advance(61)
+        source = self.witness()
+        raw = _pack(source.snapshot["events"][-1])
+        self.deliver(source,self.exchange(source,1,2),adopt=True)
+        self.assertEqual(self.snapshot_portal()["c16_source"][0][3],2)
+        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                      origin="https://ltm-portal-fixture.test:18443") as channel:
+            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+            with self.assertRaises(AccessDenied):
+                wire._issue_committed_desktop_invitation(raw)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM c13_invitations").fetchone(),(0,))
+        self.assertFalse(self.inbox.pending.exists())
 
     def test_d66_directory_group_move_disable_and_least_privilege(self):
         fixtures = generate("small")
