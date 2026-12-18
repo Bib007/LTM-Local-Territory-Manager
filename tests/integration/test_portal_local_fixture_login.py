@@ -146,6 +146,14 @@ class LocalFixtureLogin(unittest.TestCase):
         with local_fixture_login(self.config()) as auth:
             self.assertNotIn("groups.mine", auth.transport._routes)
 
+    def test_combined_fixture_keeps_both_protected_capabilities(self):
+        with local_fixture_login(self.config(), with_card=True, with_ib=True, with_statistics=True) as auth:
+            self.assertTrue(auth.has_card and auth.has_ib and auth.has_statistics)
+            self.assertIn("cards.available", auth.transport._routes)
+            self.assertIn("ib.entries", auth.transport._routes)
+            self.assertIn("statistics.congregation", auth.transport._routes)
+            self.assertNotIn("groups.mine", auth.transport._routes)
+
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
                        self.config(persistent_slot="not-allowed"), None):
@@ -181,9 +189,12 @@ class FixtureLoginBrowser(unittest.TestCase):
 
         repo = Path(__file__).resolve().parents[2]
         mode = "--portal-statistics" if statistics else ("--portal-proposals" if proposals else "--portal-ib")
+        options = [mode]
+        if not (proposals or statistics):
+            options.append("--portal-combined")
         child = subprocess.Popen(
             [sys.executable, "-u", "scripts/start_ltm2_fixture.py", "--fixture", "load" if proposals else "small",
-             "--https", "--portal-login", mode], cwd=repo, stdout=subprocess.PIPE,
+             "--https", "--portal-login", *options], cwd=repo, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True)
         try:
             with selectors.DefaultSelector() as selector:
@@ -195,6 +206,7 @@ class FixtureLoginBrowser(unittest.TestCase):
             self.assertIs(ready["portal_login"], True)
             self.assertIs(ready["portal_ib"], not (proposals or statistics))
             self.assertIs(ready["sync"], False)
+            self.assertIs(ready["portal_statistics"], not proposals)
             cert = x509.load_pem_x509_certificate(Path(ready["portal_tls"]["certificate"]).read_bytes())
             key = cert.public_key().public_bytes(serialization.Encoding.DER,
                                                 serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -273,6 +285,14 @@ class FixtureLoginBrowser(unittest.TestCase):
                         self.assertFalse(proposal.is_visible())
                         self.assertEqual(proposal.locator("input").count(), 0)
                         return
+                    toggle = page.get_by_role("button", name="Show congregation statistics")
+                    toggle.click()
+                    stats = page.locator("[data-fixture-stats]")
+                    stats.get_by_role("heading", name="Congregation statistics").wait_for()
+                    self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120"])
+                    self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
+                    page.get_by_role("button", name="Back to territories").click()
+                    self.assertEqual(stats.locator("dd").count(), 0)
                     page.get_by_role("button", name="Load available territories").click()
                     page.get_by_role("button", name="Take territory", exact=False).click()
                     page.get_by_role("button", name="Cancel", exact=True).click()

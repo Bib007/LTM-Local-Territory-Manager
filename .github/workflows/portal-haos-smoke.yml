@@ -61,3 +61,13 @@ jobs:
             sleep 2
           done
           exit 1
+      - name: Recover an encrypted fictional snapshot using the staged image
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$(docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m \
+            --entrypoint python ltm-haos-probe:ci -m portal.container.backup_probe)"
+          python3 -c 'import json,re,sys; v=json.loads(sys.argv[1]); assert set(v)=={"synthetic_only","counts","envelope_sha256"}; assert v["synthetic_only"] is True and v["counts"]=={"cards":180,"groups":6,"publishers":126}; assert re.fullmatch(r"[a-f0-9]{64}",v["envelope_sha256"])' "$result"
+          echo 'Encrypted fictional snapshot round trip passed for staged HAOS image.'
