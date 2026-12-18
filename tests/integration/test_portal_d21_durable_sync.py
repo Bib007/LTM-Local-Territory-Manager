@@ -1843,10 +1843,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertFalse(self.inbox.pending.exists())
 
     def test_d66_paired_v2_passkey_and_card_lifecycle_commits_before_publication(self):
+        import asyncio
         import cbor2
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec
         from portal import content_profile as p, fixture_content_v2 as codec
+        from portal.fixture_v2_http import create_fixture_v2_content_app
+        from portal.content_transport import Reply
+        from test_portal_haos_smoke import request as asgi_request
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         self.stage(self.digital,digital=True)
@@ -1866,6 +1870,17 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                                       origin=origin) as channel:
             wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
             descriptor = wire.descriptor()
+            app = create_fixture_v2_content_app(wire)
+            headers = [(b"host", origin.removeprefix("https://").encode()), (b"origin", origin.encode()),
+                       (b"content-type", b"application/jose")]
+            def post(path=codec.ENDPOINT, *, peer="127.0.0.1", scheme="https", extra=(), raw=b""):
+                return asyncio.run(asgi_request(app,peer,path,method="POST",
+                    headers=[*headers,*extra],body=raw,scheme=scheme))
+            self.assertEqual(post("/v1/content")[0],404)
+            self.assertEqual(post(peer="127.0.0.2")[0],400)
+            self.assertEqual(post(scheme="http")[0],400)
+            self.assertEqual(post(extra=[(b"x-forwarded-proto",b"https")])[0],400)
+            self.assertEqual(rows("b12_rate_tokens"),0)
             base = dict(profile=codec.PROFILE,contract_version=codec.VERSION,endpoint=codec.ENDPOINT,
                 origin=origin,installation_id=descriptor["installation_id"],
                 security_epoch_id=descriptor["security_epoch_id"],direction=p.B2P,client_id=cid,
@@ -1880,9 +1895,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     request_id=ids[1] if ids else str(uuid4()),
                     session_id=sid,csrf=csrf,auth_revision=revision)
                 wrapped = codec.seal(m,sign,descriptor["encryption_jwk"],now,origin=origin,direction=p.B2P)
-                reply = wire.exchange(origin,cookie,wrapped)
-                self.assertEqual(reply.status,200)
-                self.assertTrue(reply.encrypted)
+                extra = [] if cookie is None else [(b"cookie", (FIXTURE_V2_COOKIE+"="+cookie).encode())]
+                status, response_headers, raw = post(extra=extra,raw=wrapped.encode())
+                self.assertEqual(status,200)
+                self.assertEqual(response_headers[b"content-type"],b"application/jose")
+                self.assertEqual(response_headers[b"cache-control"],b"no-store")
+                header = response_headers.get(b"set-cookie")
+                reply = Reply(status,raw.decode("ascii"),header.decode("ascii") if header else None,True)
                 out = codec.open_message(reply.body,enc,descriptor["signing_jwk"],now,
                                         origin=origin,direction=p.P2B)
                 self.assertEqual(out["reply_to"],p.digest(m))
@@ -1997,11 +2016,78 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     "SELECT json_extract(envelope,'$.event_type') FROM d23_inbox ORDER BY sequence")]
         self.assertEqual(imported,["digital.claim","digital.retain","digital.return"])
 
+    def _v2_browser_journey(self, origin, descriptor, account, invitation, *, route=None, launch_args=None):
+        from playwright.sync_api import sync_playwright
+        from portal import content_profile as p
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
+                                         **(launch_args or {}))
+            try:
+                context = browser.new_context(locale="en-US",ignore_https_errors=False)
+                page = context.new_page()
+                page.set_default_timeout(10000)
+                page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
+                if route is not None:
+                    page.route("**/*",route)
+                page.goto(origin)
+                self.assertTrue(page.evaluate("window.isSecureContext"))
+                cdp = context.new_cdp_session(page)
+                cdp.send("WebAuthn.enable")
+                cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+                  "protocol":"ctap2","transport":"internal","hasResidentKey":True,
+                  "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})
+                page.evaluate("""async ([descriptor, pin, account]) => {
+                  const mod = await import('/crypto.mjs');
+                  const login = await import('/login.mjs');
+                  login.mountPortalLogin(document.querySelector('#login'), {
+                    accountId: account,
+                    createReadyClient: async () => {
+                      const c = await mod.createFixtureV2ContentClient(descriptor,pin);
+                      await c.bootstrap();
+                      window.latestFixtureClient = c;
+                      return c;
+                    },
+                  });
+                }""", [descriptor,p.digest(descriptor),account])
+                page.get_by_role("button",name="I have an invitation").click()
+                page.get_by_label("Invitation code").fill(invitation)
+                page.get_by_role("button",name="Verify invitation").click()
+                page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
+                page.get_by_role("button",name="Continue on this device").click()
+                confirmed = page.get_by_text("Sign-in confirmed. This test does not display territory data.")
+                confirmed.wait_for()
+                page.get_by_role("button",name="Sign out of the test").click()
+                page.get_by_text("Test sign-in ended.").wait_for()
+                page.get_by_role("button",name="Sign in with a passkey").click()
+                page.get_by_role("button",name="Continue on this device").click()
+                confirmed.wait_for()
+                result = page.evaluate("""async () => {
+                  const c = window.latestFixtureClient;
+                  const available = await c.send('cards.available',{});
+                  const card = available.cards[0];
+                  const claimBody = Object.fromEntries(['card_id','generation','card_revision','projection_revision']
+                    .map(k=>[k, card[k]]));
+                  claimBody.idempotency_key = crypto.randomUUID();
+                  const claim = await c.send('cards.claim',claimBody);
+                  const binding = a => Object.fromEntries(
+                    ['card_id','loan_id','generation','card_revision','projection_revision',
+                     'loan_revision','cycle_revision','auth_revision'].map(k=>[k,a[k]]));
+                  const old = binding((await c.send('cards.mine',{})).assignments[0]);
+                  const detail = await c.send('cards.detail',old);
+                  const retained = await c.send('loans.retain', {...old,idempotency_key:crypto.randomUUID()});
+                  const current = binding((await c.send('cards.mine',{})).assignments[0]);
+                  const returned = await c.send('loans.return', {...current,complete:false,idempotency_key:crypto.randomUUID()});
+                  const remaining = await c.send('cards.mine',{});
+                  return {matching:claim.loan_id===old.loan_id && detail.card_id===card.card_id,
+                    retained:retained.retained, closed:returned.closed, remaining:remaining.assignments.length};
+                }""")
+                self.assertEqual(result,{"matching":True,"retained":True,"closed":True,"remaining":0})
+            finally:
+                browser.close()
+
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
                          and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium fixture")
     def test_d66_paired_v2_passkey_and_card_browser_journey(self):
-        from playwright.sync_api import sync_playwright
-        from portal import content_profile as p
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         from portal.fixture_content_v2 import ENDPOINT
@@ -2021,97 +2107,129 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             descriptor = wire.descriptor()
             account = self.session().account_id
             invitation = wire._issue_fixture_invitation(account)
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
+            def route(request_route):
+                request = request_route.request
+                if request.method == "GET" and request.url == origin + "/":
+                    return request_route.fulfill(status=200,content_type="text/html",
+                        body='<html lang="en"><title>Private fictional V2</title><main id="login"></main></html>')
+                if request.method == "GET" and request.url.startswith(origin + "/"):
+                    module = modules.get(request.url[len(origin):])
+                    if module is not None:
+                        return request_route.fulfill(status=200,content_type="text/javascript",path=str(module))
+                if request.method != "POST" or request.url != origin + ENDPOINT:
+                    return request_route.abort()
+                cookie = request.header_value("cookie") or ""
+                matches = [part.partition("=")[2].strip() for part in cookie.split(";")
+                           if part.partition("=")[0].strip() == FIXTURE_V2_COOKIE]
+                self.assertLessEqual(len(matches),1)
+                self.assertEqual(request.header_value("content-type"),"application/jose")
+                reply = wire.exchange(request.header_value("origin"),
+                                      matches[0] if matches else None,request.post_data)
+                headers = {"content-type": "application/jose" if reply.encrypted else "text/plain",
+                           "cache-control": "no-store"}
+                if reply.cookie:
+                    headers["set-cookie"] = reply.cookie
+                steps.append(reply.status)
+                return request_route.fulfill(status=reply.status,headers=headers,body=reply.body)
+
+            # Browser HTTP is intercepted only in this test; Desktop mTLS is real.
+            self._v2_browser_journey(origin,descriptor,account,invitation,route=route)
+            self.assertTrue(steps and all(status == 200 for status in steps))
+
+        receipt = adopt_portal_poll(*self.d23_poll(source))
+        self.assertEqual(receipt["contiguous_sequence"],3)
+
+
+    @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
+                         and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium TLS fixture")
+    def test_d66_paired_v2_passkey_and_card_loopback_tls(self):
+        import time
+
+        from cryptography.hazmat.primitives import serialization
+        from fastapi.responses import FileResponse, HTMLResponse
+        import uvicorn
+
+        from portal.config import PRIVATE_FIXTURE_RP
+        from portal.fixture_v2_channel import _open_fixture_v2_channel, _FixtureV2AuthTransport
+        from portal.fixture_v2_http import create_fixture_v2_content_app
+        from scripts.preflight_ltm2_private_https import verified_server_context
+        from test_portal_private_https_preflight import FixtureCA, issue
+
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.exchange(source,1,3))
+        listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
+        listener.bind(("127.0.0.1",0))
+        listener.listen(64)
+        port = listener.getsockname()[1]
+        origin = f"https://{PRIVATE_FIXTURE_RP}:{port}"
+        ca = FixtureCA()
+        ca.addCleanup = self.addCleanup
+        ca.setUp()
+        cert = issue(PRIVATE_FIXTURE_RP,ca.key,ca.ca.subject,ca.ca_key,san=PRIVATE_FIXTURE_RP)
+        chain = ca.write("CERT.pem",cert.public_bytes(serialization.Encoding.PEM))
+        tls = verified_server_context(origin,chain,ca.key_path,ca.ca_path)
+
+        home = ca.root / "browser-home"
+        nss = home / ".pki/nssdb"
+        nss.mkdir(parents=True)
+        xdg = home / ".local/share/pki/nssdb"
+        xdg.parent.mkdir(parents=True)
+        xdg.symlink_to(nss,target_is_directory=True)
+        db = f"sql:{nss}"
+        subprocess.run(["certutil","-N","--empty-password","-d",db],check=True)
+        subprocess.run(["certutil","-A","-d",db,"-n","Disposable V2 CA","-t","C,,","-i",ca.ca_path],check=True)
+        launch = dict(env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(home/".local/share")},
+                      args=[f"--host-resolver-rules=MAP {PRIVATE_FIXTURE_RP} 127.0.0.1","--no-proxy-server"])
+
+        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                      origin=origin) as channel:
+            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+            descriptor = wire.descriptor()
+            account = self.session().account_id
+            invitation = wire._issue_fixture_invitation(account)
+            app = create_fixture_v2_content_app(wire)
+            frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
+
+            @app.get("/")
+            async def index():
+                return HTMLResponse('<html lang="en"><title>Private fictional V2</title><main id="login"></main></html>')
+
+            @app.get("/login.mjs")
+            async def login():
+                return FileResponse(frontend/"portal-login.mjs",media_type="text/javascript")
+
+            @app.get("/passkey.mjs")
+            async def passkey():
+                return FileResponse(frontend/"passkey.mjs",media_type="text/javascript")
+
+            @app.get("/crypto.mjs")
+            async def crypto():
+                return FileResponse(os.environ["B62_BROWSER_BUNDLE"],media_type="text/javascript")
+
+            config = uvicorn.Config(app,host="127.0.0.1",port=port,workers=1,loop="asyncio",
+                proxy_headers=False,forwarded_allow_ips="",lifespan="off",access_log=False,
+                server_header=False,ws="none",timeout_graceful_shutdown=5,log_level="critical")
+            config.load()
+            config.ssl = tls
+            server = uvicorn.Server(config)
+
+            def actor():
                 try:
-                    context = browser.new_context(locale="en-US",ignore_https_errors=False)
-                    page = context.new_page()
-                    page.add_init_script(script=f"Date.now = () => {int(self.now)*1000};")
-
-                    def route(request_route):
-                        request = request_route.request
-                        if request.method == "GET" and request.url == origin + "/":
-                            return request_route.fulfill(status=200,content_type="text/html",
-                                body='<html lang="en"><title>Private fictional V2</title><main id="login"></main></html>')
-                        if request.method == "GET" and request.url.startswith(origin + "/"):
-                            module = modules.get(request.url[len(origin):])
-                            if module is not None:
-                                return request_route.fulfill(status=200,content_type="text/javascript",path=str(module))
-                        if request.method != "POST" or request.url != origin + ENDPOINT:
-                            return request_route.abort()
-                        cookie = request.header_value("cookie") or ""
-                        matches = [part.partition("=")[2].strip() for part in cookie.split(";")
-                                   if part.partition("=")[0].strip() == FIXTURE_V2_COOKIE]
-                        self.assertLessEqual(len(matches),1)
-                        self.assertEqual(request.header_value("content-type"),"application/jose")
-                        reply = wire.exchange(request.header_value("origin"),
-                                              matches[0] if matches else None,request.post_data)
-                        headers = {"content-type": "application/jose" if reply.encrypted else "text/plain",
-                                   "cache-control": "no-store"}
-                        if reply.cookie:
-                            headers["set-cookie"] = reply.cookie
-                        steps.append(reply.status)
-                        return request_route.fulfill(status=reply.status,headers=headers,body=reply.body)
-
-                    # All browser HTTP is intercepted inside this CI fixture, no
-                    # public network. The paired Desktop mTLS below is real.
-                    page.route("**/*",route)
-                    page.goto(origin)
-                    self.assertTrue(page.evaluate("window.isSecureContext"))
-                    cdp = context.new_cdp_session(page)
-                    cdp.send("WebAuthn.enable")
-                    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
-                      "protocol":"ctap2","transport":"internal","hasResidentKey":True,
-                      "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True}})
-                    page.evaluate("""async ([descriptor, pin, account]) => {
-                      const mod = await import('/crypto.mjs');
-                      const login = await import('/login.mjs');
-                      login.mountPortalLogin(document.querySelector('#login'), {
-                        accountId: account,
-                        createReadyClient: async () => {
-                          const c = await mod.createFixtureV2ContentClient(descriptor,pin);
-                          await c.bootstrap();
-                          window.latestFixtureClient = c;
-                          return c;
-                        },
-                      });
-                    }""", [descriptor,p.digest(descriptor),account])
-                    page.get_by_role("button",name="I have an invitation").click()
-                    page.get_by_label("Invitation code").fill(invitation)
-                    page.get_by_role("button",name="Verify invitation").click()
-                    page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
-                    page.get_by_role("button",name="Continue on this device").click()
-                    confirmed = page.get_by_text("Sign-in confirmed. This test does not display territory data.")
-                    confirmed.wait_for()
-                    page.get_by_role("button",name="Sign out of the test").click()
-                    page.get_by_text("Test sign-in ended.").wait_for()
-                    page.get_by_role("button",name="Sign in with a passkey").click()
-                    page.get_by_role("button",name="Continue on this device").click()
-                    confirmed.wait_for()
-                    result = page.evaluate("""async () => {
-                      const c = window.latestFixtureClient;
-                      const available = await c.send('cards.available',{});
-                      const card = available.cards[0];
-                      const claimBody = Object.fromEntries(['card_id','generation','card_revision','projection_revision']
-                        .map(k=>[k, card[k]]));
-                      claimBody.idempotency_key = crypto.randomUUID();
-                      const claim = await c.send('cards.claim',claimBody);
-                      const binding = a => Object.fromEntries(
-                        ['card_id','loan_id','generation','card_revision','projection_revision',
-                         'loan_revision','cycle_revision','auth_revision'].map(k=>[k,a[k]]));
-                      const old = binding((await c.send('cards.mine',{})).assignments[0]);
-                      const detail = await c.send('cards.detail',old);
-                      const retained = await c.send('loans.retain', {...old,idempotency_key:crypto.randomUUID()});
-                      const current = binding((await c.send('cards.mine',{})).assignments[0]);
-                      const returned = await c.send('loans.return', {...current,complete:false,idempotency_key:crypto.randomUUID()});
-                      const remaining = await c.send('cards.mine',{});
-                      return {matching:claim.loan_id===old.loan_id && detail.card_id===card.card_id,
-                        retained:retained.retained, closed:returned.closed, remaining:remaining.assignments.length};
-                    }""")
-                    self.assertEqual(result,{"matching":True,"retained":True,"closed":True,"remaining":0})
-                    self.assertTrue(steps and all(status == 200 for status in steps))
+                    deadline = time.monotonic()+8
+                    while not server.started and time.monotonic()<deadline:
+                        time.sleep(.025)
+                    self.assertTrue(server.started)
+                    # No browser request interception or TLS error override.
+                    self._v2_browser_journey(origin,descriptor,account,invitation,launch_args=launch)
                 finally:
-                    browser.close()
+                    server.should_exit = True
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                job = pool.submit(actor)
+                # The exact D21 SQLite connection stays with its owning thread.
+                server.run(sockets=[listener])
+                job.result(timeout=30)
 
         receipt = adopt_portal_poll(*self.d23_poll(source))
         self.assertEqual(receipt["contiguous_sequence"],3)

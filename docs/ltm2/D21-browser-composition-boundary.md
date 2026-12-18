@@ -121,3 +121,16 @@ passkey og sender derefter de fiktive kortkommandoer fra browseren. Alt
 browser-HTTP opsnappes lokalt i testen; kun Desktop↔Portal-forbindelsen
 bruger rigtig loopback-mTLS. Den dokumenterer ikke en kørende HAOS-rute,
 ekstern adresse, fysisk telefon eller uafhængig gendannelseskontrol.
+
+Den særskilte lokale testadapter kan modtage V2-protokolprøven gennem
+ASGI via en direkte loopback-forbindelse med det nøjagtige HTTPS-origin.
+Den normale Portal-app installerer ikke adapteren. Standard-V1-ruten,
+fremmede peers og videresendte proxyoplysninger åbner den ikke. Den
+lokale ASGI-prøve efterligner transportens TLS-flag og er ikke en påstand
+om aktiv HTTPS-server eller fysisk adgang.
+
+En ekstra CI-prøve kører samme Chromium-forløb mod en faktisk V2-
+loopbackserver med et præcist fiktivt TLS-certifikat. Den uafhængige test-CA
+lægges kun i en midlertidig Chromium-tillidsdatabase. HTTP opsnappes ikke i
+denne prøve, og browseren accepterer ikke certifikatfejl. Normal Portal og
+HAOS installerer fortsat ikke V2-testendepunktet.
