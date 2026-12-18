@@ -493,6 +493,10 @@ class PasskeyWireBrowser(unittest.TestCase):
             def login_view():
                 return FileResponse(helper.with_name("portal-login.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
 
+            @app.get("/ib-note.mjs")
+            def ib_note_module():
+                return FileResponse(helper.with_name("ib-note.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
+
             @app.get("/s12-front.mjs")
             def front_module():
                 return FileResponse(helper.with_name("s12-front.mjs"),media_type="text/javascript",headers={"Cache-Control":"no-store"})
@@ -886,9 +890,10 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(page.evaluate("()=>client.send('session.logout',{})"),{"closed":True})
                         page.evaluate("""async ([d,p,accountId])=>{
                           const {mountPortalLogin}=await import('/portal-login.mjs');
+                          const {mountIbNote}=await import('/ib-note.mjs');
                           const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,mountIbNote,
                             createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
                             },
@@ -903,17 +908,34 @@ class PasskeyWireBrowser(unittest.TestCase):
                         panel.get_by_role("button",name="Show approved addresses").click()
                         panel.get_by_text(ib_label,exact=False).wait_for()
                         self.assertNotIn(note,page.content())
+                        entry=page.get_by_label("Note to administrator")
+                        self.assertTrue(page.locator("[data-map-note] input").input_value())
+                        page.locator("[data-map-note] input").fill(date)
+                        entry.fill("E68 NEW SYNTHETIC NOTE")
+                        entry.evaluate("""input=>{
+                            input.form.requestSubmit();
+                            input.form.dispatchEvent(new Event('submit',{cancelable:true}));
+                        }""")
+                        page.get_by_text("Received by Portal.",exact=True).wait_for(timeout=4000)
+                        self.assertEqual(entry.input_value(),"")
+                        page.get_by_role("button",name="Refresh case status").click()
+                        page.get_by_text("Awaiting administrator.",exact=True).wait_for(timeout=4000)
+                        self.assertNotIn("E68 NEW SYNTHETIC NOTE",page.content())
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=?",(ib_card["card_id"],)).fetchone()[0],1)
                         page.get_by_role("button",name="Large map",exact=True).click()
                         self.assertNotIn(ib_label,page.content())
                         page.get_by_role("button",name="Close large map").click()
                         self.assertNotIn(ib_label,page.content())
                         page.get_by_role("button",name="Back to My territories",exact=True).click()
                         self.assertNotIn(ib_label,page.content())
+                        self.assertNotIn("Awaiting administrator.",page.content())
                         page.get_by_role("button",name="View map · Territory "+ib_number).click()
                         panel.get_by_role("button",name="Show approved addresses").click()
                         panel.get_by_text(ib_label,exact=False).wait_for()
+                        entry.fill("E68 UNSENT DRAFT")
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
+                        self.assertEqual(entry.input_value(),"")
                         self.assertNotIn(ib_label,page.content())
                         page.evaluate("()=>unmountLogin()")
                     finally:
