@@ -60,12 +60,15 @@ class IBChanges(ProtectedCardDelivery):
 
     def __init__(self, db, accounts, *, authority, stream_id, clock=None,
                  synthetic_ib_enabled=False, authoritative_snapshots=False, synthetic_ib_display=False,
-                 synthetic_ib_edit=False):
+                 synthetic_ib_edit=False, synthetic_ib_case_list=False):
         super().__init__(db, accounts, authority=authority, stream_id=stream_id, clock=clock)
         require(type(synthetic_ib_enabled) is bool)
         require(type(authoritative_snapshots) is bool and (not authoritative_snapshots or synthetic_ib_enabled))
         require(type(synthetic_ib_display) is bool and (not synthetic_ib_display or synthetic_ib_enabled))
         require(type(synthetic_ib_edit) is bool and (not synthetic_ib_edit or synthetic_ib_display))
+        require(type(synthetic_ib_case_list) is bool and
+                (not synthetic_ib_case_list or synthetic_ib_display))
+        self._synthetic_ib_case_list = synthetic_ib_case_list
         self._edit_key = secrets.token_bytes(32) if synthetic_ib_edit else None
         self._authoritative_snapshots = authoritative_snapshots
         self._synthetic_ib_display = synthetic_ib_display
@@ -80,6 +83,10 @@ class IBChanges(ProtectedCardDelivery):
         if synthetic_ib_display:
             self._ib_routes["ib.entries"] = Route(self._validator("ib.entries"),
                                                   self.display_read, self.display_read)
+
+        if synthetic_ib_case_list:
+            self._ib_routes["ib.cases.mine"] = Route(self._validator("ib.cases.mine"),
+                                                      self.own_case_counts, self.own_case_counts)
 
     def _ib_gate(self):
         require_domain(self._db)
@@ -223,7 +230,7 @@ class IBChanges(ProtectedCardDelivery):
     def _request_body(cls, op, raw):
         data = profile.loads(raw)
         cls._binding(data)
-        if op == "ib.entries":
+        if op in ("ib.entries", "ib.cases.mine"):
             require(data.keys() == REQUEST_KEYS)
             return data
         if op == "ib.cases":
@@ -554,6 +561,28 @@ class IBChanges(ProtectedCardDelivery):
                 require(source is not None)
                 self._db.execute("INSERT INTO d66_ib_submission_contexts VALUES (?,?)",(case,source[0]))
             return self._finish(policy,session,binding,before,proofs,self._accepted(case),evidence)
+
+    def own_case_counts(self, policy, session, evidence):
+        """Synthetic own-card status after fresh login; no receipts, notes or IDs."""
+        with self._atomic():
+            require(self._synthetic_ib_case_list is True and evidence.operation == "ib.cases.mine")
+            binding = self._binding(self._evidence(session, evidence))
+            before, proofs, _, _ = self._authorized(policy, session, binding)
+            rows = self._db.execute("""SELECT status, COUNT(*) FROM c65_cases
+                WHERE card_id=? AND loan_id=? AND generation=? AND projection_revision=?
+                  AND account_id=? AND epoch_id=? AND auth_revision=?
+                GROUP BY status ORDER BY status""",
+                (binding["card_id"],binding["loan_id"],binding["generation"],
+                 binding["projection_revision"],session.account_id,session.epoch_id,
+                 session.auth_revision)).fetchall()
+            result = self._finish(policy, session, binding, before, proofs,
+                                  {"statuses": [dict(status=status,count=count) for status,count in rows]},
+                                  evidence)
+            def guard():
+                require(self._synthetic_ib_case_list is True)
+                return result.final_check()
+            guard()
+            return ProtectedResult(result.result, guard)
 
     def case_status(self, policy, session, evidence):
         with self._atomic():

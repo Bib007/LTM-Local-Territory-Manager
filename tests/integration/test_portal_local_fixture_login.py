@@ -1,5 +1,5 @@
 """Exercise the actual C13 and B12 contracts with encrypted fixture requests."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import unittest
@@ -72,6 +72,22 @@ class LocalFixtureLogin(unittest.TestCase):
             opts = pre_auth.send("auth.options", {"account_id": auth.account_id})
             self.assertEqual(opts["kind"], "registration")
 
+    def test_ib_is_local_opt_in_and_does_not_change_default_gate(self):
+        import sqlite3
+        from contextlib import closing
+
+        with self.assertRaises(ValueError):
+            with local_fixture_login(self.config(), with_ib=True):
+                self.fail("IB opened without the disposable card")
+        with local_fixture_login(self.config(), with_card=True, with_ib=True) as auth:
+            self.assertTrue(auth.has_ib)
+            with closing(sqlite3.connect(auth.path)) as db:
+                self.assertEqual(db.execute("SELECT ib_enabled FROM instance").fetchone(), (0,))
+                stored = db.execute("SELECT detail FROM c17_material").fetchone()[0]
+                self.assertIn(b"Fiktiv adresse A", stored)
+                self.assertNotIn(b"s12_ib_back", stored)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM c65_cases").fetchone()[0], 0)
+
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
                        self.config(persistent_slot="not-allowed"), None):
@@ -99,7 +115,7 @@ class FixtureLoginBrowser(unittest.TestCase):
         repo = Path(__file__).resolve().parents[2]
         child = subprocess.Popen(
             [sys.executable, "-u", "scripts/start_ltm2_fixture.py", "--fixture", "small",
-             "--https", "--portal-login"], cwd=repo, stdout=subprocess.PIPE,
+             "--https", "--portal-login", "--portal-ib"], cwd=repo, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True)
         try:
             with selectors.DefaultSelector() as selector:
@@ -109,6 +125,7 @@ class FixtureLoginBrowser(unittest.TestCase):
             self.assertTrue(line, "fixture did not produce its ready record")
             ready = json.loads(line)
             self.assertIs(ready["portal_login"], True)
+            self.assertIs(ready["portal_ib"], True)
             self.assertIs(ready["sync"], False)
             cert = x509.load_pem_x509_certificate(Path(ready["portal_tls"]["certificate"]).read_bytes())
             key = cert.public_key().public_bytes(serialization.Encoding.DER,
@@ -156,10 +173,59 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Confirm assignment").click()
                     page.get_by_text("The territory is saved in Portal. Desktop syncs separately.").wait_for()
                     page.get_by_role("button", name="View map", exact=False).click()
+                    panel = page.locator("[data-map-ib]")
+                    self.assertNotIn("Fiktiv adresse A", page.content())
+                    panel.get_by_role("button", name="Show approved addresses").click()
+                    panel.get_by_text("Fiktiv adresse A", exact=False).wait_for()
+                    note = page.locator("[data-map-note]")
+                    note.get_by_label("Note to administrator").fill("FIKTIVT TJEK")
+                    note.get_by_role("button", name="Submit for approval").click()
+                    note.get_by_text("Received by Portal.", exact=True).wait_for()
+                    note.get_by_role("button", name="Refresh case status").click()
+                    note.get_by_text("Awaiting administrator.", exact=True).wait_for()
+                    self.assertNotIn("FIKTIVT TJEK", page.content())
+                    first = panel.get_by_role("listitem").filter(has_text="Fiktiv adresse A")
+                    old_date = first.locator("time").inner_text()
+                    first.get_by_label("New date").fill(
+                        (date.fromisoformat(old_date) - timedelta(days=1)).isoformat())
+                    first.get_by_role("button", name="Request date change").click()
+                    first.get_by_text("Request received. Awaiting decision.").wait_for()
+                    self.assertEqual(first.locator("time").inner_text(), old_date)
+
+                    second = panel.get_by_role("listitem").filter(has_text="Fiktiv adresse B")
+                    page.once("dialog", lambda dialog: dialog.dismiss())
+                    second.get_by_role("button", name="Request deletion").click()
+                    self.assertFalse(second.get_by_text("Request received. Awaiting decision.").is_visible())
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    second.get_by_role("button", name="Request deletion").click()
+                    second.get_by_text("Request received. Awaiting decision.").wait_for()
+                    panel.get_by_role("button", name="Reload approved addresses").click()
+                    second.wait_for()
+                    self.assertEqual(first.locator("time").inner_text(), old_date)
+
+                    report = page.locator("[data-map-address]")
+                    report.get_by_role("searchbox").fill("Fiktiv adresse C")
+                    report.get_by_role("button", name="Fiktiv adresse C", exact=True).click()
+                    report.get_by_role("button", name="Report selected address").click()
+                    report.get_by_text("Received by Portal.", exact=True).wait_for()
+                    report.get_by_role("button", name="Refresh case status").click()
+                    report.get_by_text("Waiting for Desktop.", exact=True).wait_for()
                     page.get_by_role("button", name="Show S-12 front").click()
                     page.locator("[data-front-view] canvas").wait_for()
                     page.get_by_role("button", name="Back to My territories", exact=True).click()
                     self.assertEqual(page.locator("[data-front-view] canvas").count(), 0)
+                    self.assertNotIn("Fiktiv adresse A", page.content())
+                    page.get_by_role("button", name="Sign out of the test").click()
+                    page.get_by_text("Test sign-in ended.").wait_for()
+                    page.get_by_role("button", name="Sign in with a passkey").click()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_role("button", name="View map", exact=False).click()
+                    cases = page.locator("[data-map-ib-cases]")
+                    cases.get_by_role("button", name="Load my case status").click()
+                    cases.get_by_text("Awaiting administrator: 3", exact=True).wait_for()
+                    cases.get_by_text("Waiting for Desktop: 1", exact=True).wait_for()
+                    page.get_by_role("button", name="Back to My territories", exact=True).click()
+                    self.assertNotIn("Awaiting administrator: 3", page.content())
                     page.get_by_role("button", name="Report completed and keep territory", exact=False).click()
                     page.get_by_role("button", name="Confirm completion").click()
                     page.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.").wait_for()

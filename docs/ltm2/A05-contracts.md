@@ -236,3 +236,11 @@ D2's D23-R2-beslutning godkender datoændringen i [D23-R1-forslaget](D23-R1-A05-
 Med særskilt `synthetic_ib_edit=True` og aktiveret syntetisk IB-visning får hver adresse i `ib.entries` også en midlertidig `entry_ref`. Den skjulte reference er bundet til konto, session, sikkerhedsepoke, kortets aktuelle lånebinding og den præcise IB-post med revision, adresse og dato. Den er gyldig i højst fem minutter fra udstedelse og bortfalder ved genstart. Den giver ingen selvstændig adgang. Indlæs listen igen efter udløb.
 
 I dette forsøg bruger `ib.date.requests` og `ib.delete.requests` referencen i stedet for `ib_id` og `expected_ib_revision`. Serveren genfinder posten i den aktuelle autoriserede liste, kontrollerer rettigheder og revision og opretter en sag. Den oprindelige adresse og dato gælder indtil afgørelse og autoritativ opdatering. `ib.cases` viser kun status for egne sager uden rå IB-id. Fritekstnoter indgår ikke i listen. D/P-kontrakter og driftsflag er uændrede.
+
+`ib.cases.mine` er en separat læseoperation i den udtrykkeligt fiktive
+B62-prøve. Den modtager kun samme kort- og revisionsbinding som
+`ib.entries` og giver `{"statuses":[{"status":"pending_admin","count":1}]}`.
+Der returneres ingen sags-id'er, adresser eller noter. Resultatet er
+begrænset til den aktuelle konto og dens eget aktive digitale udlån, også
+efter genlogin. Afleverede/forældede udlån er ikke omfattet. Ingen ændring
+af D/P-hændelsesformat eller driftsflag.

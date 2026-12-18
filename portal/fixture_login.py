@@ -24,13 +24,16 @@ class FixtureLogin:
     transport: ContentTransport = field(repr=False)
     invitation: str = field(repr=False)
     has_card: bool = False
+    has_ib: bool = False
 
 
 @contextmanager
-def local_fixture_login(config, *, with_card=False):
+def local_fixture_login(config, *, with_card=False, with_ib=False):
     """Own a new fixture; no path, externally provisioned authorizer, mail or sync."""
     if type(config) is not PortalConfig or config.mode != "test" or config.persistent_slot is not None:
         raise ValueError("An ephemeral test configuration is required")
+    if type(with_card) is not bool or type(with_ib) is not bool or (with_ib and not with_card):
+        raise ValueError("IB requires the explicit synthetic card fixture")
     origin = f"https://localhost:{config.port}"
     with development_store(config.profile) as path, closing(sqlite3.connect(
         path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
@@ -83,7 +86,7 @@ def local_fixture_login(config, *, with_card=False):
         if with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
-                                        started=started, valid_until=valid_until)
+                                        started=started, valid_until=valid_until, with_ib=with_ib)
             routes = content.routes()
         transport = create_passkey_transport(
             db, content, origin=origin, rp_id="localhost", keys=keys, routes=routes,
@@ -92,4 +95,4 @@ def local_fixture_login(config, *, with_card=False):
         invitation = invitations.issue(decision)
         if re.fullmatch(r"[a-f0-9]{64}", invitation) is None:
             raise RuntimeError("Unexpected local fixture invitation")
-        yield FixtureLogin(path, account, transport, invitation, bool(with_card))
+        yield FixtureLogin(path, account, transport, invitation, with_card, with_ib)

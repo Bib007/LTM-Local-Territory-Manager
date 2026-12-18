@@ -1,14 +1,14 @@
 """One fictional digital cycle in the disposable localhost fixture, never sync."""
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from uuid import uuid4
 
 from .access_policy import DIGITAL, Freshness, require
 from .card_assignments import DesktopEvidence, _pack
 from .card_delivery import FrontApproval, ProtectedCardDelivery
-from .contract_version import fixture_contract
+from .contract_version import fixture_contract, service_day
 from .fixtures import fixture_id
 from .s12_pdf import static_pdf
 
@@ -47,7 +47,7 @@ class LocalCardProof:
         return None
 
 
-def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until):
+def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until, with_ib=False):
     # The display geometry is a deliberately fictitious offshore shape. No
     # address, real assignment, print template, IB, or Desktop data is loaded.
     card_id = fixture_id("card", 1)
@@ -63,6 +63,18 @@ def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until
                               boundary_simplified=[[[-17, -5], [-17, -4.9], [-16.9, -4.9], [-17, -5]]],
                               visit_count=0, last_completed_date=None),
                     addresses=[], street_lines=[], s12_front=asset))
+    if with_ib:
+        first = dict(address_id=str(uuid4()), address_revision=1, label="Fiktiv adresse A")
+        second = dict(address_id=str(uuid4()), address_revision=1, label="Fiktiv adresse B")
+        third = dict(address_id=str(uuid4()), address_revision=1, label="Fiktiv adresse C")
+        data["card"]["addresses"] = [first, second, third]
+        day = service_day(db, started)
+        data["ib_entries"] = [
+            dict(ib_id=str(uuid4()), ib_revision=1, address_id=row["address_id"],
+                 ib_date=(day - timedelta(days=offset)).isoformat())
+            for row, offset in ((first, 1), (second, 2))
+        ]
+        data["ib_count"] = len(data["ib_entries"])
     grant = {k: data[k] for k in ("card_id", "generation", "handover_id",
                                   "card_revision", "projection_revision")}
     sender, d_stream, p_stream = (str(uuid4()) for _ in range(3))
@@ -78,10 +90,17 @@ def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until
 
     projection = event("card.projection.upsert", data, 1)
     reservation = event("reservation.grant", grant, 2)
-    minimal = _pack({**data, "card": {"base": data["card"]["base"]}})
+    minimal_data = {k: v for k, v in data.items() if k not in ("ib_entries", "ib_count")}
+    minimal = _pack({**minimal_data, "card": {"base": data["card"]["base"]}})
     fresh = Freshness(installation, epoch, started, valid_until, True, clock_skew_seconds=0)
     proof = LocalCardProof(db, projection, _pack(data), minimal, reservation, asset_hash, fresh)
-    service = ProtectedCardDelivery(db, accounts, authority=proof, stream_id=p_stream)
+    if with_ib:
+        from .ib import IBChanges
+        service = IBChanges(db, accounts, authority=proof, stream_id=p_stream,
+                            synthetic_ib_enabled=True, synthetic_ib_display=True,
+                            synthetic_ib_edit=True, synthetic_ib_case_list=True)
+    else:
+        service = ProtectedCardDelivery(db, accounts, authority=proof, stream_id=p_stream)
     db.execute("BEGIN IMMEDIATE")
     try:
         # Seed the fictional source once. Only normal guarded Portal actions
