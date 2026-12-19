@@ -1,6 +1,5 @@
 """Check the real-clock fictional V2 pairing entrypoint and cleanup."""
 import os
-import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -189,31 +188,10 @@ class TrialPairTest(unittest.TestCase):
     def test_real_clock_trial_runner_in_chromium(self):
         from concurrent.futures import ThreadPoolExecutor
 
-        from cryptography.hazmat.primitives import serialization
-        from portal.config import PRIVATE_FIXTURE_RP
+        from scripts.ltm2_v2_fictional_certificates import disposable_certificates
+        from scripts.ltm2_v2_fictional_chromium import chromium_profile
         from scripts.ltm2_v2_fictional_run import run_trial
         from test_portal_d21_durable_sync import DurableAssignmentTests
-        from test_portal_private_https_preflight import FixtureCA, issue
-
-        ca = FixtureCA()
-        ca.addCleanup = self.addCleanup
-        ca.setUp()
-        name = PRIVATE_FIXTURE_RP
-        cert = issue(name, ca.key, ca.ca.subject, ca.ca_key, san=name)
-        chain = ca.write("CERT.pem", cert.public_bytes(serialization.Encoding.PEM))
-        material(ca.root)
-        home = ca.root / "browser-home"
-        nss = home / ".pki/nssdb"
-        nss.mkdir(parents=True)
-        xdg = home / ".local/share/pki/nssdb"
-        xdg.parent.mkdir(parents=True)
-        xdg.symlink_to(nss, target_is_directory=True)
-        db = f"sql:{nss}"
-        subprocess.run(["certutil", "-N", "--empty-password", "-d", db], check=True)
-        subprocess.run(["certutil", "-A", "-d", db, "-n", "Disposable real-clock CA",
-                        "-t", "C,,", "-i", ca.ca_path], check=True)
-        launch_args = dict(env={**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(home / ".local/share")},
-                           args=[f"--host-resolver-rules=MAP {name} 127.0.0.1", "--no-proxy-server"])
 
         def browser_flow(server, url, invitation):
             try:
@@ -230,13 +208,16 @@ class TrialPairTest(unittest.TestCase):
                 server.stop()
 
         jobs = []
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            result = run_trial(certificate=chain, key=ca.key_path, ca_bundle=ca.ca_path,
-                      bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes(),
-                      peer_ca=ca.root / "ca.pem",
-                      desktop_cert=ca.root / "desktop.pem", desktop_key=ca.root / "desktop.key",
-                      portal_cert=ca.root / "portal.pem", portal_key=ca.root / "portal.key",
-                      on_ready=lambda *values: jobs.append(pool.submit(browser_flow, *values)))
-            self.assertEqual(len(jobs), 1)
-            jobs[0].result(timeout=3)
-            self.assertEqual(result, {"desktop_confirmed": True, "desktop_committed_through": 3})
+        with disposable_certificates() as credentials, chromium_profile(credentials["ca_bundle"]) as profile:
+            environment, arguments = profile
+            # Playwright owns its profile directory; NSS and resolver are the
+            # same isolated trust setup used by the interactive launcher.
+            launch_args = dict(env=environment, args=[
+                argument for argument in arguments if not argument.startswith("--user-data-dir=")
+            ])
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                result = run_trial(bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes(), **credentials,
+                                   on_ready=lambda *values: jobs.append(pool.submit(browser_flow, *values)))
+                self.assertEqual(len(jobs), 1)
+                jobs[0].result(timeout=3)
+                self.assertEqual(result, {"desktop_confirmed": True, "desktop_committed_through": 3})
