@@ -17,6 +17,7 @@ V2_EXTRA = ("scripts/ltm2_fictional_desktop_store.py", "scripts/ltm2_fictional_s
             "scripts/ltm2_v2_fictional_pair.py", "scripts/ltm2_v2_fictional_run.py",
             "scripts/ltm2_v2_fictional_seed.py", "scripts/ltm2_v2_fictional_workspace.py",
             "scripts/ltm2_v2_loopback.py", "scripts/preflight_ltm2_private_https.py",
+            "scripts/ltm2_v2_fictional_certificates.py", "scripts/ltm2_v2_fictional_chromium.py",
             "docs/ltm2/private-v2-runner.md")
 DIRECTORIES = ("distrikt/app", "distrikt/templates", "distrikt/translations",
                "portal/frontend", "portal/migrations", "shared/contracts")

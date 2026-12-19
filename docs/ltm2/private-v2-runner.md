@@ -13,18 +13,21 @@ mTLS-forbindelse og viser kun, hvad Desktop har bekræftet.
 2. Brug et separat Python-miljø med Portal-afhængigheder og den godkendte
    browserbundle fra kildeversionen. Kør fra pakkens rod:
    `PYTHONPATH=.:distrikt/app python -m scripts.ltm2_v2_fictional_run --help`.
-3. Prøven kræver en separat, betroet test-CA og præcist
+3. På Linux med Chromium og `certutil` kan starteren selv klargøre
+   certifikater og åbne en isoleret browser:
+   `PYTHONPATH=.:distrikt/app python -m scripts.ltm2_v2_fictional_run --private-fictional --guided-chromium /sti/til/chromium --bundle /sti/til/b62-content.js`.
+   Brug adressen og invitationen fra den private terminal i det nyåbnede
+   vindue. Brug ikke dit normale browservindue.
+4. Ved manuel start kræves en separat, betroet test-CA og præcist
    `ltm-portal-fixture.test` i HTTPS-certifikatet samt et separat Desktop/
    Portal-certifikatpar til loopback mTLS. Brug aldrig produktionsnøgler,
    slå ikke TLS-kontrol fra, og importér ikke test-CA'en i systemets fælles
-   nøglelager. Den automatiske browserprøve bruger en midlertidig Chromium-
-   profil med egen tillid og lokal navneopløsning.
-4. Start med `--private-fictional` i en privat lokal terminal. Brug den
-   viste prøveadresse og invitation i den klargjorte browserprofil.
-   Videregiv ikke invitationen. Prøven lukker efter 45 sekunder som standard
-   (kan sættes med `--finish-in`), så Desktop kan nå at tjekke ændringer.
-   Hvis det oprindelige vidnevindue udløber, vises ingen Desktop-bekræftelse.
-   Efter udløb startes en ny tom prøve.
+   nøglelager.
+
+Videregiv ikke invitationen. Prøven lukker efter 45 sekunder som standard
+(kan sættes med `--finish-in`), så Desktop kan nå at tjekke ændringer.
+Hvis det oprindelige vidnevindue udløber, vises ingen Desktop-bekræftelse.
+Efter udløb startes en ny tom prøve.
 
 Der er ingen mailafsendelse, ingen HAOS Ingress-login og ingen adgang
 fra en telefon på netværket. Godkendt IB på S-12-bagsiden er fiktiv og

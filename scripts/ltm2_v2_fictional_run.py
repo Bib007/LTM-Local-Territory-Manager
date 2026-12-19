@@ -57,13 +57,22 @@ def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--private-fictional", action="store_true", required=True)
-    for name in ("certificate", "key", "ca-bundle", "bundle", "peer-ca",
+    for name in ("certificate", "key", "ca-bundle", "peer-ca",
                  "desktop-cert", "desktop-key", "portal-cert", "portal-key"):
-        parser.add_argument("--" + name, type=Path, required=True)
+        parser.add_argument("--" + name, type=Path)
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--guided-chromium", type=Path, metavar="LINUX_CHROMIUM",
+                        help="Generate isolated certificates and open a disposable Chromium profile")
     parser.add_argument("--finish-in", type=int, default=45, metavar="SECONDS",
                         help="Stop the browser trial and check Desktop within the original proof window")
     args = vars(parser.parse_args())
     del args["private_fictional"]
+    chromium = args.pop("guided_chromium")
+    cert_options = [name for name in args if name not in ("bundle", "finish_in")]
+    if chromium is not None and any(args[key] is not None for key in cert_options):
+        parser.error("Choose either isolated guided Chromium or the complete set of manual TLS files")
+    if chromium is None and any(args[key] is None for key in cert_options):
+        parser.error("Provide all TLS files, or use --guided-chromium")
     if not sys.stdout.isatty():
         parser.error("Use a private local terminal. Invitation codes are never written to redirected output.")
     bundle = args.pop("bundle")
@@ -73,7 +82,17 @@ def main():
     def announce(_server, url, invitation):
         print(json.dumps({"private_fictional": True, "url": url, "invitation": invitation}), flush=True)
 
-    print(json.dumps(run_trial(bundle=content, on_ready=announce, **args)), flush=True)
+    if chromium is None:
+        result = run_trial(bundle=content, on_ready=announce, **args)
+    else:
+        from scripts.ltm2_v2_fictional_certificates import disposable_certificates
+        from scripts.ltm2_v2_fictional_chromium import launch_private_chromium
+
+        with disposable_certificates() as credentials, launch_private_chromium(chromium, credentials["ca_bundle"]) as browser:
+            if browser.poll() is not None:
+                raise RuntimeError("The isolated Chromium window did not open")
+            result = run_trial(bundle=content, on_ready=announce, finish_in=args["finish_in"], **credentials)
+    print(json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":
