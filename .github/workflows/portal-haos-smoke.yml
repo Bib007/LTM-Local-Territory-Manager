@@ -6,6 +6,9 @@ on:
       - 'portal/**'
       - 'scripts/stage_haos_fixture.py'
       - 'scripts/stage_haos_preview.py'
+      - 'scripts/stage_ltm2_private_test_pair.py'
+      - 'scripts/stage_ltm2_candidate.py'
+      - 'tests/integration/test_portal_private_test_pair.py'
       - 'scripts/preflight_ltm2_private_https.py'
       - 'tests/integration/test_portal_haos_preview.py'
       - 'tests/integration/haos_preview_restore_probe.py'
@@ -92,14 +95,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build private preview from the exact checkout
+      - name: Verify the two isolated source artifacts
+        run: python3 -m unittest discover -s tests/integration -p test_portal_private_test_pair.py -v
+      - name: Build private preview from the verified HAOS archive
         shell: bash
         run: |
           set -euo pipefail
-          stage="$(python3 scripts/stage_haos_preview.py --private-fictional)"
+          stage="$(python3 -m scripts.stage_ltm2_private_test_pair --private-fictional)"
           trap 'rm -rf -- "$stage"' EXIT
-          test -f "$stage/config.json"
-          docker build --platform linux/${{ matrix.arch }} -t ltm-haos-preview:ci "$stage"
+          (
+            cd "$stage"
+            sha="$(python3 -c 'import json; print(json.load(open("test-pair.json"))["artifacts"]["haos"]["sha256"])')"
+            printf '%s  %s\n' "$sha" ltm2-haos-private-preview.tar | sha256sum --check
+            tar -xf ltm2-haos-private-preview.tar
+          )
+          app="$stage/ltm_portal_fixture_preview"
+          test -f "$app/config.json"
+          docker build --platform linux/${{ matrix.arch }} -t ltm-haos-preview:ci "$app"
           test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-preview:ci)" = "${{ matrix.arch }}"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-preview:ci)" = "$(git rev-parse HEAD)"
       - name: Verify fictional storage across replacement and isolated restore without a port
