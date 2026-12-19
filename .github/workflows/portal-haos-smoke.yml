@@ -6,6 +6,7 @@ on:
       - 'portal/**'
       - 'scripts/stage_haos_fixture.py'
       - 'scripts/stage_haos_preview.py'
+      - 'scripts/prepare_haos_private_preview.py'
       - 'scripts/stage_ltm2_private_test_pair.py'
       - 'scripts/stage_ltm2_candidate.py'
       - 'tests/integration/test_portal_private_test_pair.py'
@@ -102,14 +103,15 @@ jobs:
         run: |
           set -euo pipefail
           stage="$(python3 -m scripts.stage_ltm2_private_test_pair --private-fictional)"
-          trap 'rm -rf -- "$stage"' EXIT
-          (
-            cd "$stage"
-            sha="$(python3 -c 'import json; print(json.load(open("test-pair.json"))["artifacts"]["haos"]["sha256"])')"
-            printf '%s  %s\n' "$sha" ltm2-haos-private-preview.tar | sha256sum --check
-            tar -xf ltm2-haos-private-preview.tar
-          )
-          app="$stage/ltm_portal_fixture_preview"
+          app=
+          cleanup() {
+            rm -rf -- "$stage"
+            if [ -n "$app" ]; then rm -rf -- "$(dirname "$app")"; fi
+          }
+          trap cleanup EXIT
+          sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifacts"]["haos"]["sha256"])' "$stage/test-pair.json")"
+          app="$(python3 -m scripts.prepare_haos_private_preview --private-fictional \
+            --archive "$stage/ltm2-haos-private-preview.tar" --sha256 "$sha" --revision "$(git rev-parse HEAD)")"
           test -f "$app/config.json"
           docker build --platform linux/${{ matrix.arch }} -t ltm-haos-preview:ci "$app"
           test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-preview:ci)" = "${{ matrix.arch }}"
@@ -173,3 +175,51 @@ jobs:
           start "$restored"
           test "$(identity)" = "$initial"
           echo 'Verified replacement and restored fictional storage after a fresh private container start.'
+      - name: Verify the status UI from a Supervisor-style peer over a private Docker network
+        shell: bash
+        run: |
+          set -euo pipefail
+          network="ltm-haos-ingress-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          preview=
+          cleanup() {
+            if [ -n "$preview" ]; then
+              docker logs "$preview" || true
+              docker rm -fv "$preview" >/dev/null
+            fi
+            docker network rm "$network" >/dev/null
+          }
+          docker network create --internal --subnet 172.30.32.0/24 "$network"
+          trap cleanup EXIT
+          preview="$(docker run -d --network "$network" --ip 172.30.32.3             --read-only --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID             --security-opt no-new-privileges --pids-limit 128             --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m             -v /data ltm-haos-preview:ci)"
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$preview")" = 0
+          docker run --rm -i --network "$network" --ip 172.30.32.2             --read-only --cap-drop ALL --user 10001:10001             --security-opt no-new-privileges --pids-limit 32             --entrypoint python ltm-haos-preview:ci - <<'PY'
+          import json
+          import time
+          from urllib.error import URLError
+          from urllib.request import ProxyHandler, build_opener
+
+          opener = build_opener(ProxyHandler({}))
+          base = "http://172.30.32.3:8099"
+
+          def get(path):
+              with opener.open(base + path, timeout=2) as response:
+                  assert response.status == 200
+                  assert response.headers["Cache-Control"] == "no-store"
+                  return response.read()
+
+          for attempt in range(25):
+              try:
+                  health = json.loads(get("/health"))
+                  break
+              except URLError:
+                  if attempt == 24:
+                      raise
+                  time.sleep(2)
+
+          assert health == {"status": "ok", "synthetic_only": True, "portal_login": False, "ib_enabled": False}
+          page = get("/")
+          assert b'href="./portal.css"' in page and b'src="./portal.js"' in page
+          assert get("/portal.css")
+          assert b"fetch('./health'," in get("/portal.js")
+          print("HTTP, frontend assets and health verified from the dedicated CI peer; no Supervisor was run.")
+          PY

@@ -119,3 +119,20 @@ og SHA-256 for begge arkiver. Appmappen i HAOS-arkivet installeres
 kun efter den særskilte Supervisor-prøveprocedure ovenfor.
 Arkiverne deler hverken lager, adgang, certifikater eller kørende
 tjenester. De er ikke den færdige integrerede HAOS-brugerprøve.
+
+### Kontrollér den modtagne HAOS-pakke før installation
+
+Brug den fulde Git-commit og SHA-256 fra den verificerede aflevering,
+ikke en checksum beregnet fra det arkiv, du lige har modtaget:
+
+```sh
+python3 -m scripts.prepare_haos_private_preview --private-fictional \
+  --archive /sti/til/ltm2-haos-private-preview.tar \
+  --sha256 "$FORVENTET_SHA256" --revision "$FORVENTET_COMMIT"
+```
+
+Kommandoen kontrollerer arkivet og skriver appmappen til en ny, midlertidig
+mappe. Det er den mappe, der kan overføres til det separate HAOS-testmiljø.
+Den installerer eller starter intet og ændrer ikke en eksisterende mappe.
+HAOS-buildet i CI bruger den samme kommando. Det beviser ikke, at Supervisor
+har fundet eller installeret appen på en HAOS-maskine.
