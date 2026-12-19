@@ -49,7 +49,7 @@ def members(revision, *, top=TOP):
     return sorted(selected)
 
 
-def stage(*, fictional_v2=False):
+def stage(*, fictional_v2=False, output_parent=None):
     prefix = "ltm2-fictional-v2/" if fictional_v2 else PREFIX
     name = "ltm2-fictional-v2.tar" if fictional_v2 else "ltm2-fictional.tar"
     revision = git("rev-parse", "HEAD").decode("ascii").strip()
@@ -69,7 +69,7 @@ def stage(*, fictional_v2=False):
                                       or not (member.isfile() or member.isdir())
                                       for member in entries):
                 raise ValueError("Unexpected staged archive contents")
-        output = Path(tempfile.mkdtemp(prefix="ltm2-candidate-"))
+        output = Path(tempfile.mkdtemp(prefix="ltm2-candidate-", dir=output_parent))
         tar_path = output / name
         contents = temporary.read_bytes()
         tar_path.write_bytes(contents)

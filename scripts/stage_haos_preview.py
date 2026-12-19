@@ -20,14 +20,14 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, timeout=15)
 
 
-def stage():
+def stage(*, output_parent=None):
     rev = git("rev-parse", "HEAD").decode("ascii").strip()
     migrations = git("ls-tree", "-r", "--name-only", "-z", rev, "--", "portal/migrations/")
     paths = [*FILES, *(x.decode() for x in migrations.split(b"\0") if x.endswith(b".sql"))]
     manifest = json.loads(git("show", f"{rev}:{CONTAINER}haos-preview.manifest.json.in"))
     dockerfile = git("show", f"{rev}:{CONTAINER}Dockerfile.haos-preview").decode()
     files = {path: git("show", f"{rev}:{path}") for path in paths}
-    output = Path(tempfile.mkdtemp(prefix="ltm-haos-preview-"))
+    output = Path(tempfile.mkdtemp(prefix="ltm-haos-preview-", dir=output_parent))
     for name, content in files.items():
         relative = PurePosixPath(name)
         if relative.is_absolute() or ".." in relative.parts:

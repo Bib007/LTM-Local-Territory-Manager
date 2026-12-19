@@ -109,3 +109,13 @@ iPhone, Android eller HAOS via denne CLI. Til den samlede HAOS-brugerprøve
 mangler stadig en godkendt privat adgangsvej med en dedikeret origin,
 et certifikat enhederne allerede stoler på eller en særskilt aftale om
 enhedstillid, og en test af den faktiske Supervisor-installation.
+
+### To adskilte prøver fra samme commit
+
+`python -m scripts.stage_ltm2_private_test_pair --private-fictional`
+klargør HAOS-statusappen og den separate fiktive V2-computerprøve fra
+samme versionsgrundlag. `test-pair.json` har eksakt commit, Git-træ
+og SHA-256 for begge arkiver. Appmappen i HAOS-arkivet installeres
+kun efter den særskilte Supervisor-prøveprocedure ovenfor.
+Arkiverne deler hverken lager, adgang, certifikater eller kørende
+tjenester. De er ikke den færdige integrerede HAOS-brugerprøve.
