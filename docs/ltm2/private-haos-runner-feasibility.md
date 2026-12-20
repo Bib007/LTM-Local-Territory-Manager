@@ -1,0 +1,116 @@
+# Private HAOS VM runner viability
+
+**No attached real HAOS Supervisor. No Actions job, spending, image
+download, VM boot or publication was initiated by this assessment.**
+
+The project H44 workflow already exercises Desktop and Portal staged
+containers on hosted amd64 and aarch64. The containers are not a
+Supervisor add-on discovery / install / update / rollback test.
+
+## Can a standard hosted amd64 job work?
+
+A public repository's standard `ubuntu-24.04` runner is free and provides
+4 vCPU, 16 GB RAM and a documented 14 GB SSD. That fits the official
+HAOS guest memory recommendation (4 GB and 2 vCPU); ephemeral disk use
+must be measured after loading the real images. Nested virtualization
+is officially unsupported, so do not design a required job around
+`/dev/kvm`. QEMU software emulation (TCG) is a possible boot experiment,
+not verified performance or an HAOS upgrade result. Avoid larger or
+private billed runners without explicit approval.
+
+HAOS OVA uses a QCOW2 image, UEFI without Secure Boot and supported
+virtual disk controller. The untouched official disk is not an
+offline-ready Supervisor candidate: initial HAOS provisioning downloads
+Core. Thus a strict network-free test of the actual Supervisor update
+requires a separately warmed *fictional only* HAOS disk, with local
+Supervisor/Core images, exact old app image and candidate base image
+already present. The preloaded disk must be empty of personal data,
+connections and production secrets, independently checksummed, and
+not distributed via public Actions artifacts. None is available to this
+worker. Cold-booting a downloaded disk without required images could
+prove a bootloader only.
+
+## Opt-in preflight and no-network boot command
+
+The checked-in helper is a local script, not a workflow:
+
+```sh
+python3 scripts/private_haos_vm_boot_gate.py --private-fictional capabilities
+```
+
+It reports QEMU and KVM availability and never reports that Supervisor
+was tested. Dot Cloud currently reports amd64, no `/dev/kvm`, and no
+`qemu-system-x86_64` or `qemu-img`. No local Docker/Podman/HA command was
+found. A supplied offline disk and matching UEFI firmware are not
+present either.
+
+Only in an authorized disposable amd64 environment with QEMU and three
+independently verified files, use `boot-preloaded` with `--disk`,
+`--disk-sha256`, `--firmware`, `--firmware-sha256`, `--variables`,
+`--variables-sha256`. It runs QEMU TCG for at most 240 seconds, uses
+a disposable copy of the UEFI variables and a temporary disk overlay,
+does not expose any NIC or port and does not access a physical disk
+or user's Mac. No backing or external data file is allowed. Original disk
+hash is checked again after the process. This can establish offline boot
+and console readiness, not yet execute the separate
+[Supervisor upgrade protocol](private-haos-beta1-supervisor-check.md).
+
+**Suggested next gate:** design a one-shot, explicit manual job on the public
+repository, not a required check and no automatic trigger. Run first a
+bounded preflight for exact prerequisites and unattended console access.
+Use only the standard runner and stop on missing prerequisite, any network
+listener, a large/paid runner, timeout, or missing real Supervisor
+evidence. Turn the [upgrade protocol](private-haos-beta1-supervisor-check.md)
+into the next test only after a genuine disposable Supervisor is available.
+No private VM or credential could be fetched or uploaded by this script.
+
+Primary references: [GitHub runner limits and public pricing](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
+[GitHub experimental nested VM policy](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners),
+[HAOS Linux VM installation](https://www.home-assistant.io/installation/linux/),
+[HAOS virtual machine formats](https://contributors.home-assistant.io/os/operating-system/virtual-machine/),
+[official first-boot lifecycle](https://contributors.home-assistant.io/os/operating-system/).
+
+## Concrete stock input and Supervisor serial probe
+
+One explicit shell command fetches only the [official HAOS 18.3 x86-64 OVA
+QCOW2 asset](https://github.com/home-assistant/operating-system/releases/expanded_assets/18.3),
+with its published SHA-256, 120-second and 512-MiB download caps, bounded XZ
+expansion, no credential setup and no image override:
+
+```sh
+bash scripts/private_haos_official_input.sh --private-fictional NEW_STOCK_INPUT_DIR
+```
+
+This input is deliberately labeled stock. A separate disposable preparation
+host must pin/verify the actual Supervisor/Core and candidate/old app image
+digests, warm them with **only** authorized official dependencies, record
+them alongside the independently checksummed flattened fictional-only disk,
+and then disconnect it. This script does not prewarm or permit arbitrary
+guest egress. HAOS can retrieve moving versions on initial startup; an
+unrestricted SLIRP guest could also reach private destinations. The default
+public runner cannot rely on its KVM support or a trusted prewarmed image;
+neither an automatic Actions job nor a permissive prewarm was added.
+
+Boot the independently prepared disk without any NIC via the existing
+`boot-preloaded` command, now adding `--expected-haos 18.3`. The process
+sends only `info --raw-json` on the guest's serial CLI once it sees the
+CLI prompt. Only a structured successful reply with the expected OS and
+reported Supervisor/Core/Docker versions emits
+`guest_supervisor_info_ok: true`. This is a guest's live Supervisor info
+response, not evidence that Core is running, both apps are installed or
+that the staged upgrade passed. No response by 240 seconds is a failure;
+the guest is stopped and original disk integrity is rechecked. This
+interaction was tested with an artificial serial subprocess solely to test
+the parser and bounded transport; no genuine Supervisor response exists
+for this handoff. Continue the separate offline upgrade evidence protocol
+only when actual guest output is available.
+
+### Verified stock boot in software emulation
+
+The signed Debian package index supplied QEMU/OVMF, unpacked as ordinary
+user files in the disposable workspace, and the published stock HAOS
+checksum matched. With no KVM, no NIC, no host ports, and QEMU's temporary
+disk overlay, the x86-64 guest booted its HAOS kernel and reached init.
+Use `--observe-stock` instead of `--expected-haos` to reproduce this
+narrow result. The host disk checksum is rechecked afterward. This output
+does not claim Supervisor readiness or any upgrade result.
