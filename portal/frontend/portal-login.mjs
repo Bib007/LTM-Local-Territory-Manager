@@ -363,6 +363,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function resizeMap(large) {
     pointers.clear();
     if(large) {
+      if(frontState==='loading'||backState==='loading') mapAbort?.abort();
       clearS12();ibPanel?.clear();ibCases?.clear();
       mapDialog.append(mapBody);
       mapDialog.showModal();
@@ -998,30 +999,39 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const version=mapVersion,current=client,row=mapRow,controller=new AbortController();
       const live=()=>!disposed&&stage==='confirmed'&&client===current&&mapVersion===version&&mapRow===row;
       mapAbort=controller;
-      const read=Promise.resolve().then(()=>current.send(back?'ib.entries':'cards.s12',row.binding,undefined,controller.signal));
-      mapRead=read;
-      if(back)backState='loading';else frontState='loading';
-      paintMap();
-      const timeout=setTimeout(()=>controller.abort(),10000);
-      try {
-        const response=await read;
-        if(!live()||mapDialog.open) return;
-        if(controller.signal.aborted)throw new Error('Unconfirmed S-12');
+      const waiting=()=>live()&&!mapDialog.open&&(back?backState:frontState)==='loading';
+      let onAbort;
+      const aborted=new Promise((_,reject)=>{
+        onAbort=()=>reject(new Error('Unconfirmed S-12'));
+        controller.signal.addEventListener('abort',onAbort,{once:true});
+      });
+      const work=async()=>{
+        if(!waiting()||controller.signal.aborted) return;
+        const response=await current.send(back?'ib.entries':'cards.s12',row.binding,undefined,controller.signal);
+        if(!waiting()||controller.signal.aborted) return;
         if(back){
           const rows=readS12Back(response);
-          if(backState==='loading'){backRows=rows;backState='visible';}
+          if(waiting()&&!controller.signal.aborted){backRows=rows;backState='visible';}
         }else{
           if(Object.keys(response).length!==mapKeys.length+1 ||
              mapKeys.some(k=>response[k]!==row.binding[k]))throw new Error('Unconfirmed S-12');
           const canvas=await renderS12(response.s12_front);
-          if(!live()||mapDialog.open||frontState!=='loading')return;
+          if(!waiting()||controller.signal.aborted){canvas.width=0;return;}
           canvas.setAttribute('role','img');
           frontView.replaceChildren(canvas);frontState='visible';
         }
+      };
+      if(back)backState='loading';else frontState='loading';
+      const read=Promise.race([Promise.resolve().then(work),aborted]);
+      mapRead=read;paintMap();
+      const timeout=setTimeout(()=>controller.abort(),10000);
+      try {
+        await read;
       } catch {
-        if(live()){if(back)backState='backError';else frontState='error';}
+        if(waiting()){if(back)backState='backError';else frontState='error';}
       } finally {
         clearTimeout(timeout);
+        controller.signal.removeEventListener('abort',onAbort);
         if(mapRead===read){mapRead=null;mapAbort=null;}
         if(!disposed)paintMap();
       }
