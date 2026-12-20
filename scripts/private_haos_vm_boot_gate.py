@@ -287,7 +287,97 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                     print(json.dumps({"offline_guest_diagnostics": progress}, sort_keys=True), flush=True)
 
 
-def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False):
+
+# Fixed transport-only option. The receipt is absent as one literal in the
+# transmitted printf (including its echoed command), and must be a whole line.
+TRANSPORT_PROBE = b"printf '%s%s\\n' LTM_SERIAL_ TRANSPORT_OK\r"
+TRANSPORT_MARKER = b"LTM_SERIAL_TRANSPORT_OK"
+UNIT_PROBES = (
+    (b"LTM_UNIT_S ", b"printf 'LTM_UNIT_S %s\\n' \"$(timeout 4 systemctl is-active haos-supervisor.service 2>/dev/null)\"\r"),
+    (b"LTM_UNIT_D ", b"printf 'LTM_UNIT_D %s\\n' \"$(timeout 4 systemctl is-active docker.service 2>/dev/null)\"\r"),
+)
+
+
+def wait_serial_transport(command, scratch, *, clock=monotonic, timeout=430, marker_timeout=12, unit_timeout=18):
+    """Confirm a single CR-terminated printf on the pinned local guest only."""
+    import os
+    cutoff = clock() + timeout
+    status = {"local_login_prompt": False, "trusted_shell_prompt": False,
+              "marker_sent": False, "marker_confirmed": False,
+              "supervisor_unit": None, "docker_unit": None,
+              "terminal": "deadline_before_marker", "supervisor_ready_tested": False}
+    serial = SerialLines()
+    entered = False
+    unit_sent = 0
+    received = set()
+    marker_deadline = units_deadline = cutoff
+    with subprocess.Popen(command, cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as guest, selectors.DefaultSelector() as select:
+        def send(value):
+            guest.stdin.write(value)
+            guest.stdin.flush()
+            serial.clear()
+
+        try:
+            select.register(guest.stdout, selectors.EVENT_READ)
+            while clock() < min(cutoff, marker_deadline, units_deadline):
+                prompt = serial.pending
+                if prompt.rstrip(b" ") == b"homeassistant login:":
+                    status["local_login_prompt"] = True
+                    if entered:
+                        status["terminal"] = "returned_to_login"
+                        break
+                    send(b"root\n")
+                    entered = True
+                elif entered and prompt.rstrip(b" ") == b"Password:":
+                    status["terminal"] = "password_prompt"
+                    break
+                elif entered and re.fullmatch(rb"(?:homeassistant(?::~)? ?#|[~/] #|#) *", prompt):
+                    status["trusted_shell_prompt"] = True
+                    if not status["marker_sent"]:
+                        send(TRANSPORT_PROBE)
+                        status["marker_sent"] = True
+                        status["terminal"] = "marker_not_received"
+                        marker_deadline = clock() + marker_timeout
+                    elif (status["marker_confirmed"] and unit_sent < len(UNIT_PROBES)
+                          and len(received) == unit_sent):
+                        send(UNIT_PROBES[unit_sent][1])
+                        unit_sent += 1
+                wait_until = min(cutoff, marker_deadline, units_deadline)
+                if not select.select(timeout=max(0, wait_until - clock())):
+                    break
+                raw = os.read(guest.stdout.fileno(), 4096)
+                if not raw:
+                    if not status["marker_confirmed"]:
+                        status["terminal"] = "serial_eof_without_marker"
+                    break
+                for line in serial.feed(raw):
+                    if (status["marker_sent"] and not status["marker_confirmed"]
+                            and line == TRANSPORT_MARKER):
+                        status["marker_confirmed"] = True
+                        status["terminal"] = "marker_confirmed"
+                        marker_deadline = cutoff
+                        units_deadline = clock() + unit_timeout
+                    elif status["marker_confirmed"]:
+                        for idx, (key, _) in enumerate(UNIT_PROBES[:unit_sent]):
+                            if line.startswith(key):
+                                value = line[len(key):].decode("ascii")
+                                if value in SERVICE_STATES:
+                                    status[("supervisor_unit", "docker_unit")[idx]] = value
+                                    received.add(idx)
+                if len(received) == len(UNIT_PROBES):
+                    break
+        finally:
+            guest.terminate()
+            try:
+                guest.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                guest.kill()
+                guest.wait(timeout=5)
+    return status
+
+
+def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False):
     status = capabilities()
     if status["architecture"] != "x86_64" or not all(status["qemu"].values()):
         raise RuntimeError("Need amd64 and local qemu-system-x86_64 plus qemu-img; no installs attempted")
@@ -304,6 +394,15 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
         shutil.copyfile(vars_template, nvram)
         try:
             command = argv(status["qemu"]["qemu-system-x86_64"], disk, rom, nvram)
+            if serial_transport_only:
+                if not official_console:
+                    raise ValueError("Serial transport-only requires the official pinned full image")
+                report = wait_serial_transport(command, scratch)
+                print(json.dumps({"offline_serial_transport": report, "no_network": True,
+                                  "upgrade_tested": False}, sort_keys=True), flush=True)
+                if not report["marker_confirmed"]:
+                    raise RuntimeError("The fixed CR-terminated serial marker was not confirmed")
+                return
             if observe_stock:
                 report = wait_supervisor(command, scratch, expected_haos=None, observe_stock=True)
                 print(json.dumps({**report, "no_network": True, "supervisor_ready_tested": False,
@@ -323,7 +422,8 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
     print("Offline VM process ended. Confirm actual Supervisor boot separately; no upgrade result.")
 
 
-def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha):
+def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha, *,
+                       serial_transport_only=False):
     # Automatic local-console entry is never accepted for an arbitrary disk.
     # Prove the exact compressed official input before asking QEMU to launch.
     if not all(capabilities()["qemu"].values()):
@@ -342,7 +442,7 @@ def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha
                 target.write(block)
         disk.chmod(0o400)
         boot(disk, checksum.hexdigest(), firmware, firmware_sha, variables, variables_sha,
-             expected_haos=OFFICIAL_FULL_OS, official_console=True)
+             expected_haos=OFFICIAL_FULL_OS, official_console=True, serial_transport_only=serial_transport_only)
 
 
 if __name__ == "__main__":
@@ -362,12 +462,14 @@ if __name__ == "__main__":
     for option in ("firmware", "variables"):
         official.add_argument(f"--{option}", type=Path, required=True)
         official.add_argument(f"--{option}-sha256", required=True)
+    official.add_argument("--probe-serial-transport", action="store_true",
+                          help="Only test the fixed local CR marker and separate read-only unit queries")
     args = cli.parse_args()
     if args.action == "capabilities":
         print(json.dumps(capabilities(), sort_keys=True))
     elif args.action == "boot-official-full":
         boot_official_full(args.archive, args.firmware, args.firmware_sha256,
-                           args.variables, args.variables_sha256)
+                           args.variables, args.variables_sha256, serial_transport_only=args.probe_serial_transport)
     else:
         boot(args.disk, args.disk_sha256, args.firmware, args.firmware_sha256,
              args.variables, args.variables_sha256, expected_haos=args.expected_haos, observe_stock=args.observe_stock)

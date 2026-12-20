@@ -178,3 +178,15 @@ command output, diagnostics from unrelated units or Docker metadata.
 An unconfirmed image is not equivalent to an absent image, and active
 Docker/Supervisor service states are not a successful info reply. Original
 no-network, no-upload and owner opt-in conditions are unchanged.
+
+For the failed long-command experiment, `boot-official-full
+--probe-serial-transport` is a distinct optional **transport-only** check.
+At the exact documented local serial login and subsequent root prompt it
+sends just one short harmless split-literal printf, terminated by CR
+(canonical Enter). The returned complete marker is not a literal part of
+the echoed command. No unit command is allowed without that marker; after
+receipt, at most two separate short `systemctl is-active` status reads are
+allowed at returning root prompts. Only known enums, fixed booleans and the
+probe outcome are reported. This mode never requests Supervisor info,
+changes a service, or declares native Supervisor readiness. The host QEMU
+run still uses no NIC or host ports. No automatic workflow trigger was added.

@@ -1,4 +1,4 @@
-name: Private fictional HAOS native readiness
+name: Private fictional HAOS console probe
 on:
   pull_request:
     branches: [develop-2.0.0]
@@ -12,9 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  readiness:
+  isolated_console:
     if: >-
-      github.event.label.name == 'haos-native-readiness-opt-in' &&
+      (github.event.label.name == 'haos-native-readiness-opt-in' ||
+       github.event.label.name == 'haos-native-serial-opt-in') &&
       github.event.sender.login == github.repository_owner &&
       github.event.repository.private == false &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -30,8 +31,10 @@ jobs:
         run: |
           sudo apt-get -q update
           sudo apt-get -yq install --no-install-recommends qemu-system-x86 qemu-utils ovmf
-      - name: Boot the exact upstream prewarmed image without a network adapter
+      - name: Probe the isolated local console without a network adapter
         shell: bash
+        env:
+          TRANSPORT_ONLY: ${{ github.event.label.name == 'haos-native-serial-opt-in' }}
         run: |
           set -euo pipefail
           umask 077
@@ -48,7 +51,12 @@ jobs:
               --silent --show-error --connect-timeout 10 --max-time 150 --max-filesize 2147483648 \
               --output "$archive" "$upstream"
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum --strict -c
-          python3 scripts/private_haos_vm_boot_gate.py --private-fictional boot-official-full \
+          mode=()
+          if [ "$TRANSPORT_ONLY" = "true" ]; then
+              echo 'Serial transport only; this job cannot verify Supervisor readiness or app installation.'
+              mode+=(--probe-serial-transport)
+          fi
+          python3 scripts/private_haos_vm_boot_gate.py --private-fictional boot-official-full "${mode[@]}" \
               --archive "$archive" \
               --firmware "$rom" --firmware-sha256 "$(sha256sum "$rom" | cut -d' ' -f1)" \
               --variables "$variables" --variables-sha256 "$(sha256sum "$variables" | cut -d' ' -f1)"

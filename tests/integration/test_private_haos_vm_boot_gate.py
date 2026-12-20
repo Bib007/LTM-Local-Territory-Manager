@@ -217,3 +217,69 @@ class BootGateTests(unittest.TestCase):
                          container="exited", image="present", ha="present", info_exit=124))
         self.assertNotIn("sensitive", out.getvalue())
         self.assertNotIn("arbitrary", out.getvalue())
+
+    def test_transport_receipt_is_not_the_echo_and_uses_carriage_return(self):
+        prelude = (
+            "import os,time; w=lambda b: os.write(1,b); "
+            "w(b'homeassistant login: '); assert input() == 'root'; w(b'\\r\\n~ # '); "
+            "read=lambda: bytes(iter(lambda: os.read(0,1)[0],13)); "
+            "assert read() == " + repr(gate.TRANSPORT_PROBE[:-1]) + "; "
+        )
+        self.assertNotIn(gate.TRANSPORT_MARKER, gate.TRANSPORT_PROBE)
+        with tempfile.TemporaryDirectory() as work:
+            for marker in (True, False):
+                program = prelude + "w(" + repr(gate.TRANSPORT_PROBE + b"\n") + "); "
+                if marker:
+                    program += (
+                        "w(b'\\x1b['); time.sleep(.02); w(b'32mLTM_SERIAL_'); time.sleep(.02); "
+                        "w(b'TRANSPORT_OK\\x1b[0m\\r\\n~ # '); "
+                        "assert read() == " + repr(gate.UNIT_PROBES[0][1][:-1]) + "; "
+                        "w(b'LTM_UNIT_S activating\\r\\n~ # '); "
+                        "assert read() == " + repr(gate.UNIT_PROBES[1][1][:-1]) + "; "
+                        "w(b'LTM_UNIT_D active\\r\\n~ # ')"
+                    )
+                else:
+                    # An echo-only terminal never reaches the unit commands.
+                    program += "time.sleep(.12)"
+                result = gate.wait_serial_transport([sys.executable, "-u", "-c", program],
+                                                    Path(work), timeout=2, marker_timeout=.1)
+                self.assertEqual(result["marker_confirmed"], marker)
+                self.assertFalse(result["supervisor_ready_tested"])
+                self.assertEqual(result["supervisor_unit"], "activating" if marker else None)
+                self.assertEqual(result["docker_unit"], "active" if marker else None)
+
+    def test_carriage_return_executes_command_on_real_local_canonical_pty(self):
+        import os
+        import pty
+        import select
+        import shlex
+        import subprocess
+        import termios
+        master, slave = pty.openpty()
+        try:
+            tty = termios.tcgetattr(slave)
+            tty[0] |= termios.ICRNL
+            tty[3] |= termios.ICANON | termios.ECHO
+            termios.tcsetattr(slave, termios.TCSANOW, tty)
+            # A non-interactive child exits after validating the line;
+            # unlike an interactive shell it cannot ignore cleanup/idle forever.
+            expected = gate.TRANSPORT_PROBE[:-1].decode("ascii")
+            script = 'IFS= read -r line && [ "$line" = ' + shlex.quote(expected) + ' ] && ' + expected
+            with subprocess.Popen(["/bin/sh", "-c", script],
+                                  stdin=slave, stdout=slave, stderr=slave) as local:
+                try:
+                    os.write(master, gate.TRANSPORT_PROBE)
+                    serial = gate.SerialLines()
+                    for _ in range(10):
+                        if not select.select([master], [], [], .2)[0]:
+                            break
+                        if gate.TRANSPORT_MARKER in list(serial.feed(os.read(master, 4096))):
+                            return
+                    self.fail("Canonical local PTY did not produce the receipt")
+                finally:
+                    if local.poll() is None:
+                        local.kill()
+                    local.wait(timeout=2)
+        finally:
+            os.close(slave)
+            os.close(master)
