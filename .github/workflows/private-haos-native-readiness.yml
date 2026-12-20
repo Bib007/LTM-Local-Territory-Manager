@@ -1,0 +1,111 @@
+name: Private fictional HAOS console probe
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haos-native-readiness-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  isolated_console:
+    if: >-
+      (github.event.label.name == 'haos-native-readiness-opt-in' ||
+       github.event.label.name == 'haos-native-serial-opt-in' ||
+       github.event.label.name == 'haos-cloud-downloads-opt-in') &&
+      github.event.sender.login == github.repository_owner &&
+      github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the non-VM harness
+        run: |
+          export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.
+          python3 -m unittest discover -s tests/integration -p test_private_haos_vm_boot_gate.py -v
+          python3 -m unittest discover -s tests/integration -p test_private_haos_container_cli.py -v
+          python3 -m unittest discover -s tests/integration -p test_private_haos_cloud_downloads.py -v
+      - name: Install official Ubuntu QEMU and firmware tooling
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -yq install --no-install-recommends qemu-system-x86 qemu-utils ovmf
+      - name: Probe the disposable guest through its serial console
+        shell: bash
+        env:
+          CLOUD_DOWNLOADS: ${{ github.event.label.name == 'haos-cloud-downloads-opt-in' }}
+          TRANSPORT_ONLY: ${{ github.event.label.name == 'haos-native-serial-opt-in' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          bootdir="$(mktemp -d)"
+          guest_uid=
+          clear_bootdir() {
+            if [ -n "$guest_uid" ]; then
+              sudo iptables -D OUTPUT -m owner --uid-owner "$guest_uid" -j LTM_HAOS_EGRESS || true
+              sudo iptables -F LTM_HAOS_EGRESS || true
+              sudo iptables -X LTM_HAOS_EGRESS || true
+              sudo ip6tables -D OUTPUT -m owner --uid-owner "$guest_uid" -j REJECT || true
+            fi
+            sudo rm -rf -- "$bootdir"
+          }
+          trap clear_bootdir EXIT
+          archive="$bootdir/official-haos-full.qcow2.xz"
+          rom=/usr/share/OVMF/OVMF_CODE_4M.fd
+          variables=/usr/share/OVMF/OVMF_VARS_4M.fd
+          test -f "$rom"
+          test -f "$variables"
+          sha256='20f70693370a0f4c89019df81bd7eb2282b973f4d20884268620a3a455482db5'
+          upstream='https://github.com/home-assistant/operating-system-full-images/releases/download/stable-e8c42efb54f4fe4b8cf579b1ca04bf54804957a0/haos_ova-18.4-full-core-2026.12.1-stable-e8c42efb54f4.qcow2.xz'
+          curl -q --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' \
+              --silent --show-error --connect-timeout 10 --max-time 150 --max-filesize 2147483648 \
+              --output "$archive" "$upstream"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --strict -c
+          mode=()
+          runner=()
+          script=scripts/private_haos_vm_boot_gate.py
+          if [ "$CLOUD_DOWNLOADS" = "true" ]; then
+              # This fresh hosted runner has no access to the owner's LAN.
+              # Filter traffic emitted by QEMU's dedicated, unprivileged user.
+              sudo useradd --system --no-create-home --shell /usr/sbin/nologin ltm-haos-probe
+              guest_uid="$(id -u ltm-haos-probe)"
+              sudo iptables -N LTM_HAOS_EGRESS
+              while read -r dns; do
+                [[ "$dns" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || continue
+                sudo iptables -A LTM_HAOS_EGRESS -d "$dns" -p udp --dport 53 -j RETURN
+                sudo iptables -A LTM_HAOS_EGRESS -d "$dns" -p tcp --dport 53 -j RETURN
+              done < <(awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf)
+              sudo iptables -A LTM_HAOS_EGRESS -m addrtype --dst-type LOCAL -j REJECT
+              for range in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3 168.63.129.16/32; do
+                sudo iptables -A LTM_HAOS_EGRESS -d "$range" -j REJECT
+              done
+              sudo iptables -A LTM_HAOS_EGRESS -p tcp -m multiport --dports 80,443 -j RETURN
+              sudo iptables -A LTM_HAOS_EGRESS -p udp --dport 123 -j RETURN
+              sudo iptables -A LTM_HAOS_EGRESS -j REJECT
+              sudo iptables -I OUTPUT 1 -m owner --uid-owner "$guest_uid" -j LTM_HAOS_EGRESS
+              sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$guest_uid" -j REJECT
+              sudo iptables -C OUTPUT -m owner --uid-owner "$guest_uid" -j LTM_HAOS_EGRESS
+              sudo ip6tables -C OUTPUT -m owner --uid-owner "$guest_uid" -j REJECT
+              cp -- "$script" "$bootdir/probe.py"
+              sudo chown -R -- ltm-haos-probe "$bootdir"
+              script="$bootdir/probe.py"
+              runner=(sudo -u ltm-haos-probe -- env -i PATH=/usr/bin:/bin "TMPDIR=$bootdir")
+              mode+=(--probe-cloud-downloads)
+              echo 'Cloud guest: outbound dependencies only; no port forwarding or app installation.'
+          elif [ "$TRANSPORT_ONLY" = "true" ]; then
+              echo 'Serial transport only; this job cannot verify Supervisor readiness or app installation.'
+              mode+=(--probe-serial-transport)
+          else
+              echo 'Final offline CLI container check; this job cannot verify app installation.'
+              mode+=(--probe-container-cli)
+          fi
+          "${runner[@]}" python3 "$script" --private-fictional boot-official-full "${mode[@]}" \
+              --archive "$archive" \
+              --firmware "$rom" --firmware-sha256 "$(sha256sum "$rom" | cut -d' ' -f1)" \
+              --variables "$variables" --variables-sha256 "$(sha256sum "$variables" | cut -d' ' -f1)"
