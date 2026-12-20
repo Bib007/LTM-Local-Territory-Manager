@@ -61,3 +61,33 @@ Supervisor success.
 4. Keep paired Portal activation and guarded backup/G41 as separate gates.
    This test works on the unpaired local data model and does not relax
    the existing no-guarded-restore rule.
+
+## Stage and boot the actual candidate in CI
+
+```sh
+python3 scripts/stage_private_haos_beta10_upgrade.py --private-fictional \
+  --commit FULL_CANDIDATE_COMMIT --output private-desktop-update-stage
+python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional \
+  --commit FULL_CANDIDATE_COMMIT
+```
+
+The staging output preserves the exact Beta repository metadata and app
+identity, but is deliberately not a Store repository to add: it is manual,
+loopback-only, has no published host port, no Home Assistant API, and does
+not accept ordinary Beta data. The version is changed only in staged
+software. No credentials or databases are included in the stage. Its
+one-shot test receipt is produced only by the disposable test after the
+exact old app's backup was recovered with an identical digest. The runner
+checks the backup digest and exact prior file inventory before opening the
+database, then consumes the receipt. This receipt is local CI scaffolding,
+not approval or an upgrade procedure for real profiles. The Docker case
+requires private files owned by UID/GID 10002:10002 on an isolated owned
+volume; never change ownership or add the receipt on an existing volume.
+
+The network rehearsal opens the staged HTTP app locally, verifies both the
+previous Beta password and the existing Beta cookie name, and checks prior
+loans and IB. It activates the fictional administrator on the copied
+input solely to verify F31 remains unavailable. The original, old restore,
+and a separate Stable canary are kept out of the candidate. This is not a
+full image/Supervisor update (legacy OCR/Overture and supervised app behavior
+are outside this loopback staging image, as is live Portal pairing).

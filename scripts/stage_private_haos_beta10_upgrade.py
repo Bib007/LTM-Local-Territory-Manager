@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Stage a private same-identity HAOS Desktop upgrade rehearsal, never publish it."""
+import argparse
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FROZEN = "188bc0d6fe06d0f57c3c76773da1f2433ae828c5"
+VERSION = "2.0.0-beta.1"
+CANDIDATE_DIR = "scripts/haos_beta10_upgrade"
+PARTS = ("app", "templates", "translations")
+FILES = ("config.yaml", "icon.png", "logo.png")
+PRIVATE = {"access.json", "drive-auth.json", "profiles.json", "datafordeler-auth.json", "run.json"}
+
+
+def git(*args):
+    return subprocess.check_output(("git", *args), cwd=ROOT, timeout=40)
+
+
+def stage(commit, output):
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or git("rev-parse", commit).decode().strip() != commit:
+        raise ValueError("Use exact 40-character candidate commit")
+    old = git("show", FROZEN + ":distrikt/config.yaml").decode()
+    if not all(item in old for item in ('name: Distrikt Beta\n', 'slug: distrikt_beta\n', 'boot: manual\n',
+                                        'version: "1.16.0-beta.10"\n', 'backup_exclude:\n  - "*"\n')):
+        raise ValueError("The exact existing Beta manifest was not found")
+    output = Path(output).absolute()
+    output.mkdir(mode=0o700)
+    try:
+        app = output / "distrikt"
+        app.mkdir(mode=0o700)
+        files = [f"distrikt/{name}" for name in (*PARTS, *FILES[1:])]
+        files += [f"{CANDIDATE_DIR}/{name}" for name in ("run.sh", "upgrade_entry.py")]
+        archive = git("archive", "--format=tar", commit, *files)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as entries:
+            for item in entries:
+                member = Path(item.name)
+                if item.isdir():
+                    continue
+                if (not item.isfile() or member.is_absolute() or any(
+                        part.startswith(".") for part in member.parts) or member.name in PRIVATE or
+                        member.suffix in {".sqlite", ".sqlite3", ".db", ".pem", ".key", ".pyc", ".log"}):
+                    raise ValueError("Untracked or unsafe stage input")
+                if member.parts[0] == "distrikt":
+                    dest = output / member
+                elif member.parent.as_posix() == CANDIDATE_DIR:
+                    dest = app / member.name
+                else:
+                    raise ValueError("Unexpected upgrade source")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(entries.extractfile(item).read())
+        # Preserve numeric app port and config schema; never map the port in
+        # this offline variant. The LAN bridge is not active or pre-authorized.
+        config = old.replace('version: "1.16.0-beta.10"', f'version: "{VERSION}"').replace(
+            "homeassistant_api: true", "homeassistant_api: false").replace("8788/tcp: 8788", "8788/tcp: null")
+        config = "\n".join(line for line in config.split("\n") if not line.startswith(("webui:", "watchdog:")))
+        (app / "config.yaml").write_text(config)
+        (output / "repository.yaml").write_bytes(git("show", FROZEN + ":repository.yaml"))
+        server = app / "app/server.py"
+        source, n = re.subn(r"^VERSION='[^']+'$", f"VERSION='{VERSION}'", server.read_text(), count=1, flags=re.M)
+        if n != 1:
+            raise ValueError("Cannot identify the staged server version")
+        server.write_text(source)
+        (app / "source-commit.txt").write_text(commit + "\n", encoding="ascii")
+        (app / "Dockerfile").write_text("""FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+ARG BUILD_VERSION
+ARG BUILD_ARCH
+LABEL io.hass.version="${BUILD_VERSION}" io.hass.type="app" io.hass.arch="${BUILD_ARCH}"
+WORKDIR /opt/distrikt
+COPY app ./app
+COPY templates ./templates
+COPY run.sh upgrade_entry.py source-commit.txt ./
+RUN chmod 0555 run.sh
+USER 10002:10002
+CMD ["/opt/distrikt/run.sh"]
+""")
+        (output / "README.md").write_text(
+            "# Offline LTM Beta 10 update rehearsal only\n\n"
+            "Not an Add-on Store repository to add or publish. No real upgrade, public ports, or automatic start.\n"
+            "An independently prepared one-shot fictional upgrade receipt is mandatory.\n"
+        )
+        manifest = {"fictional_only": True, "publishable": False, "source_revision": commit,
+                    "legacy_revision": FROZEN, "data_path": "/data/distrikt-beta",
+                    "slug": "distrikt_beta", "version": VERSION,
+                    "files": {p.relative_to(output).as_posix(): sha256(p.read_bytes()).hexdigest()
+                              for p in sorted(output.rglob("*")) if p.is_file()}}
+        (output / "offline-stage.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return output
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument("--private-fictional", action="store_true", required=True)
+    cli.add_argument("--commit", required=True)
+    cli.add_argument("--output", type=Path, required=True)
+    opts = cli.parse_args()
+    print(stage(opts.commit, opts.output))
