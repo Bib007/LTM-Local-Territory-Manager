@@ -2754,6 +2754,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(self.store.all("ib"),[])
 
     def test_d66_c65_r2_authoritative_updates_and_historical_delete(self):
+        from io import StringIO
+        from scripts.ltm2_fictional_ib_review import review_fictional_ib_case
+
         source,digital = self.d23_claim()
         material = self.material_evidence(source,digital)
         accounts = ProfileAccounts(self.root)
@@ -2859,7 +2862,22 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(OutboxQuarantined):
             adopt_portal_poll(poll[0],poll[1],rewind)
         adopt_portal_poll(*poll)
-        decide(date_event)
+        review, = pending_ib_reviews(self.store,accounts,token)
+        self.assertEqual(review["affected_entry"],{"description":"TEST-D66 Address 1","date":today})
+        before = self.snapshot_portal()
+        ui = StringIO()
+        with self.assertRaises(OutboxQuarantined):
+            review_fictional_ib_case(self.store,accounts,reader,stdin=StringIO("1\nGODKEND\n"),stdout=ui)
+        self.assertEqual(ui.getvalue(),"")
+        self.assertFalse(review_fictional_ib_case(
+            self.store,accounts,token,stdin=StringIO("1\n\n"),stdout=ui))
+        self.assertEqual(pending_ib_reviews(self.store,accounts,token),[review])
+        self.assertTrue(review_fictional_ib_case(
+            self.store,accounts,token,stdin=StringIO("1\nGODKEND\n"),stdout=ui))
+        self.assertIn(f"TEST-D66 Address 1 · {today} → {earlier}",ui.getvalue())
+        self.assertNotIn(target["ib_id"],ui.getvalue())
+        self.assertNotIn(date_event["event_id"],ui.getvalue())
+        self.assertEqual(self.snapshot_portal(),before)
         deliver_next()
         dated = next(entry for entry in entries() if entry["ib_id"] == target["ib_id"])
         self.assertEqual((dated["ib_revision"],dated["ib_date"]),(2,earlier))
@@ -2897,8 +2915,17 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual([row["kind"] for row in pending],["ib.delete.request","ib.date.request"])
         self.assertNotIn("ib_id",str(pending))
         self.assertEqual(pending[1]["proposed_date"],earlier)
+        self.assertEqual(pending[0]["affected_entry"],{"description":"TEST-D66 Address 1","date":earlier})
+        self.assertEqual(pending[1]["affected_entry"],{"description":"TEST-D66 approved note","date":today})
         decide(delayed_date)
-        delete_result = decide(deletion)
+        before = self.snapshot_portal()
+        ui = StringIO()
+        self.assertTrue(review_fictional_ib_case(
+            self.store,accounts,token,stdin=StringIO("1\nGODKEND\n"),stdout=ui))
+        self.assertIn(f"Slet IB-post · TEST-D66 Address 1 · {earlier}",ui.getvalue())
+        self.assertNotIn(target["ib_id"],ui.getvalue())
+        self.assertEqual(self.snapshot_portal(),before)
+        delete_result = decide(deletion)  # Existing decision is replayed without a new event.
         self.assertEqual(pending_ib_reviews(self.store,accounts,token),[])
         witness = self.witness()
         last = len(witness.snapshot["events"])
