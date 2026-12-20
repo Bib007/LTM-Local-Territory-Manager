@@ -306,6 +306,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mapHistoryKey=map&&mapBrowserBack&&typeof globalThis.crypto?.randomUUID==='function'
     ? globalThis.crypto.randomUUID() : null;
   let mapBackTimer=null;
+  let mapReturnScroll=null;
   const ownsMapEntry=()=>!!mapHistoryKey&&window.history.state?.ltmFictionalMap===mapHistoryKey;
   function forgetMapEntry() {
     if (ownsMapEntry()) {
@@ -533,7 +534,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function closeMap(refocus=true) {
     if (!map) return;
-    const idx=mineRows.indexOf(mapRow);
+    const idx=mineRows.indexOf(mapRow), returnScroll=mapReturnScroll;
+    mapReturnScroll=null;
     forgetMapEntry();
     if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
     ibAddress?.clear();ibNote?.clear();clearS12();mapVersion++; mapAbort?.abort();ibPanel?.clear();ibCases?.clear();
@@ -541,16 +543,22 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     paintMap();
     if (refocus) {
       paint();mineList.querySelector('[data-map-index="'+idx+'"]')?.focus({preventScroll:true});
+      if(returnScroll) window.scrollTo({...returnScroll,behavior:'instant'});
     }
   }
   async function loadMap(row) {
     if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft||mapBackTimer) return;
-    if (mapHistoryKey&&!mapRow&&!ownsMapEntry()) {
-      try { window.history.pushState({ltmFictionalMap:mapHistoryKey},''); } catch {}
+    const opening=!!mapHistoryKey&&!mapRow;
+    if (opening) {
+      // Keep the list position only in this mounted view, not in history or storage.
+      mapReturnScroll={left:window.scrollX,top:window.scrollY};
+      if (!ownsMapEntry()) {
+        try { window.history.pushState({ltmFictionalMap:mapHistoryKey},''); } catch {}
+      }
     }
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
-    mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:true});
+    mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:!opening});
     const read=Promise.resolve().then(()=>current.send('cards.detail',row.binding,undefined,controller.signal));
     mapRead=read;
     const limit=setTimeout(()=>controller.abort(),10000);
