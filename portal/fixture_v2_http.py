@@ -99,8 +99,11 @@ def create_fixture_v2_trial_app(transport, *, account_id, bundle):
     async def sign_in():
         # This is public descriptor metadata inside a private loopback app,
         # not a trust root, passkey proof, invitation or session secret.
-        return JSONResponse({"descriptor":transport.descriptor(), "account_id":account_id,
-                             "synthetic_ib_display":display})
+        metadata = {"descriptor":transport.descriptor(), "account_id":account_id,
+                    "synthetic_ib_display":display}
+        if transport._auth_only:
+            metadata["auth_only"] = True
+        return JSONResponse(metadata)
 
     @app.get("/crypto.mjs")
     async def crypto():

@@ -8,15 +8,19 @@ if (root && /^[a-f0-9]{64}$/.test(pin ?? '')) {
   try {
     const response = await fetch('/fixture-v2-sign-in', {cache:'no-store', credentials:'omit', redirect:'error'});
     if (!response.ok) throw new Error('Unconfirmed fixture');
-    const {descriptor, account_id, synthetic_ib_display} = await response.json();
+    const {descriptor, account_id, synthetic_ib_display, auth_only} = await response.json();
     // The local launcher delivered the pin independently of this HTTP response.
     const makeClient = () => createFixtureV2ContentClient(descriptor,pin);
     (await makeClient()).discard();
-    const {renderS12Front} = await import('/s12-front.mjs');
     let display = {};
+    if (auth_only !== true) {
+      const {renderS12Front} = await import('/s12-front.mjs');
+      display = {showMine:true, showAvailable:true, showMap:true, showActions:true, mapBrowserBack:true,
+        renderS12:renderS12Front};
+    }
     if (synthetic_ib_display === true) {
       const ib = await import('/protected-ib-list.mjs');
-      display = {mountIbList:ib.mountProtectedIbList,
+      display = {...display, mountIbList:ib.mountProtectedIbList,
         readS12Back:(result) => {
           const checked = ib.readIbDisplay(result);
           if (checked.state !== 'ready') throw new Error('Unconfirmed fictional IB');
@@ -24,8 +28,7 @@ if (root && /^[a-f0-9]{64}$/.test(pin ?? '')) {
         }};
     }
     mountPortalLogin(root, {
-      accountId:account_id, showMine:true, showAvailable:true, showMap:true, showActions:true, mapBrowserBack:true,
-      renderS12:renderS12Front, ...display,
+      accountId:account_id, ...display,
       createReadyClient:async () => { const client = await makeClient(); await client.bootstrap(); return client; },
     });
     const status = document.querySelector('#fixture-state');

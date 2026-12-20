@@ -13,12 +13,13 @@ import sys
 import threading
 
 HERE = Path(__file__).resolve().parent
-APP = HERE / "desktop" / "app"
+APP = HERE / "distrikt" / "app"
 if not APP.is_dir():
     APP = HERE.parents[1] / "distrikt" / "app"
 sys.path.insert(0, str(APP))
 import server
 from access import write_private
+from desktop_outbox import OutboxQuarantined as LocalOutboxQuarantined
 from store import Store
 
 VERSION = "2.0.0-beta.1"
@@ -33,6 +34,7 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/operator.js": ("operator.js", "text/javascript; charset=utf-8"),
           "/operator.css": ("operator.css", "text/css; charset=utf-8")}
 POST = {"/api/login", "/api/logout", "/api/profiles/activate", "/api/portal/connection-test", "/api/mutate"}
+PEER_FOLDER = "ltm-desktop-peer-fictional-beta1"
 MUTATIONS = {"portal.setup.enable", "portal.setup.disable", "portal.setup.address"}
 
 
@@ -41,6 +43,29 @@ def _private(path, *, folder=False):
     correct_kind = stat.S_ISDIR(st.st_mode) if folder else stat.S_ISREG(st.st_mode) and st.st_nlink == 1
     if not correct_kind or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise ValueError("Den fiktive Desktop-mappe er ikke sikker.")
+
+
+def peer_probe(capsule, scratch_parent):
+    """Report only a fresh authenticated Hello rejection from the fixed app peer."""
+    def probe():
+        try:
+            # Provisioning belongs to the isolated runner. Never read a path,
+            # browser origin, CA, or credential supplied by an HTTP client.
+            _private(capsule, folder=True)
+            for name in ("peer.json", "ca.pem", "app.pem", "app.key"):
+                _private(capsule / name)
+            from scripts.ltm2_haos_peer_bridge import desktop_once, PROFILE
+            from distrikt.app.desktop_outbox import OutboxQuarantined
+            try:
+                observation = desktop_once(capsule, "hello", scratch_parent=scratch_parent)
+            except (LocalOutboxQuarantined, OutboxQuarantined):
+                return "unverified"
+            if observation["profile"] == PROFILE and observation["status"] == 503:
+                return "fixture_quarantined"
+        except (OSError, ValueError, ImportError, KeyError, TypeError):
+            pass
+        return "unverified"
+    return probe
 
 
 def open_profile(base):
@@ -197,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
             headers["X-Distrikt-Token"] = csrf[0]
         if body is not None:
             headers["Content-Type"] = "application/json"
-        connection = HTTPConnection("127.0.0.1", desktop.server_port, timeout=8)
+        connection = HTTPConnection("127.0.0.1", desktop.server_port, timeout=20 if self.path == "/api/portal/connection-test" else 8)
         try:
             connection.request(self.command, self.path, body, headers)
             response = connection.getresponse()
@@ -231,6 +256,9 @@ def boot(base, *, bind="0.0.0.0", port=8099, supervisor_ip=SUPERVISOR_IP):
         desktop = server.Server(("127.0.0.1", 0), store)
         # No worker or route can check the public feed in this capsule.
         desktop.update_checker.fetcher = lambda: []
+        private_peer = base.parent / PEER_FOLDER
+        if os.path.lexists(private_peer):
+            desktop.portal_transport_probe = peer_probe(private_peer, base)
         gateway = Ingress((bind, port), desktop, supervisor_ip=supervisor_ip)
         thread = threading.Thread(target=desktop.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         thread.start()

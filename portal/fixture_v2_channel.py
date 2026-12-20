@@ -127,8 +127,9 @@ class _FixtureV2AuthTransport(ContentTransport):
     _CARD_OPERATIONS = frozenset(("cards.available", "cards.mine", "cards.detail", "cards.s12",
                                   "cards.claim", "loans.retain", "loans.return"))
 
-    def __init__(self, channel, *, monotonic=None, synthetic_ib_display=False):
+    def __init__(self, channel, *, monotonic=None, synthetic_ib_display=False, auth_only=False):
         require(type(channel) is _FixtureV2Channel and type(synthetic_ib_display) is bool
+                and type(auth_only) is bool and not (auth_only and synthetic_ib_display)
                 and (not synthetic_ib_display or channel.inbox._synthetic_ib_enabled))
         self._channel = channel
         self._db = channel.owner.db
@@ -149,7 +150,8 @@ class _FixtureV2AuthTransport(ContentTransport):
                                         clock=self._clock)
         # Use the exact guarded C17/D21 material provider, including its
         # envelope shape. Only the closed fixture allowlist can be wired.
-        permitted = self._CARD_OPERATIONS
+        self._auth_only = auth_only
+        permitted = frozenset() if auth_only else self._CARD_OPERATIONS
         if synthetic_ib_display:
             # Explicitly opted-in fictional own-card read only: no edits,
             # references, case submissions, IB PDFs, or production switch.

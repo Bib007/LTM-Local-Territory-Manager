@@ -17,8 +17,10 @@ from scripts.ltm2_v2_loopback import prepare_listener, trial_server
 
 
 def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None,
-              on_desktop_sync=None, **peer_material):
+              on_desktop_sync=None, auth_only=False, **peer_material):
     """Use only the original proof window; the test's temporary state is discarded."""
+    if type(auth_only) is not bool:
+        raise ValueError("Invalid fictional runtime mode")
     if finish_in is not None and (type(finish_in) is not int or not 1 <= finish_in <= 50):
         raise ValueError("Choose a trial duration between 1 and 50 seconds")
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -28,7 +30,7 @@ def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None,
         verified = prepare_listener(origin, listener, certificate=certificate, key=key, ca_bundle=ca_bundle)
         with fictional_workspace(on_desktop_sync=on_desktop_sync, **peer_material) as (inbox, peer, source, account, reconcile):
             with _open_fixture_v2_channel(inbox, connection=peer, source=source, origin=origin) as channel:
-                wire = _FixtureV2AuthTransport(channel, synthetic_ib_display=True)
+                wire = _FixtureV2AuthTransport(channel, synthetic_ib_display=not auth_only, auth_only=auth_only)
                 invitation = wire._issue_committed_desktop_invitation(_pack(source.snapshot["events"][-1]))
                 descriptor = wire.descriptor()
                 server = trial_server(wire, verified=verified, account_id=account, bundle=bundle)

@@ -213,7 +213,7 @@ class ProfileRoutes:
             try:observation=request[3]()
             except OSError:observation=False
             transport='verified' if observation is True else 'unverified'
-            if type(observation) is str and observation in ('verified','unverified','unreachable'):
+            if type(observation) is str and observation in ('verified','unverified','unreachable','fixture_quarantined'):
                 transport=observation
             with self.profile_scope(post=True) as permitted:
                 if not permitted or not self.allowed(token=True):return
