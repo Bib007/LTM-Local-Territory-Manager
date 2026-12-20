@@ -36,11 +36,11 @@ docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN --user
        chown 10001:10001 /portal-capsule /desktop-capsule /peer-scratch'
 docker run --rm --network none "${flags[@]}" --mount "$portal_mount" --mount "$desktop_mount" \
   --entrypoint python "$image" "${module[@]}" prepare /portal-capsule /desktop-capsule
-docker run -d --name "$label-desktop" --network "$net" --network-alias local-ltm-desktop-fixture-beta1 \
+docker run -d --name "$label-desktop" --network "$net" --ip 172.30.32.11 --network-alias local-ltm-desktop-fixture-beta1 \
   "${flags[@]}" --mount "$desktop_mount,readonly" --mount "$scratch_mount" --env TMPDIR=/peer-scratch --entrypoint sleep "$image" 90 >/dev/null
 
 for mode in hello write; do
-  docker run -d --name "$label-portal" --network "$net" --network-alias local-ltm-portal-fixture-beta1 \
+  docker run -d --name "$label-portal" --network "$net" --ip 172.30.32.12 --network-alias local-ltm-portal-fixture-beta1 \
     "${flags[@]}" --mount "$portal_mount,readonly" --entrypoint python "$image" \
     "${module[@]}" portal /portal-capsule --mode "$mode" >/dev/null
   for role in portal desktop; do
