@@ -157,6 +157,7 @@ class LocalProposalDelivery:
     observed: Callable[[str], bool]
     decisions: "FixtureProposalDecisions | None" = None
     status: "Callable[[str], str] | None" = None
+    restart_fixture_worker: "Callable[[], None] | None" = None
 
 
 @contextmanager
@@ -192,10 +193,17 @@ def local_proposal_delivery(login, desktop_fixture_root, *, desktop=None, profil
         decisions = FixtureProposalDecisions(receiver, desktop.accounts, desktop.store, profile)
     elif profile is not None:
         raise ValueError("A Desktop fixture is required for decisions")
-    stop = Event()
     deadline = datetime.now(timezone.utc) + timedelta(hours=12)
     acknowledged = {}
-    lock = Lock()
+    lock, lifecycle = Lock(), Lock()
+    worker = signal = None
+    closed = False
+
+    def current_scope(db):
+        return (not marked(db) and datetime.now(timezone.utc) < deadline and
+                db.execute(state_query, (login.account_id,)).fetchone() == (revision, group) and
+                db.execute("SELECT installation_id,epoch_id FROM instance").fetchone() == (installation, epoch))
+
 
     def observed(proposal_id):
         with lock:
@@ -217,14 +225,12 @@ def local_proposal_delivery(login, desktop_fixture_root, *, desktop=None, profil
                   raw == p.canonical(dict(version=VERSION, proposal=proposal, digest=digest, state=row["state"])))
         return row["state"]
 
-    def pump():
+    def pump(stop):
         with closing(sqlite3.connect(source, uri=True, isolation_level=None, timeout=1)) as db:
             while not stop.wait(.20):
                 try:
                     db.execute("BEGIN")
-                    if (marked(db) or datetime.now(timezone.utc) >= deadline or
-                            db.execute(state_query, (login.account_id,)).fetchone() != (revision, group) or
-                            db.execute("SELECT installation_id,epoch_id FROM instance").fetchone() != (installation, epoch)):
+                    if not current_scope(db):
                         return
                     rows = db.execute(
                         "SELECT proposal_id,request_id,operation_id,name,reason,payload_sha256 "
@@ -252,12 +258,43 @@ def local_proposal_delivery(login, desktop_fixture_root, *, desktop=None, profil
                     if db.in_transaction:
                         db.rollback()
 
-    worker = Thread(target=pump, name="fictional-f71", daemon=True)
-    worker.start()
+    def stop_worker():
+        nonlocal worker, signal
+        if worker is not None:
+            signal.set()
+            worker.join(timeout=10)
+            if worker.is_alive():
+                raise RuntimeError("The fictional delivery worker did not stop")
+            worker = signal = None
+
+    def start_worker():
+        nonlocal worker, signal
+        signal = Event()
+        worker = Thread(target=pump, args=(signal,), name="fictional-f71", daemon=True)
+        worker.start()
+
+    def restart():
+        # This is an in-process rehearsal, not persistence of keys or trust.
+        # Nothing calls it from HTTP. Replay clears all in-memory receipts;
+        # new receipts are accepted only from the same existing inbox.
+        with lifecycle:
+            if closed:
+                raise RuntimeError("The fictional delivery fixture is closed")
+            stop_worker()
+            with lock:
+                acknowledged.clear()
+            with closing(sqlite3.connect(source, uri=True, timeout=1)) as db:
+                if not current_scope(db):
+                    raise ValueError("The original fictional proposal scope is no longer active")
+            start_worker()
+
+    with lifecycle:
+        start_worker()
     try:
-        yield LocalProposalDelivery(receiver.inbox, observed, decisions, status)
+        yield LocalProposalDelivery(receiver.inbox, observed, decisions, status, restart)
     finally:
-        stop.set()
-        worker.join(timeout=10)
-        if worker.is_alive():
-            raise RuntimeError("The fictional delivery worker did not stop")
+        with lifecycle:
+            closed = True
+            stop_worker()
+            with lock:
+                acknowledged.clear()

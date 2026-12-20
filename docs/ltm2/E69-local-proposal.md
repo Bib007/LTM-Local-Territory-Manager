@@ -75,3 +75,9 @@ del af en virkelig HAOS-installation.
 Efter et nyt login kan afsenderen vælge **Tjek seneste forslag**. Kun
 status for det seneste forslag fra samme konto og grupperevision vises.
 Navn og begrundelse genindlæses ikke, og der sendes ikke et nyt forslag.
+
+Den lokale prøve kan genstarte leveringsarbejderen inden for samme
+fiktive session. Testen taber de midlertidige kvitteringer, genlæser den
+committede kø og kontrollerer, at Desktop ikke får dubletter. En slukket
+konto må ikke åbne leveringen igen. Testen gemmer ikke nøgler på disk og
+er ikke en genstart af HAOS eller en gendannelse fra backup.

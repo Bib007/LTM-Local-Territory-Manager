@@ -114,6 +114,27 @@ class FixtureProposalDelivery(unittest.TestCase):
             finally:
                 db.rollback()
 
+            # Restart the actual worker and re-check the committed signed
+            # receipt. The same SQLite inbox is reused, not replaced.
+            delivery.restart_fixture_worker()
+            deadline = monotonic()+4
+            while not observed(delivered) and monotonic() < deadline:
+                sleep(.1)
+            self.assertTrue(observed(delivered))
+            self.assertFalse(observed(rolled_back))
+            self.assertEqual(inbox(), [{"name":"Leveres","reason":"Fiktiv grund"}])
+            db.execute("BEGIN")
+            db.execute("UPDATE accounts SET enabled=0 WHERE account_id=?", (auth.account_id,))
+            db.commit()
+            with self.assertRaisesRegex(ValueError, "scope is no longer active"):
+                delivery.restart_fixture_worker()
+            self.assertFalse(observed(delivered))
+            self.assertEqual(delivery.status(delivered), "pending_desktop")
+            self.assertEqual(inbox(), [{"name":"Leveres","reason":"Fiktiv grund"}])
+
+        with self.assertRaisesRegex(RuntimeError, "fixture is closed"):
+            delivery.restart_fixture_worker()
+
 
     def test_receipt_uses_the_real_encrypted_b62_exchange(self):
         from datetime import datetime, timezone
