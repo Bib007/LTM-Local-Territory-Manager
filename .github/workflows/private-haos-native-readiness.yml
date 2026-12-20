@@ -1,0 +1,62 @@
+name: Private fictional HAOS console probe
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haos-native-readiness-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  isolated_console:
+    if: >-
+      (github.event.label.name == 'haos-native-readiness-opt-in' ||
+       github.event.label.name == 'haos-native-serial-opt-in') &&
+      github.event.sender.login == github.repository_owner &&
+      github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the non-VM harness
+        run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests/integration -p test_private_haos_vm_boot_gate.py -v
+      - name: Install official Ubuntu QEMU and firmware tooling
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -yq install --no-install-recommends qemu-system-x86 qemu-utils ovmf
+      - name: Probe the isolated local console without a network adapter
+        shell: bash
+        env:
+          TRANSPORT_ONLY: ${{ github.event.label.name == 'haos-native-serial-opt-in' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          bootdir="$(mktemp -d)"
+          trap 'rm -rf -- "$bootdir"' EXIT
+          archive="$bootdir/official-haos-full.qcow2.xz"
+          rom=/usr/share/OVMF/OVMF_CODE_4M.fd
+          variables=/usr/share/OVMF/OVMF_VARS_4M.fd
+          test -f "$rom"
+          test -f "$variables"
+          sha256='20f70693370a0f4c89019df81bd7eb2282b973f4d20884268620a3a455482db5'
+          upstream='https://github.com/home-assistant/operating-system-full-images/releases/download/stable-e8c42efb54f4fe4b8cf579b1ca04bf54804957a0/haos_ova-18.4-full-core-2026.12.1-stable-e8c42efb54f4.qcow2.xz'
+          curl -q --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' \
+              --silent --show-error --connect-timeout 10 --max-time 150 --max-filesize 2147483648 \
+              --output "$archive" "$upstream"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --strict -c
+          mode=()
+          if [ "$TRANSPORT_ONLY" = "true" ]; then
+              echo 'Serial transport only; this job cannot verify Supervisor readiness or app installation.'
+              mode+=(--probe-serial-transport)
+          fi
+          python3 scripts/private_haos_vm_boot_gate.py --private-fictional boot-official-full "${mode[@]}" \
+              --archive "$archive" \
+              --firmware "$rom" --firmware-sha256 "$(sha256sum "$rom" | cut -d' ' -f1)" \
+              --variables "$variables" --variables-sha256 "$(sha256sum "$variables" | cut -d' ' -f1)"

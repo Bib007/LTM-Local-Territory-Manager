@@ -75,3 +75,37 @@ Keep the separately verified LTM Beta 10 record backup and cold guest data
 outside this transfer image; the historical manifest excludes all app data
 from a normal Supervisor backup. No Portal branch or runtime is transported
 by this Desktop-specific stage.
+
+## Optional first discovery proof after native readiness
+
+In the authorized disposable offline test only, add
+`--discover-beta10-transfer transfer.ext2` and
+`--discover-beta10-transfer-sha256 <verified outer SHA-256>` to
+`boot-official-full`. This is a separate manual companion, not part of the
+owner-labeled native readiness workflow or its transport-only option.
+It requires the exact published Beta 10 Git object so the host can regenerate
+the expected historical tar SHA independently of the transfer filesystem.
+
+No staging command is sent until the *same* guest returns complete matching
+native readiness, including the official Core and Supervisor 2026.12.0.
+The secondary disk is QEMU read-only. Only then, short fixed CR-terminated
+commands verify the in-guest block read-only bit, mount the expected label
+with `ro,nodev,nosuid,noexec`, validate only the fixed historical tar by its
+expected hash, require an empty canonical Local Apps path and no target app
+data volume, and stage only the old `distrikt/` files. All control receipts
+use split literals and must be whole lines, never echoed command text. The
+discovery sequence has a separate bounded 60-second window after native
+readiness; no raw output is exposed.
+
+The only Supervisor operations are `ha store reload --raw-json` and
+`ha apps info local_distrikt_beta --raw-json`. The [installed CLI 5.6.0
+command](https://github.com/home-assistant/cli/blob/5.6.0/cmd/apps_info.go)
+uses the legacy info endpoint, whose [exact Supervisor 2026.12.0
+fallback](https://github.com/home-assistant/supervisor/blob/2026.12.0/supervisor/api/__init__.py#L3483-L3520)
+returns the [Store model](https://github.com/home-assistant/supervisor/blob/2026.12.0/supervisor/api/store.py#L1143-L1180)
+for an uninstalled item. Require exact local repository, slug,
+`version: null`, `version_latest: 1.16.0-beta.10`,
+`installed: false`, `state: unknown` and local build *capability*.
+No app is installed, built, started or tested from a PC, and no
+Supervisor gate is bypassed. The original transfer digest is rechecked
+on exit, including failure.
