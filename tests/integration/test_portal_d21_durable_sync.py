@@ -28,7 +28,8 @@ from zoneinfo import ZoneInfo
 import test_portal_d19_desktop as d19
 import test_portal_d20_desktop as d20
 from scripts.ltm2_fictional_sync_witness import CommittedSource
-from desktop_inbox import prepare_portal_poll, adopt_portal_poll, OutboxQuarantined, reject_ib_note, decide_ib_case
+from desktop_inbox import (prepare_portal_poll, adopt_portal_poll, OutboxQuarantined,
+                           reject_ib_note, decide_ib_case, pending_ib_reviews)
 from desktop_directory import publish as publish_directory
 from profile_accounts import ProfileAccounts
 import desktop_outbox as d20_guard
@@ -2823,13 +2824,29 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         note_event = last_submission(poll)
         adopt_portal_poll(*poll)
         self.assertEqual(note_event["payload"]["case_id"],note["case_id"])
-        result = decide(note_event)
+        view_only = accounts.save_role(token,"TEST-D66 view only",["ib.view"])
+        accounts.save_user(token,"TEST-D66 Reader",[view_only],password="Fictional reader password 20!")
+        reader = accounts.login("TEST-D66 Reader","Fictional reader password 20!","TEST-D66-reader")
+        with self.assertRaises(OutboxQuarantined):
+            pending_ib_reviews(self.store,accounts,reader)
+        with self.assertRaises(OutboxQuarantined):
+            pending_ib_reviews(self.store,accounts,token,limit=51)
+        before_review = self.store._desktop_outbox.verify()
+        preview, = pending_ib_reviews(self.store,accounts,token,limit=1)
+        self.assertEqual(self.store._desktop_outbox.verify(),before_review)
+        decision = {key:preview.pop(key) for key in ("case_id","request_event_id","request_payload_sha256")}
+        self.assertEqual(preview,{"kind":"ib.note.request","territory_number":"D21-D",
+                                  "note":"TEST-D66 approved note","proposed_date":today})
+        self.assertEqual(decision,{"case_id":note["case_id"],"request_event_id":note_event["event_id"],
+                                   "request_payload_sha256":note_event["payload_sha256"]})
+        result = decide_ib_case(self.store,accounts,token,approve=True,**decision)
         self.d24_r1_reopen()
         self.assertEqual(decide(note_event),result)
         with self.assertRaises(OutboxQuarantined):
             decide(note_event,approve=False)
         deliver_next()
         self.assertIn("TEST-D66 approved note",[entry.get("approved_note") for entry in entries()])
+        self.assertEqual(pending_ib_reviews(self.store,accounts,token),[])
 
         target = {"ib_id":original_entry["ib_id"],"expected_ib_revision":1}
         submit("ib.date.requests",new_date=earlier,**target)
@@ -2876,8 +2893,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(next_projection["generation"],2)
         self.assertEqual(len(entries(active)),2)
         self.d24_r1_reopen()
+        pending = pending_ib_reviews(self.store,accounts,token)
+        self.assertEqual([row["kind"] for row in pending],["ib.delete.request","ib.date.request"])
+        self.assertNotIn("ib_id",str(pending))
+        self.assertEqual(pending[1]["proposed_date"],earlier)
         decide(delayed_date)
         delete_result = decide(deletion)
+        self.assertEqual(pending_ib_reviews(self.store,accounts,token),[])
         witness = self.witness()
         last = len(witness.snapshot["events"])
         message = self.exchange(witness,last-1,last)
