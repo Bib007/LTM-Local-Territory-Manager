@@ -157,7 +157,7 @@ def portal_once(folder):
                     portal_domain_writes=False)
 
 
-def desktop_once(folder, mode):
+def desktop_once(folder, mode, *, scratch_parent=None):
     folder = _paths(folder)
     binding, _ = _metadata(folder)
     local, remote = _address(DESKTOP), _address(PORTAL)
@@ -165,7 +165,7 @@ def desktop_once(folder, mode):
     endpoint = HELLO if mode == "hello" else "/v1/sync/exchange"
     # Derive the hello and rejected write from the real guarded D20 outbox,
     # not a hand-authored intact flag or stand-in success payload.
-    with tempfile.TemporaryDirectory() as work:
+    with tempfile.TemporaryDirectory(dir=scratch_parent) as work:
         root = Path(work) / "data"
         stream, portal_stream = str(uuid4()), str(uuid4())
         with closing(Store(root)) as unguarded:

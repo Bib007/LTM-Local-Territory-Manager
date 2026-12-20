@@ -4,6 +4,7 @@ from http.client import HTTPConnection, RemoteDisconnected
 import importlib.util
 import json
 import os
+import socket
 from pathlib import Path
 import tempfile
 import threading
@@ -117,6 +118,65 @@ class HaosDesktopCapsuleTests(unittest.TestCase):
                 self.assertEqual(len(state["cards"]), 3)
             self.assertEqual(canary.read_bytes(), b"untouched")
             self.assertEqual(list(old_beta.iterdir()), [canary])
+
+    def test_operator_connection_reports_authenticated_quarantine_only(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        try:
+            from scripts import ltm2_haos_peer_bridge as bridge
+        except ModuleNotFoundError as e:
+            if e.name not in ("cryptography", "h11"):
+                raise
+            self.skipTest("Fictional peer runtime dependencies unavailable")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base, portal = root / "capsule-volume", root / "portal"
+        desktop_peer = root / runner.PEER_FOLDER
+        for path in (base, portal, desktop_peer):
+            path.mkdir(mode=0o700)
+        bridge.prepare(portal, desktop_peer)
+        addresses = {bridge.PORTAL: "127.0.0.2", bridge.DESKTOP: "127.0.0.3"}
+        with socket.socket() as test_socket:
+            test_socket.bind((addresses[bridge.PORTAL], 0))
+            peer_port = test_socket.getsockname()[1]
+        with live(base) as port:
+            def call(path, *, expected=200, **args):
+                status, headers, raw = request(port, path, **args)
+                self.assertEqual(status, expected, raw)
+                return headers, json.loads(raw)
+
+            user = dict(name="Fiktiv HA-testadministrator", password="Fictional only password 20!")
+            csrf = call("/api/bootstrap")[1]["csrf"]
+            call("/api/profiles/activate", value={**user, "confirmation": "AKTIVÉR PROFILER"}, csrf=csrf)
+            endpoint = "/api/portal/connection-test"
+            call(endpoint, value={}, expected=401)
+            headers, _ = call("/api/login", value=user)
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            session = dict(cookie=cookie, csrf=call("/api/bootstrap", cookie=cookie)[1]["csrf"])
+
+            def mutate(action, data):
+                state = call("/api/state", **session)[1]
+                call("/api/mutate", **session, value=dict(action=action, data=data,
+                     profile_snapshot=state["profile"]["snapshot"]))
+
+            mutate("portal.setup.enable", {})
+            mutate("portal.setup.address", {"origin": "https://browser-only.invalid"})
+            call(endpoint, value={"target": "other.invalid"}, expected=400, **session)
+
+            ready = threading.Event()
+            with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", peer_port), \
+                    patch.object(bridge, "print", lambda *_a, **_kw: ready.set(), create=True), ThreadPoolExecutor(1) as pool:
+                receiver = pool.submit(bridge.portal_once, portal)
+                self.assertTrue(ready.wait(5))
+                self.assertEqual(call(endpoint, value={}, **session)[1]["result"]["transport"], "fixture_quarantined")
+                self.assertFalse(receiver.result(5)["portal_domain_writes"])
+                # Same paired material without an answering peer cannot re-use the old proof.
+                self.assertEqual(call(endpoint, value={}, **session)[1]["result"]["transport"], "unverified")
+            state = call("/api/state", **session)[1]["settings"]["portal_setup"]
+            self.assertEqual(state["state"], "setup")
+            self.assertEqual(state["origin"], "https://browser-only.invalid")
+            (desktop_peer / "app.key").chmod(0o644)
+            with patch.object(bridge, "desktop_once", side_effect=AssertionError("Unsafe credential was used")):
+                self.assertEqual(call(endpoint, value={}, **session)[1]["result"]["transport"], "unverified")
 
     def test_wrong_socket_cannot_be_authorized_by_forwarding_headers(self):
         with tempfile.TemporaryDirectory() as work:

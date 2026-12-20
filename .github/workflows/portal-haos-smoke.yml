@@ -7,10 +7,12 @@ on:
       - 'scripts/stage_haos_fixture.py'
       - 'scripts/stage_haos_preview.py'
       - 'scripts/stage_haos_desktop_beta.py'
+      - 'scripts/rehearse_haos_beta10_upgrade.py'
       - 'scripts/haos_desktop_beta/**'
       - 'tests/integration/haos_desktop_container.sh'
       - 'scripts/stage_haos_v2_runtime_probe.py'
       - 'scripts/ltm2_haos_private_runtime_probe.py'
+      - 'scripts/ltm2_haos_private_browser_login.py'
       - 'scripts/ltm2_v2_peer_process_probe.py'
       - 'scripts/ltm2_haos_peer_bridge.py'
       - 'scripts/ltm2_fictional_tls_exporter.py'
@@ -368,3 +370,43 @@ jobs:
       - name: Boot the independent Desktop HAOS package and verify cold restart
         shell: bash
         run: bash tests/integration/haos_desktop_container.sh "${{ matrix.arch }}"
+
+      - name: Register and reuse a virtual passkey from the exact staged Portal payload
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          identity="$(docker volume create)"
+          scratch="$(docker volume create)"
+          cleanup() {
+            docker volume rm "$identity" "$scratch" >/dev/null || true
+            rm -rf -- "$tmp"
+          }
+          trap cleanup EXIT
+          cp portal/container/Dockerfile.haos-v2-browser-proof "$tmp/Dockerfile"
+          docker build --build-arg RUNTIME_IMAGE=ltm-haos-private-runtime:ci -t ltm-haos-browser-proof:ci "$tmp"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-browser-proof:ci)" = "$(git rev-parse HEAD)"
+          mounted="type=volume,source=$identity,target=/fixture-trust"
+          docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN --user 0:0 \
+            --mount "$mounted" --mount "type=volume,source=$scratch,target=/tmp" \
+            --entrypoint /bin/sh ltm-haos-browser-proof:ci -ec \
+            'chmod 0700 /fixture-trust; chmod 1777 /tmp; chown 10001:10001 /fixture-trust'
+          # The guarded D20 fixture needs the supported filesystem of a named
+          # Docker volume, not tmpfs. The volume is disposable and never mapped to HAOS data.
+          flags=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256
+                 --mount "type=volume,source=$scratch,target=/tmp")
+          docker run --rm "${flags[@]}" --mount "$mounted" \
+            ltm-haos-browser-proof:ci --private-fictional provision --certificate-directory /fixture-trust
+          result="$(docker run --rm "${flags[@]}" --mount "$mounted,readonly" \
+            ltm-haos-browser-proof:ci --private-fictional test --certificate-directory /fixture-trust)"
+          python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"portal_https":True,"virtual_passkey_signup":True,"virtual_passkey_relogin":True,"logout":True,"sync_route":False,"physical_device":False,"persistent_haos_login":False}' "$result"
+          echo "Private loopback Chromium passed registration, sign-out, and passkey re-login. No phone or Supervisor was used."
+
+      - name: Rehearse the existing Beta 10 app backup, upgrade and rollback with fictional data
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          python3 scripts/rehearse_haos_beta10_upgrade.py --private-fictional

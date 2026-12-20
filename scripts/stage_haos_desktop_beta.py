@@ -7,6 +7,11 @@ import shutil
 import subprocess
 import tarfile
 
+if __package__:
+    from .stage_ltm2_candidate import TOP, V2_EXTRA, members
+else:
+    from stage_ltm2_candidate import TOP, V2_EXTRA, members
+
 ROOT = Path(__file__).resolve().parents[1]
 APP_PREFIX = Path("scripts/haos_desktop_beta")
 CODE_PREFIX = Path("distrikt")
@@ -21,7 +26,10 @@ def stage(commit, output):
     try:
         # git archive excludes the operator's untracked data, credentials, editor
         # files and local changes even if the checkout is not clean.
-        args = ["git", "-C", str(ROOT), "archive", "--format=tar", commit, *map(str, TRACKED)]
+        # Same tracked source boundary as the existing authenticated peer proof.
+        vetted = set(members(commit, top=TOP + V2_EXTRA))
+        peer = vetted.difference(name for name in vetted if name.startswith(("distrikt/app/", "distrikt/templates/")))
+        args = ["git", "-C", str(ROOT), "archive", "--format=tar", commit, *map(str, TRACKED), *sorted(peer)]
         with subprocess.Popen(args, stdout=subprocess.PIPE) as archive:
             with tarfile.open(fileobj=archive.stdout, mode="r|") as files:
                 for member in files:
@@ -32,8 +40,8 @@ def stage(commit, output):
                         raise ValueError("Unsupported Git archive entry.")
                     if APP_PREFIX in name.parents:
                         relative = name.relative_to(APP_PREFIX)
-                    elif any(base in name.parents for base in TRACKED[1:]):
-                        relative = Path("desktop") / name.relative_to(CODE_PREFIX)
+                    elif any(base in name.parents for base in TRACKED[1:]) or name.as_posix() in peer:
+                        relative = name
                     else:
                         raise ValueError("Unexpected Git archive entry.")
                     dest = output / relative
@@ -43,7 +51,8 @@ def stage(commit, output):
             if archive.wait() != 0:
                 raise RuntimeError("The exact Desktop source could not be staged.")
         required = ("config.yaml", "Dockerfile", "container_boot.py", "runner.py",
-                    "operator.js", "operator.css", "index.html", "desktop/app/server.py")
+                    "operator.js", "operator.css", "index.html", "distrikt/app/server.py",
+                    "scripts/ltm2_haos_peer_bridge.py", "portal/requirements.txt")
         if not all((output / p).is_file() for p in required):
             raise FileNotFoundError("The Desktop capsule source is incomplete.")
         (output / "source-commit.txt").write_text(commit + "\n", encoding="ascii")

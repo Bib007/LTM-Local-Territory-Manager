@@ -37,3 +37,28 @@ Portal-adapter er installeret, og er aldrig i sig selv et sync-bevis.
 Den fulde Desktop-grænseflades links kræver særskilt Ingress-tilpasning.
 Invitation, IB-afgørelser, synkronisering, Portal-login og backup-/restore-bevis
 på Supervisor er ikke dækket af denne pakke.
+
+### What the connection button means
+
+The default capsule has no peer credentials. It stays unavailable. The private
+two-app *proof* can additionally provision separate fictional credentials with
+the existing `scripts.ltm2_haos_peer_bridge prepare` command, in offline,
+empty, app-owned directories. Provision the Desktop credential set only in
+`/data/ltm-desktop-peer-fictional-beta1`, owned by Desktop UID/GID
+`10002:10002`, directory mode 0700, credential mode 0600. The Portal
+counterpart has its own files and UID, never shared keys or databases. No files
+are discovered elsewhere. Keep the provisioner in a controlled rehearsal;
+this is not an Add-on Store or production provisioning procedure.
+
+A signed-in Desktop administrator's **Kontrollér forbindelsen** button uses
+the existing F31 setup checks and a fresh mutually authenticated V2 A05 Hello
+to the fixed app aliases. The saved browser URL is never the socket target.
+Use repeated run-once Portal proof instances, not the Portal browser app, at
+this stage. A valid pinned reply in quarantine is shown as
+“Den fiktive Portal svarede med sin bekræftede identitet. Synkronisering er
+stadig låst.” It is not sync authorization, pairing from this screen,
+invitation delivery, or proof of a persisted browser result. The guarded
+Desktop Hello uses a disposable Store on the app-owned supported filesystem
+and never reads or mutates any existing Beta data. Missing or unsafe
+credentials, failed TLS, or an unreachable peer never produce the verified
+quarantine indicator.

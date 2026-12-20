@@ -85,8 +85,11 @@ $('toggle').addEventListener('click', () =>
     work(() => mutate(state?.settings?.portal_setup?.state !== 'disabled' ? 'portal.setup.disable' : 'portal.setup.enable')));
 $('probe').addEventListener('click', () => work(async () => {
     const result = await api('api/portal/connection-test', {});
-    message(result.result?.transport === 'verified'
-        ? 'Den lokale transportprøve svarede. Ingen synkronisering er bekræftet.'
+    const transport = result.result?.transport;
+    message(transport === 'fixture_quarantined'
+        ? 'Den fiktive Portal svarede med sin bekræftede identitet. Synkronisering er stadig låst.'
+        : transport === 'busy'
+        ? 'En forbindelsesprøve kører allerede.'
         : 'Ingen Desktop–Portal-forbindelse er bekræftet i denne prøve.');
 }));
 $('logout').addEventListener('click', () => work(async () => { await api('api/logout', {}); await refresh(); }));
