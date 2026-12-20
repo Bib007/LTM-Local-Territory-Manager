@@ -361,6 +361,15 @@ class FixtureLoginBrowser(unittest.TestCase):
                         page.get_by_text("Test sign-in ended.").wait_for()
                         self.assertFalse(proposal.is_visible())
                         self.assertEqual(proposal.locator("input").count(), 0)
+                        if delivery:
+                            page.get_by_role("button", name="Sign in with a passkey").click()
+                            page.get_by_role("button", name="Continue on this device").click()
+                            page.get_by_text(expected_login, exact=True).wait_for()
+                            proposal.get_by_role("button", name="Check latest proposal").click()
+                            proposal.get_by_text("Rejected by the Desktop test.", exact=True).wait_for()
+                            self.assertNotIn("Fictional group person", proposal.inner_text())
+                            self.assertNotIn("Fictional rationale", proposal.inner_text())
+                            self.assertEqual(proposal.get_by_label("Name", exact=True).input_value(), "")
                         return
                     toggle = page.get_by_role("button", name="Show congregation statistics")
                     toggle.click()

@@ -86,19 +86,31 @@ class FixtureProposalDelivery(unittest.TestCase):
             self.assertEqual(inbox(), [{"name":"Leveres","reason":"Fiktiv grund"}])
             self.assertTrue(observed(delivered))
             self.assertFalse(observed(rolled_back))
-            def envelope(proposal):
-                body = p.canonical({"proposal_id": proposal})
-                return VerifiedEnvelope(STATUS_OPERATION, body, p.digest({"proposal_id": proposal}),
+            def envelope(query):
+                body = p.canonical(query)
+                return VerifiedEnvelope(STATUS_OPERATION, body, p.digest(query),
                                         "", "", "", "", "", instance["installation_id"],
                                         instance["security_epoch_id"], "", 1, "", "", "", "", 0, 0, "")
             route = transport._routes[STATUS_OPERATION]
             db.execute("BEGIN")
             try:
-                status = route.handler(policy, session, envelope(delivered))
+                status = route.handler(policy, session, envelope({"proposal_id": delivered}))
                 self.assertEqual(status.result["status"], "stored_in_fixture_desktop")
                 self.assertIsNotNone(status.final_check())
+                other_account, other_group = str(uuid4()), str(uuid4())
+                own_group, = db.execute("SELECT group_id FROM e69_publisher_proposals WHERE proposal_id=?",
+                                        (delivered,)).fetchone()
+                for actor_id, group_id in ((other_account, own_group), (auth.account_id, other_group)):
+                    db.execute("""
+                        INSERT INTO e69_publisher_proposals
+                        SELECT ?,epoch_id,?,auth_revision,?,group_revision,?,?,payload_sha256,name,reason
+                        FROM e69_publisher_proposals WHERE proposal_id=?
+                    """, (str(uuid4()), actor_id, group_id, str(uuid4()), str(uuid4()), delivered))
+                latest = route.handler(policy, session, envelope({"latest": True}))
+                self.assertEqual(latest.result, status.result)
+                self.assertIsNotNone(latest.final_check())
                 with self.assertRaises(p.Denied):
-                    route.handler(policy, session, envelope(str(uuid4())))
+                    route.handler(policy, session, envelope({"proposal_id": str(uuid4())}))
             finally:
                 db.rollback()
 
@@ -133,6 +145,8 @@ class FixtureProposalDelivery(unittest.TestCase):
                   patch.object(initial, "_auth_rate", None),
                   patch.object(initial, "_auth_finalize", None)):
                 client = Client(scenario).login()
+            self.assertEqual(client.send(STATUS_OPERATION, {"latest": True}),
+                             {"proposal_id": None, "status": "no_proposal"})
             saved = client.send("groups.publisher.propose", {"name":"Fiktivt navn", "reason":"Fiktiv grund",
                                                           "idempotency_key":str(uuid4())})
             expected = saved["proposal_id"]
@@ -141,6 +155,8 @@ class FixtureProposalDelivery(unittest.TestCase):
             while not lookup(expected) and monotonic() < until:
                 sleep(.1)
             self.assertEqual(client.send(STATUS_OPERATION, {"proposal_id":expected}),
+                             {"proposal_id":expected,"status":"stored_in_fixture_desktop"})
+            self.assertEqual(client.send(STATUS_OPERATION, {"latest": True}),
                              {"proposal_id":expected,"status":"stored_in_fixture_desktop"})
 
     def test_no_bridge_for_regular_fixtures(self):
