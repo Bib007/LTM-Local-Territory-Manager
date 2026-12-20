@@ -2153,7 +2153,28 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     transform = page.locator("[data-map-transform]")
                     page.get_by_role("button",name="Zoom in",exact=True).click()
                     page.get_by_role("button",name="Rotate 45°",exact=True).click()
+                    page.locator("[data-map-viewport]").press("ArrowRight")
+                    # Intercept the external handoff; the test never contacts Google.
+                    # The fictional geographic bounds are (0,0) to (1,1);
+                    # rotating, panning and zooming must not change their midpoint.
+                    page.evaluate("""() => {
+                        window.fixtureMapHandoffs = [];
+                        window.open = (...args) => { window.fixtureMapHandoffs.push(args); };
+                    }""")
+                    maps = page.get_by_role("button",name="Open in Google Maps",exact=True)
+                    def decline_maps(dialog):
+                        self.assertEqual(dialog.type,"confirm")
+                        dialog.dismiss()
+                    page.once("dialog",decline_maps)
+                    maps.click()
+                    self.assertEqual(page.evaluate("window.fixtureMapHandoffs"),[])
+                    page.once("dialog",lambda dialog:dialog.accept())
+                    maps.click()
+                    self.assertEqual(page.evaluate("window.fixtureMapHandoffs"),[[
+                        "https://www.google.com/maps/search/?api=1&query=0.50000%2C0.50000",
+                        "_blank","noopener,noreferrer"]])
                     adjusted = transform.get_attribute("transform")
+                    self.assertIn("translate(18 0)",adjusted)
                     self.assertIn("scale(1.25)",adjusted)
                     self.assertIn("rotate(45)",adjusted)
                     page.get_by_role("button",name="Lock map",exact=True).click()
