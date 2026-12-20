@@ -336,7 +336,145 @@ def wait_serial_transport(command, scratch, *, clock=monotonic, timeout=430, mar
     return status
 
 
-def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False):
+
+CONTAINER_STATES = frozenset(("created", "running", "paused", "restarting", "removing", "exited", "dead"))
+CLI_CONTAINER_INFO = b"timeout 15 docker exec hassio_cli ha info --no-progress --raw-json\r"
+
+
+class ContainerCliProbe:
+    """Fixed in-guest commands; consume only markers or exact Supervisor JSON."""
+    names = ("hassio_supervisor", "hassio_cli")
+
+    def __init__(self, expected_haos):
+        self.expected_haos = expected_haos
+        self.index = 0
+        self.pending = None
+        self.fallback = False
+        self.reply = JsonReply()
+        self.result = None
+        self.obs = {"supervisor_container": "unobserved", "cli_container": "unobserved",
+                    "info_attempted": False, "terminal": "deadline_before_container_states",
+                    "json_replies": 0, "ok_replies": 0, "error_replies": 0,
+                    "info_fields_seen": dict.fromkeys(JsonReply.fields, False),
+                    "expected_haos_seen": False, "expected_official_core_seen": False}
+
+    def next_command(self):
+        if self.pending is not None or self.result is not None:
+            return None
+        if self.index == len(self.names):
+            if (self.obs["supervisor_container"], self.obs["cli_container"]) != ("running", "running"):
+                self.obs["terminal"] = "stopped_before_info"
+                return None
+            self.obs["info_attempted"] = True
+            self.obs["terminal"] = "no_matching_cli_json"
+            self.pending = "info"
+            return CLI_CONTAINER_INFO
+        name = self.names[self.index]
+        mark = "S" if self.index == 0 else "C"
+        if self.fallback:
+            self.pending = "exists"
+            return (f"n=$(timeout 4 docker container ls -a --filter 'name=^/{name}$' "
+                    "--format '{{.Names}}' 2>/dev/null); "
+                    f"printf '%s%s %s %s\\n' LTM_CEX_ {mark} \"$?\" \"$n\"\r").encode("ascii")
+        self.pending = "status"
+        return (f"printf '%s%s %s\\n' LTM_CST_ {mark} \"$(timeout 4 docker container inspect "
+                "--format '{{.State.Status}}' "
+                f"{name} 2>/dev/null)\"\r").encode("ascii")
+
+    def feed(self, line):
+        if self.pending is None:
+            return
+        if self.pending == "info":
+            result = self.reply.feed(line, self.obs, self.expected_haos)
+            if result is not None and result["homeassistant"] == OFFICIAL_FULL_CORE:
+                self.result = result
+                self.obs["terminal"] = "matching_noninteractive_info"
+            return
+        mark = "S" if self.index == 0 else "C"
+        key = ("supervisor_container", "cli_container")[self.index]
+        if self.pending == "status":
+            prefix = f"LTM_CST_{mark} ".encode("ascii")
+            if not line.startswith(prefix):
+                return
+            raw = line[len(prefix):]
+            self.pending = None
+            if raw.decode("ascii") in CONTAINER_STATES:
+                self.obs[key] = raw.decode("ascii")
+            else:
+                self.fallback = True
+                return
+        else:
+            prefix = f"LTM_CEX_{mark} ".encode("ascii")
+            if not line.startswith(prefix):
+                return
+            raw = line[len(prefix):]
+            self.obs[key] = "absent" if raw.rstrip(b" ") == b"0" else "unconfirmed"
+            self.fallback = False
+            self.pending = None
+        self.index += 1
+
+
+def wait_container_cli(command, scratch, *, clock=monotonic, timeout=430):
+    """Distinguish a missing CLI container from a running CLI with no reply."""
+    import os
+    cutoff = clock() + timeout
+    serial = SerialLines()
+    probe = ContainerCliProbe(OFFICIAL_FULL_OS)
+    entered = False
+    shell_seen = False
+    with subprocess.Popen(command, cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as guest, selectors.DefaultSelector() as select:
+        def send(value):
+            guest.stdin.write(value)
+            guest.stdin.flush()
+            serial.clear()
+
+        try:
+            select.register(guest.stdout, selectors.EVENT_READ)
+            while clock() < cutoff:
+                prompt = serial.pending.rstrip(b" ")
+                if prompt == b"homeassistant login:":
+                    if entered:
+                        probe.obs["terminal"] = "returned_to_login"
+                        break
+                    send(b"root\r")
+                    entered = True
+                elif entered and prompt == b"Password:":
+                    probe.obs["terminal"] = "password_prompt"
+                    break
+                elif entered and re.fullmatch(rb"(?:homeassistant(?::~)? ?#|[~/] #|#)", prompt):
+                    if not shell_seen:
+                        cutoff = min(cutoff, clock() + 40)
+                    shell_seen = True
+                    fixed = probe.next_command()
+                    if fixed is not None:
+                        send(fixed)
+                    elif probe.obs["terminal"] == "stopped_before_info":
+                        break
+                if not select.select(timeout=max(0, cutoff - clock())):
+                    break
+                raw = os.read(guest.stdout.fileno(), 4096)
+                if not raw:
+                    break
+                for line in serial.feed(raw):
+                    probe.feed(line)
+                if probe.result is not None:
+                    break
+                if probe.index == len(probe.names) and (
+                        probe.obs["supervisor_container"], probe.obs["cli_container"]) != ("running", "running"):
+                    probe.obs["terminal"] = "stopped_before_info"
+                    break
+        finally:
+            guest.terminate()
+            try:
+                guest.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                guest.kill()
+                guest.wait(timeout=5)
+    return {**probe.obs, "root_shell_seen": shell_seen}, probe.result
+
+
+def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False, container_cli_only=False):
     status = capabilities()
     if status["architecture"] != "x86_64" or not all(status["qemu"].values()):
         raise RuntimeError("Need amd64 and local qemu-system-x86_64 plus qemu-img; no installs attempted")
@@ -353,6 +491,17 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
         shutil.copyfile(vars_template, nvram)
         try:
             command = argv(status["qemu"]["qemu-system-x86_64"], disk, rom, nvram)
+            if container_cli_only:
+                if not official_console or serial_transport_only:
+                    raise ValueError("Container/CLI probe requires the official image and its separate opt-in")
+                status, result = wait_container_cli(command, scratch)
+                print(json.dumps({"offline_cli_container_probe": status, "no_network": True,
+                                  "upgrade_tested": False}, sort_keys=True), flush=True)
+                if result is None:
+                    raise RuntimeError("The fixed in-guest CLI-container check did not establish Supervisor info")
+                print(json.dumps({"guest_supervisor_info_ok": True, **result,
+                                  "no_network": True, "upgrade_tested": False}, sort_keys=True))
+                return
             if serial_transport_only:
                 if not official_console:
                     raise ValueError("Serial transport-only requires the official pinned full image")
@@ -382,7 +531,7 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
 
 
 def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha, *,
-                       serial_transport_only=False):
+                       serial_transport_only=False, container_cli_only=False):
     # Automatic local-console entry is never accepted for an arbitrary disk.
     # Prove the exact compressed official input before asking QEMU to launch.
     if not all(capabilities()["qemu"].values()):
@@ -401,7 +550,8 @@ def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha
                 target.write(block)
         disk.chmod(0o400)
         boot(disk, checksum.hexdigest(), firmware, firmware_sha, variables, variables_sha,
-             expected_haos=OFFICIAL_FULL_OS, official_console=True, serial_transport_only=serial_transport_only)
+             expected_haos=OFFICIAL_FULL_OS, official_console=True, serial_transport_only=serial_transport_only,
+             container_cli_only=container_cli_only)
 
 
 if __name__ == "__main__":
@@ -421,14 +571,18 @@ if __name__ == "__main__":
     for option in ("firmware", "variables"):
         official.add_argument(f"--{option}", type=Path, required=True)
         official.add_argument(f"--{option}-sha256", required=True)
-    official.add_argument("--probe-serial-transport", action="store_true",
+    official_mode = official.add_mutually_exclusive_group()
+    official_mode.add_argument("--probe-serial-transport", action="store_true",
                           help="Only test the fixed local CR marker and separate read-only unit queries")
+    official_mode.add_argument("--probe-container-cli", action="store_true",
+                               help="Read only the two exact local container states and non-interactive CLI info")
     args = cli.parse_args()
     if args.action == "capabilities":
         print(json.dumps(capabilities(), sort_keys=True))
     elif args.action == "boot-official-full":
         boot_official_full(args.archive, args.firmware, args.firmware_sha256,
-                           args.variables, args.variables_sha256, serial_transport_only=args.probe_serial_transport)
+                           args.variables, args.variables_sha256, serial_transport_only=args.probe_serial_transport,
+                           container_cli_only=args.probe_container_cli)
     else:
         boot(args.disk, args.disk_sha256, args.firmware, args.firmware_sha256,
              args.variables, args.variables_sha256, expected_haos=args.expected_haos, observe_stock=args.observe_stock)

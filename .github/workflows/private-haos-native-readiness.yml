@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test the non-VM harness
-        run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests/integration -p test_private_haos_vm_boot_gate.py -v
+        run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests/integration -p 'test_private_haos_*.py' -v
       - name: Install official Ubuntu QEMU and firmware tooling
         run: |
           sudo apt-get -q update
@@ -55,6 +55,9 @@ jobs:
           if [ "$TRANSPORT_ONLY" = "true" ]; then
               echo 'Serial transport only; this job cannot verify Supervisor readiness or app installation.'
               mode+=(--probe-serial-transport)
+          else
+              echo 'Final offline CLI container check; this job cannot verify app installation.'
+              mode+=(--probe-container-cli)
           fi
           python3 scripts/private_haos_vm_boot_gate.py --private-fictional boot-official-full "${mode[@]}" \
               --archive "$archive" \

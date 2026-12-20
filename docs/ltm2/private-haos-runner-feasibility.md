@@ -192,3 +192,36 @@ allowed at returning root prompts. Only known enums, fixed booleans and the
 probe outcome are reported. This mode never requests Supervisor info,
 changes a service, or declares native Supervisor readiness. The host QEMU
 run still uses no NIC or host ports. No automatic workflow trigger was added.
+
+### Final offline container-versus-CLI check
+
+Real native readiness run [50668322091](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/50668322091)
+at `971cac095f6023eb813fbff7ab8d35beed599127` did not return JSON
+after three short CR queries. The earlier real transport-only run proved
+the CR marker and active Docker/Supervisor *units*, not the presence of the
+CLI container.
+
+The optional local flag `boot-official-full --probe-container-cli` is a
+distinct bounded diagnostic mode, not a readiness fallback. The existing
+owner-only readiness label selects this mode; the serial-only label is
+unchanged. The exact [HAOS 18.4 host wrapper](https://github.com/home-assistant/operating-system/blob/18.4/buildroot-external/rootfs-overlay/usr/bin/ha)
+can select interactive Docker exec for host TTY output. On the exact
+official full test disk only, check state of two named guest containers,
+`hassio_supervisor` and `hassio_cli`, using short CR-terminated Docker
+inspect commands. An unsuccessful inspect is only classified as absent
+if a separate successful exact-name list finds no matching container.
+Otherwise it is unconfirmed. Stop before asking for info unless both
+containers report running.
+
+The one allowed info operation is the normal
+`timeout 15 docker exec hassio_cli ha info --no-progress --raw-json`
+without interactive Docker flags. The flag is defined in [CLI
+5.6.0](https://github.com/home-assistant/cli/blob/5.6.0/cmd/root.go);
+[the CLI plug-in 2026.10.1](https://github.com/home-assistant/plugin-cli/blob/2026.10.1/Dockerfile)
+pins that binary. No other CLI operation, service mutation, networking,
+container configuration, token, or socket inspection is performed. It
+prints only whitelisted guest progress/status enums and, on complete
+matching success, the same validated Supervisor info fields used by
+ordinary readiness. No JSON, a missing container, or a non-running
+container are failures with distinct observations. The tests use fake
+console output only. No app is discovered, installed, started, or built.
