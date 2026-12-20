@@ -7,12 +7,14 @@ label="ltm-haos-peer-${GITHUB_RUN_ID:-local}-$$"
 net=
 portal_vol=
 desktop_vol=
+scratch_vol=
 tmp=$(mktemp -d)
 cleanup() {
   docker rm -f "$label-desktop" "$label-portal" >/dev/null 2>&1 || true
   if [ -n "$net" ]; then docker network rm "$net" >/dev/null || true; fi
   if [ -n "$portal_vol" ]; then docker volume rm "$portal_vol" >/dev/null || true; fi
   if [ -n "$desktop_vol" ]; then docker volume rm "$desktop_vol" >/dev/null || true; fi
+  if [ -n "$scratch_vol" ]; then docker volume rm "$scratch_vol" >/dev/null || true; fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -20,6 +22,8 @@ net=$(docker network create --internal --subnet 172.30.32.0/23 "$label")
 test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
 portal_vol=$(docker volume create)
 desktop_vol=$(docker volume create)
+scratch_vol=$(docker volume create)
+scratch_mount="type=volume,source=$scratch_vol,target=/peer-scratch"
 portal_mount="type=volume,source=$portal_vol,target=/portal-capsule"
 desktop_mount="type=volume,source=$desktop_vol,target=/desktop-capsule"
 flags=(--read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 96
@@ -27,12 +31,13 @@ flags=(--read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 
 module=(-m scripts.ltm2_haos_peer_bridge --private-fictional)
 # Privilege is used only to set temporary Docker volume ownership with no network.
 docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN --user 0:0 \
-  --mount "$portal_mount" --mount "$desktop_mount" --entrypoint chown "$image" \
-  10001:10001 /portal-capsule /desktop-capsule
+  --mount "$portal_mount" --mount "$desktop_mount" --mount "$scratch_mount" --entrypoint /bin/sh "$image" \
+  -ec 'chmod 0700 /portal-capsule /desktop-capsule /peer-scratch
+       chown 10001:10001 /portal-capsule /desktop-capsule /peer-scratch'
 docker run --rm --network none "${flags[@]}" --mount "$portal_mount" --mount "$desktop_mount" \
   --entrypoint python "$image" "${module[@]}" prepare /portal-capsule /desktop-capsule
 docker run -d --name "$label-desktop" --network "$net" --network-alias local-ltm-desktop-fixture-beta1 \
-  "${flags[@]}" --mount "$desktop_mount,readonly" --entrypoint sleep "$image" 90 >/dev/null
+  "${flags[@]}" --mount "$desktop_mount,readonly" --mount "$scratch_mount" --env TMPDIR=/peer-scratch --entrypoint sleep "$image" 90 >/dev/null
 
 for mode in hello write; do
   docker run -d --name "$label-portal" --network "$net" --network-alias local-ltm-portal-fixture-beta1 \
