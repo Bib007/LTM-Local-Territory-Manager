@@ -52,6 +52,7 @@ class DesktopFictionalIBReviewTests(unittest.TestCase):
 
         approved = submit("Fiktiv note til godkendelse")
         rejected = submit("Fiktiv note til afvisning")
+        conflicted = submit("Fiktiv note med konflikt")
         adopt_portal_poll(*paired.d24_poll(paired.witness(), 0))
 
         accounts = ProfileAccounts(paired.root)
@@ -67,7 +68,7 @@ class DesktopFictionalIBReviewTests(unittest.TestCase):
         self.assertEqual("", output.getvalue())
         self.assertFalse(review_fictional_ib_note(paired.store, accounts, token,
                                                  stdin=StringIO("1\n\n"), stdout=output))
-        self.assertEqual(len(pending_ib_reviews(paired.store, accounts, token)), 2)
+        self.assertEqual(len(pending_ib_reviews(paired.store, accounts, token)), 3)
         self.assertIn("Fiktiv note til godkendelse", output.getvalue())
         self.assertNotIn(approved["case_id"], output.getvalue())
         self.assertNotIn(rejected["case_id"], output.getvalue())
@@ -75,7 +76,16 @@ class DesktopFictionalIBReviewTests(unittest.TestCase):
         for decision in ("GODKEND", "AFVIS"):
             self.assertTrue(review_fictional_ib_note(
                 paired.store, accounts, token, stdin=StringIO("1\n" + decision + "\n"), stdout=output))
-        self.assertIn("Portal er ikke bekræftet endnu.", output.getvalue())
+        # Simulate the domain finding a conflicting target after the
+        # operator's preview. The guarded write and Portal import are real.
+        with patch("desktop_ib_sync._apply", return_value=("conflict", None)):
+            self.assertTrue(review_fictional_ib_note(
+                paired.store, accounts, token, stdin=StringIO("1\nGODKEND\n"), stdout=output))
+        display = output.getvalue()
+        self.assertIn("Godkendt i Desktop. Portal er ikke bekræftet endnu.", display)
+        self.assertIn("Afvist i Desktop. Portal er ikke bekræftet endnu.", display)
+        self.assertIn("Konflikt i Desktop. IB-posten blev ikke ændret. Portal er ikke bekræftet endnu.", display)
+        self.assertNotIn(conflicted["case_id"], display)
         self.assertEqual(pending_ib_reviews(paired.store, accounts, token), [])
 
         def portal_statuses():
@@ -83,9 +93,11 @@ class DesktopFictionalIBReviewTests(unittest.TestCase):
                 return dict(db.execute("SELECT case_id,status FROM c65_cases"))
 
         self.assertEqual(portal_statuses(), {approved["case_id"]: "pending_admin",
-                                            rejected["case_id"]: "pending_admin"})
+                                            rejected["case_id"]: "pending_admin",
+                                            conflicted["case_id"]: "pending_admin"})
         source = paired.witness()
         current = paired.snapshot_portal()["c16_source"][0][3]
         paired.deliver(source, paired.exchange(source, current + 1, len(source.snapshot["events"])))
         self.assertEqual(portal_statuses(), {approved["case_id"]: "approved",
-                                            rejected["case_id"]: "rejected"})
+                                            rejected["case_id"]: "rejected",
+                                            conflicted["case_id"]: "conflict"})
