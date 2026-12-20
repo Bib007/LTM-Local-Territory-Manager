@@ -102,7 +102,11 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn(b"fixture-login.mjs", body)
                         self.assertEqual(headers[b"cache-control"], b"no-store")
                         self.assertEqual((await request(app, INGRESS_PEER, "/portal.css"))[0], 200)
-                        self.assertIn(b"fetch('./health',", (await request(app, INGRESS_PEER, "/portal.js"))[2])
+                        js = (await request(app, INGRESS_PEER, "/portal.js"))[2]
+                        self.assertIn(b"fetch('./health', {cache: 'no-store', credentials: 'same-origin',", js)
+                        self.assertNotIn(b"credentials: 'include'", js)
+                        standalone = (Path(__file__).resolve().parents[2] / "portal/frontend/portal.js").read_bytes()
+                        self.assertIn(b"fetch('/health', {cache: 'no-store', credentials: 'omit',", standalone)
                         self.assertEqual(json.loads((await request(app, "127.0.0.1", "/health"))[2]),
                                          {"status": "ok", "synthetic_only": True, "portal_login": False, "ib_enabled": False})
                         for route in ("/", "/portal.js"):
