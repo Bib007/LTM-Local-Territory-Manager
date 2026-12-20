@@ -614,7 +614,16 @@ class PasskeyWireBrowser(unittest.TestCase):
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,renderS12:renderS12Front,createReadyClient:async()=>{
+                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,
+                            renderS12:async asset=>{
+                              const canvas=await renderS12Front(asset);
+                              if(window.holdE67Front){
+                                window.holdE67Front=false;
+                                window.e67OldCanvas=canvas;
+                                await new Promise(resolve=>window.releaseE67Front=resolve);
+                              }
+                              return canvas;
+                            },createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
                               return {discard:()=>client.discard(),send:async(op,body,ids,signal)=>{
                                 mineOps.push(op);
@@ -700,6 +709,23 @@ class PasskeyWireBrowser(unittest.TestCase):
                         front.wait_for(timeout=4000)
                         self.assertTrue(front.evaluate("c=>c.getContext('2d').getImageData(20,c.height-24,8,8).data.some(x=>x<100)"))
                         self.assertNotIn(CANARY,page.content())
+                        page.get_by_role("button",name="Hide S-12 front").click()
+                        self.assertEqual(front.count(),0)
+
+                        # A slow S-12 decoder must not reopen an old canvas
+                        # or block a new view after large-map cancellation.
+                        page.evaluate("()=>{window.holdE67Front=true}")
+                        page.get_by_role("button",name="Show S-12 front").click()
+                        page.wait_for_function("typeof window.releaseE67Front==='function'")
+                        page.get_by_role("button",name="Large map",exact=True).click()
+                        page.get_by_role("dialog").wait_for()
+                        page.keyboard.press("Escape")
+                        page.get_by_role("dialog").wait_for(state="hidden")
+                        page.get_by_role("button",name="Show S-12 front").click(timeout=4000)
+                        front.wait_for(timeout=4000)
+                        page.evaluate("()=>window.releaseE67Front()")
+                        page.wait_for_function("()=>window.e67OldCanvas.width===0")
+                        self.assertTrue(front.evaluate("c=>c!==window.e67OldCanvas && c.width>0"))
                         page.get_by_role("button",name="Hide S-12 front").click()
                         self.assertEqual(front.count(),0)
                         initial=transform.get_attribute("transform")
