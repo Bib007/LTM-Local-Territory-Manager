@@ -154,7 +154,9 @@ SERVICE_STATES = frozenset(("active", "inactive", "failed", "activating", "deact
 
 
 def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
-                    official_console=False, clock=monotonic, retry_seconds=15, timeout=240):
+                    official_console=False, clock=monotonic, retry_seconds=15, timeout=240, discovery=None):
+    if discovery is not None and (not official_console or observe_stock):
+        raise ValueError("Discovery requires the exact official full offline readiness gate")
     deadline = clock() + timeout
     progress = {"kernel_seen": False, "init_seen": False, "login_prompt_seen": False,
                 "cli_prompt_seen": False, "shell_prompt_seen": False, "password_prompt_seen": False,
@@ -170,9 +172,25 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
             select.register(guest.stdout, selectors.EVENT_READ)
             serial, replies = SerialLines(), JsonReply()
             next_request = 0
+            ready = None
+            discovery_host_requested = False
             while clock() < deadline:
                 pending = serial.pending
-                if not observe_stock:
+                if ready is not None:
+                    # Only possible after exact complete Supervisor JSON from this guest.
+                    if re.fullmatch(rb"ha ?[>#] *", pending) and not discovery_host_requested:
+                        guest.stdin.write(b"login\r")
+                        guest.stdin.flush()
+                        serial.clear()
+                        discovery_host_requested = True
+                    elif (progress["local_login_requested"] or discovery_host_requested) and re.fullmatch(
+                            rb"(?:homeassistant(?::~)? ?#|[~/] #|#) *", pending):
+                        fixed = discovery.next_command()
+                        if fixed is not None:
+                            guest.stdin.write(fixed)
+                            guest.stdin.flush()
+                            serial.clear()
+                elif not observe_stock:
                     if re.fullmatch(rb"homeassistant login: *", pending):
                         progress["login_prompt_seen"] = True
                         if official_console:
@@ -221,15 +239,29 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                     if observe_stock and progress["kernel_seen"] and progress["init_seen"]:
                         progress["terminal"] = "kernel_and_init"
                         return {"stock_kernel_and_init_observed": True}
-                    if progress["info_commands"]:
+                    if ready is not None:
+                        discovered = discovery.feed(line)
+                        if discovered is not None:
+                            progress["terminal"] = "matching_supervisor_and_beta10_discovery"
+                            return {**ready, **discovered}
+                    elif progress["info_commands"]:
                         report = replies.feed(line, progress, expected_haos)
                         if report is not None:
-                            progress["terminal"] = "matching_supervisor_info"
-                            return report
+                            if discovery is None:
+                                progress["terminal"] = "matching_supervisor_info"
+                                return report
+                            if (report["homeassistant"] != OFFICIAL_FULL_CORE
+                                    or report["supervisor"] != "2026.12.0"):
+                                raise RuntimeError("Unexpected pinned Core or Supervisor version for Beta 10 discovery")
+                            ready = report
+                            deadline = min(deadline + 60, clock() + 60)
+                            progress["terminal"] = "readiness_observed_discovery_not_verified"
             if progress["terminal"] == "probe_error":
                 progress["terminal"] = "deadline"
             if observe_stock:
                 raise RuntimeError("No matching HAOS kernel and init on the offline guest console")
+            if ready is not None:
+                raise RuntimeError("Supervisor answered but offline Beta 10 discovery was not verified")
             raise RuntimeError("No matching successful Supervisor info on the offline guest console")
         finally:
             progress["exit_before_cleanup"] = guest.poll()
@@ -336,7 +368,7 @@ def wait_serial_transport(command, scratch, *, clock=monotonic, timeout=430, mar
     return status
 
 
-def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False):
+def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False, transfer=None, discovery=None):
     status = capabilities()
     if status["architecture"] != "x86_64" or not all(status["qemu"].values()):
         raise RuntimeError("Need amd64 and local qemu-system-x86_64 plus qemu-img; no installs attempted")
@@ -353,6 +385,13 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
         shutil.copyfile(vars_template, nvram)
         try:
             command = argv(status["qemu"]["qemu-system-x86_64"], disk, rom, nvram)
+            if transfer is not None:
+                if not official_console or discovery is None or serial_transport_only:
+                    raise ValueError("Transfer is only allowed in exact fictional discovery")
+                if "," in str(transfer):
+                    raise ValueError("Invalid transfer image path")
+                command += ["-drive", f"file={transfer},format=raw,if=none,id=ltm_transfer,readonly=on",
+                            "-device", "scsi-hd,drive=ltm_transfer"]
             if serial_transport_only:
                 if not official_console:
                     raise ValueError("Serial transport-only requires the official pinned full image")
@@ -369,7 +408,8 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
                 return
             if expected_haos is not None:
                 report = wait_supervisor(command, scratch, expected_haos=expected_haos,
-                                         official_console=official_console, timeout=430 if official_console else 240)
+                                         official_console=official_console, timeout=430 if official_console else 240,
+                                         discovery=discovery)
                 if official_console and report["homeassistant"] != OFFICIAL_FULL_CORE:
                     raise RuntimeError("Unexpected Core version in the official full guest")
                 print(json.dumps({"guest_supervisor_info_ok": True, **report,
@@ -382,12 +422,22 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
 
 
 def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha, *,
-                       serial_transport_only=False):
+                       serial_transport_only=False, transfer=None, transfer_sha=None):
     # Automatic local-console entry is never accepted for an arbitrary disk.
     # Prove the exact compressed official input before asking QEMU to launch.
     if not all(capabilities()["qemu"].values()):
         raise RuntimeError("Local QEMU programs are missing")
+    if transfer is not None and serial_transport_only:
+        raise ValueError("Do not combine discovery with the serial transport test")
     archive = clean(archive, OFFICIAL_FULL_HASH)
+    discovery = None
+    if transfer is not None:
+        transfer = clean(transfer, transfer_sha)
+        if __package__:
+            from .private_haos_beta10_discovery import Discovery, expected_archive_sha
+        else:
+            from private_haos_beta10_discovery import Discovery, expected_archive_sha
+        discovery = Discovery(expected_archive_sha())
     with tempfile.TemporaryDirectory(prefix="haos-official-full-") as work:
         disk = Path(work) / "official-18.4.qcow2"
         checksum = sha256()
@@ -400,8 +450,13 @@ def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha
                 checksum.update(block)
                 target.write(block)
         disk.chmod(0o400)
-        boot(disk, checksum.hexdigest(), firmware, firmware_sha, variables, variables_sha,
-             expected_haos=OFFICIAL_FULL_OS, official_console=True, serial_transport_only=serial_transport_only)
+        try:
+            boot(disk, checksum.hexdigest(), firmware, firmware_sha, variables, variables_sha,
+                 expected_haos=OFFICIAL_FULL_OS, official_console=True, serial_transport_only=serial_transport_only,
+                 transfer=transfer, discovery=discovery)
+        finally:
+            if transfer is not None:
+                clean(transfer, transfer_sha)
 
 
 if __name__ == "__main__":
@@ -423,12 +478,17 @@ if __name__ == "__main__":
         official.add_argument(f"--{option}-sha256", required=True)
     official.add_argument("--probe-serial-transport", action="store_true",
                           help="Only test the fixed local CR marker and separate read-only unit queries")
+    official.add_argument("--discover-beta10-transfer", type=Path)
+    official.add_argument("--discover-beta10-transfer-sha256")
     args = cli.parse_args()
     if args.action == "capabilities":
         print(json.dumps(capabilities(), sort_keys=True))
     elif args.action == "boot-official-full":
+        if bool(args.discover_beta10_transfer) != bool(args.discover_beta10_transfer_sha256):
+            cli.error("The fixed discovery transfer requires both path and SHA-256.")
         boot_official_full(args.archive, args.firmware, args.firmware_sha256,
-                           args.variables, args.variables_sha256, serial_transport_only=args.probe_serial_transport)
+                           args.variables, args.variables_sha256, serial_transport_only=args.probe_serial_transport,
+                           transfer=args.discover_beta10_transfer, transfer_sha=args.discover_beta10_transfer_sha256)
     else:
         boot(args.disk, args.disk_sha256, args.firmware, args.firmware_sha256,
              args.variables, args.variables_sha256, expected_haos=args.expected_haos, observe_stock=args.observe_stock)
