@@ -256,8 +256,13 @@ def _existing_header(path):
 _slot_owners = threading.local()
 
 
+def _slot_token(folder):
+    """Opaque identity of this thread's current lock acquisition, if any."""
+    return getattr(_slot_owners, "folders", {}).get(Path(folder))
+
+
 def _slot_owned(folder):
-    return Path(folder) in getattr(_slot_owners,"folders",())
+    return _slot_token(folder) is not None
 
 
 @contextmanager
@@ -284,13 +289,13 @@ def _slot_lock(folder):
                 if time.monotonic() >= deadline:
                     raise ValueError("Synthetic portal slot already in use") from None
                 time.sleep(0.05)
-        folders = getattr(_slot_owners,"folders",set())
+        folders = getattr(_slot_owners, "folders", {})
         _slot_owners.folders = folders
-        folders.add(folder)
+        folders[folder] = object()
         try:
             yield
         finally:
-            folders.remove(folder)
+            del folders[folder]
     finally:
         os.close(fd)
 

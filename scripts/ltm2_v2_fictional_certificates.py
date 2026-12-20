@@ -64,7 +64,7 @@ def _leaf(folder, label, ca, signing_key, now, san, usage):
 
 
 @contextmanager
-def disposable_certificates():
+def disposable_certificates(*, alternate_desktop=False):
     """Keep distinct browser/peer roots in a private temporary directory."""
     with tempfile.TemporaryDirectory(prefix="ltm-v2-fictional-trust-") as work:
         folder = Path(work)
@@ -77,7 +77,13 @@ def disposable_certificates():
                                           x509.DNSName("desktop-fixture.test"), ExtendedKeyUsageOID.CLIENT_AUTH)
         portal_cert, portal_key = _leaf(folder, "portal-test", ca, signer, now,
                                         x509.IPAddress(ip_address(LOOPBACK)), ExtendedKeyUsageOID.SERVER_AUTH)
+        credentials = dict(certificate=certificate, key=key, ca_bundle=ca_bundle, peer_ca=peer_ca,
+                           desktop_cert=desktop_cert, desktop_key=desktop_key,
+                           portal_cert=portal_cert, portal_key=portal_key)
+        if alternate_desktop:
+            refused_cert, refused_key = _leaf(folder, "alternate-desktop-test", ca, signer, now,
+                                              x509.DNSName("other-desktop-fixture.test"),
+                                              ExtendedKeyUsageOID.CLIENT_AUTH)
+            credentials.update(alternate_cert=refused_cert, alternate_key=refused_key)
         del ca, signer
-        yield dict(certificate=certificate, key=key, ca_bundle=ca_bundle, peer_ca=peer_ca,
-                   desktop_cert=desktop_cert, desktop_key=desktop_key,
-                   portal_cert=portal_cert, portal_key=portal_key)
+        yield credentials
