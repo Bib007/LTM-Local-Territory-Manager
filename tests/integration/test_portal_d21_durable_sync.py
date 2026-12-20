@@ -2069,6 +2069,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                             synthetic_ib_display=False, real_trial_url=None):
         from playwright.sync_api import sync_playwright
         from portal import content_profile as p
+        from portal.fixture_v2_channel import FIXTURE_V2_COOKIE
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
                                          **(launch_args or {}))
@@ -2146,9 +2147,24 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     page.get_by_text("TEST-D66 Address 1",exact=True).wait_for()
                     self.assertFalse(page.locator("[data-front-view] canvas").is_visible())
                     self.assertFalse(page.get_by_role("button",name="Request date change").is_visible())
-                page.get_by_role("button",name="Back to My territories",exact=True).click()
-                if synthetic_ib_display:
-                    self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
+                # Exercise logout from a populated protected view, not only
+                # after enrollment when there is no sensitive UI to remove.
+                page.get_by_role("button",name="Sign out of the test").click()
+                page.get_by_text("Test sign-in ended.",exact=True).wait_for()
+                page.get_by_role("heading",name="Territory map · D21-D",
+                                 exact=True).wait_for(state="hidden")
+                self.assertFalse(page.get_by_role("button",name="View map · Territory D21-D").is_visible())
+                self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
+                self.assertFalse(any(cookie["name"] == FIXTURE_V2_COOKIE for cookie in context.cookies()))
+                page.get_by_role("button",name="Sign in with a passkey").click()
+                page.get_by_role("button",name="Continue on this device").click()
+                confirmed.wait_for()
+                # The assignment survives logout, but the prior protected view
+                # must stay closed until the user expressly opens the card again.
+                page.get_by_role("button",name="View map · Territory D21-D").wait_for()
+                self.assertFalse(page.get_by_role("heading",name="Territory map · D21-D",
+                                                  exact=True).is_visible())
+                self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
                 page.get_by_role("button",name="Report completed and keep territory · Territory D21-D").click()
                 page.get_by_role("button",name="Confirm completion",exact=True).click()
                 page.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
