@@ -2213,6 +2213,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     active_map.wait_for(state="hidden")
                     page.wait_for_function("(y) => Math.abs(window.scrollY - y) <= 1",
                                            arg=previous_scroll)
+                    # Verify focus after any cancelled map read has settled
+                    # and the actions have been enabled by the subsequent paint.
+                    page.wait_for_function("""() =>
+                        document.querySelector('[data-loan-choice="return"]:not([disabled])') !== null
+                    """)
                     self.assertTrue(card.evaluate("(el) => document.activeElement === el"))
                     page.set_viewport_size({"width":390,"height":780})
                     card.click()
