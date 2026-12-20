@@ -26,7 +26,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Test the non-VM harness
-        run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests/integration -p 'test_private_haos_*.py' -v
+        run: |
+          export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.
+          python3 -m unittest discover -s tests/integration -p test_private_haos_vm_boot_gate.py -v
+          python3 -m unittest discover -s tests/integration -p test_private_haos_container_cli.py -v
       - name: Install official Ubuntu QEMU and firmware tooling
         run: |
           sudo apt-get -q update
