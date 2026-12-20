@@ -66,7 +66,7 @@ class BootGateTests(unittest.TestCase):
     def test_exact_official_serial_login_and_read_only_command(self):
         message = b'{"result":"ok","data":{"hassos":"18.4","supervisor":"2026.12.0","homeassistant":"2026.12.1","docker":"29.1.2","private":"not emitted"}}'
         with tempfile.TemporaryDirectory() as work:
-            for prompt, command in (("# ", "ha info --raw-json"), ("~ # ", "ha info --raw-json"),
+            for prompt, command in (("# ", gate.ROOT_STATUS_COMMAND.decode().strip()), ("~ # ", gate.ROOT_STATUS_COMMAND.decode().strip()),
                                     ("ha > ", "info --raw-json")):
                 with self.subTest(prompt=prompt):
                     result = gate.wait_supervisor([
@@ -124,8 +124,8 @@ class BootGateTests(unittest.TestCase):
                 "w(b'Linux version 6.18-haos (builder)\\r\\nRun /sbin/init as init process\\r\\n'); "
                 "w(b'\\x1b['); time.sleep(.02); w(b'32mhomeassistant lo'); "
                 "time.sleep(.02); w(b'gin: \\x1b[0m'); assert input() == 'root'; "
-                "w(b'\\r\\n~ # '); assert input() == 'ha info --raw-json'; "
-                "print(" + repr(body) + ")",
+                "w(b'\\r\\n~ # '); assert input() == " + repr(gate.ROOT_STATUS_COMMAND.decode().strip()) +
+                "; print(" + repr(body) + ")",
             ], Path(work), expected_haos="18.4", official_console=True, timeout=3)
         self.assertEqual(result["hassos"], "18.4")
         aggregate = json.loads(out.getvalue())["offline_guest_diagnostics"]
@@ -153,3 +153,67 @@ class BootGateTests(unittest.TestCase):
         self.assertFalse(aggregate["info_fields_seen"]["docker"])
         self.assertEqual(aggregate["terminal"], "serial_eof")
         self.assertNotIn("test-private-marker", out.getvalue())
+
+    def test_guest_service_commands_use_exact_units_and_bounded_reads(self):
+        import os
+        import shlex
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            trace = folder / "trace"
+            program = {
+                "timeout": '#!/bin/sh\nshift; exec "$@"\n',
+                "systemctl": '#!/bin/sh\nprintf "%s\\n" "$*" >>"$TRACE"; '
+                             'if [ "$2" = docker.service ]; then echo "$DOCKER_STATE"; else echo activating; fi\n',
+                "docker": '#!/bin/sh\nprintf "%s\\n" "$*" >>"$TRACE"; '
+                          'if [ "$1" = container ]; then echo exited; else echo private-image-id; fi\n',
+                "ha": '#!/bin/sh\nprintf "%s\\n" "$*" >>"$TRACE"; echo private-cli-error >&2; exit 124\n',
+            }
+            for name, body in program.items():
+                target = folder / name
+                target.write_text(body)
+                target.chmod(0o700)
+            args = shlex.split(gate.ROOT_STATUS_COMMAND.decode())
+            args[0] = "/bin/sh"
+            for docker in ("active", "inactive"):
+                trace.write_text("")
+                proc = subprocess.run(args, cwd=folder, env={**os.environ, "PATH": work, "TRACE": str(trace),
+                                      "DOCKER_STATE": docker}, capture_output=True, check=True, timeout=3)
+                reads = trace.read_text().splitlines()
+                self.assertEqual(reads[:2], ["is-active haos-supervisor.service", "is-active docker.service"])
+                self.assertEqual(reads[-1], "info --raw-json")
+                self.assertEqual(len(reads), 6 if docker == "active" else 3)
+                self.assertIn(b"LTM_HA_STATUS info_exit 124", proc.stdout)
+                self.assertNotIn(b"private", proc.stdout + proc.stderr)
+                if docker == "active":
+                    self.assertEqual(reads[2:5], ["container inspect --format {{.State.Status}} hassio_supervisor",
+                                     "image inspect ghcr.io/home-assistant/amd64-hassio-supervisor:2026.12.0",
+                                     "image inspect ghcr.io/home-assistant/amd64-hassio-supervisor:latest"])
+                    self.assertIn(b"LTM_HA_STATUS container exited", proc.stdout)
+                else:
+                    self.assertNotIn(b"LTM_HA_STATUS container", proc.stdout)
+
+    def test_failed_info_emits_only_whitelisted_service_evidence(self):
+        import json
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        fixed = gate.ROOT_STATUS_COMMAND.decode().strip()
+        with tempfile.TemporaryDirectory() as work, redirect_stdout(out), self.assertRaises(RuntimeError):
+            gate.wait_supervisor([
+                sys.executable, "-u", "-c",
+                "print('homeassistant login: ', end=''); assert input() == 'root'; "
+                "print('~ # ', end=''); assert input() == " + repr(fixed) + "; "
+                "print('LTM_HA_STATUS supervisor activating'); print('LTM_HA_STATUS docker active'); "
+                "print('LTM_HA_STATUS container exited'); print('LTM_HA_STATUS image present'); "
+                "print('LTM_HA_STATUS image_latest arbitrary-value'); print('LTM_HA_STATUS ha present'); "
+                "print('LTM_HA_STATUS info_exit 999'); print('LTM_HA_STATUS info_exit 124'); "
+                "print('sensitive raw data is not forwarded')",
+            ], Path(work), expected_haos="18.4", official_console=True, timeout=3)
+        seen = json.loads(out.getvalue())["offline_guest_diagnostics"]
+        self.assertEqual(seen["json_replies"], 0)
+        self.assertEqual(seen["root_status_commands"], 1)
+        self.assertEqual(seen["guest_root_status"], dict(supervisor="activating", docker="active",
+                         container="exited", image="present", ha="present", info_exit=124))
+        self.assertNotIn("sensitive", out.getvalue())
+        self.assertNotIn("arbitrary", out.getvalue())

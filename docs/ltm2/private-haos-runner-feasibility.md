@@ -163,3 +163,18 @@ appeared, and terminal/cleanup outcome. It emits no raw serial output.
 Matching middleware info still requires every valid version field; seeing a
 prompt, partial fields or an OK envelope is not a pass. Neither the NIC
 settings nor the allowed guest commands changed.
+
+For the official-image local root prompt only, the readiness probe also
+records bounded read-only service observations. The exact [HAOS 18.4
+unit](https://github.com/home-assistant/operating-system/blob/18.4/buildroot-external/rootfs-overlay/usr/lib/systemd/system/haos-supervisor.service)
+uses `haos-supervisor.service`, depends on `docker.service` and names
+`hassio_supervisor`; the [upstream pinned version
+metadata](https://github.com/home-assistant/version/blob/e8c42efb54f4fe4b8cf579b1ca04bf54804957a0/stable.json)
+names the same amd64 Supervisor image and version 2026.12.0. The probe
+checks container state and exact-version/latest image presence only if
+Docker is active, then checks whether `ha` is available and the exit code
+of a 12-second `ha info --raw-json`. It never reports container IDs, raw
+command output, diagnostics from unrelated units or Docker metadata.
+An unconfirmed image is not equivalent to an absent image, and active
+Docker/Supervisor service states are not a successful info reply. Original
+no-network, no-upload and owner opt-in conditions are unchanged.
