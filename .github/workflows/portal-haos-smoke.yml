@@ -438,6 +438,8 @@ jobs:
           docker build -t ltm-haos-portal-app:ci "$stage"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-portal-app:ci)" = "$(git rev-parse HEAD)"
           mounted="type=volume,source=$identity,target=/config/fictional-trust"
+          docker run --rm --network none --read-only --cap-drop ALL --user 0:0 \
+            --mount "$mounted" --entrypoint chmod ltm-haos-portal-app:ci 0700 /config/fictional-trust
           docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN --user 0:0 \
             --mount "$mounted" --entrypoint chown ltm-haos-portal-app:ci 10001:10001 /config/fictional-trust
           volatile="type=volume,source=$scratch,target=/tmp"
