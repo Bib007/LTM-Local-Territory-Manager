@@ -108,3 +108,48 @@ class BootGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Wrong pinned input digest"):
                     gate.boot_official_full(archive, archive, "0"*64, archive, "0"*64)
                 boot.assert_not_called()
+
+    def test_fragmented_ansi_crlf_and_multiline_info_are_handled(self):
+        import json
+        from contextlib import redirect_stdout
+        import io
+        out = io.StringIO()
+        body = json.dumps({"result": "ok", "data": {"hassos": "18.4", "supervisor": "2026.12.0",
+                         "homeassistant": "2026.12.1", "docker": "29.0.0",
+                         "never_print": "test-private-marker"}}, indent=2)
+        with tempfile.TemporaryDirectory() as work, redirect_stdout(out):
+            result = gate.wait_supervisor([
+                sys.executable, "-u", "-c",
+                "import os,time; w=lambda b: os.write(1,b); "
+                "w(b'Linux version 6.18-haos (builder)\\r\\nRun /sbin/init as init process\\r\\n'); "
+                "w(b'\\x1b['); time.sleep(.02); w(b'32mhomeassistant lo'); "
+                "time.sleep(.02); w(b'gin: \\x1b[0m'); assert input() == 'root'; "
+                "w(b'\\r\\n~ # '); assert input() == 'ha info --raw-json'; "
+                "print(" + repr(body) + ")",
+            ], Path(work), expected_haos="18.4", official_console=True, timeout=3)
+        self.assertEqual(result["hassos"], "18.4")
+        aggregate = json.loads(out.getvalue())["offline_guest_diagnostics"]
+        for field in ("kernel_seen", "init_seen", "login_prompt_seen", "shell_prompt_seen",
+                      "expected_haos_seen", "expected_official_core_seen"):
+            self.assertTrue(aggregate[field], field)
+        self.assertEqual(aggregate["terminal"], "matching_supervisor_info")
+        self.assertNotIn("test-private-marker", out.getvalue())
+
+    def test_incomplete_info_prints_presence_and_no_raw_output(self):
+        import json
+        from contextlib import redirect_stdout
+        import io
+        out = io.StringIO()
+        body = json.dumps({"result": "ok", "data": {"hassos": "18.4", "supervisor": "2026.12.0",
+                         "homeassistant": "2026.12.1", "secret": "test-private-marker"}}, indent=2)
+        with tempfile.TemporaryDirectory() as work, redirect_stdout(out), self.assertRaises(RuntimeError):
+            gate.wait_supervisor([
+                sys.executable, "-u", "-c", "print('ha > ', end=''); "
+                "assert input() == 'info --raw-json'; print(" + repr(body) + ")",
+            ], Path(work), expected_haos="18.4", official_console=True, timeout=3)
+        aggregate = json.loads(out.getvalue())["offline_guest_diagnostics"]
+        self.assertTrue(aggregate["cli_prompt_seen"])
+        self.assertEqual(aggregate["ok_replies"], 1)
+        self.assertFalse(aggregate["info_fields_seen"]["docker"])
+        self.assertEqual(aggregate["terminal"], "serial_eof")
+        self.assertNotIn("test-private-marker", out.getvalue())

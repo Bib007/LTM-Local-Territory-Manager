@@ -63,75 +63,174 @@ def supervisor_report(line, expected_haos):
         return None
 
 
+class SerialLines:
+    """Bounded terminal filter; retain no raw stream and accept split ANSI."""
+    def __init__(self):
+        self.escape = "text"
+        self.line = bytearray()
+        self.long = False
+
+    def feed(self, raw):
+        for byte in raw:
+            if self.escape == "esc":
+                self.escape = "csi" if byte == 91 else "osc" if byte == 93 else "text"
+            elif self.escape == "csi":
+                if 64 <= byte <= 126:
+                    self.escape = "text"
+            elif self.escape == "osc":
+                if byte == 7:
+                    self.escape = "text"
+                elif byte == 27:
+                    self.escape = "osc_end"
+            elif self.escape == "osc_end":
+                self.escape = "text" if byte == 92 else "osc"
+            elif byte == 27:
+                self.escape = "esc"
+            elif byte in (10, 13):
+                if self.line and not self.long:
+                    yield self.pending
+                self.clear()
+            elif byte in (8, 127):
+                del self.line[-1:]
+            elif byte == 9 or 32 <= byte <= 126:
+                if len(self.line) < 8192 and not self.long:
+                    self.line.append(byte)
+                else:
+                    self.long = True
+
+    @property
+    def pending(self):
+        return bytes(self.line) if not self.long else b""
+
+    def clear(self):
+        self.line.clear()
+        self.long = False
+
+
+class JsonReply:
+    """Bounded single/multiline JSON; diagnostics expose booleans, not values."""
+    fields = ("hassos", "supervisor", "homeassistant", "docker")
+
+    def __init__(self):
+        self.payload = b""
+
+    def feed(self, line, progress, expected_haos):
+        clean = line.strip()
+        if not self.payload and not clean.startswith(b"{"):
+            return None
+        self.payload += clean + b"\n"
+        if len(self.payload) > 16384:
+            self.payload = b""
+            return None
+        try:
+            response = json.loads(self.payload)
+        except (ValueError, RecursionError):
+            # Keep waiting for a complete multiline object, including an
+            # indented nested closing brace. Prompt retries reset the frame.
+            return None
+        payload, self.payload = self.payload, b""
+        if type(response) is not dict:
+            return None
+        progress["json_replies"] += 1
+        if response.get("result") == "ok":
+            progress["ok_replies"] += 1
+        elif response.get("result") == "error":
+            progress["error_replies"] += 1
+        data = response.get("data")
+        if type(data) is dict:
+            for field in self.fields:
+                progress["info_fields_seen"][field] |= field in data
+            progress["expected_haos_seen"] |= data.get("hassos") == expected_haos
+            progress["expected_official_core_seen"] |= data.get("homeassistant") == OFFICIAL_FULL_CORE
+        return supervisor_report(payload, expected_haos)
+
+
 def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                     official_console=False, clock=monotonic, retry_seconds=15, timeout=240):
     deadline = clock() + timeout
+    progress = {"kernel_seen": False, "init_seen": False, "login_prompt_seen": False,
+                "cli_prompt_seen": False, "shell_prompt_seen": False, "password_prompt_seen": False,
+                "local_login_requested": False, "info_commands": 0, "json_replies": 0,
+                "ok_replies": 0, "error_replies": 0,
+                "expected_haos_seen": False, "expected_official_core_seen": False,
+                "info_fields_seen": dict.fromkeys(JsonReply.fields, False), "terminal": "probe_error"}
     with subprocess.Popen(command, cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as guest, selectors.DefaultSelector() as select:
         import os
         try:
             select.register(guest.stdout, selectors.EVENT_READ)
-            pending = b""
-            requests = 0
+            serial, replies = SerialLines(), JsonReply()
             next_request = 0
-            entered_local_console = False
-            stock_kernel = False
             while clock() < deadline:
+                pending = serial.pending
                 if not observe_stock:
-                    if official_console and re.fullmatch(rb"homeassistant login: *", pending):
-                        if entered_local_console:
-                            raise RuntimeError("The isolated guest returned to the local login prompt")
-                        guest.stdin.write(b"root\n")
-                        guest.stdin.flush()
-                        pending = b""
-                        entered_local_console = True
-                    elif official_console and entered_local_console and re.fullmatch(rb"Password: *", pending):
+                    if re.fullmatch(rb"homeassistant login: *", pending):
+                        progress["login_prompt_seen"] = True
+                        if official_console:
+                            if progress["local_login_requested"]:
+                                progress["terminal"] = "returned_to_login"
+                                raise RuntimeError("The isolated guest returned to the local login prompt")
+                            guest.stdin.write(b"root\n")
+                            guest.stdin.flush()
+                            serial.clear()
+                            progress["local_login_requested"] = True
+                    elif official_console and progress["local_login_requested"] and re.fullmatch(rb"Password: *", pending):
+                        progress["password_prompt_seen"] = True
+                        progress["terminal"] = "password_prompt"
                         raise RuntimeError("Unexpected password prompt in the isolated guest")
                     else:
-                        cli = re.fullmatch(rb"ha ?[>#] *", pending)
-                        local = (official_console and entered_local_console and
-                                 re.fullmatch(rb"(?:homeassistant(?::~)? ?#|[~/] #|#) *", pending))
+                        cli = bool(re.fullmatch(rb"ha ?[>#] *", pending))
+                        local = (official_console and progress["local_login_requested"] and
+                                 bool(re.fullmatch(rb"(?:homeassistant(?::~)? ?#|[~/] #|#) *", pending)))
+                        progress["cli_prompt_seen"] |= cli
+                        progress["shell_prompt_seen"] |= local
+                        requests = progress["info_commands"]
                         if (cli or local) and clock() >= next_request and (
                                 requests == 0 or official_console and requests < 6):
                             guest.stdin.write(b"info --raw-json\n" if cli else b"ha info --raw-json\n")
                             guest.stdin.flush()
-                            pending = b""
-                            requests += 1
+                            serial.clear()
+                            replies.payload = b""
+                            progress["info_commands"] += 1
                             next_request = clock() + retry_seconds
                 wait_until = deadline
-                if official_console and pending and requests < 6 and clock() < next_request:
+                if official_console and serial.pending and progress["info_commands"] < 6 and clock() < next_request:
                     wait_until = min(wait_until, next_request)
                 if not select.select(timeout=max(0, wait_until - clock())):
                     continue
                 raw = os.read(guest.stdout.fileno(), 4096)
                 if not raw:
+                    progress["terminal"] = "serial_eof"
                     break
-                pending += re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", raw)
-                while b"\n" in pending:
-                    line, pending = pending.split(b"\n", 1)
-                    if observe_stock:
-                        stock_kernel = stock_kernel or re.search(rb"Linux version [^ ]+-haos ", line) is not None
-                        if stock_kernel and b"Run /sbin/init as init process" in line:
-                            return {"stock_kernel_and_init_observed": True}
-                    elif requests:
-                        report = supervisor_report(line.strip(), expected_haos)
+                for line in serial.feed(raw):
+                    progress["kernel_seen"] |= re.search(rb"Linux version [^ ]+-haos ", line) is not None
+                    progress["init_seen"] |= b"Run /sbin/init as init process" in line
+                    if observe_stock and progress["kernel_seen"] and progress["init_seen"]:
+                        progress["terminal"] = "kernel_and_init"
+                        return {"stock_kernel_and_init_observed": True}
+                    if progress["info_commands"]:
+                        report = replies.feed(line, progress, expected_haos)
                         if report is not None:
+                            progress["terminal"] = "matching_supervisor_info"
                             return report
-                # Ignore complete prior lines and carriage-return redraws.
-                if b"\r" in pending:
-                    pending = pending.rsplit(b"\r", 1)[-1]
-                if len(pending) > 16384:
-                    pending = pending[-1024:]
+            if progress["terminal"] == "probe_error":
+                progress["terminal"] = "deadline"
             if observe_stock:
                 raise RuntimeError("No matching HAOS kernel and init on the offline guest console")
             raise RuntimeError("No matching successful Supervisor info on the offline guest console")
         finally:
-            guest.terminate()
+            progress["exit_before_cleanup"] = guest.poll()
             try:
-                guest.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                guest.kill()
-                guest.wait(timeout=5)
+                guest.terminate()
+                try:
+                    guest.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    guest.kill()
+                    guest.wait(timeout=5)
+            finally:
+                progress["exit_after_cleanup"] = guest.poll()
+                if official_console:
+                    print(json.dumps({"offline_guest_diagnostics": progress}, sort_keys=True), flush=True)
 
 
 def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False):

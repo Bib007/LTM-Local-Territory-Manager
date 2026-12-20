@@ -154,3 +154,12 @@ real structured successful reply matches OS and Core. This proves native
 Supervisor API responsiveness only, not a Core UI, persistent operation,
 LTM installation, sync or the upgrade/rollback proof. A failed or timed-out
 job is not evidence that the official image cannot boot elsewhere.
+
+The official console path emits one sanitized `offline_guest_diagnostics`
+JSON summary on completion or failure: boot milestones, recognized prompts,
+whether it requested local entry, number and kind of structured info
+responses, which required keys appeared, whether the pinned OS/Core versions
+appeared, and terminal/cleanup outcome. It emits no raw serial output.
+Matching middleware info still requires every valid version field; seeing a
+prompt, partial fields or an OK envelope is not a pass. Neither the NIC
+settings nor the allowed guest commands changed.
