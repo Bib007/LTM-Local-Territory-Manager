@@ -13,6 +13,10 @@ on:
       - 'scripts/stage_haos_v2_runtime_probe.py'
       - 'scripts/ltm2_haos_private_runtime_probe.py'
       - 'scripts/ltm2_haos_private_browser_login.py'
+      - 'scripts/ltm2_haos_portal_app.py'
+      - 'scripts/stage_haos_portal_app.py'
+      - 'scripts/stage_private_haos_beta10_upgrade.py'
+      - 'scripts/haos_beta10_upgrade/**'
       - 'scripts/ltm2_v2_peer_process_probe.py'
       - 'scripts/ltm2_haos_peer_bridge.py'
       - 'scripts/ltm2_fictional_tls_exporter.py'
@@ -410,3 +414,57 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
           python3 scripts/rehearse_haos_beta10_upgrade.py --private-fictional
+          python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional --commit "$(git rev-parse HEAD)"
+
+      - name: Build private local Supervisor app and run provisioned login shell
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          identity="$(docker volume create)"
+          scratch="$(docker volume create)"
+          app="ltm-haos-portal-app-${GITHUB_RUN_ID}"
+          stage=
+          cleanup() {
+            docker rm -f "$app" >/dev/null 2>&1 || true
+            docker volume rm "$identity" "$scratch" >/dev/null 2>&1 || true
+            if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+            rm -rf -- "$temp"
+          }
+          trap cleanup EXIT
+          chmod 755 "$temp"
+          stage="$(python3 -m scripts.stage_haos_portal_app --private-fictional --bundle "$RUNNER_TEMP/ltm-haos-runtime-content.mjs")"
+          docker build -t ltm-haos-portal-app:ci "$stage"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-portal-app:ci)" = "$(git rev-parse HEAD)"
+          mounted="type=volume,source=$identity,target=/config/fictional-trust"
+          docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN --user 0:0 \
+            --mount "$mounted" --entrypoint chown ltm-haos-portal-app:ci 10001:10001 /config/fictional-trust
+          volatile="type=volume,source=$scratch,target=/tmp"
+          docker run --rm --network none --read-only --cap-drop ALL --user 0:0 \
+            --mount "$volatile" --entrypoint chmod ltm-haos-portal-app:ci 1777 /tmp
+          flags=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128
+                 --mount "$volatile")
+          printf '%s\n' '{"profile":"disabled","origin":""}' > "$temp/disabled.json"
+          printf '%s\n' '{"profile":"fictional_auth_loopback","origin":"https://ltm-portal-fixture.test:9444"}' > "$temp/enabled.json"
+          chmod 644 "$temp/disabled.json" "$temp/enabled.json"
+          disabled="$(docker run --rm "${flags[@]}" --mount "type=bind,source=$temp/disabled.json,target=/data/options.json,readonly" ltm-haos-portal-app:ci)"
+          test "$disabled" = 'Private Portal trial is disabled; no listener was opened.'
+          if docker run --rm "${flags[@]}" --mount "type=bind,source=$temp/enabled.json,target=/data/options.json,readonly" ltm-haos-portal-app:ci; then exit 1; else test "$?" -eq 78; fi
+          docker run --rm "${flags[@]}" --mount "$mounted" --entrypoint python ltm-haos-portal-app:ci \
+            -m scripts.ltm2_haos_private_browser_login --private-fictional provision --certificate-directory /config/fictional-trust
+          docker run -d --name "$app" "${flags[@]}" --mount "type=bind,source=$temp/enabled.json,target=/data/options.json,readonly" \
+            --mount "$mounted,readonly" ltm-haos-portal-app:ci >/dev/null
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app")" = 0
+          docker exec "$app" python -c 'import json,ssl,time; from pathlib import Path; from scripts.ltm2_haos_private_runtime_probe import _get
+          ca = ssl.create_default_context(cafile="/config/fictional-trust/ca_bundle.pem")
+          deadline = time.monotonic()+12
+          while time.monotonic()<deadline:
+              try: code, body = _get(ca, 9444, "ltm-portal-fixture.test:9444", "/fixture-v2-sign-in")
+              except OSError: time.sleep(.2); continue
+              break
+          else: raise RuntimeError("Provisioned Portal did not start")
+          assert code == 200 and json.loads(body)["auth_only"] is True
+          assert Path("/tmp/ltm-portal-beta1-control/launch.json").stat().st_mode & 0o777 == 0o600
+          assert _get(ca, 9444, "ltm-portal-fixture.test:9444", "/v1/sync/exchange")[0] == 404'
+          echo 'The staged local Supervisor app booted its explicit Portal login-only shell; no device access or Store publication.'
