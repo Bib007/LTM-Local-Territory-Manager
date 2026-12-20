@@ -70,3 +70,62 @@ side of a private network hop and not a browser sharing the app's
 loopback. It does not exercise iPhone trust installation, automatic
 DNS discovery, virtual passkeys over the hop, persistence or operational
 G41. Existing D19, V2 and app manifests are unchanged.
+
+## Offline preflight before asking for network approval
+
+Use the separate operator-side check on a proposed ordinary-trust plan.
+Install the pinned dependencies for Portal plus the optional reference
+CA bundle, then run:
+
+    python -m pip install -r portal/requirements.txt -r scripts/requirements-beta1-device-preflight.txt
+    python -m scripts.preflight_ltm2_device_origin --plan private-device-plan.json --server-chain portal-public-chain.pem
+
+Example plan shape (illustrative addresses and host only):
+
+    {
+      "profile": "ltm-beta1-private-device-plan-1",
+      "origin": "https://beta.example.com",
+      "rp_id": "beta.example.com",
+      "owned_suffix": "example.com",
+      "ha_control_origin": "https://homeassistant.local:8123",
+      "reachability": {
+        "dns_visibility": "private-only",
+        "transport": "tls-passthrough",
+        "edge_address": "192.168.20.2",
+        "allowed_clients": ["192.168.20.5"],
+        "wan_forwarding": false
+      }
+    }
+
+The proposed first profile intentionally accepts only the exact
+beta.<declared-owned-suffix> HTTPS name at default port 443, one SAN (no
+wildcards or shared HA/control SAN), and one to eight individually
+allowlisted RFC1918 IPv4 clients. It has no switches for arbitrary
+network targets, trusted CA overrides, VPN guessing, Ingress or host
+port provisioning. Its public certificate input is leaf-first PEM plus
+any required intermediates, never an app private key or trust root.
+It checks the chain against [certifi](https://certifi.io/)'s Mozilla
+reference roots now and again with a seven-day renewal margin using
+[cryptography's server-certificate verifier](https://cryptography.io/en/stable/x509/verification/).
+The existing loopback/.local private-CA fixture check is unchanged and
+does not satisfy this ordinary-trust profile.
+
+The plan fields are assertions, **not** proof of domain ownership or of
+how the network is configured. A passing JSON report does not verify DNS,
+reachability, edge isolation, possession of the TLS key, Apple device
+trust, revocation/CT, passkeys, installation or deployment. The preflight
+opens no sockets, calls no resolver, does not alter trust and never says
+ready to enable. Do not copy its output into an app's readiness gate.
+The next approval is the actual Beta hostname and its selected private
+client/edge policy; an approved device-facing persistent Portal profile
+and physical Safari test remain separate.
+
+### Separate virtual browser
+
+The amd64 CI proof also attempts the existing registration, sign-out and
+re-login journey in Chromium in a separate container on the approved peer
+address. The one-shot synthetic bootstrap is transferred to that peer on
+standard input, not stored as a runner artifact or included in test output.
+The browser consumes only the fixed fictional HTTPS origin and a throwaway
+profile with the disposable test CA. This remains a virtual authenticator,
+not a phone or production enrollment.

@@ -16,6 +16,7 @@ on:
       - 'scripts/ltm2_haos_portal_app.py'
       - 'scripts/stage_haos_portal_app.py'
       - 'tests/integration/portal_private_rp_hop.py'
+      - 'tests/integration/portal_private_rp_browser.py'
       - 'tests/integration/test_portal_private_rp_hop.py'
       - 'tests/integration/test_haos_beta1_supervisor_rehearsal.py'
       - 'scripts/check_haos_beta1_supervisor_rehearsal.py'
@@ -436,10 +437,12 @@ jobs:
           stage=
           proof_network=
           proof_scratch=
+          browser_scratch=
           cleanup() {
             docker rm -f "$app" >/dev/null 2>&1 || true
             if [ -n "$proof_network" ]; then docker network rm "$proof_network" >/dev/null 2>&1 || true; fi
             if [ -n "$proof_scratch" ]; then docker volume rm "$proof_scratch" >/dev/null 2>&1 || true; fi
+            if [ -n "$browser_scratch" ]; then docker volume rm "$browser_scratch" >/dev/null 2>&1 || true; fi
             docker volume rm "$identity" "$scratch" >/dev/null 2>&1 || true
             if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
             rm -rf -- "$temp"
@@ -492,6 +495,10 @@ jobs:
             --mount "$proof_volatile" --entrypoint chmod ltm-haos-portal-app:ci 1777 /tmp
           proof_network="$(docker network create --internal --subnet 172.30.32.0/23 "$app-rp-proof")"
           test "$(docker network inspect --format '{{.Internal}}' "$proof_network")" = true
+          browser_scratch="$(docker volume create)"
+          browser_volatile="type=volume,source=$browser_scratch,target=/tmp"
+          docker run --rm --network none --read-only --cap-drop ALL --user 0:0 \
+            --mount "$browser_volatile" --entrypoint chmod ltm-haos-browser-proof:ci 1777 /tmp
           helper="type=bind,source=$PWD/tests/integration/portal_private_rp_hop.py,target=/proof/hop.py,readonly"
           client_trust="type=bind,source=$temp/ca_bundle.pem,target=/proof/ca_bundle.pem,readonly"
           restrictions=(--network "$proof_network" --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128)
@@ -518,3 +525,12 @@ jobs:
             --entrypoint python ltm-haos-portal-app:ci /proof/hop.py --private-fictional other
           python3 -c 'import json,sys; a,b=map(json.loads,sys.argv[1:]); assert not a.pop("device_route") and b.pop("device_route") and a == b' "$direct" "$device"
           echo "A separate fixture client verified the unchanged Portal TLS identity; public, browser-control and peer-sync routes stayed closed."
+          browser_proof="type=bind,source=$PWD/tests/integration/portal_private_rp_browser.py,target=/proof/browser.py,readonly"
+          # Never echo or store the handoff on the runner. Its sole consumer is
+          # the approved Chromium peer on this isolated Docker subnet.
+          docker exec "$app" cat /tmp/ltm-portal-beta1-control/launch.json | \
+            docker run --rm -i --network "$proof_network" --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --pids-limit 256 --ip 172.30.33.21 \
+              --mount "$browser_volatile" --mount "type=bind,source=$PWD/tests/integration/portal_private_rp_hop.py,target=/proof/portal_private_rp_hop.py,readonly" \
+              --mount "$client_trust" --mount "$browser_proof" --entrypoint python \
+              ltm-haos-browser-proof:ci /proof/browser.py --private-fictional
