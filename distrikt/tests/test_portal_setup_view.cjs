@@ -4,9 +4,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const app = fs.readFileSync(path.join(__dirname, '../app/app.js'), 'utf8');
-const renderer = app.slice(app.indexOf('function portalSetupSettings('), app.indexOf('async function testPortalConnection('));
-const scope = {ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;')};
-vm.runInNewContext(renderer, scope);
+const renderer = app.slice(app.indexOf('const PortalProbeDisplay='), app.indexOf('async function testPortalConnection('));
+let now=1000, callTimer=0;
+const scheduled=new Map();
+const scope = {ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
+    Date:{now:()=>now}, performance:{now:()=>now},
+    setTimeout:(fn,delay)=>{ const id=++callTimer;scheduled.set(id,{fn,delay});return id; },
+    clearTimeout:id=>scheduled.delete(id)};
+vm.runInNewContext(renderer+'\nvar expiry=PortalProbeDisplay;', scope);
 const show = scope.portalSetupSettings;
 assert.equal(show({}), '');
 const disabled = show({portal_setup:{state:'disabled'}});
@@ -43,6 +48,14 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     await request;
     assert.equal(button.disabled,false);
     assert.match(output.textContent,/Synkronisering er ikke aktiveret/);
+    assert.equal(calls,1);
+    const timer=[...scheduled.values()][0];
+    assert.ok(timer.delay>0&&timer.delay<=300000);
+    now+=300000;
+    timer.fn();
+    assert.match(output.textContent,/tjekket er udløbet/);
+    assert.equal(calls,1);
+    scheduled.clear();
     const unreachable = scope.testPortalConnection(button);
     await Promise.resolve();
     release({ok:true,result:{transport:'unreachable'}});
@@ -58,6 +71,10 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
 for(const [last_probe,copy] of [['verified','Seneste test bekræftede forbindelsen.'],
     ['unverified','Forbindelsen kunne ikke bekræftes ved seneste test.'],
     ['unreachable','Portal svarede ikke ved seneste test.']]){
-    assert.ok(show({portal_setup:{state:'setup',can_test_connection:true,last_probe}}).includes(copy));
+    const settings={state:'setup',can_test_connection:true,last_probe,last_probe_remaining_ms:1000};
+    scope.expiry.remember(settings,scope.expiry.clock());
+    assert.ok(show({portal_setup:settings}).includes(copy));
+    now+=1000;
+    assert.match(show({portal_setup:settings}), /tjekket er udløbet/);
 }
 assert.doesNotMatch(show({portal_setup:{state:'setup',can_test_connection:true,last_probe:'<test>'}}),/<test>/);

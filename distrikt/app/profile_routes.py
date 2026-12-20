@@ -81,11 +81,13 @@ class ProfileRuntime:
                 previous=self.server.portal_last_probe
                 if previous:
                     actor, generation, origin, provider, setup_generation, observed, result_status=previous
+                    age=time.monotonic()-observed
                     if (actor==user['id'] and generation==user['revision']
                             and origin==setup['origin'] and provider is self.server.portal_transport_probe
                             and setup_generation==raw['settings'].get('portal_setup_generation',0)
-                            and 0 <= time.monotonic()-observed < 300):
+                            and 0 <= age < 300):
                         setup['last_probe']=result_status
+                        setup['last_probe_remaining_ms']=int((300-age)*1000)
             from workflow_store import task_visible
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])

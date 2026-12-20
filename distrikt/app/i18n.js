@@ -596,6 +596,7 @@ const I18n={
   "Den sikre Portalforbindelse kunne ikke bekræftes.":"The secure Portal connection could not be verified.",
   "Portalens lokale forbindelse svarer ikke. Prøv igen senere.":"The local Portal connection is not responding. Try again later.",
   "Seneste test bekræftede forbindelsen.":"The last test verified the connection.",
+  "Forbindelsestjekket er udløbet. Test igen.":"The connection check has expired. Test again.",
   "Portal svarede ikke ved seneste test.":"Portal did not respond to the last test.",
   "Forbindelsen kunne ikke bekræftes ved seneste test.":"The last test could not verify the connection.",
   "Forbindelsestest er ikke tilgængelig.":"Connection testing is unavailable.",

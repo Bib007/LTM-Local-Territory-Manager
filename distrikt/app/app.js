@@ -174,7 +174,7 @@ async function confirmedWrite(path,body,after=async response=>response.json()){
  }).finally(()=>{if(context){context.pending--;EditorBases.release(context);}});
 }
 
-async function refresh({guard,beforeRender,snapshot,preserveDrafts=false}={}){const fresh=snapshot??await(await api('/api/state')).json();if(guard&&!guard())return false;state=fresh;historyRevision=fresh.revision;if(!selected&&state.cards.length)selected=state.cards[0].id;if(beforeRender)beforeRender();if(!preserveDrafts||!PendingSaves.protectPage())render();return true;}
+async function refresh({guard,beforeRender,snapshot,preserveDrafts=false}={}){const began=PortalProbeDisplay.clock();const fresh=snapshot??await(await api('/api/state')).json();if(guard&&!guard())return false;PortalProbeDisplay.remember(fresh.settings?.portal_setup,began);state=fresh;historyRevision=fresh.revision;if(!selected&&state.cards.length)selected=state.cards[0].id;if(beforeRender)beforeRender();if(!preserveDrafts||!PendingSaves.protectPage())render();return true;}
 function mutationSnapshot(result){
  if(result.state_unavailable===true)throw new RequestError('Ændringen er gemt, men oversigten kunne ikke hentes. Brug Opdater før næste ændring.','response');
  if(!Object.prototype.hasOwnProperty.call(result,'state'))return undefined; // Older servers still use a page read.
@@ -685,6 +685,44 @@ const SettingsViewDrafts={
   return window.confirm(I18n.text('Forlad indstillingerne uden at gemme ændringerne?'));
  }
 };
+const PortalProbeDisplay={
+ deadlines:new WeakMap(), timers:new WeakMap(),
+ ttl:300000,
+ clock(){const wall=Date.now();return {wall,mono:globalThis.performance?.now?.()??wall};},
+ remaining(deadline){
+  if(!deadline)return 0;
+  const now=this.clock();
+  return Math.max(0,Math.min(deadline.wall-now.wall,deadline.mono-now.mono));
+ },
+ remember(setup,began){
+  const ttl=setup?.last_probe_remaining_ms;
+  if(Number.isInteger(ttl)&&ttl>0&&ttl<=this.ttl)
+   this.deadlines.set(setup,{wall:began.wall+ttl,mono:began.mono+ttl});
+ },
+ label(setup){
+  const states={verified:'Seneste test bekræftede forbindelsen.',
+   unreachable:'Portal svarede ikke ved seneste test.',
+   unverified:'Forbindelsen kunne ikke bekræftes ved seneste test.'};
+  if(!Object.hasOwn(states,setup.last_probe))return '';
+  return this.remaining(this.deadlines.get(setup))>0?states[setup.last_probe]:'Forbindelsestjekket er udløbet. Test igen.';
+ },
+ cancel(output){
+  const timer=this.timers.get(output);
+  if(timer!==undefined)clearTimeout(timer);
+  this.timers.delete(output);
+ },
+ mount(output,deadline){
+  if(!output||!deadline)return;
+  this.cancel(output);
+  const expire=()=>{
+   this.timers.delete(output);
+   if(output.isConnected)output.textContent=I18n.text('Forbindelsestjekket er udløbet. Test igen.');
+  };
+  const time=this.remaining(deadline);
+  if(time<=0)expire();
+  else this.timers.set(output,setTimeout(expire,Math.ceil(time)));
+ }
+};
 function portalSetupSettings(cfg){
  const setup=cfg.portal_setup;
  if(!setup)return '';
@@ -708,9 +746,7 @@ function portalSetupSettings(cfg){
  <p class="hint" role="status" data-fixture-decision-status></p>
  </section>`:'';
 
- const last=setup.last_probe==='verified'?ui('Seneste test bekræftede forbindelsen.'):
-  setup.last_probe==='unreachable'?ui('Portal svarede ikke ved seneste test.'):
-  setup.last_probe==='unverified'?ui('Forbindelsen kunne ikke bekræftes ved seneste test.') : '';
+ const last=ui(PortalProbeDisplay.label(setup));
  return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
  <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
@@ -725,6 +761,8 @@ function portalSetupSettings(cfg){
 async function testPortalConnection(button){
  const output=button.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
  if(!output||button.disabled)return;
+ const began=PortalProbeDisplay.clock(),limit=PortalProbeDisplay.ttl;
+ PortalProbeDisplay.cancel(output);
  button.disabled=true;
  output.textContent=I18n.text('Tester Portalforbindelsen…');
  const stillCurrent=()=>button.isConnected&&output.isConnected;
@@ -740,6 +778,8 @@ async function testPortalConnection(button){
   };
   const status=result?.result?.transport;
   output.textContent=I18n.text(result?.ok===true&&Object.hasOwn(messages,status)?messages[status]:messages.unavailable);
+  if(result?.ok===true&&['verified','unverified','unreachable'].includes(status))
+   PortalProbeDisplay.mount(output,{wall:began.wall+limit,mono:began.mono+limit});
  }catch(error){
   if(stillCurrent())I18n.errorContent(output,error);
  }finally{
@@ -766,7 +806,7 @@ ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.settings():''}
 <section class="panel"><h2 id="settings-printing">${ui('Printprofiler')}</h2><p class="hint">${ui('Forside og IB-bagside huskes hver for sig. Mål og placering kan justeres i printdialogen.')}</p><div class="twocol settingsCards">${['front','back'].map(side=>{const p=state.settings.print_profiles?.[side];return `<div><h3>${ui(side==='front'?'Kortets forside':'IB-bagside')}</h3><p class="hint">${p?`${ui(p.mode==='data'?'Fortrykt kort · kun oplysninger':'Med titler og linjer')}<br>${p.width} × ${p.height} mm · ${ui(p.orientation==='portrait'?'højkant':'liggende')}<br>${ui('Flyt {x} mm vandret / {y} mm lodret',{x:p.x,y:p.y})}`:ui('Standardmål · endnu ingen gemt profil')}</p><button data-action="profile-mode" data-side="${side}">${ui('Indstil tryk')}</button></div>`;}).join('')}</div></section>
 <section class="panel"><h2 id="settings-data">${ui('Lokale data og historik')}</h2><p class="hint">${ui('Tag en lokal sikkerhedskopi, og ryd eventuelt gammel historik.')}</p><section class="settingsSection"><form id="historySettingsForm"><div class="settingsField"><label for="historyYears">${ui('Antal år med historik')}</label><input id="historyYears" name="history_years" type="number" min="1" max="100" step="1" required value="${esc(historyYears)}"><p class="hint">${ui('Grænsen bruges ved import og manuel oprydning. Ændringen sletter ikke eksisterende historik automatisk.')}</p></div><div class="actions settingsSaveActions"><button class="primary">${ui('Gem historikperiode')}</button></div></form></section><section class="settingsSection"><h3>${ui('Backup og vedligeholdelse')}</h3><div class="actions"><button data-action="backup">${ui(canChooseBackupLocation()?'Gem sikkerhedskopi som…':'Hent lokal sikkerhedskopi')}</button><button data-action="readable-export">${ui('Eksportér læsearkiv')}</button>${typeof TerritoryHelperExportUI!=='undefined'&&TerritoryHelperExportUI.allowed()?`<button data-action="territory-helper-export"><img src="/territory-helper-icon.webp" width="24" height="24" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui("Eksportér til Territory Helper")}</button>`:''}${canChooseBackupLocation()?`<button data-action="backup-download">${ui('Hent lokal sikkerhedskopi')}</button>`:''}<button data-admin="storage">${ui('Pladsforbrug · kortdata')}</button><button data-action="open-data">${ui('Vis datamappe')}</button><button data-action="cleanup">${ui('Fjern historik ældre end {years} år',{years:historyYears})}</button></div>${TransferUI.saveHTML()}${TransferUI.html()}${TransferUI.betaHTML()}<p class="hint">${ui('Oprydning fjerner kun afsluttede udlån og gennemgange før skæringsdatoen. Aktive udlån og nyere data bevares. Seneste kendte gennemgang på kortet bevares.')}</p><p class="hint">${ui('Slettede kort, IB, besøg og historik kan gendannes i 48 timer ved fejl. Derefter fjernes de fra de aktive databasefiler. Egne sikkerhedskopier kan stadig indeholde tidligere data.')}</p></section>${state.recovery.length?`<section class="settingsSection"><h3>${ui('Gendan ved fejl · kun de seneste 48 timer')}</h3>${state.recovery.map(r=>`<div class="line"><span>${esc(r.label)}<br><small>${ui('Udført af')}: ${esc(r.actor_name||I18n.text(r.actor_id?'Tidligere bruger':'Fælles login / system'))}<br>${ui('{count} poster',{count:r.count})} · ${new Date(r.at).toLocaleString('da-DK')}</small></span><div><button data-action="restore" data-id="${r.batch}">${ui('Gendan')}</button> <button class="danger" data-action="purge-recovery" data-id="${r.batch}">${ui('Slet permanent')}</button></div></div>`).join('')}</section>`:''}</section>${ShareUI.html()}`;}
 let territoryScrollTop=0;
-function render(){if(!state)return;const folderScroll=FolderSuggestions.capture();const oldTerritoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(oldTerritoryList)territoryScrollTop=oldTerritoryList.scrollTop;if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(page))page='Forside';if(page!=='Forkyndere')publisherActiveOnly=false;I18n.applyShell();if(typeof SetupUI!=='undefined')SetupUI.dispose();OverviewMap.dispose();ReportMap.dispose();GeoUI.dispose();el('nav').innerHTML=Navigation.html();el('nav').lang=I18n.language();el('congregation').innerHTML=state.settings.congregation?esc(state.settings.congregation.toUpperCase()):ui('MIN MENIGHED');const years=new Set([serviceYear(state.today),year,...state.loans.map(l=>serviceYear(l.assigned)),...state.completions.map(e=>serviceYear(e.date)),...state.visits.map(v=>serviceYear(v.date))]);el('app').innerHTML=`${page==='Forside'?'':`<div class="top"><div><h1 data-ui-title lang="${I18n.language()}">${Navigation.title()}</h1><p data-ui-subtitle lang="${I18n.language()}">${Workspace.subtitle(page)}</p></div>${((page==='Rapporter'&&reportTab==='Rapport'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','history.view','loans.view','publishers.view')))||page==='Udleverede distriktskort')?`<label>${ui('Tjenesteår')} <select id="serviceYear">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===year?'selected':''}>${yearLabel(y)}</option>`).join('')}</select></label>`:''}</div>`}${typeof ProfilesUI!=='undefined'?ProfilesUI.welcome()+ProfilesUI.notice():''}${page==='Forside'&&typeof DeskScheduleUI!=='undefined'?'<div id="deskCoverSlot">'+DeskScheduleUI.coverPanel()+'</div>':''}${page==='Brugere'?ProfilesUI.adminPage():page==='Forside'&&state.profile&&!ProfilesUI.has('dashboard.view')?ProfilesUI.home():page==='Opstart'?SetupUI.page():page==='Forside'?Workspace.dashboard():page==='Vagtplan'?DeskScheduleUI.page():page==='Opgaver'?Workspace.tasks():page==='Opfølgninger'?Workspace.followups():page==='Udlevering'?home():page==='Distrikter'?territories():page==='Kortoversigt'?OverviewMap.page():page==='Udleverede distriktskort'?loans():page==='Forkyndere'?publishersPage():page==='Kortnoter'?notesList():page==='Rapporter'?reports():page==='Adresser'?addressesPage():page==='Kortopsætning'?GeoUI.page():settingsPage()}<div class="foot">LTM ${esc(state.version)} · ${ui('privat distriktsadministration')}${[...new Set([...(state.geo_info?.source_notices||[]),...state.cards.flatMap(c=>(c.geo_addresses||[]).flatMap(a=>a.source_notices||[]))])].map(n=>'<p>'+esc(n)+'</p>').join('')}</div>`;if(page==='Kortoversigt')OverviewMap.mount();if(page==='Kortopsætning')GeoUI.mount();if(page==='Rapporter'&&['Kalender','Rapport','Rullende'].includes(reportTab)&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view','history.view','loans.view','publishers.view')))ReportMap.mount();if(page==='Indstillinger'&&Navigation.settingsSection==='sharing')ShareUI.load();const territoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(territoryList)territoryList.scrollTop=territoryScrollTop;Workspace.afterRender();if(typeof ProfilesUI!=='undefined')ProfilesUI.afterRender();I18n.applyShell();if(page==='Opstart')SetupUI.mount();FormDrafts.capture(document);if(page==='Indstillinger')SettingsViewDrafts.capture(document);FolderSuggestions.restore(folderScroll);}
+function render(){if(!state)return;const folderScroll=FolderSuggestions.capture();const oldTerritoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(oldTerritoryList)territoryScrollTop=oldTerritoryList.scrollTop;if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(page))page='Forside';if(page!=='Forkyndere')publisherActiveOnly=false;I18n.applyShell();if(typeof SetupUI!=='undefined')SetupUI.dispose();OverviewMap.dispose();ReportMap.dispose();GeoUI.dispose();el('nav').innerHTML=Navigation.html();el('nav').lang=I18n.language();el('congregation').innerHTML=state.settings.congregation?esc(state.settings.congregation.toUpperCase()):ui('MIN MENIGHED');const years=new Set([serviceYear(state.today),year,...state.loans.map(l=>serviceYear(l.assigned)),...state.completions.map(e=>serviceYear(e.date)),...state.visits.map(v=>serviceYear(v.date))]);el('app').innerHTML=`${page==='Forside'?'':`<div class="top"><div><h1 data-ui-title lang="${I18n.language()}">${Navigation.title()}</h1><p data-ui-subtitle lang="${I18n.language()}">${Workspace.subtitle(page)}</p></div>${((page==='Rapporter'&&reportTab==='Rapport'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','history.view','loans.view','publishers.view')))||page==='Udleverede distriktskort')?`<label>${ui('Tjenesteår')} <select id="serviceYear">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===year?'selected':''}>${yearLabel(y)}</option>`).join('')}</select></label>`:''}</div>`}${typeof ProfilesUI!=='undefined'?ProfilesUI.welcome()+ProfilesUI.notice():''}${page==='Forside'&&typeof DeskScheduleUI!=='undefined'?'<div id="deskCoverSlot">'+DeskScheduleUI.coverPanel()+'</div>':''}${page==='Brugere'?ProfilesUI.adminPage():page==='Forside'&&state.profile&&!ProfilesUI.has('dashboard.view')?ProfilesUI.home():page==='Opstart'?SetupUI.page():page==='Forside'?Workspace.dashboard():page==='Vagtplan'?DeskScheduleUI.page():page==='Opgaver'?Workspace.tasks():page==='Opfølgninger'?Workspace.followups():page==='Udlevering'?home():page==='Distrikter'?territories():page==='Kortoversigt'?OverviewMap.page():page==='Udleverede distriktskort'?loans():page==='Forkyndere'?publishersPage():page==='Kortnoter'?notesList():page==='Rapporter'?reports():page==='Adresser'?addressesPage():page==='Kortopsætning'?GeoUI.page():settingsPage()}<div class="foot">LTM ${esc(state.version)} · ${ui('privat distriktsadministration')}${[...new Set([...(state.geo_info?.source_notices||[]),...state.cards.flatMap(c=>(c.geo_addresses||[]).flatMap(a=>a.source_notices||[]))])].map(n=>'<p>'+esc(n)+'</p>').join('')}</div>`;if(page==='Kortoversigt')OverviewMap.mount();if(page==='Kortopsætning')GeoUI.mount();if(page==='Rapporter'&&['Kalender','Rapport','Rullende'].includes(reportTab)&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view','history.view','loans.view','publishers.view')))ReportMap.mount();if(page==='Indstillinger'&&Navigation.settingsSection==='sharing')ShareUI.load();const territoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(territoryList)territoryList.scrollTop=territoryScrollTop;Workspace.afterRender();if(page==='Indstillinger'&&state.settings?.portal_setup)PortalProbeDisplay.mount(document.querySelector('[data-portal-connection-result]'),PortalProbeDisplay.deadlines.get(state.settings.portal_setup));if(typeof ProfilesUI!=='undefined')ProfilesUI.afterRender();I18n.applyShell();if(page==='Opstart')SetupUI.mount();FormDrafts.capture(document);if(page==='Indstillinger')SettingsViewDrafts.capture(document);FolderSuggestions.restore(folderScroll);}
 function formEnd(label='Gem'){return `<div id="formError" class="formError" role="alert" lang="da"></div><div class="actions"><button class="primary" lang="${I18n.textLanguage(label)}">${ui(label)}</button><button type="button" data-action="close" lang="${I18n.language()}">${ui('Luk')}</button></div>`;}
 function areaOptions(id){return `<option value="" data-ui="Intet område endnu">Intet område endnu</option>${state.areas.map(a=>`<option value="${a.id}" ${id===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}`;}
 function addressRow(a={road:'',numbers:'',count:0,count_unknown:true,type:'Hus'}){return `<fieldset data-address-row class="addressRow"><div class="rowhead"><b><span data-ui="Adresse / vejlinje">Adresse / vejlinje</span></b><button type="button" data-action="remove-address"><span data-ui="Fjern linje">Fjern linje</span></button></div><div class="twocol"><div><label><span data-ui="Vejnavn">Vejnavn</span></label><input data-field="road" value="${esc(a.road)}" required maxlength="120"></div><div><label><span data-ui="Numre / interval">Numre / interval</span></label><input data-field="numbers" value="${esc(a.numbers)}" data-ui-placeholder="1–5 (ulige) eller 1–12B" placeholder="1–5 (ulige) eller 1–12B" required maxlength="100"></div><div><label><span data-ui="Antal besøg · inkl. IB">Antal besøg · inkl. IB</span></label><input data-field="count" type="number" value="${a.count_unknown?'':a.count}" min="1" max="10000" data-ui-placeholder="Ukendt" placeholder="Ukendt"></div><div><label><span data-ui="Adressetype">Adressetype</span></label><select data-field="type">${addressTypes.map(t=>`<option value="${esc(t)}" data-ui="${esc(t)}" ${t===a.type?'selected':''}>${esc(I18n.text(t))}</option>`).join('')}</select></div></div></fieldset>`;}

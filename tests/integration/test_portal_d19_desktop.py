@@ -163,8 +163,9 @@ class DesktopBindingTests(fixture.PairingTests):
         self.assertEqual(fetch(route, {})["result"], {"transport": "unverified"})
         self.desktop.provision(binding, **self.signed_local("pair", binding))
         self.assertEqual(fetch(route, {})["result"], {"transport": "verified"})
-        self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],
-                         dict(state["settings"]["portal_setup"],last_probe="verified"))
+        verified = fetch("/api/state")["settings"]["portal_setup"]
+        self.assertGreater(verified.pop("last_probe_remaining_ms"),0)
+        self.assertEqual(verified,dict(state["settings"]["portal_setup"],last_probe="verified"))
         with self.local_connect(credential) as connection:
             with self.assertRaises(PeerQuarantined):
                 self.desktop.authorize_sync(connection, credential)
@@ -172,8 +173,14 @@ class DesktopBindingTests(fixture.PairingTests):
         self.assertEqual(fetch(route, {})["result"], {"transport": "unverified"})
         self.assertEqual(calls, [True, True, True])
         self.assertEqual(store.revision, revision)
-        self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],
-                         dict(state["settings"]["portal_setup"],last_probe="unverified"))
+        pending = fetch("/api/state")["settings"]["portal_setup"]
+        self.assertGreater(pending.pop("last_probe_remaining_ms"),0)
+        self.assertEqual(pending,dict(state["settings"]["portal_setup"],last_probe="unverified"))
+        import time
+        saved = server.portal_last_probe
+        server.portal_last_probe = (*saved[:5],time.monotonic()-301,saved[-1])
+        self.assertEqual(fetch("/api/state")["settings"]["portal_setup"],state["settings"]["portal_setup"])
+        self.assertEqual(calls, [True, True, True])
 
     def test_f31_signed_binding_with_no_listener_is_not_a_trust_failure(self):
         from distrikt.app.portal_setup import probe_local_transport
