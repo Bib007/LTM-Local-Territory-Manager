@@ -1,10 +1,12 @@
 // Synthetic own-card status counts only; no receipt IDs or notes are stored.
 const copy={
-  da:{title:'Mine IB-sager',load:'Hent mine sagers status',loading:'Henter…',
+  da:{title:'Mine IB-sager',load:'Hent mine sagers status',refresh:'Opdatér sagsstatus',
+      retry:'Prøv at hente sagsstatus igen',loading:'Henter…',loaded:'Sagsstatus er opdateret.',
       empty:'Ingen sager for dette kort.',error:'Status kunne ikke hentes.',
       labels:{pending_admin:'Afventer administrator',pending_desktop:'Afventer Desktop',
         approved:'Godkendt',rejected:'Afvist',conflict:'Kræver afklaring',new_in_desktop:'Oprettet i Desktop'}},
-  en:{title:'My IB cases',load:'Load my case status',loading:'Loading…',
+  en:{title:'My IB cases',load:'Load my case status',refresh:'Refresh my case status',
+      retry:'Try loading case status again',loading:'Loading…',loaded:'Case status updated.',
       empty:'No cases for this territory.',error:'Case status unavailable.',
       labels:{pending_admin:'Awaiting administrator',pending_desktop:'Waiting for Desktop',
         approved:'Approved',rejected:'Rejected',conflict:'Needs review',new_in_desktop:'Created in Desktop'}}
@@ -35,7 +37,8 @@ export function mountIbCaseSummary(root,{read}) {
   function paint() {
     const t=copy[language==='en'?'en':'da'];
     root.hidden=!binding||disposed;
-    title.textContent=t.title;button.textContent=t.load;
+    title.textContent=t.title;
+    button.textContent=state==='error'?t.retry:state==='loaded'||state==='empty'?t.refresh:t.load;
     button.disabled=!!pending;feedback.textContent=t[state]||'';
     list.replaceChildren(...rows.map(row=>{
       const li=doc.createElement('li');
@@ -59,7 +62,7 @@ export function mountIbCaseSummary(root,{read}) {
       const result=await read(expected,controller.signal);
       if(!live()) return;
       if(controller.signal.aborted) throw new Error('Unconfirmed case status');
-      rows=readIbCaseCounts(result);state=rows.length?'':'empty';
+      rows=readIbCaseCounts(result);state=rows.length?'loaded':'empty';
     } catch { if(live()) state='error'; }
     finally {
       clearTimeout(timer);
