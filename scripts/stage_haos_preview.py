@@ -20,12 +20,17 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, timeout=15)
 
 
-def stage(*, output_parent=None):
+def stage(*, output_parent=None, v2_storage_rehearsal=False):
     rev = git("rev-parse", "HEAD").decode("ascii").strip()
     migrations = git("ls-tree", "-r", "--name-only", "-z", rev, "--", "portal/migrations/")
     paths = [*FILES, *(x.decode() for x in migrations.split(b"\0") if x.endswith(b".sql"))]
     manifest = json.loads(git("show", f"{rev}:{CONTAINER}haos-preview.manifest.json.in"))
     dockerfile = git("show", f"{rev}:{CONTAINER}Dockerfile.haos-preview").decode()
+    if v2_storage_rehearsal:
+        manifest.update(name="LTM Portal · privat fiktiv 2.0-lagerprøve",
+                        description="Vedvarende fiktivt 2.0-lager, uden login eller parring",
+                        slug="ltm_portal_fixture_v2_storage")
+        dockerfile = git("show", f"{rev}:{CONTAINER}Dockerfile.haos-v2-storage").decode()
     files = {path: git("show", f"{rev}:{path}") for path in paths}
     output = Path(tempfile.mkdtemp(prefix="ltm-haos-preview-", dir=output_parent))
     for name, content in files.items():
@@ -46,5 +51,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--private-fictional", action="store_true", required=True,
                         help="Acknowledge this is a private synthetic preview, not a release")
-    parser.parse_args()
-    print(stage())
+    parser.add_argument("--v2-storage-rehearsal", action="store_true",
+                        help="Stage the separate unpaired V2 storage package; never enables login")
+    args = parser.parse_args()
+    print(stage(v2_storage_rehearsal=args.v2_storage_rehearsal))

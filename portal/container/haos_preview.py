@@ -3,16 +3,19 @@ from contextlib import ExitStack, asynccontextmanager
 import os
 from pathlib import Path
 import stat
+import sys
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from ..storage import database_ready, persistent_store
+from ..storage import (HAOS_V2_SLOT, database_ready, haos_v2_storage_ready,
+                       persistent_haos_v2_storage_rehearsal, persistent_store)
 
 INGRESS_PEER = "172.30.32.2"
 PORT = 8099
 ID = 10001
 HOME = "ltm2-private-home"
+REHEARSAL_HOME = "ltm2-haos-v2-rehearsal"
 SLOT = "haos-preview"
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 HEADERS = {
@@ -23,7 +26,7 @@ HEADERS = {
 }
 
 
-def _recover_supervisor_fixture(top, flags, uid, gid):
+def _recover_supervisor_fixture(top, flags, uid, gid, *, rehearsal=False):
     """Restore ownership only for the exact closed, private fictional store layout."""
     owner = (os.getuid(), os.getgid())
     with ExitStack() as opened:
@@ -48,13 +51,14 @@ def _recover_supervisor_fixture(top, flags, uid, gid):
                 raise ValueError("Changed HAOS restored fixture entry")
             return fd
 
-        home = checked(top, HOME, directory=True)
+        home = checked(top, REHEARSAL_HOME if rehearsal else HOME, directory=True)
         if set(os.listdir(home)) != {".ltm-portal-synthetic"}:
             raise ValueError("Unexpected HAOS restored fixture home")
         store = checked(home, ".ltm-portal-synthetic", directory=True)
-        if set(os.listdir(store)) != {SLOT}:
+        slot_name = HAOS_V2_SLOT if rehearsal else SLOT
+        if set(os.listdir(store)) != {slot_name}:
             raise ValueError("Unexpected HAOS restored fixture store")
-        slot = checked(store, SLOT, directory=True)
+        slot = checked(store, slot_name, directory=True)
         if set(os.listdir(slot)) != {".service.lock", "portal.sqlite3"}:
             raise ValueError("Expected a cold HAOS fixture backup")
         lock = checked(slot, ".service.lock", directory=False)
@@ -71,8 +75,9 @@ def _recover_supervisor_fixture(top, flags, uid, gid):
             os.fchown(fd, uid, gid)
 
 
-def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
+def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID, *, rehearsal=False):
     """Prepare this app's private volume before dropping privileges."""
+    home_name = REHEARSAL_HOME if rehearsal else HOME
     flags = os.O_DIRECTORY | os.O_NOFOLLOW
     top = os.open(parent, flags)
     try:
@@ -81,14 +86,14 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
             raise ValueError("Unsafe HAOS fixture volume")
         created = False
         try:
-            os.mkdir(HOME, 0o700, dir_fd=top)
+            os.mkdir(home_name, 0o700, dir_fd=top)
             created = True
         except FileExistsError:
             pass
         # On restart, the directory belongs to the dropped UID and is 0700.
         # Inspect only its metadata; do not grant root permission to read it.
         home_flags = flags if created else flags | getattr(os, "O_PATH", 0)
-        fd = os.open(HOME, home_flags, dir_fd=top)
+        fd = os.open(home_name, home_flags, dir_fd=top)
         try:
             info = os.fstat(fd)
             if created:
@@ -104,7 +109,7 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
             if (not created and os.getuid() == 0
                     and (info.st_uid, info.st_gid) == (0, 0)
                     and stat.S_IMODE(info.st_mode) == 0o700):
-                _recover_supervisor_fixture(top, flags, uid, gid)
+                _recover_supervisor_fixture(top, flags, uid, gid, rehearsal=rehearsal)
                 return
             raise ValueError("Existing fixture home is not private or app-owned")
         finally:
@@ -113,11 +118,14 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
         os.close(top)
 
 
-def create_preview_app(*, store=persistent_store):
+def create_preview_app(*, store=persistent_store, rehearsal=False):
+    check = haos_v2_storage_ready if rehearsal else database_ready
+
     @asynccontextmanager
     async def lifespan(app):
-        with store("load", SLOT) as path:
-            if not database_ready(path):
+        context = persistent_haos_v2_storage_rehearsal() if rehearsal else store("load", SLOT)
+        with context as path:
+            if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
             try:
@@ -140,10 +148,12 @@ def create_preview_app(*, store=persistent_store):
 
     @app.get("/health")
     def health():
-        ok = app.state.path is not None and database_ready(app.state.path)
-        return JSONResponse({"status": "ok" if ok else "unavailable",
-                             "synthetic_only": True, "portal_login": False, "ib_enabled": False},
-                            status_code=200 if ok else 503)
+        ok = app.state.path is not None and check(app.state.path)
+        result = {"status": "ok" if ok else "unavailable", "synthetic_only": True,
+                  "portal_login": False, "ib_enabled": False}
+        if rehearsal:
+            result.update(storage_contract="2.0.0", paired=False)
+        return JSONResponse(result, status_code=200 if ok else 503)
 
     @app.get("/")
     def preview():
@@ -153,6 +163,9 @@ def create_preview_app(*, store=persistent_store):
         source = source.replace('<main class="frame content">', '''<main class="frame content">
       <aside class="panel">HAOS-prøve: fiktive data. Kun visning gennem Home Assistant.
       Intet Portal-login, ingen kortdata og ingen synkronisering.</aside>''')
+        if rehearsal:
+            source = source.replace("HAOS-prøve: fiktive data.",
+                                    "HAOS-prøve: fiktivt 2.0-lager uden parring.", 1)
         return HTMLResponse(source)
 
     @app.get("/portal.css")
@@ -178,7 +191,11 @@ if __name__ == "__main__":
     # No externally configured storage paths, proxy claims, credentials or ports.
     if os.getuid() != 0:
         raise SystemExit("The Supervisor image must initialize its own private volume")
-    initialize_private_home()
+    args = sys.argv[1:]
+    if args not in ([], ["--v2-storage-rehearsal"]):
+        raise SystemExit("Unknown private Supervisor app variant")
+    rehearsal = bool(args)
+    initialize_private_home(rehearsal=rehearsal)
     os.setgroups([])
     os.setgid(ID)
     os.setuid(ID)
@@ -186,7 +203,7 @@ if __name__ == "__main__":
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(
-        create_preview_app(), host="0.0.0.0", port=PORT, workers=1, reload=False,
+        create_preview_app(rehearsal=rehearsal), host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
     ))

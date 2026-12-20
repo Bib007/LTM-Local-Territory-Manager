@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from portal import storage
-from portal.container.haos_preview import (HOME, INGRESS_PEER, create_preview_app,
+from portal.container.haos_preview import (HOME, INGRESS_PEER, REHEARSAL_HOME, create_preview_app,
                                            _recover_supervisor_fixture, initialize_private_home)
 from test_portal_haos_smoke import request
 from haos_preview_restore_probe import load_fixture, restore
@@ -43,6 +43,83 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                 ["git", "show", f"{rev}:portal/frontend/index.html"], cwd=repo))
         for absent in ("portal/app.py", "portal/fixture_login.py", "distrikt", ".git", "shared"):
             self.assertFalse((output / absent).exists(), absent)
+
+
+    def test_stage_v2_rehearsal_separate_from_existing_status_app(self):
+        repo = Path(__file__).resolve().parents[2]
+        output = Path(subprocess.check_output(
+            [sys.executable, "scripts/stage_haos_preview.py", "--private-fictional",
+             "--v2-storage-rehearsal"], cwd=repo, text=True, timeout=30).strip())
+        self.addCleanup(shutil.rmtree, output)
+        manifest = json.loads((output / "config.json").read_text())
+        self.assertEqual(manifest["slug"], "ltm_portal_fixture_v2_storage")
+        self.assertEqual(manifest["boot"], "manual_only")
+        self.assertEqual(manifest["backup"], "cold")
+        self.assertTrue(manifest["ingress"])
+        self.assertFalse({"ports", "host_network", "map", "privileged", "image",
+                          "docker_api", "hassio_api", "homeassistant_api"} & manifest.keys())
+        self.assertIn('"--v2-storage-rehearsal"', (output / "Dockerfile").read_text())
+        self.assertTrue((output / "portal/migrations/a05_v2/018_peer_pairing.sql").is_file())
+        for absent in ("portal/fixture_v2_channel.py", "portal/assignment_inbox.py",
+                       "portal/app.py", "distrikt", "shared"):
+            self.assertFalse((output / absent).exists(), absent)
+
+    async def test_v2_storage_rehearsal_reopens_the_same_read_only_store(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "portal-synthetic"
+            with patch.object(storage, "_persistent_root", return_value=root):
+                hashes = []
+                for _ in range(2):
+                    app = create_preview_app(rehearsal=True)
+                    async with app.router.lifespan_context(app):
+                        path = app.state.path
+                        self.assertEqual(path.parent.name, storage.HAOS_V2_SLOT)
+                        self.assertFalse(storage.database_ready(path))
+                        self.assertTrue(storage.haos_v2_storage_ready(path))
+                        code, _, body = await request(app, "127.0.0.1", "/health")
+                        self.assertEqual(code, 200)
+                        self.assertEqual(json.loads(body), {"status": "ok", "synthetic_only": True,
+                            "portal_login": False, "ib_enabled": False, "storage_contract": "2.0.0", "paired": False})
+                        self.assertEqual((await request(app, "127.0.0.1", "/"))[0], 403)
+                        code, _, body = await request(app, INGRESS_PEER, "/")
+                        self.assertEqual(code, 200)
+                        self.assertIn(b"2.0-lager uden parring", body)
+                        for route in ("/fixture-sign-in", "/fixture/v2/content", "/v1/sync/exchange"):
+                            self.assertEqual((await request(app, INGRESS_PEER, route))[0], 404)
+                    hashes.append(path.read_bytes())
+                self.assertEqual(hashes[0], hashes[1])
+                self.assertFalse((root / "haos-preview").exists())
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("INSERT INTO d19_admin_commands VALUES ('TEST-D19')")
+                    db.commit()
+                used = path.read_bytes()
+                app = create_preview_app(rehearsal=True)
+                with self.assertRaisesRegex(ValueError, "must remain unpaired"):
+                    async with app.router.lifespan_context(app):
+                        self.fail("A previously used slot must not be served")
+                self.assertEqual(path.read_bytes(), used)
+
+    def test_v2_bootstrap_does_not_read_or_modify_the_existing_status_home(self):
+        uid, gid = os.getuid(), os.getgid()
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as outside:
+            volume = Path(work)
+            other = Path(outside) / "existing-data"
+            other.write_bytes(b"untouched")
+            (volume / HOME).symlink_to(outside, target_is_directory=True)
+            initialize_private_home(volume, uid, gid, rehearsal=True)
+            self.assertTrue((volume / HOME).is_symlink())
+            self.assertEqual(other.read_bytes(), b"untouched")
+            self.assertEqual((volume / REHEARSAL_HOME).stat().st_mode & 0o777, 0o700)
+
+    def test_v2_rehearsal_refuses_a_misplaced_v1_store_without_migration(self):
+        with tempfile.TemporaryDirectory() as work:
+            with patch.object(storage, "_persistent_root", return_value=Path(work) / "new"):
+                with storage.persistent_store("load", storage.HAOS_V2_SLOT) as path:
+                    original = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    with storage.persistent_haos_v2_storage_rehearsal():
+                        self.fail("V1 must not be adopted as V2")
+                self.assertEqual(path.read_bytes(), original)
 
 
     def test_bootstrap_does_not_follow_or_adopt_an_existing_home(self):

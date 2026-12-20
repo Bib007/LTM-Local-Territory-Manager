@@ -246,3 +246,54 @@ jobs:
           assert b"fetch('./health'," in get("/portal.js")
           print("HTTP, frontend assets and health verified from the dedicated CI peer; no Supervisor was run.")
           PY
+      - name: Rehearse cold restart of the private unpaired 2.0 storage app
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(python3 scripts/stage_haos_preview.py --private-fictional --v2-storage-rehearsal)"
+          volume=
+          container=
+          cleanup() {
+            if [ -n "$container" ]; then
+              docker logs "$container" || true
+              docker rm -f "$container" >/dev/null || true
+            fi
+            if [ -n "$volume" ]; then docker volume rm "$volume" >/dev/null || true; fi
+            rm -rf -- "$stage"
+          }
+          trap cleanup EXIT
+          docker build --platform linux/${{ matrix.arch }} -t ltm-haos-v2-storage:ci "$stage"
+          test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-v2-storage:ci)" = "${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-v2-storage:ci)" = "$(git rev-parse HEAD)"
+          volume="$(docker volume create)"
+          start() {
+            container="$(docker run -d --network none --read-only --cap-drop ALL \
+              --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+              --security-opt no-new-privileges --pids-limit 128 \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m \
+              --mount "type=volume,source=$volume,target=/data" ltm-haos-v2-storage:ci)"
+            test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$container")" = 0
+            for _ in {1..30}; do
+              if docker exec --user 10001:10001 "$container" python -c 'import json, urllib.request; r = urllib.request.urlopen("http://127.0.0.1:8099/health",timeout=2); assert json.load(r) == {"status":"ok","synthetic_only":True,"portal_login":False,"ib_enabled":False,"storage_contract":"2.0.0","paired":False}' 2>/dev/null; then
+                return 0
+              fi
+              test "$(docker inspect --format '{{.State.Running}}' "$container")" = true
+              sleep 2
+            done
+            return 1
+          }
+          fingerprint() {
+            docker exec --user 10001:10001 "$container" python -c 'import hashlib; from pathlib import Path; p, = Path.home().rglob("portal.sqlite3"); print(hashlib.sha256(p.read_bytes()).hexdigest())'
+          }
+          stop() {
+            docker stop "$container" >/dev/null
+            test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" = 0
+            docker rm "$container" >/dev/null
+            container=
+          }
+          start
+          initial="$(fingerprint)"
+          stop
+          start
+          test "$(fingerprint)" = "$initial"
+          stop

@@ -57,7 +57,7 @@ class FixtureCA:
 
 
 class PreflightTest(FixtureCA, unittest.TestCase):
-    def run_cli(self, origin, san="localhost", *, ca_bundle=None, expired=False, opt_in=True, key_file=None):
+    def run_cli(self, origin, san="localhost", *, ca_bundle=None, expired=False, opt_in=True, key_file=None, beta_rp=None):
         cert = issue("localhost", self.key, self.ca.subject, self.ca_key, san=san, expired=expired)
         chain = self.write("CERT.pem", cert.public_bytes(serialization.Encoding.PEM))
         argv = [sys.executable, "-I", ROOT / "scripts/preflight_ltm2_private_https.py",
@@ -65,7 +65,35 @@ class PreflightTest(FixtureCA, unittest.TestCase):
                 "--ca-bundle", ca_bundle or self.ca_path]
         if opt_in:
             argv.append("--private-fictional")
+        if beta_rp is not None:
+            argv.extend(["--beta1-lan-rp", beta_rp])
         return subprocess.run(argv, cwd=self.root, capture_output=True, text=True, timeout=8)
+
+    def test_beta1_lan_requires_dedicated_exact_identity_and_is_not_readiness(self):
+        host = "ltm-beta1-test.local"
+        result = self.run_cli("https://ltm-beta1-test.local:8443", host, beta_rp=host)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["profile"], "haos-beta1-lan")
+        self.assertEqual(report["expected_rp_id"], host)
+        self.assertIs(report["tls_chain_and_exact_san_verified"], True)
+        for key in ("lan_binding_verified", "mobile_passkey_verified",
+                    "external_or_browser_reachability_verified", "haos_passkey_ready",
+                    "local_fixture_origin_compatible"):
+            self.assertIs(report[key], False)
+
+        for hostname, rp_id in ((host, "local"), (host, "ltm-beta1-other.local"),
+                                ("homeassistant.local", "homeassistant.local"),
+                                ("ltm-portal-fixture.test", "ltm-portal-fixture.test"),
+                                ("192.168.10.5", "192.168.10.5")):
+            with self.subTest(host=hostname, rp_id=rp_id):
+                rejected = self.run_cli("https://" + hostname, hostname, beta_rp=rp_id)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertIn("exact same RP ID", rejected.stderr)
+                self.assertEqual(rejected.stdout, "")
+        wrong_leaf = self.run_cli("https://" + host, "*.local", beta_rp=host)
+        self.assertEqual(wrong_leaf.returncode, 1)
+        self.assertEqual(wrong_leaf.stdout, "")
 
     def test_exact_local_identity_and_other_identity_do_not_claim_haos_readiness(self):
         for origin, name, compatible in (
