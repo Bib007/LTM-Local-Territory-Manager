@@ -30,6 +30,7 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
         manifest = json.loads((output / "config.json").read_text())
         self.assertEqual(manifest["slug"], "ltm_portal_fixture_preview")
         self.assertEqual(manifest["boot"], "manual_only")
+        self.assertEqual(manifest["backup"], "cold")
         self.assertTrue(manifest["ingress"])
         self.assertEqual(manifest["options"], {})
         self.assertFalse({"ports", "host_network", "map", "privileged", "image",

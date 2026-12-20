@@ -126,7 +126,21 @@ if __name__ == "__main__":
     os.setgroups([])
     os.setgid(ID)
     os.setuid(ID)
+    import signal
     import uvicorn
-    uvicorn.run(create_preview_app(), host="0.0.0.0", port=PORT, workers=1, reload=False,
-                proxy_headers=False, forwarded_allow_ips="", access_log=False,
-                server_header=False, ws="none", timeout_graceful_shutdown=5)
+
+    server = uvicorn.Server(uvicorn.Config(
+        create_preview_app(), host="0.0.0.0", port=PORT, workers=1, reload=False,
+        proxy_headers=False, forwarded_allow_ips="", access_log=False,
+        server_header=False, ws="none", timeout_graceful_shutdown=5,
+    ))
+    # Uvicorn replays SIGTERM to the previous handler after completing shutdown.
+    # Let that handler request the same normal shutdown instead of killing the
+    # already-stopped app (143), which Supervisor reports as an error.
+    previous_term = signal.signal(signal.SIGTERM, server.handle_exit)
+    try:
+        server.run()
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+    if not server.started:
+        raise SystemExit(3)

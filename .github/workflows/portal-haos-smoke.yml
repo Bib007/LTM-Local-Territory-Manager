@@ -153,6 +153,7 @@ jobs:
           }
           stop() {
             docker stop "$container" >/dev/null
+            test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" = 0
             docker rm "$container" >/dev/null
             container=
           }
