@@ -36,10 +36,65 @@ virtualisering/fysisk hardware, Supervisor-version, ingen eksisterende
 data, build, forside, sundhedsstatus, to genstarter og om samme fiktive
 installation blev bevaret. Slet kun det disponible testmiljø bagefter.
 
+## Særskilt 2.0-lagerprøve på HAOS
+
+Klargør det lokale testapp-byg fra den kontrollerede commit:
+
+```sh
+python3 scripts/stage_haos_preview.py --private-fictional --v2-storage-rehearsal
+```
+
+Varianten har sit eget app-ID og private lagerområde. Den opretter et nyt
+fiktivt 2.0-lager med en fast 126-personers prøve, genåbner det skrivebeskyttet
+og afviser et ældre 1.x-lager, et brugt eller parret lager og ukendte filer.
+Den almindelige HAOS-statusapp og dens data er uændrede. Prøven udstiller
+kun status og Portalens eksisterende startside via Supervisor; ingen login,
+IB, synkronisering eller værtsporte bliver aktiveret. Den planlagte private
+beta kan være en særskilt app på samme Supervisor som almindelig HAOS,
+fordi app-ID, container og data er adskilt og ingen værtsport bruges i denne
+prøve. Klargør og verificér først pakken uden den fysiske installation; den
+fysiske installation ændres kun efter godkendelse. Flyt aldrig en lagerfil
+fra en anden LTM- eller HAOS-app ind i prøven.
+
+Kontrollér build, forside og sundhedsstatus samt samme lager efter kold
+genstart i et isoleret testmiljø. Dette beviser 2.0-lagerets start og genåbning,
+ikke en parring, login eller en samlet beta. Det parrede V2-spor kræver
+fortsat egen HTTPS-origin, live Desktop-bevis og en særskilt lifecycle for
+parring og genstart; de eksisterende loopback-begrænsninger ændres ikke.
+
+## Beta 1: sammenhængende lokal HTTPS-prøve
+
+Første private HAOS-kandidat bruger kun fiktive data. H45-status via Ingress
+kan bevares, men det er ikke Portal-login: Ingress bruger Home Assistants
+origin. Beta 1 skal have sin egen lokale HTTPS-adresse, som Mac og iPhone kan
+nå på det isolerede testnet, og et RP ID der er nøjagtigt samme værtsnavn.
+Cloudflare kan vente, så længe den lokale browseradgang er sikker. Selve
+adressens opsætning og ændring af enhedstillid kræver særskilt aftale.
+
+Afprøv certifikat og nøgle for det foreslåede testnavn, før nogen enhed ændres:
+
+```sh
+python3 scripts/preflight_ltm2_private_https.py --private-fictional \
+  --origin https://ltm-beta1-test.local:8443 --beta1-lan-rp ltm-beta1-test.local \
+  --certificate beta-server.pem --key beta-server.key --ca-bundle beta-test-ca.pem
+```
+
+Dette kontrollerer kun kæde, nøgle, eksakt SAN og det forventede RP ID via et
+midlertidigt loopback-forsøg. Værtsnavnet er et eksempel. Det opretter ikke
+DNS, lytter ikke på lokalnettet og tilføjer ikke tillid på Mac eller iPhone.
+Forvent fortsat `lan_binding_verified: false` og `mobile_passkey_verified: false`.
+En test-CA må ikke genbruges til andre formål; godkend først tillid til netop
+den aftalte test-CA og fjern den efter prøven. [Apple forklarer manuel
+certifikattillid](https://support.apple.com/en-us/102390).
+Når der findes én HAOS-kandidat, prøves dens faktiske origin og RP ID uden
+certifikatadvarsel på Mac og iPhone, derefter invitation, adgangsnøgle og
+aflevering med Desktop-bekræftelse. Den tidligere A61-prøve skal ikke køres om.
+
 ## Første samlede loginprøve: hvad der skal bevises
 
-- Kør først med fiktive data og to særskilte testmiljøer. Notér den
-  eksakte Portal- og HAOS-kandidat og Desktop-version. En statusside i
+- Brug fiktive data i en særskilt app på den eksisterende HAOS, når
+  installation er godkendt, og genbrug den kompatible Beta Desktop.
+  Notér de eksakte versioner af Portal, HAOS og Desktop. En statusside i
   Ingress må ikke åbne en genvej til Portal-login.
 - Brug kun en særskilt HTTPS-adresse, som er godkendt til testen. Fra hver
   testenhed skal den åbne i en almindelig browser uden certifikatadvarsel,
@@ -56,6 +111,7 @@ installation blev bevaret. Slet kun det disponible testmiljø bagefter.
   Android/Chrome. En browseremulering, en TLS-forhåndskontrol eller en
   separat Cloudflare-klientprøve tæller ikke som fysisk browserprøve.
 
-Stop inden kontakt med almindelig HAOS, ændringer i DNS eller tillidslagre,
-offentlig adgang eller virkelige data. Hvis den godkendte HTTPS-adresse
-ikke er klar, fortsæt offline og hold den fysiske loginprøve åben.
+Installér ikke på den fysiske HAOS, og ændr ikke DNS eller enhedstillid
+uden godkendelse. Brug ikke offentlig adgang eller virkelige data. Hvis
+den lokale HTTPS-adresse ikke er klar, fortsæt med den isolerede
+udviklingsprøve og hold den fysiske loginprøve åben.

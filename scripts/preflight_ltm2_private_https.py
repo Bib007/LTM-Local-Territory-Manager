@@ -107,6 +107,18 @@ def preflight(origin, certificate, key, ca_bundle):
     }
 
 
+def beta1_lan_preflight(origin, rp_id, certificate, key, ca_bundle):
+    """Check a dedicated local Beta 1 identity without starting Portal or binding to LAN."""
+    host, san_type, _ = origin_identity(origin)
+    if (san_type != "DNS" or host != rp_id
+            or not re.fullmatch(r"ltm-beta1(?:-[a-z0-9]+)*\.local", host)):
+        raise ValueError("Beta 1 requires its own ltm-beta1*.local hostname and the exact same RP ID")
+    report = preflight(origin, certificate, key, ca_bundle)
+    report.update(profile="haos-beta1-lan", expected_rp_id=rp_id,
+                  lan_binding_verified=False, mobile_passkey_verified=False)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--private-fictional", action="store_true", required=True)
@@ -114,9 +126,15 @@ def main():
     parser.add_argument("--certificate", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--ca-bundle", required=True)
+    parser.add_argument("--beta1-lan-rp", metavar="RP_ID",
+                        help="Check a dedicated local Beta 1 identity, not reachability or passkeys")
     args = parser.parse_args()
     try:
-        result = preflight(args.origin, args.certificate, args.key, args.ca_bundle)
+        if args.beta1_lan_rp is None:
+            result = preflight(args.origin, args.certificate, args.key, args.ca_bundle)
+        else:
+            result = beta1_lan_preflight(args.origin, args.beta1_lan_rp,
+                                         args.certificate, args.key, args.ca_bundle)
     except (ValueError, OSError) as exc:
         print(f"TLS preflight failed: {exc}", file=sys.stderr)
         return 1

@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from .config import validate_slot
 from .access_policy import AccessDenied
 from .sync_identity import journal_peer
-from .contract_version import V1, V2, PILOT_ZONE
+from .contract_version import V1, V2, PILOT_ZONE, fixture_contract
 from .fixtures import generate
 
 APPLICATION_ID = 0x4C544D50
@@ -45,6 +45,7 @@ MIGRATIONS = (MIGRATION, MIGRATION.with_name("002_portal_schema.sql"),
 SCHEMA_VERSION = len(MIGRATIONS)
 DB_NAME = "portal.sqlite3"
 LOCK_NAME = ".service.lock"
+HAOS_V2_SLOT = "haos-v2-storage-rehearsal"
 
 
 def _scripts(contract_version=V1):
@@ -294,8 +295,32 @@ def _slot_lock(folder):
         os.close(fd)
 
 
+def _validate_unpaired_v2(connection, *, full=False):
+    """Refuse an already-used slot rather than adopting it as a storage probe."""
+    _validate(connection, _scripts(V2), SCHEMA_VERSION, full=full)
+    if fixture_contract(connection) != V2:
+        raise ValueError("Expected the HAOS V2 storage rehearsal marker")
+    seed_tables = {"instance", "schema_migrations", "a05_v2_fixture", "groups", "publishers", "cards"}
+    for kind, name, *_ in _schema(connection):
+        if kind == "table" and name not in seed_tables:
+            # The schema was matched against the trusted migration set above.
+            escaped = '"' + name.replace('"', '""') + '"'
+            if connection.execute(f"SELECT 1 FROM {escaped} LIMIT 1").fetchone():
+                raise ValueError("HAOS V2 storage rehearsal must remain unpaired and unused")
+    if full:
+        data = generate("load")
+        for table, rows in (
+            ("groups", [(r["group_id"], r["label"]) for r in data["groups"]]),
+            ("publishers", [(r["publisher_id"], r["group_id"], r["label"]) for r in data["publishers"]]),
+            ("cards", [(r["card_id"], r["number"], r["label"], r["card_revision"], "", None, None)
+                       for r in data["cards"]]),
+        ):
+            if sorted(connection.execute(f"SELECT * FROM {table}").fetchall()) != sorted(rows):
+                raise ValueError("Unexpected HAOS V2 fictional seed")
+
+
 @contextmanager
-def persistent_store(profile, slot):
+def _persistent_slot(profile, slot, *, rehearsal=False):
     """Fixed private namespace; hold the exclusive slot lock for the entire lifespan."""
     validate_slot(slot)
     if slot is None or os.name != "posix":
@@ -314,13 +339,30 @@ def persistent_store(profile, slot):
         _check_files(path, startup=True)
         if not fresh:
             _existing_header(path)
-        # mode=rw is deliberate: never recreate an absent existing database.
-        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None)) as connection:
-            if fresh:
+        mode = "ro" if rehearsal and not fresh else "rw"
+        with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, isolation_level=None)) as connection:
+            if rehearsal:
+                if fresh:
+                    initialize_fresh(connection, generate("load"), contract_version=V2,
+                                     service_timezone=PILOT_ZONE)
+                connection.execute("BEGIN")
+                if connection.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+                    raise ValueError("Expected the closed rehearsal journal")
+                _validate_unpaired_v2(connection, full=True)
+            elif fresh:
                 initialize_fresh(connection, generate(profile))
             else:
                 _migrate(connection, fresh=False)
         yield path
+
+
+def persistent_store(profile, slot):
+    return _persistent_slot(profile, slot)
+
+
+def persistent_haos_v2_storage_rehearsal():
+    """Only the fixed, unpaired HAOS rehearsal slot; no migration or arbitrary path."""
+    return _persistent_slot("load", HAOS_V2_SLOT, rehearsal=True)
 
 
 @contextmanager
@@ -337,6 +379,14 @@ def development_store(profile, *, contract_version=V1, service_timezone=None):
 
 
 def database_ready(path):
+    return _database_ready(path)
+
+
+def haos_v2_storage_ready(path):
+    return _database_ready(path, rehearsal=True)
+
+
+def _database_ready(path, *, rehearsal=False):
     if path is None:
         return False
     try:
@@ -346,7 +396,10 @@ def database_ready(path):
             connection.execute("BEGIN")
             if connection.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 return False
-            _validate(connection, _scripts(), SCHEMA_VERSION)
+            if rehearsal:
+                _validate_unpaired_v2(connection)
+            else:
+                _validate(connection, _scripts(), SCHEMA_VERSION)
             return True
-    except (sqlite3.Error, OSError, ValueError, TypeError):
+    except (sqlite3.Error, OSError, ValueError, TypeError, AccessDenied):
         return False
