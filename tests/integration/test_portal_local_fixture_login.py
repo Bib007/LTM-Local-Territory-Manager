@@ -377,7 +377,20 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Take territory", exact=False).click()
                     page.get_by_role("button", name="Confirm assignment").click()
                     page.get_by_text("The territory is saved in Portal. Desktop syncs separately.").wait_for()
-                    page.get_by_role("button", name="View map", exact=False).click()
+                    # The served, signed-in fixture must fail closed if the
+                    # connection drops, then recover without a new passkey.
+                    context.set_offline(True)
+                    try:
+                        page.get_by_role("button", name="View map", exact=False).click()
+                        page.get_by_text("The map could not be loaded securely.", exact=True).wait_for()
+                        self.assertFalse(page.locator("[data-map-viewport]").is_visible())
+                        self.assertEqual(page.locator("[data-map-outline]").get_attribute("d"), "")
+                        self.assertNotIn("Fiktiv adresse A", page.content())
+                    finally:
+                        context.set_offline(False)
+                    page.locator(".territory-map").get_by_role("button", name="Try again", exact=True).click()
+                    page.locator("[data-map-viewport]").wait_for()
+                    self.assertTrue(page.locator("[data-map-outline]").get_attribute("d"))
                     panel = page.locator("[data-map-ib]")
                     self.assertNotIn("Fiktiv adresse A", page.content())
                     panel.get_by_role("button", name="Show approved addresses").click()
