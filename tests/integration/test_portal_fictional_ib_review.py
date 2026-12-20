@@ -4,14 +4,28 @@ from dataclasses import replace
 from io import StringIO
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from desktop_inbox import OutboxQuarantined, adopt_portal_poll, pending_ib_reviews
 from portal.card_assignments import _load, _pack
 from profile_accounts import ProfileAccounts
-from scripts.ltm2_fictional_ib_review import review_fictional_ib_note
+from scripts.ltm2_fictional_ib_review import review_fictional_ib_case, review_fictional_ib_note
 
 
 class DesktopFictionalIBReviewTests(unittest.TestCase):
+    def test_missing_revision_is_not_approvable_in_terminal(self):
+        item = {"kind": "ib.delete.request", "territory_number": "TEST-1",
+                "affected_entry": None, "case_id": "not-printed",
+                "request_event_id": "not-printed", "request_payload_sha256": "not-printed"}
+        output = StringIO()
+        with patch("scripts.ltm2_fictional_ib_review.pending_ib_reviews", return_value=[item]), \
+                patch("scripts.ltm2_fictional_ib_review.decide_ib_case") as decision:
+            self.assertFalse(review_fictional_ib_case(
+                self, self, "fixture", stdin=StringIO("1\nGODKEND\n"), stdout=output))
+            decision.assert_not_called()
+        self.assertIn("Posten kan ikke godkendes.", output.getvalue())
+        self.assertNotIn("not-printed", output.getvalue())
+
     def test_operator_decisions_reach_portal_after_explicit_confirmation(self):
         # Reuse the same guarded Desktop, paired link and scoped Portal case
         # fixture as the D66 integration suite, not a second fake of the API.

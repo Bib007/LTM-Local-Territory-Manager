@@ -262,14 +262,32 @@ def pending_ib_reviews(store, accounts, token, *, limit=25):
                 original = json.loads(raw)
                 kind, payload = original["event_type"], original["payload"]
                 require(kind in IB_REQUESTS - {"ib.address.report"} and case_id == payload["case_id"])
-                projection = ib.verify_scope(owner.db,original,ib.scope_for_case(owner.db,case_id))
+                scope = ib.scope_for_case(owner.db,case_id)
+                projection = ib.verify_scope(owner.db,original,scope)
                 row = {"case_id":case_id,"request_event_id":original["event_id"],
                        "request_payload_sha256":original["payload_sha256"],
                        "kind":kind,"territory_number":projection["card"]["base"]["number"]}
                 if kind == "ib.note.request":
                     row.update(note=payload["note"],proposed_date=payload["ib_date"])
-                elif kind == "ib.date.request":
-                    row["proposed_date"]=payload["new_date"]
+                else:
+                    # Only the exact live revision on the verified case's card
+                    # can appear in the operator's date/delete confirmation.
+                    target = owner.db.execute("""
+                        SELECT e.ib_date,e.address_id,e.approved_note,a.label
+                        FROM main.d66_ib_entries e
+                        JOIN main.d20_cards c ON c.card_id=e.card_id
+                        LEFT JOIN main.d66_ib_addresses a
+                            ON a.local_card_id=c.local_id AND a.address_id=e.address_id
+                        WHERE e.card_id=? AND e.ib_id=? AND e.ib_revision=? AND e.deleted=0
+                    """, (scope["card_id"],payload["ib_id"],payload["expected_ib_revision"])).fetchone()
+                    row["affected_entry"] = None
+                    if target is not None:
+                        day, address, note, label = target
+                        subject = label if address is not None else note
+                        if isinstance(subject, str) and subject.strip():
+                            row["affected_entry"] = {"date":day,"description":subject}
+                    if kind == "ib.date.request":
+                        row["proposed_date"]=payload["new_date"]
                 cases.append(row)
             return cases
 
