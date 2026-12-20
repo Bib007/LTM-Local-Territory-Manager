@@ -24,10 +24,12 @@ def stage(*, output_parent=None, v2_storage_rehearsal=False):
     rev = git("rev-parse", "HEAD").decode("ascii").strip()
     migrations = git("ls-tree", "-r", "--name-only", "-z", rev, "--", "portal/migrations/")
     paths = [*FILES, *(x.decode() for x in migrations.split(b"\0") if x.endswith(b".sql"))]
+    if not v2_storage_rehearsal:
+        paths.append("portal/frontend/haos-preview-cards.mjs")
     manifest = json.loads(git("show", f"{rev}:{CONTAINER}haos-preview.manifest.json.in"))
     dockerfile = git("show", f"{rev}:{CONTAINER}Dockerfile.haos-preview").decode()
     if v2_storage_rehearsal:
-        manifest.update(name="LTM Portal · privat fiktiv 2.0-lagerprøve",
+        manifest.update(version="0.1.0", name="LTM Portal · privat fiktiv 2.0-lagerprøve",
                         description="Vedvarende fiktivt 2.0-lager, uden login eller parring",
                         slug="ltm_portal_fixture_v2_storage")
         dockerfile = git("show", f"{rev}:{CONTAINER}Dockerfile.haos-v2-storage").decode()

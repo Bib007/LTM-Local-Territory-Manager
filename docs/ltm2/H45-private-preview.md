@@ -3,7 +3,7 @@
 Dette er den første installationsdel, ikke den færdige testversion. Den
 viser Portalens eksisterende startside og sundhedsstatus via Home Assistants
 Ingress. Den har sit eget fiktive lager med 126 forkyndere og bevarer det ved
-stop/start. De enkelte personer og kort udstilles ikke i visningen. Appen
+stop/start. Lagerets personer og kort udstilles ikke. Fra 0.1.1 viser installationstesten tre statiske, tydeligt fiktive kortskitser, som kan åbnes og lukkes uden læsning af kort eller ændringer i lageret. Appen
 tilbyder intet Portal-login, ingen passkeys, ingen IB og ingen Desktop-sync.
 
 Fra den kontrollerede Git-commit, kør:
