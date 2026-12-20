@@ -6,9 +6,16 @@ on:
       - 'portal/**'
       - 'scripts/stage_haos_fixture.py'
       - 'scripts/stage_haos_preview.py'
+      - 'scripts/stage_haos_desktop_beta.py'
+      - 'scripts/haos_desktop_beta/**'
+      - 'tests/integration/haos_desktop_container.sh'
       - 'scripts/stage_haos_v2_runtime_probe.py'
       - 'scripts/ltm2_haos_private_runtime_probe.py'
       - 'scripts/ltm2_v2_peer_process_probe.py'
+      - 'scripts/ltm2_haos_peer_bridge.py'
+      - 'scripts/ltm2_fictional_tls_exporter.py'
+      - 'scripts/ltm2_fictional_exporter_hello.py'
+      - 'tests/integration/haos_peer_bridge.sh'
       - 'scripts/ltm2_v2_fictional_certificates.py'
       - 'tests/integration/test_portal_v2_peer_process_probe.py'
       - 'tests/integration/test_portal_haos_private_runtime_probe.py'
@@ -315,7 +322,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -356,3 +363,8 @@ jobs:
             -m scripts.ltm2_v2_peer_process_probe --private-fictional)"
           python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"committed_local_events":3,"paired_hello_received":True,"portal_client_pin_checked":True,"portal_domain_writes":False,"portal_pin_checked":True,"portal_required_client_certificate":True,"result":"QUARANTINED","separate_process":True,"sync_authorized":False}' "$peer"
           echo "The image passed mutual peer authentication across processes; sync authority remained closed."
+
+          bash tests/integration/haos_peer_bridge.sh ltm-haos-private-runtime:ci
+      - name: Boot the independent Desktop HAOS package and verify cold restart
+        shell: bash
+        run: bash tests/integration/haos_desktop_container.sh "${{ matrix.arch }}"
