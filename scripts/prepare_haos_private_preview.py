@@ -15,6 +15,7 @@ from scripts.stage_haos_preview import FILES
 SLUG = "ltm_portal_fixture_preview"
 MAX_BYTES = 16 * 1024 * 1024
 REQUIRED = {"Dockerfile", "config.json", *FILES}
+CARDS_VIEW = "portal/frontend/haos-preview-cards.mjs"
 MIGRATION = re.compile(r"portal/migrations/(?:a05_v2/)?[0-9]{3}_[a-z0-9_]+\.sql")
 POLICY = {
     "slug": SLUG, "stage": "experimental", "boot": "manual_only", "backup": "cold",
@@ -45,7 +46,7 @@ def prepare(archive, *, sha256, revision, output_parent=None):
             name = member.name[len(prefix):]
             if member.isdir() and name in allowed_dirs:
                 continue
-            if not member.isfile() or not (name in REQUIRED or MIGRATION.fullmatch(name)):
+            if not member.isfile() or not (name in REQUIRED or name == CARDS_VIEW or MIGRATION.fullmatch(name)):
                 raise ValueError("HAOS archive contains a file outside the private preview")
             with bundle.extractfile(member) as content:
                 files[name] = content.read()
@@ -59,6 +60,8 @@ def prepare(archive, *, sha256, revision, output_parent=None):
             or any(not isinstance(config[key], str) or not config[key].strip()
                    for key in ("name", "description", "version"))):
         raise ValueError("HAOS app configuration does not match its private status-only policy")
+    if (CARDS_VIEW in files) != (config["version"] == "0.1.1"):
+        raise ValueError("HAOS preview version and example-view asset do not match")
     expected = f'LABEL org.opencontainers.image.revision="{revision}"'.encode()
     if files["Dockerfile"].rstrip().splitlines()[-1:] != [expected]:
         raise ValueError("HAOS Dockerfile does not match the expected source commit")

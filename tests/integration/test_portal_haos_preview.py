@@ -38,6 +38,8 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                          & manifest.keys())
         rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
         self.assertIn(rev, (output / "Dockerfile").read_text())
+        self.assertIn(f'io.hass.version="{manifest["version"]}"', (output / "Dockerfile").read_text())
+        self.assertTrue((output / "portal/frontend/haos-preview-cards.mjs").is_file())
         with (output / "portal" / "frontend" / "index.html").open("rb") as html:
             self.assertEqual(html.read(), subprocess.check_output(
                 ["git", "show", f"{rev}:portal/frontend/index.html"], cwd=repo))
@@ -84,7 +86,7 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                         code, _, body = await request(app, INGRESS_PEER, "/")
                         self.assertEqual(code, 200)
                         self.assertIn(b"2.0-lager uden parring", body)
-                        for route in ("/fixture-sign-in", "/fixture/v2/content", "/v1/sync/exchange"):
+                        for route in ("/fixture-sign-in", "/fixture/v2/content", "/v1/sync/exchange", "/haos-preview-cards.mjs"):
                             self.assertEqual((await request(app, INGRESS_PEER, route))[0], 404)
                     hashes.append(path.read_bytes())
                 self.assertEqual(hashes[0], hashes[1])
@@ -220,6 +222,9 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(code, 200)
                         self.assertIn(b'href="./portal.css"', body)
                         self.assertIn(b'src="./portal.js"', body)
+                        self.assertIn(b'src="./haos-preview-cards.mjs"', body)
+                        self.assertIn(b'id="haos-test-cards"', body)
+                        self.assertEqual((await request(app, INGRESS_PEER, "/haos-preview-cards.mjs"))[0], 200)
                         self.assertIn(b"HAOS", body)
                         self.assertNotIn(b"fixture-login.mjs", body)
                         self.assertEqual(headers[b"cache-control"], b"no-store")
@@ -231,7 +236,7 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(b"fetch('/health', {cache: 'no-store', credentials: 'omit',", standalone)
                         self.assertEqual(json.loads((await request(app, "127.0.0.1", "/health"))[2]),
                                          {"status": "ok", "synthetic_only": True, "portal_login": False, "ib_enabled": False})
-                        for route in ("/", "/portal.js"):
+                        for route in ("/", "/portal.js", "/haos-preview-cards.mjs"):
                             self.assertEqual((await request(app, "127.0.0.1", route))[0], 403)
                             self.assertEqual((await request(app, "172.30.33.41", route, headers=[
                                 (b"x-forwarded-for", INGRESS_PEER.encode()),

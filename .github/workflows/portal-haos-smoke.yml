@@ -43,6 +43,7 @@ on:
       - 'tests/integration/test_portal_private_test_pair.py'
       - 'scripts/preflight_ltm2_private_https.py'
       - 'tests/integration/test_portal_haos_preview.py'
+      - 'tests/integration/haos_preview_cards_browser.py'
       - 'tests/integration/haos_preview_restore_probe.py'
       - 'tests/integration/test_portal_private_https_preflight.py'
       - '.github/workflows/portal-haos-smoke.yml'
@@ -129,6 +130,13 @@ jobs:
           persist-credentials: false
       - name: Verify the two isolated source artifacts
         run: python3 -m unittest discover -s tests/integration -p test_portal_private_test_pair.py -v
+      - name: Verify the fictional card view in Chromium and WebKit
+        if: matrix.arch == 'amd64'
+        run: |
+          python3 -m pip install -r portal/requirements.txt playwright==1.65.3
+          python3 -m playwright install --with-deps chromium webkit
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 tests/integration/haos_preview_cards_browser.py chromium
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 tests/integration/haos_preview_cards_browser.py webkit
       - name: Build private preview from the verified HAOS archive
         shell: bash
         run: |

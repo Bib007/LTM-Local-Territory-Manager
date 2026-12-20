@@ -167,3 +167,12 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   padding: 0.5rem; border: 1px solid currentColor;
 }
 .territory-map [data-back-view] th:first-child { width: 65%; }
+
+#haos-test-cards { margin-block: 1rem; }
+.haos-preview-card-list { min-inline-size: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+#haos-test-cards button { min-block-size: 44px; }
+#haos-test-cards button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -3px; }
+.haos-preview-card { margin: 1rem 0; }
+.haos-preview-card svg { display: block; inline-size: min(100%, 22rem); margin-block: .5rem; color: inherit; }
+.haos-preview-card path { stroke: currentColor; stroke-width: 2; fill: currentColor; fill-opacity: .12; }
+#haos-test-cards [hidden] { display: none; }
