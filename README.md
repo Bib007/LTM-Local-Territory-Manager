@@ -1,22 +1,18 @@
-# Local Territory Manager
+# LTM Portal til Home Assistant – test af installationen
 
-Free territory administration for congregations of Jehovah’s Witnesses. Keep territory cards, assignments, returns and history together on your own computer or Home Assistant.
+Dette er ikke LTM 2.0.0 Beta 1. Appen er separat fra LTM Stable og LTM
+Beta. Den viser Portalens forside i Home Assistant og opretter kun et
+fiktivt lager i sin egen appmappe. Ingen passkeys, login, IB, parring
+eller synkronisering. Indtast eller importér ikke rigtige data.
 
-[Website](https://localterritorymanager.com/en/) · [Try the demo](https://bib007.github.io/LTM-Local-Territory-Manager/) · [Install LTM](https://localterritorymanager.com/en/install/) · [Dansk](README.da.md)
+Tilføj dette Git-repository i Home Assistant App Store:
+`https://github.com/Bib007/LTM-Local-Territory-Manager#portal-haos-preview`.
+Installér **LTM Portal HAOS-test**, start den manuelt og vælg **Åbn webgrænseflade**.
+Kontrollér, at forsiden åbner, og at den stadig åbner efter stop og start.
+Installationen ændrer ikke din eksisterende LTM Beta eller Stable.
+Versionspakken 0.1.0 er en prøve; den har ingen offentlig Portal-adresse.
 
-- Find available cards and record assignments and returns.
-- Import existing records and add addresses and map boundaries.
-- Print territory cards, S-13 forms and reports.
-- Work together with individual accounts and chosen permissions.
-
-The demo uses fictional records. Your installed LTM stores its records on your own system. Map and address downloads and optional Google Drive sharing use external services.
-
-Use Stable for everyday work. Keep Beta in a separate installation with separate data. Back up inside LTM before updating, including separate account and connection backups when used.
-
-[Downloads](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest) · [User guide](https://localterritorymanager.com/en/guide/) · [Help](https://localterritorymanager.com/en/help/) · [Privacy](https://localterritorymanager.com/en/privacy/) · [Feedback](https://localterritorymanager.com/en/feedback/)
-
-For developers: [Contributing](docs/CONTRIBUTING.en.md) · [Release policy](docs/VERSIONERING.md). Offline installation and recovery instructions remain in [docs](docs/README.en.md).
-
-LTM is an independent, unofficial project. It is not developed, published or endorsed by Jehovah’s Witnesses or their organisation.
-
-[MIT licence](LICENSE) · [Third-party notices](distrikt/THIRD-PARTY.md)
+Kilde: `0cd2f80fb12dd2cc433d2485da0966dce9ddbe08`. Runtime-filer og Dockerfile
+er uændrede fra den eksisterende HAOS-statuspakke. På denne gren er
+appens visningsnavn og beskrivelse gjort tydelige. Selve App Store-linket
+er ikke endnu afprøvet på ejerens Home Assistant.

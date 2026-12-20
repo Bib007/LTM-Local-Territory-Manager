@@ -1,2 +1,0 @@
-# Optional operator-side offline reference roots; not installed in the app.
-certifi==2026.10.19
