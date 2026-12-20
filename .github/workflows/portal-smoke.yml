@@ -2,10 +2,10 @@ name: LTM 2.0.0 portal smoke (synthetic only)
 on:
   push:
     branches: [feature/ltm2-a06-isolation, develop-2.0.0]
-    paths: ['portal/**', 'shared/contracts/**', 'ltm_portal/**', 'tests/integration/**', '.github/workflows/portal-smoke.yml']
+    paths: ['portal/**', 'shared/contracts/**', 'ltm_portal/**', 'tests/integration/**', 'distrikt/tests/test_desktop_outbox.py', '.github/workflows/portal-smoke.yml']
   pull_request:
     branches: [develop-2.0.0]
-    paths: ['portal/**', 'shared/contracts/**', 'ltm_portal/**', 'tests/integration/**', '.github/workflows/portal-smoke.yml']
+    paths: ['portal/**', 'shared/contracts/**', 'ltm_portal/**', 'tests/integration/**', 'distrikt/tests/test_desktop_outbox.py', '.github/workflows/portal-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,6 +29,11 @@ jobs:
       - name: D66 focused synchronization regressions
         run: python -m unittest discover -s tests/integration -p test_portal_d21_durable_sync.py -k d66 -v
       - run: python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+      - name: F33 guarded offline paper issue after restart
+        run: |
+          python -m unittest discover -s distrikt/tests -p test_desktop_outbox.py -k test_f33_restart_keeps_reserved_card_out_of_offline_paper_issue -v 2>&1 | tee "$RUNNER_TEMP/f33.log"
+          grep -E '^test_f33_restart_keeps_reserved_card_out_of_offline_paper_issue .*[.][.][.] ok$' "$RUNNER_TEMP/f33.log"
+        shell: bash
       - name: Portal own-group presentation regressions
         run: node --test tests/integration/portal-group-roster.test.mjs
       - name: A05 exact contract regression
