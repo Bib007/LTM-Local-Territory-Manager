@@ -2192,6 +2192,29 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     page.go_forward(wait_until="commit")
                     self.assertFalse(active_map.is_visible())
                     self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
+                    page.set_viewport_size({"width":320,"height":320})
+                    card.scroll_into_view_if_needed()
+                    previous_scroll = page.evaluate("window.scrollY")
+                    card.click()
+                    active_map.wait_for()
+                    page.wait_for_function("""() => {
+                        const heading = document.querySelector('#territory-map-title');
+                        const rect = heading.getBoundingClientRect();
+                        return document.activeElement === heading &&
+                            rect.top >= 0 && rect.bottom <= innerHeight;
+                    }""")
+                    page.evaluate("""() => {
+                        window.fixtureMapBackSettled = false;
+                        window.addEventListener('popstate', () => { window.fixtureMapBackSettled = true; },
+                                                {once:true});
+                    }""")
+                    page.get_by_role("button",name="Back to My territories",exact=True).click()
+                    page.wait_for_function("() => window.fixtureMapBackSettled === true")
+                    active_map.wait_for(state="hidden")
+                    page.wait_for_function("(y) => Math.abs(window.scrollY - y) <= 1",
+                                           arg=previous_scroll)
+                    self.assertTrue(card.evaluate("(el) => document.activeElement === el"))
+                    page.set_viewport_size({"width":390,"height":780})
                     card.click()
                     active_map.wait_for()
                     page.get_by_role("button",name="Show S-12 back",exact=True).click()
