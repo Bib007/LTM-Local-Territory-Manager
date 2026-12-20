@@ -207,7 +207,7 @@ class TrialPairTest(unittest.TestCase):
             finally:
                 server.stop()
 
-        jobs = []
+        jobs, desktop = [], []
         with disposable_certificates() as credentials, chromium_profile(credentials["ca_bundle"]) as profile:
             environment, arguments = profile
             # Playwright owns its profile directory; NSS and resolver are the
@@ -217,7 +217,10 @@ class TrialPairTest(unittest.TestCase):
             ])
             with ThreadPoolExecutor(max_workers=1) as pool:
                 result = run_trial(bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes(), **credentials,
-                                   on_ready=lambda *values: jobs.append(pool.submit(browser_flow, *values)))
+                                   on_ready=lambda *values: jobs.append(pool.submit(browser_flow, *values)),
+                                   on_desktop_sync=desktop.append)
                 self.assertEqual(len(jobs), 1)
                 jobs[0].result(timeout=3)
                 self.assertEqual(result, {"desktop_confirmed": True, "desktop_committed_through": 3})
+                self.assertEqual(desktop, [{"state": "committed", "committed_through": 3,
+                                            "actions": {"claims": 1, "reviews_kept": 1, "returns": 1}}])

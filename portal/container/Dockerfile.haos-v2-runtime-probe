@@ -1,0 +1,13 @@
+# Dot/CI use only. No Supervisor manifest, permanent trust, ports or product data.
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1 \\
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \\
+    PYTHONPATH=/opt/ltm/ltm2-fictional-v2:/opt/ltm/ltm2-fictional-v2/distrikt/app
+ADD ltm2-fictional-v2.tar /opt/ltm/
+COPY content.mjs /opt/ltm/content.mjs
+WORKDIR /opt/ltm/ltm2-fictional-v2
+RUN command -v openssl \\
+    && python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt \\
+    && python -m pip check
+USER 10001:10001
+ENTRYPOINT ["python", "-m", "scripts.ltm2_haos_private_runtime_probe"]

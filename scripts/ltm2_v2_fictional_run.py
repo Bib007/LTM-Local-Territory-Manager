@@ -16,7 +16,8 @@ from scripts.ltm2_v2_fictional_workspace import fictional_workspace
 from scripts.ltm2_v2_loopback import prepare_listener, trial_server
 
 
-def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None, **peer_material):
+def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None,
+              on_desktop_sync=None, **peer_material):
     """Use only the original proof window; the test's temporary state is discarded."""
     if finish_in is not None and (type(finish_in) is not int or not 1 <= finish_in <= 50):
         raise ValueError("Choose a trial duration between 1 and 50 seconds")
@@ -25,7 +26,7 @@ def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None, 
         listener.listen(64)
         origin = f"https://{PRIVATE_FIXTURE_RP}:{listener.getsockname()[1]}"
         verified = prepare_listener(origin, listener, certificate=certificate, key=key, ca_bundle=ca_bundle)
-        with fictional_workspace(**peer_material) as (inbox, peer, source, account, reconcile):
+        with fictional_workspace(on_desktop_sync=on_desktop_sync, **peer_material) as (inbox, peer, source, account, reconcile):
             with _open_fixture_v2_channel(inbox, connection=peer, source=source, origin=origin) as channel:
                 wire = _FixtureV2AuthTransport(channel, synthetic_ib_display=True)
                 invitation = wire._issue_committed_desktop_invitation(_pack(source.snapshot["events"][-1]))
@@ -82,8 +83,9 @@ def main():
     def announce(_server, url, invitation):
         print(json.dumps({"private_fictional": True, "url": url, "invitation": invitation}), flush=True)
 
+    desktop_reports = []
     if chromium is None:
-        result = run_trial(bundle=content, on_ready=announce, **args)
+        result = run_trial(bundle=content, on_ready=announce, on_desktop_sync=desktop_reports.append, **args)
     else:
         from scripts.ltm2_v2_fictional_certificates import disposable_certificates
         from scripts.ltm2_v2_fictional_chromium import launch_private_chromium
@@ -91,8 +93,10 @@ def main():
         with disposable_certificates() as credentials, launch_private_chromium(chromium, credentials["ca_bundle"]) as browser:
             if browser.poll() is not None:
                 raise RuntimeError("The isolated Chromium window did not open")
-            result = run_trial(bundle=content, on_ready=announce, finish_in=args["finish_in"], **credentials)
-    print(json.dumps(result), flush=True)
+            result = run_trial(bundle=content, on_ready=announce, finish_in=args["finish_in"],
+                               on_desktop_sync=desktop_reports.append, **credentials)
+    evidence = desktop_reports[0] if desktop_reports else {"state": "unconfirmed"}
+    print(json.dumps({**result, "desktop_sync": evidence}), flush=True)
 
 
 if __name__ == "__main__":

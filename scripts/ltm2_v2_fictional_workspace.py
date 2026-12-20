@@ -32,7 +32,7 @@ def _read_exact(sock, count):
 
 
 @contextmanager
-def fictional_workspace(**peer_material):
+def fictional_workspace(*, on_desktop_sync=None, **peer_material):
     """Issue a single fake card and verify the actual mTLS receipt before yielding."""
     with ExitStack() as cleanup:
         path, registry, binding, credential, desktop, tls, client, server = cleanup.enter_context(
@@ -119,6 +119,11 @@ def fictional_workspace(**peer_material):
             reply = exchange(raw_poll)
             receipt = inbox.committed_poll_receipt(raw_poll, reply, connection=server)
             source.check()
-            return adopt_portal_poll(poll, reply, receipt)
+            committed = adopt_portal_poll(poll, reply, receipt)
+            if on_desktop_sync is not None:
+                from scripts.ltm2_fictional_desktop_receipt import summarize_desktop_receipt
+
+                on_desktop_sync(summarize_desktop_receipt(store, committed))
+            return committed
 
         yield inbox, server, source, account, reconcile
