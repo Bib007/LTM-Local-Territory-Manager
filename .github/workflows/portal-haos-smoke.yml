@@ -15,6 +15,10 @@ on:
       - 'scripts/ltm2_haos_private_browser_login.py'
       - 'scripts/ltm2_haos_portal_app.py'
       - 'scripts/stage_haos_portal_app.py'
+      - 'tests/integration/portal_private_rp_hop.py'
+      - 'tests/integration/test_portal_private_rp_hop.py'
+      - 'tests/integration/test_haos_beta1_supervisor_rehearsal.py'
+      - 'scripts/check_haos_beta1_supervisor_rehearsal.py'
       - 'scripts/stage_private_haos_beta10_upgrade.py'
       - 'scripts/haos_beta10_upgrade/**'
       - 'scripts/ltm2_v2_peer_process_probe.py'
@@ -371,6 +375,10 @@ jobs:
           echo "The image passed mutual peer authentication across processes; sync authority remained closed."
 
           bash tests/integration/haos_peer_bridge.sh ltm-haos-private-runtime:ci
+      - name: Check offline Supervisor evidence model (no Supervisor connected)
+        if: matrix.arch == 'amd64'
+        run: python3 -m unittest discover -s tests/integration -p test_haos_beta1_supervisor_rehearsal.py -v
+
       - name: Boot the independent Desktop HAOS package and verify cold restart
         shell: bash
         run: bash tests/integration/haos_desktop_container.sh "${{ matrix.arch }}"
@@ -426,8 +434,12 @@ jobs:
           scratch="$(docker volume create)"
           app="ltm-haos-portal-app-${GITHUB_RUN_ID}"
           stage=
+          proof_network=
+          proof_scratch=
           cleanup() {
             docker rm -f "$app" >/dev/null 2>&1 || true
+            if [ -n "$proof_network" ]; then docker network rm "$proof_network" >/dev/null 2>&1 || true; fi
+            if [ -n "$proof_scratch" ]; then docker volume rm "$proof_scratch" >/dev/null 2>&1 || true; fi
             docker volume rm "$identity" "$scratch" >/dev/null 2>&1 || true
             if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
             rm -rf -- "$temp"
@@ -470,3 +482,39 @@ jobs:
           assert Path("/tmp/ltm-portal-beta1-control/launch.json").stat().st_mode & 0o777 == 0o600
           assert _get(ca, 9444, "ltm-portal-fixture.test:9444", "/v1/sync/exchange")[0] == 404'
           echo 'The staged local Supervisor app booted its explicit Portal login-only shell; no device access or Store publication.'
+
+          docker cp "$app:/config/fictional-trust/ca_bundle.pem" "$temp/ca_bundle.pem"
+          chmod 644 "$temp/ca_bundle.pem"
+          docker rm -f "$app" >/dev/null
+          proof_scratch="$(docker volume create)"
+          proof_volatile="type=volume,source=$proof_scratch,target=/tmp"
+          docker run --rm --network none --read-only --cap-drop ALL --user 0:0 \
+            --mount "$proof_volatile" --entrypoint chmod ltm-haos-portal-app:ci 1777 /tmp
+          proof_network="$(docker network create --internal --subnet 172.30.32.0/23 "$app-rp-proof")"
+          test "$(docker network inspect --format '{{.Internal}}' "$proof_network")" = true
+          helper="type=bind,source=$PWD/tests/integration/portal_private_rp_hop.py,target=/proof/hop.py,readonly"
+          client_trust="type=bind,source=$temp/ca_bundle.pem,target=/proof/ca_bundle.pem,readonly"
+          restrictions=(--network "$proof_network" --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128)
+          docker run -d --name "$app" "${restrictions[@]}" --ip 172.30.33.20 --mount "$proof_volatile" \
+            --mount "type=bind,source=$temp/enabled.json,target=/data/options.json,readonly" \
+            --mount "$mounted,readonly" --mount "$helper" --mount "$client_trust" ltm-haos-portal-app:ci >/dev/null
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app")" = 0
+          direct="$(docker exec "$app" python -c 'import json,sys,time; sys.path.insert(0,"/proof"); from hop import inspect
+          deadline=time.monotonic()+12
+          while time.monotonic()<deadline:
+              try: print(json.dumps(inspect(direct=True))); break
+              except ConnectionRefusedError: time.sleep(.2)
+          else: raise RuntimeError("Portal not ready")')"
+          docker exec -d "$app" python /proof/hop.py --private-fictional relay
+          docker exec "$app" python -c 'import socket,time
+          for _ in range(25):
+              with socket.socket() as test:
+                  if test.connect_ex(("172.30.33.20",9444)) == 0: break
+              time.sleep(.2)
+          else: raise RuntimeError("Relay not ready")'
+          device="$(docker run --rm "${restrictions[@]}" --ip 172.30.33.21 --mount "$helper" --mount "$client_trust" \
+            --entrypoint python ltm-haos-portal-app:ci /proof/hop.py --private-fictional device)"
+          docker run --rm "${restrictions[@]}" --ip 172.30.33.22 --mount "$helper" --mount "$client_trust" \
+            --entrypoint python ltm-haos-portal-app:ci /proof/hop.py --private-fictional other
+          python3 -c 'import json,sys; a,b=map(json.loads,sys.argv[1:]); assert not a.pop("device_route") and b.pop("device_route") and a == b' "$direct" "$device"
+          echo "A separate fixture client verified the unchanged Portal TLS identity; public, browser-control and peer-sync routes stayed closed."
