@@ -113,6 +113,33 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.assertEqual(self.store.revision,before)
             self.assertEqual(self.store.require('publishers',ident)['name'],name)
 
+    def test_f33_unpaired_portal_keeps_ordinary_paper_issue_available(self):
+        def change(action, data):
+            return self.change(self.admin, self.state(self.admin), action, data)
+
+        publisher = change('publisher.save', {'name': 'Fiktiv papirbruger'})['result']['id']
+        probes = []
+        self.server.portal_transport_probe = lambda: probes.append(True) or 'verified'
+        for mode in ('disabled', 'setup', 'paused'):
+            if mode == 'setup':
+                change('portal.setup.enable', {})
+                self.assertEqual(self.value('/api/portal/connection-test', {}, self.admin)['result'],
+                                 {'transport': 'verified'})
+            elif mode == 'paused':
+                change('portal.setup.disable', {})
+            with self.subTest(mode=mode):
+                fresh = self.state(self.admin)
+                self.assertEqual(fresh['settings']['portal_setup']['state'],
+                                 'setup' if mode == 'setup' else 'disabled')
+                paper = change('card.save', {'number': f'F33-{mode}', 'kind': 'By'})['result']['id']
+                change('folder.set', {'ids': [paper], 'in_folder': True})
+                issue = change('loan.issue', {'card_id': paper, 'publisher_id': publisher,
+                                              'date': fresh['today']})['result']['id']
+                row = self.store.active_loan(paper)
+                self.assertEqual((row['id'], row['publisher_id']), (issue, publisher))
+                self.assertFalse(self.store.require('cards', paper)['in_folder'])
+        self.assertEqual(probes, [True], 'Paper issue never runs a Portal availability check')
+
     def test_f31_portal_opt_in_requires_admin_and_only_changes_local_setup(self):
         admin = self.state(self.admin)
         self.assertEqual(admin['settings']['portal_setup'], {'state': 'disabled'})
