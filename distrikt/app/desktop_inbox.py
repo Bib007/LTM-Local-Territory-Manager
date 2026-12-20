@@ -297,11 +297,12 @@ def reject_ib_note(store, accounts, token, *, case_id, request_event_id, request
                           request_payload_sha256=request_payload_sha256,approve=False,note_only=True)
 
 
-def decide_ib_case(store, accounts, token, *, case_id, request_event_id, request_payload_sha256, approve, note_only=False):
-    """Decide an exact existing case under a current local Desktop administrator."""
+def decide_ib_case(store, accounts, token, *, case_id, request_event_id, request_payload_sha256, approve,
+                   note_only=False, local_outcome=False):
+    """Decide an exact case; optional outcome is a Desktop receipt, not a Portal acknowledgment."""
     from profile_accounts import ProfileAccounts
     import desktop_ib_sync as ib
-    require(type(approve) is bool)
+    require(type(approve) is bool and type(local_outcome) is bool)
     require(type(accounts) is ProfileAccounts and accounts.root.resolve() == store.root.resolve())
     checked_uuid(case_id)
     checked_uuid(request_event_id)
@@ -324,8 +325,9 @@ def decide_ib_case(store, accounts, token, *, case_id, request_event_id, request
             if row[2] is not None:
                 require(row[1] == actor["id"])
                 prior = json.loads(owner.db.execute("SELECT body FROM main.d20_events WHERE event_id=?",(row[2],)).fetchone()[0])
-                require((prior["payload"]["status"] != "rejected") == approve)
-                return row[2]
+                status = prior["payload"]["status"]
+                require((status != "rejected") == approve)
+                return status if local_outcome else row[2]
             with store.transaction():
                 require(owner.active is not None and owner.active.previous == current)
                 owner.active.ib_decision = (original, actor["id"], approve)
@@ -333,6 +335,13 @@ def decide_ib_case(store, accounts, token, *, case_id, request_event_id, request
             result = owner.db.execute("SELECT result_event_id FROM main.d66_ib_cases WHERE case_id=?",
                                       (case_id,)).fetchone()
             require(result is not None and result[0] is not None)
+            if local_outcome:
+                committed = owner.db.execute("SELECT body FROM main.d20_events WHERE event_id=?",
+                                             (result[0],)).fetchone()
+                require(committed is not None)
+                status = json.loads(committed[0])["payload"]["status"]
+                require(status in ("approved", "rejected", "conflict"))
+                return status
             return result[0]
 
 

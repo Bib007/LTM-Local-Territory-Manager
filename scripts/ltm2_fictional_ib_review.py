@@ -73,11 +73,13 @@ def _review(store, accounts, token, *, notes_only, stdin, stdout):
 
     # Authority and revision are checked again by the existing guarded write;
     # neither text printed here nor the displayed position carries authority.
-    decide_ib_case(store, accounts, token,
-                   case_id=case["case_id"], request_event_id=case["request_event_id"],
-                   request_payload_sha256=case["request_payload_sha256"],
-                   approve=confirmation == "GODKEND")
-    print("Behandlet i Desktop. Portal er ikke bekræftet endnu.", file=stdout, flush=True)
+    outcome = decide_ib_case(store, accounts, token,
+                             case_id=case["case_id"], request_event_id=case["request_event_id"],
+                             request_payload_sha256=case["request_payload_sha256"],
+                             approve=confirmation == "GODKEND", local_outcome=True)
+    label = {"approved": "Godkendt i Desktop.", "rejected": "Afvist i Desktop.",
+             "conflict": "Konflikt i Desktop. IB-posten blev ikke ændret."}[outcome]
+    print(f"{label} Portal er ikke bekræftet endnu.", file=stdout, flush=True)
     return True
 
 
