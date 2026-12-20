@@ -114,3 +114,43 @@ disk overlay, the x86-64 guest booted its HAOS kernel and reached init.
 Use `--observe-stock` instead of `--expected-haos` to reproduce this
 narrow result. The host disk checksum is rechecked afterward. This output
 does not claim Supervisor readiness or any upgrade result.
+
+## Owner-labeled native readiness workflow
+
+`Private fictional HAOS native readiness` is separate from LTM app CI.
+It has no opened, synchronize, push, schedule, or dispatch trigger. If the
+candidate workflow is in a same-repository PR targeting `develop-2.0.0`,
+the repository owner can review the exact PR head, then add the
+`haos-native-readiness-opt-in` PR label to trigger one experimental run.
+A pre-existing label needs removing and adding again deliberately. The
+workflow checks the sender is the repository owner, the repository is
+public, and the head is from that same repository; no fork workflow is
+given credentials. The concrete owner operation is the PR Labels UI (or
+`gh pr edit <PR> --add-label haos-native-readiness-opt-in` as that owner).
+Do not add the label if the PR SHA changed during review.
+
+The only runner is standard public `ubuntu-24.04`. The external inputs
+are the standard Ubuntu package repo for QEMU/OVMF and the exact
+[upstream Home Assistant Full Image release](https://github.com/home-assistant/operating-system-full-images/releases/expanded_assets/stable-e8c42efb54f4fe4b8cf579b1ca04bf54804957a0):
+amd64 OVA 18.4, preloaded Core 2026.12.1, published SHA-256
+`20f70693370a0f4c89019df81bd7eb2282b973f4d20884268620a3a455482db5`.
+This replaces only the old stock-download dependency of this workflow;
+the independent stock-image checks still mean kernel/init only.
+The runner's guest NIC is absent, no host ports or remote console are
+opened, no LTM package or user data is injected, and no artifacts or
+unfiltered guest logs are uploaded. Host tools and this workflow take no
+guest secrets. Deadline for guest readiness is 430 seconds, and the job
+has a 13-minute hard cap including tooling and download.
+
+The automatic local login is limited to this checksum-pinned stock
+*full* image, with QEMU no-NIC and read-only input/temporary overlay.
+HAOS upstream [documents the local root console](https://contributors.home-assistant.io/os/operating-system/debugging/).
+The exact `homeassistant login:` prompt receives only `root` once; a shell
+prompt then receives only `ha info --raw-json`, and the CLI's `ha >`
+receives only `info --raw-json`. Password prompts fail and unsolicited
+guest text is never run. At most six read-only probes are made across
+returning prompts. Logs show only the four validated version fields if a
+real structured successful reply matches OS and Core. This proves native
+Supervisor API responsiveness only, not a Core UI, persistent operation,
+LTM installation, sync or the upgrade/rollback proof. A failed or timed-out
+job is not evidence that the official image cannot boot elsewhere.

@@ -62,3 +62,49 @@ class BootGateTests(unittest.TestCase):
                 "print('Run /sbin/init as init process')",
             ], Path(work), expected_haos=None, observe_stock=True)
         self.assertEqual(observed, {"stock_kernel_and_init_observed": True})
+
+    def test_exact_official_serial_login_and_read_only_command(self):
+        message = b'{"result":"ok","data":{"hassos":"18.4","supervisor":"2026.12.0","homeassistant":"2026.12.1","docker":"29.1.2","private":"not emitted"}}'
+        with tempfile.TemporaryDirectory() as work:
+            for prompt, command in (("# ", "ha info --raw-json"), ("~ # ", "ha info --raw-json"),
+                                    ("ha > ", "info --raw-json")):
+                with self.subTest(prompt=prompt):
+                    result = gate.wait_supervisor([
+                        sys.executable, "-u", "-c",
+                        "import sys; sys.stdout.write('homeassistant login: '); assert input() == 'root'; "
+                        "sys.stdout.write(" + repr(prompt) + "); assert input() == " + repr(command) +
+                        "; print(" + repr(message.decode()) + ")",
+                    ], Path(work), expected_haos="18.4", official_console=True, timeout=3)
+                    self.assertEqual(result["homeassistant"], "2026.12.1")
+                    self.assertNotIn("private", result)
+
+    def test_never_enters_arbitrary_or_password_console(self):
+        with tempfile.TemporaryDirectory() as work:
+            for command, official in (("print('arbitrary login: ', end='')", True),
+                                      ("print('homeassistant login: ', end='')", False),
+                                      ("print('homeassistant login: ', end=''); "
+                                       "assert input() == 'root'; print('Password: ', end='')", True)):
+                with self.subTest(official=official, command=command), self.assertRaises(RuntimeError):
+                    gate.wait_supervisor([sys.executable, "-u", "-c", command], Path(work),
+                                         expected_haos="18.4", official_console=official, timeout=2)
+
+    def test_first_unready_response_does_not_count_and_retries_at_prompt(self):
+        message = '{"result":"ok","data":{"hassos":"18.4","supervisor":"2026.12.0","homeassistant":"2026.12.1","docker":"29.1.2"}}'
+        with tempfile.TemporaryDirectory() as work:
+            observed = gate.wait_supervisor([
+                sys.executable, "-u", "-c",
+                "print('ha > ', end=''); assert input() == 'info --raw-json'; "
+                "print('{\"result\":\"error\"}'); print('ha > ', end=''); "
+                "assert input() == 'info --raw-json'; print(" + repr(message) + ")",
+            ], Path(work), expected_haos="18.4", official_console=True, retry_seconds=.02, timeout=3)
+            self.assertEqual(observed["hassos"], "18.4")
+
+    def test_wrong_official_archive_never_enters_guest(self):
+        with tempfile.TemporaryDirectory() as work:
+            archive = Path(work) / "not-official.xz"
+            archive.write_bytes(b"not official")
+            with patch.object(gate, "capabilities", return_value={"qemu": {name: name for name in gate.NAMES}}), \
+                    patch.object(gate, "boot") as boot:
+                with self.assertRaisesRegex(ValueError, "Wrong pinned input digest"):
+                    gate.boot_official_full(archive, archive, "0"*64, archive, "0"*64)
+                boot.assert_not_called()

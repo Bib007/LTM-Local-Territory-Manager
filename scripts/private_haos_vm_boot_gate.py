@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Opt-in amd64 offline HAOS boot gate. Never provisions, downloads or claims a passed upgrade."""
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
+import lzma
 import json
 from pathlib import Path
 import platform
@@ -14,6 +15,9 @@ import tempfile
 from time import monotonic
 
 NAMES = ("qemu-system-x86_64", "qemu-img")
+OFFICIAL_FULL_HASH = "20f70693370a0f4c89019df81bd7eb2282b973f4d20884268620a3a455482db5"
+OFFICIAL_FULL_OS = "18.4"
+OFFICIAL_FULL_CORE = "2026.12.1"
 
 
 def capabilities():
@@ -59,17 +63,46 @@ def supervisor_report(line, expected_haos):
         return None
 
 
-def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False, clock=monotonic):
-    deadline = clock() + 240
+def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
+                    official_console=False, clock=monotonic, retry_seconds=15, timeout=240):
+    deadline = clock() + timeout
     with subprocess.Popen(command, cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as guest, selectors.DefaultSelector() as select:
         import os
         try:
             select.register(guest.stdout, selectors.EVENT_READ)
             pending = b""
-            requested = False
+            requests = 0
+            next_request = 0
+            entered_local_console = False
             stock_kernel = False
-            while clock() < deadline and select.select(timeout=max(0, deadline - clock())):
+            while clock() < deadline:
+                if not observe_stock:
+                    if official_console and re.fullmatch(rb"homeassistant login: *", pending):
+                        if entered_local_console:
+                            raise RuntimeError("The isolated guest returned to the local login prompt")
+                        guest.stdin.write(b"root\n")
+                        guest.stdin.flush()
+                        pending = b""
+                        entered_local_console = True
+                    elif official_console and entered_local_console and re.fullmatch(rb"Password: *", pending):
+                        raise RuntimeError("Unexpected password prompt in the isolated guest")
+                    else:
+                        cli = re.fullmatch(rb"ha ?[>#] *", pending)
+                        local = (official_console and entered_local_console and
+                                 re.fullmatch(rb"(?:homeassistant(?::~)? ?#|[~/] #|#) *", pending))
+                        if (cli or local) and clock() >= next_request and (
+                                requests == 0 or official_console and requests < 6):
+                            guest.stdin.write(b"info --raw-json\n" if cli else b"ha info --raw-json\n")
+                            guest.stdin.flush()
+                            pending = b""
+                            requests += 1
+                            next_request = clock() + retry_seconds
+                wait_until = deadline
+                if official_console and pending and requests < 6 and clock() < next_request:
+                    wait_until = min(wait_until, next_request)
+                if not select.select(timeout=max(0, wait_until - clock())):
+                    continue
                 raw = os.read(guest.stdout.fileno(), 4096)
                 if not raw:
                     break
@@ -80,15 +113,13 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False, clo
                         stock_kernel = stock_kernel or re.search(rb"Linux version [^ ]+-haos ", line) is not None
                         if stock_kernel and b"Run /sbin/init as init process" in line:
                             return {"stock_kernel_and_init_observed": True}
-                    elif requested:
+                    elif requests:
                         report = supervisor_report(line.strip(), expected_haos)
                         if report is not None:
                             return report
-                if not observe_stock and not requested and re.search(rb"(?:^|\r)ha ?[>#] ?$", pending):
-                    guest.stdin.write(b"info --raw-json\n")
-                    guest.stdin.flush()
-                    pending = b""
-                    requested = True
+                # Ignore complete prior lines and carriage-return redraws.
+                if b"\r" in pending:
+                    pending = pending.rsplit(b"\r", 1)[-1]
                 if len(pending) > 16384:
                     pending = pending[-1024:]
             if observe_stock:
@@ -103,7 +134,7 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False, clo
                 guest.wait(timeout=5)
 
 
-def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False):
+def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False):
     status = capabilities()
     if status["architecture"] != "x86_64" or not all(status["qemu"].values()):
         raise RuntimeError("Need amd64 and local qemu-system-x86_64 plus qemu-img; no installs attempted")
@@ -126,7 +157,10 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
                                   "upgrade_tested": False}, sort_keys=True))
                 return
             if expected_haos is not None:
-                report = wait_supervisor(command, scratch, expected_haos=expected_haos)
+                report = wait_supervisor(command, scratch, expected_haos=expected_haos,
+                                         official_console=official_console, timeout=430 if official_console else 240)
+                if official_console and report["homeassistant"] != OFFICIAL_FULL_CORE:
+                    raise RuntimeError("Unexpected Core version in the official full guest")
                 print(json.dumps({"guest_supervisor_info_ok": True, **report,
                                   "no_network": True, "upgrade_tested": False}, sort_keys=True))
                 return
@@ -134,6 +168,28 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
         finally:
             clean(disk, expected_disk)
     print("Offline VM process ended. Confirm actual Supervisor boot separately; no upgrade result.")
+
+
+def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha):
+    # Automatic local-console entry is never accepted for an arbitrary disk.
+    # Prove the exact compressed official input before asking QEMU to launch.
+    if not all(capabilities()["qemu"].values()):
+        raise RuntimeError("Local QEMU programs are missing")
+    archive = clean(archive, OFFICIAL_FULL_HASH)
+    with tempfile.TemporaryDirectory(prefix="haos-official-full-") as work:
+        disk = Path(work) / "official-18.4.qcow2"
+        checksum = sha256()
+        total = 0
+        with lzma.open(archive, "rb") as source, disk.open("xb") as target:
+            for block in iter(lambda: source.read(1024**2), b""):
+                total += len(block)
+                if total > 8 * 1024**3:
+                    raise RuntimeError("Official image expansion exceeded the scratch limit")
+                checksum.update(block)
+                target.write(block)
+        disk.chmod(0o400)
+        boot(disk, checksum.hexdigest(), firmware, firmware_sha, variables, variables_sha,
+             expected_haos=OFFICIAL_FULL_OS, official_console=True)
 
 
 if __name__ == "__main__":
@@ -148,9 +204,17 @@ if __name__ == "__main__":
     goal = execute.add_mutually_exclusive_group()
     goal.add_argument("--observe-stock", action="store_true", help="Record kernel/init only on the fresh stock disk")
     goal.add_argument("--expected-haos", help="Require a live guest Supervisor CLI info response at this OS version")
+    official = ops.add_parser("boot-official-full", help="Probe only the pinned official full 18.4 image offline")
+    official.add_argument("--archive", type=Path, required=True)
+    for option in ("firmware", "variables"):
+        official.add_argument(f"--{option}", type=Path, required=True)
+        official.add_argument(f"--{option}-sha256", required=True)
     args = cli.parse_args()
     if args.action == "capabilities":
         print(json.dumps(capabilities(), sort_keys=True))
+    elif args.action == "boot-official-full":
+        boot_official_full(args.archive, args.firmware, args.firmware_sha256,
+                           args.variables, args.variables_sha256)
     else:
         boot(args.disk, args.disk_sha256, args.firmware, args.firmware_sha256,
              args.variables, args.variables_sha256, expected_haos=args.expected_haos, observe_stock=args.observe_stock)
