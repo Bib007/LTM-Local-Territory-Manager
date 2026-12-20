@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "distrikt" / "app"
 TEMPLATES = ROOT / "distrikt" / "templates"
+PRIVATE_BETA_CONFIG = ROOT / "distrikt" / "private-beta" / "candidate.json"
 
 
 def version():
@@ -23,13 +24,16 @@ def version():
     return match.group(1)
 
 
-def command(output):
+def command(output, *, private_portal_beta=False):
     output = Path(output).resolve()
     for folder in (APP, TEMPLATES):
         if not folder.is_dir():
             raise FileNotFoundError(folder)
     if sys.platform not in ("darwin", "win32"):
         raise RuntimeError("Build native LTM on macOS or Windows, not on Linux.")
+    if private_portal_beta and (sys.platform != "darwin" or "-beta." not in version()
+                                or not PRIVATE_BETA_CONFIG.is_file()):
+        raise RuntimeError("The private Portal candidate requires the macOS Beta track and its configuration.")
     # Source tree is the public repository; no private user-data folder is read.
     args = [
         sys.executable, "-m", "PyInstaller",
@@ -54,12 +58,17 @@ def command(output):
         # Keep stdin/stdout pipes available for the isolated S-13 reader.
         # PyInstaller's hide-console support avoids a distracting command window.
         args += ["--console", "--hide-console", "hide-early"]
-    args.append(str(APP / "desktop_entry.py"))
+    if private_portal_beta:
+        args += ["--add-data", str(PRIVATE_BETA_CONFIG) + os.pathsep + "private-beta"]
+    args.append(str(APP / ("desktop_beta_entry.py" if private_portal_beta else "desktop_entry.py")))
     return args
 
 
-def build(output):
-    args = command(output)
+def build(output, *, private_portal_beta=False):
+    output = Path(output).resolve()
+    if private_portal_beta and output.exists() and any(output.iterdir()):
+        raise RuntimeError("The private Portal candidate requires a fresh build directory.")
+    args = command(output, private_portal_beta=private_portal_beta)
     subprocess.run(args, cwd=ROOT, check=True)
     if sys.platform == "win32":
         from PIL import Image
@@ -68,12 +77,16 @@ def build(output):
     result = Path(output).resolve() / ("LTM.app" if sys.platform == "darwin" else "LTM/LTM.exe")
     if not result.exists():
         raise RuntimeError("Missing native application: " + str(result))
-    print("Native LTM " + version() + ": " + str(result))
+    label = "Private fictional LTM 2.0.0 Beta 1" if private_portal_beta else "Native LTM " + version()
+    print(label + ": " + str(result))
     return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, default=ROOT / "dist-native")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--private-portal-beta", action="store_true",
+                        help="Build the private fictional macOS candidate with the existing Beta bundle ID")
     arguments = parser.parse_args()
-    build(arguments.output)
+    default = "dist-private-portal-beta" if arguments.private_portal_beta else "dist-native"
+    build(arguments.output or ROOT / default, private_portal_beta=arguments.private_portal_beta)

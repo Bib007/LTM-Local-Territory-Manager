@@ -188,6 +188,25 @@ den nyere kopi, og en anden skrivebillet må ikke afslutte den. Prøven
 åbner ingen tjeneste; den er ikke et bevis for samtidig gendannelse af
 begge maskiner og markørerne eller for automatiske afgørelser over net.
 
+### Fiktiv G41-prøve: to lokale observatører, én separat markør
+
+Tests på to lukkede, parrede testdatabaser genåbner D20 og D21 i hver
+sin proces. De sender kun installation, modpart, epoke, stream,
+commit-id, vandmærke og eksisterende journalhash gennem nedarvede
+test-pipes. Ét separat kontrolpunkt afviser ældre, lokalt gyldige
+snapshots af enten eller begge apps, så længe kontrolpunktet består.
+Der er ingen A05-udvidelse eller samtidig skrivelås på tværs af apps.
+Det er en offline kontrol, ikke en tilladelse til at sende hændelser.
+
+Ejeren har valgt den eksisterende Mac til den lille kontrolkvittering,
+uden for LTM- og HAOS-appbackupperne. Ved fuld Mac-gendannelse anvendes
+en frisk fiktiv parring, ikke genoptagelse af de gamle testdata.
+Placeringen kræver ikke en ekstra maskine eller tjeneste.
+
+Den valgte placering kræver et godkendt format, eksakt D19-binding
+og kontrol i begge eksisterende writes og ved offentliggørelse af
+kvitteringen, før den kan åbne en Mac↔HAOS-overførsel.
+
 ## Første samlede loginprøve: hvad der skal bevises
 
 - Brug fiktive data i en særskilt app på den eksisterende HAOS, når

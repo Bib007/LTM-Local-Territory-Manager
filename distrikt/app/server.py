@@ -63,8 +63,9 @@ class Server(ThreadingHTTPServer):
         # delay local startup on macOS/offline networks. Keep the bound address.
         TCPServer.server_bind(self)
         self.server_name,self.server_port=self.socket.getsockname()[:2]
-    def __init__(self, address, store, access_host=None, password=None, *, portal_transport_probe=None):
+    def __init__(self, address, store, access_host=None, password=None, *, portal_transport_probe=None, private_beta=False):
         super().__init__(address,Handler)
+        self.private_beta=private_beta
         self.store=store
         self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
         self.portal_probe_lock=threading.Lock()
@@ -98,7 +99,7 @@ class Server(ThreadingHTTPServer):
             self.public_url='http://%s:%s'%(host,self.server_port)
         self.restores=Restores(store,VERSION)
         self.sharing=Publications(store)
-        self.address_schedule=AddressSchedule(store,self.downloads,available=os.environ.get('DISTRIKT_HOME_ASSISTANT')=='1')
+        self.address_schedule=AddressSchedule(store,self.downloads,available=not private_beta and os.environ.get('DISTRIKT_HOME_ASSISTANT')=='1')
         self.runtime_probe_key=secrets.token_urlsafe(32)
         self.runtime_status=RuntimeStatus(self.address_schedule,VERSION,self.beta,
             probe=lambda:http_probe(self.origin,self.runtime_probe_key),task_status=self.runtime_task_status)
@@ -204,7 +205,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         # profile write or state snapshot. Preserve the usual host/LAN checks.
         if path=='/api/ping':
             if self.allowed(public=True):
-                try:self.send({'app':'Distrikt','version':VERSION,**({'import_build':IMPORT_BUILD} if IMPORT_BUILD else {})})
+                try:self.send({'app':'Distrikt','version':VERSION,**({'import_build':IMPORT_BUILD} if IMPORT_BUILD else {}),**({'private_portal_beta':True} if self.server.private_beta else {})})
                 except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
             return
         # This machine-only route must precede profile_scope (accounts lock).
@@ -318,6 +319,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
             if path=='/api/update-check':
+                if self.server.private_beta:return self.send(None)
                 from address_provider import external_data_enabled
                 return self.send(self.server.update_checker.check() if external_data_enabled(self.server.store) else None)
             if path=='/api/activity':
@@ -366,6 +368,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
     def do_POST(self):
         # Never hold global account authority while waiting on a caller's body.
         if not self.allowed(public=True):return
+        if self.server.private_beta and (
+                self.path.startswith(('/api/restore/', '/api/connections/', '/api/address-source/', '/api/share/'))
+                or self.path=='/api/geo/download'):
+            return self.send({'error':'Kun fiktive data og lokale funktioner i denne kandidat.'},status=403)
         restore=self.path=='/api/restore/preview'
         if restore and not self.allowed(token=True):return
         upload=None
@@ -425,6 +431,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not 0<length<=16000000:raise ValueError('Forespørgslen er for stor eller tom.')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
+            if self.server.private_beta and data.get('action')=='settings.save':
+                change=data.get('data')
+                if isinstance(change,dict) and change.get('external_data_enabled'):
+                    raise ValueError('Eksterne datakilder er slået fra i den fiktive kandidat.')
             if self.path=='/api/portal/connection-test':
                 return self.prepare_portal_probe(data)
             if self.path=='/api/portal/fixture-proposal-decision':
@@ -596,21 +606,27 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             self.send(payload,status=400)
         except Exception:self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
 
-def running(data):
+def running(data, *, loopback_only=False):
     try:
         info=json.loads((data/'run.json').read_text())
         url=info['url']
         parsed=urlsplit(url)
         if parsed.scheme!='http' or not private_client(parsed.hostname) or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:return None
+        if loopback_only and parsed.hostname!='127.0.0.1':return None
         req=urllib.request.Request(url+'/api/ping')
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=1) as r:
             ping=json.load(r)
-        if ping.get('app')=='Distrikt':return dict(info,version=ping['version'],import_build=ping.get('import_build'))
+        if ping.get('app')=='Distrikt':
+            if loopback_only and ping.get('private_portal_beta') is not True:
+                raise RuntimeError('Det eksisterende lokale svar er ikke den fiktive Portal-beta.')
+            return dict(info,version=ping['version'],import_build=ping.get('import_build'))
+    except RuntimeError:
+        if loopback_only:raise
     except Exception:pass
     return None
 
-def stop_running(data):
-    info=running(data)
+def stop_running(data, *, loopback_only=False):
+    info=running(data,loopback_only=True) if loopback_only else running(data)
     if info:
         req=urllib.request.Request(info['url']+'/api/shutdown',data=b'{}',method='POST',headers={'Content-Type':'application/json','X-Distrikt-Token':info['token']})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=3) as r:r.read()
@@ -631,16 +647,16 @@ def acquire_lock(path):
         return stream
     except OSError:stream.close();return None
 
-def main(argv=None):
+def main(argv=None, *, private_beta=False):
     previous=os.environ.get('LTM_CHANNEL')
     if '-beta.' in VERSION:os.environ['LTM_CHANNEL']='beta'
-    try:return _main(argv)
+    try:return _main(argv,private_beta=True) if private_beta else _main(argv)
     finally:
         if previous is None:os.environ.pop('LTM_CHANNEL',None)
         else:os.environ['LTM_CHANNEL']=previous
 
 
-def _main(argv=None):
+def _main(argv=None, *, private_beta=False):
     p=argparse.ArgumentParser();p.add_argument('--data-dir',default=os.environ.get('DISTRIKT_DATA_DIR',str(DEFAULT_DATA)));p.add_argument('--language',choices=('da','en'),help='Installer language for a new browser profile');p.add_argument('--serve',action='store_true');p.add_argument('--stop',action='store_true');p.add_argument('--no-browser',action='store_true');p.add_argument('--lan',action='store_true');p.add_argument('--access-host');p.add_argument('--bind');p.add_argument('--port',type=int,default=8787);args=p.parse_args(argv)
     if args.bind:
         try:address=ipaddress.IPv4Address(args.bind)
@@ -648,8 +664,17 @@ def _main(argv=None):
         if not args.lan or not private_client(str(address)) or address.is_unspecified:raise ValueError('En bestemt netværksadresse kræver privat servertilstand.')
     data=Path(args.data_dir).expanduser().resolve();data.mkdir(parents=True,exist_ok=True,mode=0o700)
     if args.lan and (not args.serve or not args.access_host):raise ValueError('Servertilstand kræver --serve --lan --access-host med en lokal IP-adresse.')
-    if args.stop:stop_running(data);return
-    info=running(data)
+    if private_beta and (args.lan or args.bind or args.access_host):
+        raise ValueError('Den fiktive Desktop-beta kan kun åbnes på denne computer.')
+    def probe():
+        return running(data,loopback_only=True) if private_beta else running(data)
+    if args.stop:
+        if private_beta:stop_running(data,loopback_only=True)
+        else:stop_running(data)
+        return
+    info=probe()
+    if private_beta and info and not current_desktop_build(info):
+        raise RuntimeError('En anden udgave af den fiktive Desktop-beta kører allerede.')
     if not args.serve:
         if info and not current_desktop_build(info):
             stop_running(data)
@@ -658,11 +683,11 @@ def _main(argv=None):
                 time.sleep(.1)
             info=None
         if not info:
-            command=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(APP/'server.py')])
+            command=([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(APP/('desktop_beta_entry.py' if private_beta else 'server.py'))])
             with open(data/'start.log','a') as log:
                 subprocess.Popen(command+['--serve','--data-dir',str(data)],cwd=str(APP),stdin=subprocess.DEVNULL,stdout=log,stderr=log,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.DETACHED_PROCESS} if sys.platform=='win32' else {'start_new_session':True}))
             for _ in range(60):
-                info=running(data)
+                info=probe()
                 if current_desktop_build(info):break
                 time.sleep(.1)
         if not current_desktop_build(info):raise RuntimeError('Appen kunne ikke starte. Se start.log i datamappen.')
@@ -671,7 +696,7 @@ def _main(argv=None):
     if info:return
     lock=acquire_lock(data/'app.lock')
     if lock is None:return
-    store=Store(data);server=Server((args.bind or '0.0.0.0',args.port) if args.lan else ('127.0.0.1',0),store,access_host=args.access_host if args.lan else None,password=os.environ.pop('DISTRIKT_PASSWORD',None) if args.lan else None)
+    store=Store(data);server=Server((args.bind or '0.0.0.0',args.port) if args.lan else ('127.0.0.1',0),store,access_host=args.access_host if args.lan else None,password=os.environ.pop('DISTRIKT_PASSWORD',None) if args.lan else None,private_beta=private_beta)
     server.sharing.start()
     server.address_schedule.start()
     server.runtime_status.start()

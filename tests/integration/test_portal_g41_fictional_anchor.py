@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from portal import assignment_inbox as d21
 from portal.access_policy import AccessDenied
@@ -57,6 +58,7 @@ class FictionalG41AnchorTests(unittest.TestCase):
         real_write = d21._write_guard
         real_publish = self.inbox._publish_check
         self.prepared_commit = None
+        self.receipt = None
 
         def write(path, value):
             if path == self.inbox.pending:
@@ -71,6 +73,8 @@ class FictionalG41AnchorTests(unittest.TestCase):
             if interrupt_before_anchor_finish:
                 raise Interrupted
             self.anchor.finish(self.prepared_commit)
+            self.receipt = self.anchor.inspect_receipt(expected_commit=self.prepared_commit,
+                expected_epoch=fixture.binding.epoch_id, request_sha256=message["payload_sha256"])
 
         # Installed only by this isolated test; the real guarded D21 writer,
         # socket and app commit run under the original lock, unchanged.
@@ -84,6 +88,12 @@ class FictionalG41AnchorTests(unittest.TestCase):
             self.anchor.verify()  # Scope cannot be acquired implicitly.
         self.assertEqual(json.loads(self.commit())["status"], "committed")
         self.verify()
+        self.assertEqual(self.receipt["authority"], "verify_only")
+        self.assertEqual(self.receipt["commit"], self.prepared_commit)
+        self.assertEqual(self.receipt["high_water"], 1)
+        with _slot_lock(self.inbox.path.parent), self.assertRaises(AccessDenied):
+            self.anchor.inspect_receipt(expected_commit=str(uuid4()),
+                expected_epoch=self.fixture.binding.epoch_id, request_sha256="0" * 64)
         current = self.snapshot()
         self.restore(self.original)
         with self.assertRaises(AccessDenied):
@@ -104,6 +114,7 @@ class FictionalG41AnchorTests(unittest.TestCase):
     def test_interrupt_after_app_commit_neither_old_nor_new_gets_implicitly_adopted(self):
         with self.assertRaises(Interrupted):
             self.commit(interrupt_before_anchor_finish=True)
+        self.assertIsNone(self.receipt)
         self.assertNotEqual(self.original[self.inbox.guard], self.inbox.guard.read_bytes())
         reopened = FictionalPortalAnchor(self.directory, self.inbox)
         with self.assertRaises(AccessDenied):

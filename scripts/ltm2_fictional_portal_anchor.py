@@ -51,6 +51,23 @@ class FictionalPortalAnchor:
         with _slot_lock(self.directory):
             require(self._local() == _read_guard(self.record))
 
+    def inspect_receipt(self, *, expected_commit, expected_epoch, request_sha256):
+        """Versioned local evidence only; not an authenticated wire receipt."""
+        commit, epoch = uuid(expected_commit), uuid(expected_epoch)
+        require(type(request_sha256) is str and len(request_sha256) == 64
+                and all(c in "0123456789abcdef" for c in request_sha256))
+        with _slot_lock(self.directory):
+            mark = self._local()
+            require(mark == _read_guard(self.record))
+            state = mark["state"]
+            require((state["commit_id"], state["epoch_id"]) == (commit, epoch))
+            return {"profile": "ltm-g41-fictional-local-checkpoint-1",
+                    "authority": "verify_only", "contract_version": V2,
+                    "portal_id": state["portal_id"], "desktop_id": state["desktop_id"],
+                    "epoch": epoch, "stream": state["portal_stream"],
+                    "commit": commit, "high_water": state["revision"] - 1,
+                    "request_sha256": request_sha256}
+
     def prepare(self, commit_id):
         """Durable pending is recorded before the D21 writer's pending mark."""
         commit_id = uuid(commit_id)
