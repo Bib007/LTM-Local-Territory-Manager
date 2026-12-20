@@ -17,7 +17,7 @@ MAX_BYTES = 16 * 1024 * 1024
 REQUIRED = {"Dockerfile", "config.json", *FILES}
 MIGRATION = re.compile(r"portal/migrations/(?:a05_v2/)?[0-9]{3}_[a-z0-9_]+\.sql")
 POLICY = {
-    "slug": SLUG, "stage": "experimental", "boot": "manual_only",
+    "slug": SLUG, "stage": "experimental", "boot": "manual_only", "backup": "cold",
     "arch": ["amd64", "aarch64"], "startup": "application", "init": True,
     "ingress": True, "ingress_port": 8099, "ingress_panel": False,
     "watchdog": "http://[HOST]:[PORT:8099]/health", "tmpfs": True,

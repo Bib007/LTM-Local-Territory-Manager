@@ -53,6 +53,15 @@ Hvis en separat lokal testinstallation skal nulstilles, fjernes netop den
 fiktive app og dens erstatningsbare data via Supervisor. Ingen automatisk
 datasletning eller genbrug af rigtige data.
 
+### Backup, mens den fiktive app er stoppet
+
+Manifestet vælger kold backup, så Supervisor stopper den fiktive app før
+kopiering af dens SQLite-lager. En fuld backup i en separat ARM-test-VM
+med Supervisor 2026.12.4 indeholdt både den lokale appkilde og databasen.
+SHA-256 for databasen i backuppen matchede den stoppede apps database.
+Gendan kun i et nyt, separat testmiljø, og kontrollér kilde, lager og Ingress;
+arkivkontrollen alene er ikke bevis for gendannelse.
+
 ### Før en godkendt HTTPS-loginprøve
 
 Previewet bag Supervisor Ingress er **stadig uden passkeys**. Browseren
