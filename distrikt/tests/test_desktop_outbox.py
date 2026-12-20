@@ -276,6 +276,34 @@ class DesktopOutboxTests(unittest.TestCase):
         loan = self.issue(self.cards[1])
         self.assertEqual(self.store.active_loan(self.cards[1])["id"], loan)
 
+    def test_f33_restart_keeps_reserved_card_out_of_offline_paper_issue(self):
+        paper, reserved, unresolved = self.cards
+        self.store.mutate("folder.set", {"ids": self.cards, "in_folder": True})
+        self.fixture(ownership=("desktop", "reserved", "unresolved"))
+
+        # Only the Desktop opens again: no Portal process or transport is present.
+        self.store.close()
+        self.store = open_fixture(self.root)
+        before = {card: self.store.require("cards", card) for card in self.cards}
+        revision = self.store.revision
+        event_history = self.events()
+        for blocked in (reserved, unresolved):
+            with self.subTest(blocked=blocked):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.issue(blocked)
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.issue(paper, initial=False, additional_card_ids=[blocked])
+                self.assertEqual(self.store.revision, revision)
+                self.assertEqual(self.events(), event_history)
+                for card in self.cards:
+                    self.assertIsNone(self.store.active_loan(card))
+                    self.assertEqual(self.store.require("cards", card), before[card])
+
+        loan = self.issue(paper, initial=False)
+        self.assertEqual(self.store.active_loan(paper)["id"], loan)
+        self.assertIsNone(self.store.active_loan(reserved))
+        self.assertIsNone(self.store.active_loan(unresolved))
+
     def test_jcs_and_exact_schema_direction(self):
         self.fixture(self.cards)
         self.assertEqual(canonical({"z":-0.0,"a":[1e-7,55.1234,1e20]}),
