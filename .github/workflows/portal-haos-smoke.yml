@@ -20,6 +20,13 @@ on:
       - 'tests/integration/test_portal_private_rp_hop.py'
       - 'tests/integration/test_haos_beta1_supervisor_rehearsal.py'
       - 'scripts/check_haos_beta1_supervisor_rehearsal.py'
+      - 'scripts/stage_haos_portal_offline.py'
+      - 'scripts/stage_private_haos_desktop_transfer.py'
+      - 'scripts/private_haos_official_input.sh'
+      - 'scripts/private_haos_vm_boot_gate.py'
+      - 'tests/integration/test_portal_haos_offline_stage.py'
+      - 'tests/integration/test_private_haos_desktop_transfer.py'
+      - 'tests/integration/test_private_haos_vm_boot_gate.py'
       - 'scripts/stage_private_haos_beta10_upgrade.py'
       - 'scripts/haos_beta10_upgrade/**'
       - 'scripts/ltm2_v2_peer_process_probe.py'
@@ -422,6 +429,11 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          git fetch --no-tags --depth=1 origin 758afd7624f900f7bc08dfaaf5b908570cbbf150
+          test "$(git rev-parse FETCH_HEAD^{tree})" = 1f99b186e4c06cbc2c3170778587c69a1533de9d
+          command -v mke2fs
+          command -v debugfs
+          PYTHONPATH=tests/integration:. python3 -m unittest test_private_haos_desktop_transfer test_private_haos_vm_boot_gate -v
           python3 scripts/rehearse_haos_beta10_upgrade.py --private-fictional
           python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional --commit "$(git rev-parse HEAD)"
 
@@ -437,9 +449,13 @@ jobs:
           stage=
           proof_network=
           proof_scratch=
+          export_container=
+          capsule=
           browser_scratch=
           cleanup() {
             docker rm -f "$app" >/dev/null 2>&1 || true
+            if [ -n "$export_container" ]; then docker rm -f "$export_container" >/dev/null 2>&1 || true; fi
+            if [ -n "$capsule" ]; then rm -rf -- "$capsule"; fi
             if [ -n "$proof_network" ]; then docker network rm "$proof_network" >/dev/null 2>&1 || true; fi
             if [ -n "$proof_scratch" ]; then docker volume rm "$proof_scratch" >/dev/null 2>&1 || true; fi
             if [ -n "$browser_scratch" ]; then docker volume rm "$browser_scratch" >/dev/null 2>&1 || true; fi
@@ -465,6 +481,22 @@ jobs:
           printf '%s\n' '{"profile":"disabled","origin":""}' > "$temp/disabled.json"
           printf '%s\n' '{"profile":"fictional_auth_loopback","origin":"https://ltm-portal-fixture.test:9444"}' > "$temp/enabled.json"
           chmod 644 "$temp/disabled.json" "$temp/enabled.json"
+          author_image=ltm-haos-portal-app:ci
+          image_id="$(docker image inspect --format '{{.Id}}' "$author_image")"
+          docker image inspect "$author_image" > "$temp/portal-inspect.json"
+          export_container="$(docker create --network none "$author_image")"
+          docker export -o "$temp/portal-rootfs.tar" "$export_container"
+          docker rm "$export_container" >/dev/null
+          export_container=
+          rootfs_sha="$(sha256sum "$temp/portal-rootfs.tar" | cut -d' ' -f1)"
+          capsule="$(python3 -m scripts.stage_haos_portal_offline --private-fictional --app-stage "$stage" \
+            --rootfs "$temp/portal-rootfs.tar" --inspect "$temp/portal-inspect.json" --expected-revision "$(git rev-parse HEAD)" \
+            --expected-image-id "$image_id" --expected-rootfs-sha "$rootfs_sha")"
+          docker build --pull --network none -t ltm-haos-portal-offline:ci "$capsule"
+          offline="$(docker run --rm --network none --read-only --cap-drop ALL \
+            --mount "type=bind,source=$temp/disabled.json,target=/data/options.json,readonly" ltm-haos-portal-offline:ci)"
+          test "$offline" = 'Private Portal trial is disabled; no listener was opened.'
+          echo "Verified exact stopped Portal export, offline rebuild, and default-disabled startup. No artifact published or Supervisor installed."
           disabled="$(docker run --rm "${flags[@]}" --mount "type=bind,source=$temp/disabled.json,target=/data/options.json,readonly" ltm-haos-portal-app:ci)"
           test "$disabled" = 'Private Portal trial is disabled; no listener was opened.'
           if docker run --rm "${flags[@]}" --mount "type=bind,source=$temp/enabled.json,target=/data/options.json,readonly" ltm-haos-portal-app:ci; then exit 1; else test "$?" -eq 78; fi
