@@ -106,8 +106,14 @@ def create_preview_app(*, store=persistent_store):
     @app.get("/portal.js")
     def js():
         script = (FRONTEND / "portal.js").read_text(encoding="utf-8")
-        return Response(script.replace("fetch('/health',", "fetch('./health',"),
-                        media_type="text/javascript")
+        # The same Home Assistant Ingress session that served this page and its assets
+        # must authenticate its relative health request. Leave the standalone Portal
+        # script unchanged and never send credentials to a different origin.
+        original = "fetch('/health', {cache: 'no-store', credentials: 'omit',"
+        through_ingress = "fetch('./health', {cache: 'no-store', credentials: 'same-origin',"
+        if script.count(original) != 1:
+            raise RuntimeError("The HAOS preview health request needs updating")
+        return Response(script.replace(original, through_ingress, 1), media_type="text/javascript")
 
     return app
 
