@@ -2147,6 +2147,21 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     page.get_by_text("TEST-D66 Address 1",exact=True).wait_for()
                     self.assertFalse(page.locator("[data-front-view] canvas").is_visible())
                     self.assertFalse(page.get_by_role("button",name="Request date change").is_visible())
+                    card = page.get_by_role("button",name="View map · Territory D21-D")
+                    active_map = page.get_by_role("heading",name="Territory map · D21-D",exact=True)
+                    # Back returns to the list without ending the authenticated
+                    # session. Forward may move history but cannot restore IB.
+                    page.go_back(wait_until="commit")
+                    active_map.wait_for(state="hidden")
+                    card.wait_for()
+                    self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
+                    page.go_forward(wait_until="commit")
+                    self.assertFalse(active_map.is_visible())
+                    self.assertEqual(page.get_by_text("TEST-D66 Address 1",exact=True).count(),0)
+                    card.click()
+                    active_map.wait_for()
+                    page.get_by_role("button",name="Show S-12 back",exact=True).click()
+                    page.get_by_text("TEST-D66 Address 1",exact=True).wait_for()
                 # Exercise logout from a populated protected view, not only
                 # after enrollment when there is no sensitive UI to remove.
                 page.get_by_role("button",name="Sign out of the test").click()

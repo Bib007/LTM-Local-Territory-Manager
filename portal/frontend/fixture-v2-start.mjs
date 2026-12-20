@@ -24,7 +24,7 @@ if (root && /^[a-f0-9]{64}$/.test(pin ?? '')) {
         }};
     }
     mountPortalLogin(root, {
-      accountId:account_id, showMine:true, showAvailable:true, showMap:true, showActions:true,
+      accountId:account_id, showMine:true, showAvailable:true, showMap:true, showActions:true, mapBrowserBack:true,
       renderS12:renderS12Front, ...display,
       createReadyClient:async () => { const client = await makeClient(); await client.bootstrap(); return client; },
     });
