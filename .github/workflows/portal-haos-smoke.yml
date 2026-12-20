@@ -6,6 +6,9 @@ on:
       - 'portal/**'
       - 'scripts/stage_haos_fixture.py'
       - 'scripts/stage_haos_preview.py'
+      - 'scripts/stage_haos_v2_runtime_probe.py'
+      - 'scripts/ltm2_haos_private_runtime_probe.py'
+      - 'tests/integration/test_portal_haos_private_runtime_probe.py'
       - 'scripts/prepare_haos_private_preview.py'
       - 'scripts/stage_ltm2_private_test_pair.py'
       - 'scripts/stage_ltm2_candidate.py'
@@ -297,3 +300,49 @@ jobs:
           start
           test "$(fingerprint)" = "$initial"
           stop
+
+  private-runtime:
+    name: Verified isolated Portal runtime (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Build the exact private runtime image and boot real V2 on loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=
+          volume=
+          cleanup() {
+            if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+            if [ -n "$volume" ]; then docker volume rm "$volume" >/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$RUNNER_TEMP/ltm-haos-runtime-content.mjs"
+          stage="$(python3 -m scripts.stage_haos_v2_runtime_probe --private-fictional --bundle "$RUNNER_TEMP/ltm-haos-runtime-content.mjs")"
+          docker build --platform linux/${{ matrix.arch }} -t ltm-haos-private-runtime:ci "$stage"
+          test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-private-runtime:ci)" = "${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{.Config.User}}' ltm-haos-private-runtime:ci)" = '10001:10001'
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-private-runtime:ci)" = "$(git rev-parse HEAD)"
+          volume="$(docker volume create)"
+          docker run --rm --network none --read-only --cap-drop ALL --user 0:0 \
+            --mount "type=volume,source=$volume,target=/tmp" --entrypoint chmod ltm-haos-private-runtime:ci 1777 /tmp
+          result="$(docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 \
+            --mount "type=volume,source=$volume,target=/tmp" ltm-haos-private-runtime:ci)"
+          python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"portal_https":True,"desktop_invitation":True,"mode":"private-fictional-loopback","desktop_actions":"not_exercised","haos_installable":False,"passkey_sign_in_exercised":False,"paired_restart_exercised":False}' "$result"
+          echo "Private active Portal started and served its verified HTTPS shell; no Supervisor or device login was run."

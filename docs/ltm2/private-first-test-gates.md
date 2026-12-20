@@ -90,6 +90,34 @@ Når der findes én HAOS-kandidat, prøves dens faktiske origin og RP ID uden
 certifikatadvarsel på Mac og iPhone, derefter invitation, adgangsnøgle og
 aflevering med Desktop-bekræftelse. Den tidligere A61-prøve skal ikke køres om.
 
+## Kør den aktive Portal fra et HAOS-formet CI-image
+
+H44 bygger et separat privat prøveimage fra V2-arkivet og det tilhørende
+browserbundt på amd64 og arm64. Det kører som UID 10001, uden netværk uden
+for containerens loopback, uden værtsport og uden Supervisor-API eller
+Ingress. Prøven starter den rigtige V2-Portal med særskilt verificeret HTTPS,
+binder en fiktiv Desktop-forbindelse via eksisterende mTLS og læser den
+rigtige loginside og dens ressourcer. Den sammenholder descriptor med
+launcherens pin, afviser forkert adresse og udskriver hverken pin eller
+invitation. En probe uden kortændringer kan ikke rapportere godkendt synk.
+
+Dette image er fortsat ingen installerbar HAOS-app. Den aktive prøve bruger
+kun det eksisterende midlertidige 2.0-lager og har ingen forbindelse til
+den særskilte lagerprøve eller rigtige data i /data. En browser iPhone-prøve
+er ikke kørt i imaget. De særskilte Chromium-prøver dækker adgangsnøglen og
+kortændringerne.
+
+**Næste tekniske forbindelse:** Lad en særskilt, app-ejet HAOS-runtimeejer
+forvalte en fast, privat /data-slot. Runtimeejeren skal kunne åbne en
+eksisterende, eksakt parret v2-identitet med sammenhørende database og
+D21-guard, verificere ejerskab/inode og afvise uafklarede pending-markører.
+Den må ikke automatisk adoptere et tidligere slot eller kopiere en
+midlertidig fixture til drift. En frisk, eksakt mTLS-bundet Desktop-attest
+skal kunne verificeres efter genstart, uden at Portal åbner Desktop-databasen
+eller forlænger en gammel attest. Først derefter kan Portal aktiveres på den
+godkendte særskilte HTTPS-adresse. Bevar den eksisterende SyntheticInbox-
+og loopback-afgrænsning for udviklerprøven.
+
 ## Første samlede loginprøve: hvad der skal bevises
 
 - Brug fiktive data i en særskilt app på den eksisterende HAOS, når
