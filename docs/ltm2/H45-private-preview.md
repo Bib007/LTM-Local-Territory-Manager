@@ -59,8 +59,20 @@ Manifestet vælger kold backup, så Supervisor stopper den fiktive app før
 kopiering af dens SQLite-lager. En fuld backup i en separat ARM-test-VM
 med Supervisor 2026.12.4 indeholdt både den lokale appkilde og databasen.
 SHA-256 for databasen i backuppen matchede den stoppede apps database.
-Gendan kun i et nyt, separat testmiljø, og kontrollér kilde, lager og Ingress;
+Gendan kun i et nyt, separat testmiljø, og kontrollér kilde, lager og status;
 arkivkontrollen alene er ikke bevis for gendannelse.
+
+Den fulde native prøve blev gennemført på HAOS 18.4/ARM64 i UTM og
+Supervisor 2026.12.4. En separat gendannelses-VM modtog den verificerede
+fulde backup. Før rettelsen gendannede Supervisor de rigtige SQLite-bytes,
+men ændrede ejer og filtilstand, så appen nægtede at starte. Med
+[#366](https://github.com/Bib007/LTM-Local-Territory-Manager/pull/366) kom
+kandidatens egen kilde og den byteidentiske database tilbage via en fuld,
+kold Supervisor-backup (`780070b5`). Første normale start genskabte
+automatisk private filrettigheder og returnerede sundhedsstatus OK.
+Tidligere normal stop, automatisk kold backup og vagthund blev prøvet i
+den oprindelige fiktive VM. Ingen af resultaterne omfatter Portal-login,
+fysisk mobil, IB eller gendannelse af rigtige data.
 
 ### Før en godkendt HTTPS-loginprøve
 
@@ -117,7 +129,8 @@ certifikatvalidering. Der er fortsat ingen forbindelse fra din fysiske
 iPhone, Android eller HAOS via denne CLI. Til den samlede HAOS-brugerprøve
 mangler stadig en godkendt privat adgangsvej med en dedikeret origin,
 et certifikat enhederne allerede stoler på eller en særskilt aftale om
-enhedstillid, og en test af den faktiske Supervisor-installation.
+enhedstillid, og en separat prøve af Portal-login og synkronisering på den faktiske testinstallation.
+Se [kriterierne for loginprøven](private-first-test-gates.md#første-samlede-loginprøve-hvad-der-skal-bevises).
 
 ### To adskilte prøver fra samme commit
 
