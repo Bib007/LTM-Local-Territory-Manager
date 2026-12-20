@@ -80,6 +80,39 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def change(self,session,base,action,data):
         return self.value('/api/mutate',{'action':action,'data':data,'profile_snapshot':base['profile']['snapshot'],'include_state':True},session)
+    def test_f32_unpaired_portal_keeps_local_publisher_accounts_separate(self):
+        def setup_state():
+            return self.state(self.admin)
+
+        for mode in ('disabled','setup'):
+            if mode=='setup':
+                self.change(self.admin,setup_state(),'portal.setup.enable',{})
+                # A successful manual availability check is not a paired account authority.
+                self.server.portal_transport_probe=lambda: True
+                self.assertEqual(self.value('/api/portal/connection-test',{},self.admin)['result'],
+                                 {'transport':'verified'})
+            fresh=setup_state()
+            self.assertEqual(fresh['settings']['portal_setup']['state'],mode)
+            self.assertNotIn('portal_accounts',fresh['settings'])
+            name='Fiktiv lokal '+mode
+            saved=self.change(self.admin,fresh,'publisher.save',{'name':name,'group':'Testgruppe'})
+            ident=saved['result']['id']
+            row=next(row for row in setup_state()['publishers'] if row['id']==ident)
+            self.assertEqual(row['name'],name)
+            self.assertNotIn('email',row)
+            self.assertFalse(any(key.startswith('portal_') for key in row))
+            before=self.store.revision
+            for action, data in (
+                ('publisher.save',{'id':ident,'name':'Må ikke gemmes','portal_email':'fixture@example.invalid'}),
+                ('portal.account.invite',{'publisher_id':ident}),
+                ('portal.account.disable',{'publisher_id':ident}),
+            ):
+                with self.subTest(mode=mode, action=action),self.assertRaises(urllib.error.HTTPError) as denied:
+                    self.change(self.admin,setup_state(),action,data)
+                self.assertEqual(denied.exception.code,403)
+            self.assertEqual(self.store.revision,before)
+            self.assertEqual(self.store.require('publishers',ident)['name'],name)
+
     def test_f31_portal_opt_in_requires_admin_and_only_changes_local_setup(self):
         admin = self.state(self.admin)
         self.assertEqual(admin['settings']['portal_setup'], {'state': 'disabled'})

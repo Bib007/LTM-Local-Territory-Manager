@@ -19,6 +19,18 @@ class PublisherImportTests(unittest.TestCase):
     def apply(self,p,confirm='IMPORTÉR GRUPPER'):return self.s.mutate('setup.publisher-import.apply',{'token':p['token'],'confirm':confirm})
     def person(self,name,**values):return self.s.mutate('publisher.save',{'name':name,**values})['id']
 
+    def test_local_save_is_independent_of_portal_account_fields(self):
+        ident=self.person('Fiktiv uden portal')
+        before=deepcopy(self.s.all('publishers'))
+        revision=self.s.revision
+        for fields in ({'email':'fictional@example.invalid'},
+                       {'account_id':'fictional-link'},
+                       {'portal_email':'fictional@example.invalid','portal_enabled':True}):
+            with self.subTest(fields=sorted(fields)), self.assertRaises(PermissionError):
+                self.s.mutate('publisher.save',{'id':ident,'name':'Må ikke gemmes',**fields})
+            self.assertEqual(self.s.all('publishers'),before)
+            self.assertEqual(self.s.revision,revision)
+
     def test_blank_excel_uses_named_text_sheet_and_shared_bounded_parser(self):
         rows=read_rows({'name':'fiktiv.xlsx','content':base64.b64encode(template_xlsx()).decode()},sheet_name='Forkyndere')
         self.assertEqual(rows,[(1,['navn','tjenestegruppe','gruppefunktion','pioner'])])
