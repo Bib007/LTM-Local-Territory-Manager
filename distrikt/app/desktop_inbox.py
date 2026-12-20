@@ -235,6 +235,45 @@ def _check_ib_submission(db, event):
     require(len(history) == 1 and history[0]["event_type"] == "digital.claim")
 
 
+def pending_ib_reviews(store, accounts, token, *, limit=25):
+    """Read the next pending cases in an upgraded synthetic Desktop fixture.
+
+    Local administrator only; this deliberately has no server or Portal route.
+    The review binding is for the existing exact-case decision operation.
+    """
+    from profile_accounts import ProfileAccounts
+    import desktop_ib_sync as ib
+    require(type(limit) is int and 1 <= limit <= 50)
+    require(type(accounts) is ProfileAccounts and accounts.root.resolve() == store.root.resolve())
+    owner = store._desktop_outbox
+    require(type(owner) is DesktopOutbox)
+    with accounts.authorized_session(token) as actor:
+        require({"users.manage", "roles.manage", "ib.edit"} <= actor["permissions"])
+        with owner.lock:
+            current = owner.verify()
+            require(current["contract_version"] == "2.0.0" and ib.enabled(owner.db))
+            pending = owner.db.execute("""
+                SELECT c.case_id,i.envelope FROM main.d66_ib_cases c
+                JOIN main.d23_inbox i ON i.sequence=c.sequence
+                WHERE c.result_event_id IS NULL ORDER BY c.sequence LIMIT ?
+            """, (limit,)).fetchall()
+            cases = []
+            for case_id, raw in pending:
+                original = json.loads(raw)
+                kind, payload = original["event_type"], original["payload"]
+                require(kind in IB_REQUESTS - {"ib.address.report"} and case_id == payload["case_id"])
+                projection = ib.verify_scope(owner.db,original,ib.scope_for_case(owner.db,case_id))
+                row = {"case_id":case_id,"request_event_id":original["event_id"],
+                       "request_payload_sha256":original["payload_sha256"],
+                       "kind":kind,"territory_number":projection["card"]["base"]["number"]}
+                if kind == "ib.note.request":
+                    row.update(note=payload["note"],proposed_date=payload["ib_date"])
+                elif kind == "ib.date.request":
+                    row["proposed_date"]=payload["new_date"]
+                cases.append(row)
+            return cases
+
+
 def reject_ib_note(store, accounts, token, *, case_id, request_event_id, request_payload_sha256):
     return decide_ib_case(store,accounts,token,case_id=case_id,request_event_id=request_event_id,
                           request_payload_sha256=request_payload_sha256,approve=False,note_only=True)
