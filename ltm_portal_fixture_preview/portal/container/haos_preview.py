@@ -162,11 +162,32 @@ def create_preview_app(*, store=persistent_store, rehearsal=False):
         source = source.replace('src="/portal.js"', 'src="./portal.js"')
         source = source.replace('<main class="frame content">', '''<main class="frame content">
       <aside class="panel">HAOS-prøve: fiktive data. Kun visning gennem Home Assistant.
-      Intet Portal-login, ingen kortdata og ingen synkronisering.</aside>''')
+      Intet Portal-login, ingen rigtige kortdata og ingen synkronisering.</aside>''')
         if rehearsal:
             source = source.replace("HAOS-prøve: fiktive data.",
                                     "HAOS-prøve: fiktivt 2.0-lager uden parring.", 1)
+        else:
+            source = source.replace('</head>',
+                '<script type="module" src="./haos-preview-cards.mjs"></script></head>', 1)
+            source = source.replace('<div class="panels">', '''
+    <section id="haos-test-cards" class="panel" aria-labelledby="haos-test-title" hidden>
+      <h2 id="haos-test-title"></h2>
+      <p data-intro></p>
+      <fieldset class="haos-preview-card-list"><legend></legend></fieldset>
+      <p data-empty></p>
+      <figure id="haos-example-map" class="haos-preview-card" aria-live="polite" hidden>
+        <figcaption></figcaption>
+        <svg viewBox="0 0 240 175" role="img"><path></path></svg>
+      </figure>
+      <button type="button" data-close hidden></button>
+    </section>
+    <div class="panels">''', 1)
         return HTMLResponse(source)
+
+    if not rehearsal:
+        @app.get("/haos-preview-cards.mjs")
+        def cards_script():
+            return FileResponse(FRONTEND / "haos-preview-cards.mjs", media_type="text/javascript")
 
     @app.get("/portal.css")
     def css():

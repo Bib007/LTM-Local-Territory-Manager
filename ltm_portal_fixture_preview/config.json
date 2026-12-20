@@ -1,7 +1,7 @@
 {
   "name": "LTM Portal HAOS-test",
-  "description": "Fiktiv installationsprøve: forside via Home Assistant, uden login eller synkronisering",
-  "version": "0.1.0",
+  "description": "Fiktiv installationsprøve med tre kortskitser, uden login eller synkronisering",
+  "version": "0.1.1",
   "slug": "ltm_portal_fixture_preview",
   "arch": [
     "amd64",
