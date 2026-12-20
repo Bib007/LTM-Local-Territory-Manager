@@ -1,5 +1,5 @@
 """Supervisor-only, persistent fictional preview; never serves Portal authentication."""
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 import os
 from pathlib import Path
 import stat
@@ -23,8 +23,56 @@ HEADERS = {
 }
 
 
+def _recover_supervisor_fixture(top, flags, uid, gid):
+    """Restore ownership only for the exact closed, private fictional store layout."""
+    owner = (os.getuid(), os.getgid())
+    with ExitStack() as opened:
+        def checked(parent, name, *, directory):
+            def valid(info):
+                mode = stat.S_IMODE(info.st_mode)
+                if (info.st_uid, info.st_gid) != owner:
+                    return False
+                if directory:
+                    return stat.S_ISDIR(info.st_mode) and mode == 0o700
+                return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and mode in (0o600, 0o644))
+
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not valid(info):
+                raise ValueError("Unexpected HAOS restored fixture entry")
+            entry_flags = flags if directory else os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(name, entry_flags, dir_fd=parent)
+            opened.callback(os.close, fd)
+            actual = os.fstat(fd)
+            if not valid(actual) or (info.st_dev, info.st_ino) != (actual.st_dev, actual.st_ino):
+                raise ValueError("Changed HAOS restored fixture entry")
+            return fd
+
+        home = checked(top, HOME, directory=True)
+        if set(os.listdir(home)) != {".ltm-portal-synthetic"}:
+            raise ValueError("Unexpected HAOS restored fixture home")
+        store = checked(home, ".ltm-portal-synthetic", directory=True)
+        if set(os.listdir(store)) != {SLOT}:
+            raise ValueError("Unexpected HAOS restored fixture store")
+        slot = checked(store, SLOT, directory=True)
+        if set(os.listdir(slot)) != {".service.lock", "portal.sqlite3"}:
+            raise ValueError("Expected a cold HAOS fixture backup")
+        lock = checked(slot, ".service.lock", directory=False)
+        db = checked(slot, "portal.sqlite3", directory=False)
+        if (os.fstat(lock).st_size != 0 or not 100 <= os.fstat(db).st_size <= 16 * 1024 * 1024
+                or os.pread(db, 16, 0) != b"SQLite format 3\x00"):
+            raise ValueError("Unexpected HAOS restored fixture files")
+        # No writes to the database. Validate every descriptor before changing
+        # anything, tighten modes while root owns the files, then drop ownership
+        # from the leaves up. The regular unprivileged store validates the DB.
+        for fd in (lock, db):
+            os.fchmod(fd, 0o600)
+        for fd in (lock, db, slot, store, home):
+            os.fchown(fd, uid, gid)
+
+
 def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
-    """Prepare only a newly created child of this app's private Supervisor volume."""
+    """Prepare this app's private volume before dropping privileges."""
     flags = os.O_DIRECTORY | os.O_NOFOLLOW
     top = os.open(parent, flags)
     try:
@@ -49,8 +97,16 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID):
                 if (info.st_uid, info.st_gid) != (uid, gid):
                     os.fchown(fd, uid, gid)
             info = os.fstat(fd)
-            if (info.st_uid, info.st_gid) != (uid, gid) or stat.S_IMODE(info.st_mode) != 0o700:
-                raise ValueError("Existing fixture home is not private or app-owned")
+            if (info.st_uid, info.st_gid) == (uid, gid) and stat.S_IMODE(info.st_mode) == 0o700:
+                return
+            # Supervisor's cold restore may normalize ownership to root and
+            # regular file modes to 0644. Never adopt arbitrary existing paths.
+            if (not created and os.getuid() == 0
+                    and (info.st_uid, info.st_gid) == (0, 0)
+                    and stat.S_IMODE(info.st_mode) == 0o700):
+                _recover_supervisor_fixture(top, flags, uid, gid)
+                return
+            raise ValueError("Existing fixture home is not private or app-owned")
         finally:
             os.close(fd)
     finally:

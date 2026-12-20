@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from portal import storage
 from portal.container.haos_preview import (HOME, INGRESS_PEER, create_preview_app,
-                                           initialize_private_home)
+                                           _recover_supervisor_fixture, initialize_private_home)
 from test_portal_haos_smoke import request
 from haos_preview_restore_probe import load_fixture, restore
 
@@ -61,6 +61,50 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
             initialize_private_home(root, uid, gid)
             initialize_private_home(root, uid, gid)
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
+
+    def test_supervisor_restore_metadata_normalization_is_narrow(self):
+        for variant in ("native", "wal", "symlink", "hardlink", "mode", "invalid-db"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as work:
+                volume = Path(work)
+                home = volume / HOME
+                store = home / ".ltm-portal-synthetic"
+                slot = store / "haos-preview"
+                for directory in (home, store, slot):
+                    directory.mkdir(0o700)
+                with closing(sqlite3.connect(slot / "portal.sqlite3")) as db:
+                    db.execute("CREATE TABLE rehearsal(id)")
+                original = (slot / "portal.sqlite3").read_bytes()
+                if variant == "invalid-db":
+                    (slot / "portal.sqlite3").write_bytes(b"not sqlite")
+                lock = slot / ".service.lock"
+                outside = volume / "outside"
+                outside.touch(mode=0o644)
+                if variant == "symlink":
+                    lock.symlink_to(outside)
+                elif variant == "hardlink":
+                    lock.hardlink_to(outside)
+                else:
+                    lock.touch(mode=0o644)
+                (slot / "portal.sqlite3").chmod(0o644)
+                if variant == "wal":
+                    (slot / "portal.sqlite3-wal").touch()
+                if variant == "mode":
+                    store.chmod(0o755)
+                flags = os.O_DIRECTORY | os.O_NOFOLLOW
+                top = os.open(volume, flags)
+                try:
+                    if variant == "native":
+                        _recover_supervisor_fixture(top, flags, os.getuid(), os.getgid())
+                        self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+                        self.assertEqual((slot / "portal.sqlite3").stat().st_mode & 0o777, 0o600)
+                        self.assertEqual((slot / "portal.sqlite3").read_bytes(), original)
+                    else:
+                        with self.assertRaises((ValueError, OSError)):
+                            _recover_supervisor_fixture(top, flags, os.getuid(), os.getgid())
+                        self.assertEqual((slot / "portal.sqlite3").stat().st_mode & 0o777, 0o644)
+                    self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
+                finally:
+                    os.close(top)
 
     def test_disposable_restore_reopens_in_a_distinct_store(self):
         def in_store(root):
