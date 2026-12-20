@@ -225,3 +225,19 @@ matching success, the same validated Supervisor info fields used by
 ordinary readiness. No JSON, a missing container, or a non-running
 container are failures with distinct observations. The tests use fake
 console output only. No app is discovered, installed, started, or built.
+
+
+### Separately approved cloud bootstrap
+
+Actual offline run [50670784683](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/50670784683)
+saw the Supervisor container running but confirmed that the CLI container
+was absent. It stopped before querying info. The separate owner-approved
+`haos-cloud-downloads-opt-in` mode allows normal component downloads from
+a disposable, GitHub-hosted guest. It uses the same pinned HAOS input and
+strict version evidence, without host port forwarding, guest mounts,
+production configuration, tokens, or real user data. The runner bounds
+QEMU's IPv4 egress to web downloads, NTP and its DNS resolver, rejects
+private destinations except DNS to the resolver, and blocks IPv6 egress.
+QEMU runs under a separate unprivileged user with a clean environment.
+Only a structured guest CLI response counts. This check is not installation,
+app discovery or upgrade proof; other labels remain offline.

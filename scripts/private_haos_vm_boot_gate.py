@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in amd64 offline HAOS boot gate. Never provisions, downloads or claims a passed upgrade."""
+"""Opt-in amd64 HAOS boot probe. The default has no network; never claims a passed upgrade."""
 import argparse
 from hashlib import file_digest, sha256
 import lzma
@@ -36,10 +36,12 @@ def clean(path, expected):
     return path.resolve()
 
 
-def argv(qemu, disks, rom, nvram):
+def argv(qemu, disks, rom, nvram, *, cloud_downloads=False):
+    net = (["-netdev", "user,id=public_downloads,ipv6=off", "-device",
+            "virtio-net-pci,netdev=public_downloads"] if cloud_downloads else ["-net", "none"])
     return [qemu, "-no-user-config", "-nodefaults", "-machine", "q35", "-accel", "tcg,thread=multi",
             "-m", "4096", "-smp", "2", "-display", "none", "-serial", "stdio", "-monitor", "none",
-            "-net", "none", "-no-reboot", "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={rom}",
+            *net, "-no-reboot", "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={rom}",
             "-drive", f"if=pflash,unit=1,format=raw,file={nvram}",
             "-device", "virtio-scsi-pci", "-drive",
             f"file={disks},if=none,id=haos,format=qcow2,snapshot=on", "-device", "scsi-hd,drive=haos"]
@@ -154,8 +156,9 @@ SERVICE_STATES = frozenset(("active", "inactive", "failed", "activating", "deact
 
 
 def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
-                    official_console=False, clock=monotonic, retry_seconds=15, timeout=240):
+                    official_console=False, clock=monotonic, retry_seconds=15, timeout=240, cloud_downloads=False):
     deadline = clock() + timeout
+    max_requests = 24 if cloud_downloads else 6
     progress = {"kernel_seen": False, "init_seen": False, "login_prompt_seen": False,
                 "cli_prompt_seen": False, "shell_prompt_seen": False, "password_prompt_seen": False,
                 "local_login_requested": False, "info_commands": 0, "json_replies": 0,
@@ -179,7 +182,7 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                             if progress["local_login_requested"]:
                                 progress["terminal"] = "returned_to_login"
                                 raise RuntimeError("The isolated guest returned to the local login prompt")
-                            guest.stdin.write(b"root\n")
+                            guest.stdin.write(b"root\r" if cloud_downloads else b"root\n")
                             guest.stdin.flush()
                             serial.clear()
                             progress["local_login_requested"] = True
@@ -195,9 +198,9 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                         progress["shell_prompt_seen"] |= local
                         requests = progress["info_commands"]
                         if (cli or local) and clock() >= next_request and (
-                                requests == 0 or official_console and requests < 6):
+                                requests == 0 or official_console and requests < max_requests):
                             if local:
-                                guest.stdin.write(ROOT_INFO_COMMAND)
+                                guest.stdin.write(CLI_CONTAINER_INFO if cloud_downloads else ROOT_INFO_COMMAND)
                                 progress["root_info_commands"] += 1
                             else:
                                 guest.stdin.write(CLI_OFFICIAL_INFO_COMMAND if official_console else b"info --raw-json\n")
@@ -207,7 +210,7 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                             progress["info_commands"] += 1
                             next_request = clock() + retry_seconds
                 wait_until = deadline
-                if official_console and serial.pending and progress["info_commands"] < 6 and clock() < next_request:
+                if official_console and serial.pending and progress["info_commands"] < max_requests and clock() < next_request:
                     wait_until = min(wait_until, next_request)
                 if not select.select(timeout=max(0, wait_until - clock())):
                     continue
@@ -230,7 +233,7 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                 progress["terminal"] = "deadline"
             if observe_stock:
                 raise RuntimeError("No matching HAOS kernel and init on the offline guest console")
-            raise RuntimeError("No matching successful Supervisor info on the offline guest console")
+            raise RuntimeError("No matching successful Supervisor info on the isolated guest console")
         finally:
             progress["exit_before_cleanup"] = guest.poll()
             try:
@@ -243,7 +246,7 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
             finally:
                 progress["exit_after_cleanup"] = guest.poll()
                 if official_console:
-                    print(json.dumps({"offline_guest_diagnostics": progress}, sort_keys=True), flush=True)
+                    print(json.dumps({("cloud_guest_diagnostics" if cloud_downloads else "offline_guest_diagnostics"): progress}, sort_keys=True), flush=True)
 
 
 
@@ -474,7 +477,10 @@ def wait_container_cli(command, scratch, *, clock=monotonic, timeout=430):
     return {**probe.obs, "root_shell_seen": shell_seen}, probe.result
 
 
-def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False, container_cli_only=False):
+def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_variables, *, expected_haos=None, observe_stock=False, official_console=False, serial_transport_only=False, container_cli_only=False, cloud_downloads=False):
+    if cloud_downloads and not (official_console and expected_haos == OFFICIAL_FULL_OS and
+                                not (serial_transport_only or container_cli_only or observe_stock)):
+        raise ValueError("Cloud downloads require the pinned official full probe")
     status = capabilities()
     if status["architecture"] != "x86_64" or not all(status["qemu"].values()):
         raise RuntimeError("Need amd64 and local qemu-system-x86_64 plus qemu-img; no installs attempted")
@@ -490,7 +496,7 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
         nvram = scratch / "nvram.fd"
         shutil.copyfile(vars_template, nvram)
         try:
-            command = argv(status["qemu"]["qemu-system-x86_64"], disk, rom, nvram)
+            command = argv(status["qemu"]["qemu-system-x86_64"], disk, rom, nvram, cloud_downloads=cloud_downloads)
             if container_cli_only:
                 if not official_console or serial_transport_only:
                     raise ValueError("Container/CLI probe requires the official image and its separate opt-in")
@@ -518,11 +524,13 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
                 return
             if expected_haos is not None:
                 report = wait_supervisor(command, scratch, expected_haos=expected_haos,
-                                         official_console=official_console, timeout=430 if official_console else 240)
+                                         official_console=official_console,
+                                         timeout=550 if cloud_downloads else 430 if official_console else 240,
+                                         retry_seconds=22 if cloud_downloads else 15, cloud_downloads=cloud_downloads)
                 if official_console and report["homeassistant"] != OFFICIAL_FULL_CORE:
                     raise RuntimeError("Unexpected Core version in the official full guest")
                 print(json.dumps({"guest_supervisor_info_ok": True, **report,
-                                  "no_network": True, "upgrade_tested": False}, sort_keys=True))
+                                  "no_network": not cloud_downloads, "upgrade_tested": False}, sort_keys=True))
                 return
             subprocess.run(command, cwd=scratch, timeout=240, check=True)
         finally:
@@ -531,7 +539,7 @@ def boot(disk, expected_disk, firmware, expected_firmware, variables, expected_v
 
 
 def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha, *,
-                       serial_transport_only=False, container_cli_only=False):
+                       serial_transport_only=False, container_cli_only=False, cloud_downloads=False):
     # Automatic local-console entry is never accepted for an arbitrary disk.
     # Prove the exact compressed official input before asking QEMU to launch.
     if not all(capabilities()["qemu"].values()):
@@ -551,7 +559,7 @@ def boot_official_full(archive, firmware, firmware_sha, variables, variables_sha
         disk.chmod(0o400)
         boot(disk, checksum.hexdigest(), firmware, firmware_sha, variables, variables_sha,
              expected_haos=OFFICIAL_FULL_OS, official_console=True, serial_transport_only=serial_transport_only,
-             container_cli_only=container_cli_only)
+             container_cli_only=container_cli_only, cloud_downloads=cloud_downloads)
 
 
 if __name__ == "__main__":
@@ -576,13 +584,15 @@ if __name__ == "__main__":
                           help="Only test the fixed local CR marker and separate read-only unit queries")
     official_mode.add_argument("--probe-container-cli", action="store_true",
                                help="Read only the two exact local container states and non-interactive CLI info")
+    official_mode.add_argument("--probe-cloud-downloads", action="store_true",
+                               help="Explicit cloud-only opt-in for normal component downloads; never forwards ports")
     args = cli.parse_args()
     if args.action == "capabilities":
         print(json.dumps(capabilities(), sort_keys=True))
     elif args.action == "boot-official-full":
         boot_official_full(args.archive, args.firmware, args.firmware_sha256,
                            args.variables, args.variables_sha256, serial_transport_only=args.probe_serial_transport,
-                           container_cli_only=args.probe_container_cli)
+                           container_cli_only=args.probe_container_cli, cloud_downloads=args.probe_cloud_downloads)
     else:
         boot(args.disk, args.disk_sha256, args.firmware, args.firmware_sha256,
              args.variables, args.variables_sha256, expected_haos=args.expected_haos, observe_stock=args.observe_stock)
