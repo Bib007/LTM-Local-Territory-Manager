@@ -9,7 +9,7 @@ certifikater eller backups.
 | Computer | Lokal HTTPS, Desktop-invitation, passkey, S-12 og tre kortændringer til Desktop. | En rigtig operatørs oplevelse og forhold uden for Chromium. |
 | HAOS-status | Verificeret på en isoleret ARM64 HAOS-VM: Supervisor fandt og byggede appen, Ingress viste status, og genstart, vagthund og gendannelse bevarede det fiktive lager. | Gentag for den næste kandidat. Statusappen har ikke Portal-login, IB eller synkronisering. |
 | HAOS Portal-login | Ikke en del af statusappen. | Beslut særskilt intern HTTPS-adresse og tillid på testenheder; test derefter Portal-login og synkronisering på det samlede miljø. |
-| iPhone og Android | Ingen fysisk passkey- eller telefonprøve er godkendt endnu. | Brug samme eksakte kandidat, kontrollér enhedens certifikattillid og følg [mobil-tjeklisten](E67-mobile-check.md). |
+| iPhone og Android | Ejeren bekræftede 11. december, at den separate A61-prototype virkede fysisk på Mac og iPhone over lokalt HTTPS, inklusive passkey. | Gentag ikke A61-prøven som en forudsætning. Prøv den samlede HAOS/Portal-kandidat på de relevante enheder, og brug [mobil-tjeklisten](E67-mobile-check.md). Android og den samlede kandidat er ikke dækket af A61-resultatet. |
 
 ## Hold Supervisor-status og telefonadgang adskilt
 
