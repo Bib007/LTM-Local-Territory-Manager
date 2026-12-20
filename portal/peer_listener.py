@@ -47,14 +47,14 @@ class LocalListenerConfig:
     admin_public_key: Ed25519PublicKey
 
 
-def _validator(contract_version="1.0.0"):
+def _validator(contract_version="1.0.0", *, definition="request"):
     from .contract_version import directory
     folder = Path(__file__).resolve().parents[1] / "shared/contracts" / directory(contract_version)
     messages, events = [json.loads((folder / name).read_text(encoding="utf-8"))
                         for name in ("messages.schema.json", "events.schema.json")]
     registry = Registry().with_resources((s["$id"], Resource.from_contents(s))
                                          for s in (messages, events))
-    return Draft202012Validator({"$ref": messages["$id"] + "#/$defs/request"},
+    return Draft202012Validator({"$ref": messages["$id"] + "#/$defs/" + definition},
                                 registry=registry, format_checker=FormatChecker())
 
 
@@ -83,6 +83,10 @@ def _reply(connection, sock, status, payload=None):
 
 
 class _Handler(socketserver.BaseRequestHandler):
+    contract_version = "1.0.0"
+    post_routes = POST_ROUTES
+    get_routes = GET_ROUTES
+
     def handle(self):
         sock = self.request
         http = h11.Connection(h11.SERVER, max_incomplete_event_size=MAX_HEADER)
@@ -108,8 +112,8 @@ class _Handler(socketserver.BaseRequestHandler):
                             return
                         if any(k in (b"expect", b"upgrade") for k, _ in event.headers):
                             return
-                        if not ((event.method == b"POST" and event.target in POST_ROUTES)
-                                or (event.method == b"GET" and event.target in GET_ROUTES)):
+                        if not ((event.method == b"POST" and event.target in self.post_routes)
+                                or (event.method == b"GET" and event.target in self.get_routes)):
                             _reply(http, sock, 404)
                             return
                     elif isinstance(event, h11.Data):
@@ -148,7 +152,7 @@ class _Handler(socketserver.BaseRequestHandler):
                                  parse_constant=_invalid_constant)
             if not isinstance(message, dict):
                 raise ValueError("Invalid request")
-            if message.get("contract_version") != "1.0.0":
+            if message.get("contract_version") != self.contract_version:
                 _reply(http, sock, 400)
                 return
             if (not self.server.validator.is_valid(message)
@@ -172,7 +176,7 @@ class _Handler(socketserver.BaseRequestHandler):
             # No production provider or mutation handler in D19.
             code, status = "QUARANTINED", 503
         _reply(http, sock, status, {
-            "contract_version": "1.0.0",
+            "contract_version": self.contract_version,
             "request_id": message["request_id"],
             "operation_id": message["operation_id"],
             "endpoint": message["endpoint"],

@@ -118,6 +118,76 @@ eller forlænger en gammel attest. Først derefter kan Portal aktiveres på den
 godkendte særskilte HTTPS-adresse. Bevar den eksisterende SyntheticInbox-
 og loopback-afgrænsning for udviklerprøven.
 
+## A05 V2-forbindelsen på tværs af en procesgrænse
+
+Den private kildepakke indeholder en D19-prøve, der starter en særskilt
+Desktop-proces med sin egen fiktive peerregistrering og D20-journal.
+Desktop danner A05 V2-hello fra sin egen verificerede journal og sender
+den over mTLS til Portal på loopback. Portal læser ikke Desktops database,
+og Desktop får ikke adgang til Portals database. Begge ender afviser
+forkert rådighedsbevis: Desktop afviser et forkert Portal-fingeraftryk, og
+Portal afviser både en klient uden certifikat og en særskilt klientnøgle
+signeret af samme test-CA. En forkert epoke, payload-hash
+eller anden rute accepteres heller ikke.
+
+Den autentificerede hello får det lukkede A05-svar *QUARANTINED* uden
+domæneændring, kvittering eller ny autorisation. At Desktop har tre lokalt
+committede hændelser, betyder ikke, at Portal har modtaget dem. Der er
+ingen ny browseradgang, ændring af standard-D19 eller åbning på netværket.
+
+Næste nødvendige led ligger mellem D20 og D21. I den nuværende fiktive
+samme-maskine-prøve læser CommittedSource.capture Desktops committede
+journal lokalt via capture_synthetic_snapshot. Den giver guard-revision,
+prefix, aktuelt scope og oprindelig kort frist til de bevogtede D21-
+transaktioner. prepare_synthetic_exchange og committed_receipt binder
+også det konkrete batch og svaret til samme forsøg. På delt hardware kræves
+en verificerbar afsenderattest for den eksakte tilstand og det eksakte
+forsøg, med uafhængig G41-forankring af, at hverken Desktop eller Portal er
+gendannet til en ældre generation. Portal skal afvise et udløbet,
+erstattet eller frakoblet bevis under samme bevogtede commit. En rapporteret
+journalstatus i hello, et korrekt certifikat eller en ny forbindelse giver
+ikke denne autorisation.
+
+A05 V2 har felter til rapporteret journaltilstand og stream-position, men
+ingen godkendt, uafhængig restore-attest. En ny G41-kontrakt kræver en
+beslutning om, hvor en monoton generation og journalforankring kan holdes
+uden for begge installationers gendannelsesområde, og hvem der må
+forny den. Den kræver et versionsstyret bevisformat og en atomisk
+verifikations- og fencingregel. Den private prøve fortsætter derfor med
+det eksisterende transportformat og afviser synkronisering.
+
+H44 kører samme probe fra det aktive, staged containerimage på både
+amd64 og arm64 med netværk slået fra og kun skrivbar, midlertidig /tmp.
+Det beviser pakkeindhold og peer-transport i containeren, ikke overførsel
+af distriktshændelser, HAOS-installation eller adgang fra en anden enhed.
+
+### Fiktiv G41-prøve: en separat Portal-markør
+
+Den isolerede integrationstest fører en særskilt, synkroniseret markør
+uden for den mappe, der gendannes i prøven. Den angiver kun installation,
+epoke, stream, commit-id, revision, vandmærke og eksisterende hashes. Den
+bruger D21's eksakte committede mærke og kræver samme låseerhvervelse
+før og efter den lokale app-commit. Med den særskilte mappe uændret afvises
+en gendannet ældre database **og** dens lokale guard. Afbrydelse før
+app-skrivning eller mellem app-commit og den særskilte commit ender i
+karantæne. Genstart må ikke færdiggøre en tidligere pending markør.
+
+Prøven er ikke tilkoblet en Portal-rute eller app-start. Den beviser ikke
+strømsvigt, gendannelse af begge mapper samtidigt, Desktop-forankring,
+fencing på tværs af hosts eller en egnet placering på HAOS. Den genbruger
+det eksisterende lokale D21-bevis og tilfører ingen nye wire-formater.
+
+### Fiktiv G41-prøve: en separat Desktop-markør
+
+Den tilsvarende Desktop-prøve kræver en aktuel lokal administrator og
+den samme skrivebillet fra den bevogtede D20/D24-transaktion. Når kun den
+lokale Desktop-database, skrivejournal og kontrolfil erstattes af en ældre,
+internt gyldig kopi, afviser den uændrede, særskilte markør kopien.
+En afbrudt transaktion må hverken genoptages med den tidligere kopi eller
+den nyere kopi, og en anden skrivebillet må ikke afslutte den. Prøven
+åbner ingen tjeneste; den er ikke et bevis for samtidig gendannelse af
+begge maskiner og markørerne eller for automatiske afgørelser over net.
+
 ## Første samlede loginprøve: hvad der skal bevises
 
 - Brug fiktive data i en særskilt app på den eksisterende HAOS, når

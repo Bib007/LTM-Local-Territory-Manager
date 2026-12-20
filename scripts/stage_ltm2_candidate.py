@@ -15,6 +15,7 @@ TOP = ("LICENSE", "scripts/start_ltm2_fixture.py", "docs/ltm2/first-fixture.md",
        "portal/requirements.txt", "portal/package.json")
 V2_EXTRA = ("scripts/ltm2_fictional_desktop_store.py", "scripts/ltm2_fictional_sync_witness.py",
             "scripts/ltm2_fictional_desktop_receipt.py", "scripts/ltm2_haos_private_runtime_probe.py",
+            "scripts/ltm2_v2_peer_process_probe.py",
             "scripts/ltm2_v2_fictional_pair.py", "scripts/ltm2_v2_fictional_run.py",
             "scripts/ltm2_v2_fictional_seed.py", "scripts/ltm2_v2_fictional_workspace.py",
             "scripts/ltm2_v2_loopback.py", "scripts/preflight_ltm2_private_https.py",

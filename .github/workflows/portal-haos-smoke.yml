@@ -8,6 +8,9 @@ on:
       - 'scripts/stage_haos_preview.py'
       - 'scripts/stage_haos_v2_runtime_probe.py'
       - 'scripts/ltm2_haos_private_runtime_probe.py'
+      - 'scripts/ltm2_v2_peer_process_probe.py'
+      - 'scripts/ltm2_v2_fictional_certificates.py'
+      - 'tests/integration/test_portal_v2_peer_process_probe.py'
       - 'tests/integration/test_portal_haos_private_runtime_probe.py'
       - 'scripts/prepare_haos_private_preview.py'
       - 'scripts/stage_ltm2_private_test_pair.py'
@@ -346,3 +349,10 @@ jobs:
             --mount "type=volume,source=$volume,target=/tmp" ltm-haos-private-runtime:ci)"
           python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"portal_https":True,"desktop_invitation":True,"mode":"private-fictional-loopback","desktop_actions":"not_exercised","haos_installable":False,"passkey_sign_in_exercised":False,"paired_restart_exercised":False}' "$result"
           echo "Private active Portal started and served its verified HTTPS shell; no Supervisor or device login was run."
+          # Same verified staged image, fresh fictional processes; no host ports or network.
+          peer="$(docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 128 \
+            --mount "type=volume,source=$volume,target=/tmp" --entrypoint python ltm-haos-private-runtime:ci \
+            -m scripts.ltm2_v2_peer_process_probe --private-fictional)"
+          python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"committed_local_events":3,"paired_hello_received":True,"portal_client_pin_checked":True,"portal_domain_writes":False,"portal_pin_checked":True,"portal_required_client_certificate":True,"result":"QUARANTINED","separate_process":True,"sync_authorized":False}' "$peer"
+          echo "The image passed mutual peer authentication across processes; sync authority remained closed."
