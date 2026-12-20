@@ -164,20 +164,22 @@ Matching middleware info still requires every valid version field; seeing a
 prompt, partial fields or an OK envelope is not a pass. Neither the NIC
 settings nor the allowed guest commands changed.
 
-For the official-image local root prompt only, the readiness probe also
-records bounded read-only service observations. The exact [HAOS 18.4
-unit](https://github.com/home-assistant/operating-system/blob/18.4/buildroot-external/rootfs-overlay/usr/lib/systemd/system/haos-supervisor.service)
-uses `haos-supervisor.service`, depends on `docker.service` and names
-`hassio_supervisor`; the [upstream pinned version
-metadata](https://github.com/home-assistant/version/blob/e8c42efb54f4fe4b8cf579b1ca04bf54804957a0/stable.json)
-names the same amd64 Supervisor image and version 2026.12.0. The probe
-checks container state and exact-version/latest image presence only if
-Docker is active, then checks whether `ha` is available and the exit code
-of a 12-second `ha info --raw-json`. It never reports container IDs, raw
-command output, diagnostics from unrelated units or Docker metadata.
-An unconfirmed image is not equivalent to an absent image, and active
-Docker/Supervisor service states are not a successful info reply. Original
-no-network, no-upload and owner opt-in conditions are unchanged.
+The earlier long root diagnostic packet did not produce status markers
+or JSON in the real isolated guest; it did not establish unit state. The
+separate transport-only run #50667114225 subsequently confirmed a short
+CR-terminated marker and both Docker and Supervisor units active. It
+intentionally did not establish Supervisor info responsiveness.
+
+The default readiness path applies just that canonical Enter behavior:
+`timeout 15 ha info --raw-json` at the trusted documented root prompt or
+`info --raw-json` at `ha >`, each as one short line terminated by CR.
+The [installed CLI’s info
+command](https://github.com/home-assistant/cli/blob/5.6.0/cmd/info.go)
+uses the Supervisor [system info API](https://contributors.home-assistant.io/apps/supervisor-api/supervisor/#system).
+The original structured OS/Core/Supervisor/Docker requirements still
+apply; transport receipt, a command echo, an OK response with missing keys,
+or active services are not a pass. No long packet or optional unit reads
+are part of default readiness and neither owner label is changed.
 
 For the failed long-command experiment, `boot-official-full
 --probe-serial-transport` is a distinct optional **transport-only** check.

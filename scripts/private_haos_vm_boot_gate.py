@@ -8,7 +8,6 @@ from pathlib import Path
 import platform
 import re
 import selectors
-import shlex
 import shutil
 import stat
 import subprocess
@@ -146,52 +145,12 @@ class JsonReply:
         return supervisor_report(payload, expected_haos)
 
 
-# This packet is used only after the official-image local root login.
-# The same outer VM deadline still applies; every guest query also has a
-# short timeout. These are status reads only, never service mutations.
-_ROOT_STATUS_SCRIPT = (
-    "svc() { s=$(timeout 4 systemctl is-active \"$2\" 2>/dev/null); "
-    "case \"$s\" in active|inactive|failed|activating|deactivating|reloading|maintenance|refreshing) ;; "
-    "*) s=unknown;; esac; printf 'LTM_HA_STATUS %s %s\\n' \"$1\" \"$s\"; }; "
-    "svc supervisor haos-supervisor.service; "
-    "d=$(svc docker docker.service); printf '%s\\n' \"$d\"; "
-    "if [ \"$d\" = 'LTM_HA_STATUS docker active' ]; then "
-    "c=$(timeout 4 docker container inspect --format '{{.State.Status}}' hassio_supervisor 2>/dev/null); "
-    "case \"$c\" in created|running|paused|restarting|removing|exited|dead) ;; *) c=unconfirmed;; esac; "
-    "printf 'LTM_HA_STATUS container %s\\n' \"$c\"; "
-    "if timeout 4 docker image inspect ghcr.io/home-assistant/amd64-hassio-supervisor:2026.12.0 >/dev/null 2>&1; "
-    "then printf 'LTM_HA_STATUS image present\\n'; else printf 'LTM_HA_STATUS image unconfirmed\\n'; fi; "
-    "if timeout 4 docker image inspect ghcr.io/home-assistant/amd64-hassio-supervisor:latest >/dev/null 2>&1; "
-    "then printf 'LTM_HA_STATUS image_latest present\\n'; "
-    "else printf 'LTM_HA_STATUS image_latest unconfirmed\\n'; fi; fi; "
-    "if command -v ha >/dev/null 2>&1; then "
-    "printf 'LTM_HA_STATUS ha present\\n'; j=$(timeout 12 ha info --raw-json 2>/dev/null); "
-    "rc=$?; printf 'LTM_HA_STATUS info_exit %s\\n' \"$rc\"; "
-    "if [ \"$rc\" -eq 0 ]; then printf '%s\\n' \"$j\"; fi; "
-    "else printf 'LTM_HA_STATUS ha missing\\n'; fi"
-)
-ROOT_STATUS_COMMAND = ("sh -c " + shlex.quote(_ROOT_STATUS_SCRIPT) + "\n").encode("ascii")
+# Serial transport was proven with a short command and canonical Enter.
+# Use the same CR terminator for native info, not a long shell status packet.
+ROOT_INFO_COMMAND = b"timeout 15 ha info --raw-json\r"
+CLI_OFFICIAL_INFO_COMMAND = b"info --raw-json\r"
 SERVICE_STATES = frozenset(("active", "inactive", "failed", "activating", "deactivating",
                             "reloading", "maintenance", "refreshing", "unknown"))
-CONTAINER_STATES = frozenset(("created", "running", "paused", "restarting", "removing", "exited", "dead", "unconfirmed"))
-SAFE_STATUS = {"supervisor": SERVICE_STATES, "docker": SERVICE_STATES, "container": CONTAINER_STATES,
-               "image": frozenset(("present", "unconfirmed")), "image_latest": frozenset(("present", "unconfirmed")),
-               "ha": frozenset(("present", "missing"))}
-
-
-def root_status(line, progress):
-    fields = line.strip().split()
-    if len(fields) != 3 or fields[0] != b"LTM_HA_STATUS":
-        return False
-    # Return True even for an invalid marked line: it is never fed to the
-    # JSON parser or echoed. Report only known keys and enum members.
-    _, key, value = (item.decode("ascii") for item in fields)
-    if value in SAFE_STATUS.get(key, ()):
-        progress["guest_root_status"][key] = value
-    elif key == "info_exit" and re.fullmatch(r"[0-9]{1,3}", value) and int(value) <= 255:
-        progress["guest_root_status"][key] = int(value)
-    return True
-
 
 
 def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
@@ -203,7 +162,7 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                 "ok_replies": 0, "error_replies": 0,
                 "expected_haos_seen": False, "expected_official_core_seen": False,
                 "info_fields_seen": dict.fromkeys(JsonReply.fields, False), "terminal": "probe_error",
-                "root_status_commands": 0, "guest_root_status": {}}
+                "root_info_commands": 0}
     with subprocess.Popen(command, cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as guest, selectors.DefaultSelector() as select:
         import os
@@ -237,9 +196,11 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                         requests = progress["info_commands"]
                         if (cli or local) and clock() >= next_request and (
                                 requests == 0 or official_console and requests < 6):
-                            guest.stdin.write(b"info --raw-json\n" if cli else ROOT_STATUS_COMMAND)
                             if local:
-                                progress["root_status_commands"] += 1
+                                guest.stdin.write(ROOT_INFO_COMMAND)
+                                progress["root_info_commands"] += 1
+                            else:
+                                guest.stdin.write(CLI_OFFICIAL_INFO_COMMAND if official_console else b"info --raw-json\n")
                             guest.stdin.flush()
                             serial.clear()
                             replies.payload = b""
@@ -260,8 +221,6 @@ def wait_supervisor(command, scratch, *, expected_haos, observe_stock=False,
                     if observe_stock and progress["kernel_seen"] and progress["init_seen"]:
                         progress["terminal"] = "kernel_and_init"
                         return {"stock_kernel_and_init_observed": True}
-                    if progress["root_status_commands"] and root_status(line, progress):
-                        continue
                     if progress["info_commands"]:
                         report = replies.feed(line, progress, expected_haos)
                         if report is not None:
