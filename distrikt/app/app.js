@@ -688,7 +688,7 @@ const SettingsViewDrafts={
 const PortalProbeDisplay={
  deadlines:new WeakMap(), timers:new WeakMap(),
  ttl:300000,
- clock(){return {wall:Date.now(),mono:performance.now()};},
+ clock(){const wall=Date.now();return {wall,mono:globalThis.performance?.now?.()??wall};},
  remaining(deadline){
   if(!deadline)return 0;
   const now=this.clock();
