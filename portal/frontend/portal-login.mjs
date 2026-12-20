@@ -188,7 +188,7 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mapBrowserBack=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal))
@@ -301,6 +301,31 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
   let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null;
   const pointers=new Map();
+  // Only the dedicated fictional trial opts in. History stores an opaque
+  // view marker, never a card identifier, geometry, address or credential.
+  const mapHistoryKey=map&&mapBrowserBack&&typeof globalThis.crypto?.randomUUID==='function'
+    ? globalThis.crypto.randomUUID() : null;
+  let mapBackTimer=null;
+  const ownsMapEntry=()=>!!mapHistoryKey&&window.history.state?.ltmFictionalMap===mapHistoryKey;
+  function forgetMapEntry() {
+    if (ownsMapEntry()) {
+      try { window.history.replaceState(null,''); } catch {}
+    }
+  }
+  function mapPopped() {
+    clearTimeout(mapBackTimer);mapBackTimer=null;
+    if (mapRow&&!ownsMapEntry()) closeMap();
+    else if (!mapRow) forgetMapEntry(); // Forward never reopens protected content.
+  }
+  function closeMapFromUI() {
+    const traverse=ownsMapEntry();
+    closeMap();
+    if (!traverse) return;
+    try {
+      mapBackTimer=setTimeout(()=>{mapBackTimer=null;},500);
+      window.history.back();
+    } catch { clearTimeout(mapBackTimer);mapBackTimer=null; }
+  }
   const frontButton=q('[data-front]'), frontView=q('[data-front-view]');
   const backButton=q('[data-back]'), backView=q('[data-back-view]');
   const s12Status=q('[data-s12-status]');
@@ -509,6 +534,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function closeMap(refocus=true) {
     if (!map) return;
     const idx=mineRows.indexOf(mapRow);
+    forgetMapEntry();
     if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
     ibAddress?.clear();ibNote?.clear();clearS12();mapVersion++; mapAbort?.abort();ibPanel?.clear();ibCases?.clear();
     mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
@@ -518,7 +544,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMap(row) {
-    if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft) return;
+    if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft||mapBackTimer) return;
+    if (mapHistoryKey&&!mapRow&&!ownsMapEntry()) {
+      try { window.history.pushState({ltmFictionalMap:mapHistoryKey},''); } catch {}
+    }
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
     mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:true});
@@ -935,7 +964,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(button) void loadMap(mineRows[Number(button.dataset.mapIndex)]);
     });
     map.addEventListener('click',event=>{
-      if(event.target.closest('[data-map-close]')) closeMap();
+      if(event.target.closest('[data-map-close]')) closeMapFromUI();
       if(event.target.closest('[data-map-retry]')) void loadMap(mapRow);
       if(event.target.closest('[data-map-lock]')) {
         pointers.clear();
@@ -994,7 +1023,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     mapDialog.addEventListener('cancel',event=>{event.preventDefault();resizeMap(false);});
     map.addEventListener('keydown',event=>{
       if(mapDialog.open) return;
-      if(event.key==='Escape'){event.preventDefault();closeMap();}
+      if(event.key==='Escape'){event.preventDefault();closeMapFromUI();}
     });
     mapView.addEventListener('keydown',event=>{
       if(mapLocked) return;
@@ -1036,6 +1065,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     window.addEventListener('pagehide', leaving);
     window.addEventListener('pageshow', returned);
   }
+  if (mapHistoryKey) window.addEventListener('popstate',mapPopped);
   document.addEventListener('portal-language-change', paint);
   root.hidden = false;
   paint();
@@ -1044,6 +1074,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);
     window.removeEventListener('pageshow', returned);
+    if (mapHistoryKey) window.removeEventListener('popstate',mapPopped);
+    clearTimeout(mapBackTimer);
     root.replaceChildren(); root.hidden = true;
   };
 }
