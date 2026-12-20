@@ -54,7 +54,7 @@ def request(path, data=None, csrf=None, cookie=None):
                            body=json.dumps(data) if data is not None else None, headers=headers)
         r = connection.getresponse()
         raw = r.read()
-        assert r.status == 200, r.status
+        assert r.status == 200, (path, r.status)
         return json.loads(raw), dict(r.getheaders())
     finally:
         connection.close()
@@ -79,12 +79,12 @@ assert "Path=" + prefix + "/; Secure; HttpOnly; SameSite=Strict" in headers["Set
 cookie = headers["Set-Cookie"].split(";", 1)[0]
 session, _ = request("/api/bootstrap", cookie=cookie)
 assert session["signed_in"]
-state, _ = request("/api/state", cookie=cookie)
+state, _ = request("/api/state", csrf=session["csrf"], cookie=cookie)
 assert sorted(c["number"] for c in state["cards"]) == ["TEST-1", "TEST-2", "TEST-3"]
 
 if mode == "seed":
     for action, data in [("portal.setup.enable", {}), ("portal.setup.address", {"origin": "https://portal.example.test"})]:
-        state, _ = request("/api/state", cookie=cookie)
+        state, _ = request("/api/state", csrf=session["csrf"], cookie=cookie)
         request("/api/mutate", {"action": action, "data": data, "profile_snapshot": state["profile"]["snapshot"]},
                 csrf=session["csrf"], cookie=cookie)
 else:
