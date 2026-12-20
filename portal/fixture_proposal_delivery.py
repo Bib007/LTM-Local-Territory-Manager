@@ -26,7 +26,11 @@ def receipt_route(db, observed, expires):
 
     def request(raw):
         body = p.loads(raw)
-        p.require(type(body) is dict and body.keys() == {"proposal_id"} and p.canonical(body) == raw)
+        p.require(type(body) is dict and p.canonical(body) == raw)
+        if body.keys() == {"latest"}:
+            p.require(body["latest"] is True)
+            return None
+        p.require(body.keys() == {"proposal_id"})
         return p.uuid(body["proposal_id"], random=True)
 
     def validate(raw):
@@ -35,21 +39,39 @@ def receipt_route(db, observed, expires):
 
     def handle(policy, session, evidence):
         p.require(type(evidence) is VerifiedEnvelope and evidence.operation == STATUS_OPERATION)
-        proposal_id = request(evidence.body)
+        requested = request(evidence.body)
 
         def own_scope():
             p.require(db.in_transaction and not marked(db))
             auth, instance = policy._actor(session)
             proof = policy._authority.group(auth.group_id)
             _, _, group = policy._group_scope(auth, instance, proof=proof)
-            p.require(db.execute(
-                "SELECT 1 FROM e69_publisher_proposals WHERE proposal_id=? AND epoch_id=? "
-                "AND actor_account_id=? AND auth_revision=? AND group_id=? AND group_revision=?",
-                (proposal_id, evidence.epoch_id, auth.account_id, auth.revision,
-                 auth.group_id, group["group_revision"])).fetchone() == (1,))
-            return min(expires, auth.freshness.expires_at, proof.freshness.expires_at)
+            binding = (evidence.epoch_id, auth.account_id, auth.revision,
+                       auth.group_id, group["group_revision"])
+            return binding, min(expires, auth.freshness.expires_at, proof.freshness.expires_at)
 
-        own_scope()
+        def selected(binding):
+            scope = ("epoch_id=? AND actor_account_id=? AND auth_revision=? AND group_id=? AND group_revision=?")
+            if requested is None:
+                row = db.execute(
+                    "SELECT proposal_id FROM e69_publisher_proposals WHERE " + scope +
+                    " ORDER BY rowid DESC LIMIT 1", binding).fetchone()
+                return p.uuid(row[0], random=True) if row is not None else None
+            p.require(db.execute(
+                "SELECT 1 FROM e69_publisher_proposals WHERE " + scope + " AND proposal_id=?",
+                (*binding, requested)).fetchone() == (1,))
+            return requested
+
+        binding, _ = own_scope()
+        proposal_id = selected(binding)
+
+        def recheck():
+            current, until = own_scope()
+            p.require(current == binding and selected(current) == proposal_id)
+            return until
+
+        if proposal_id is None:
+            return ProtectedResult({"proposal_id": None, "status": "no_proposal"}, recheck)
         receipt = observed(proposal_id)
         if type(receipt) is bool:  # Existing receipt-only test fixture.
             status = "stored_in_fixture_desktop" if receipt else "pending_desktop"
@@ -57,7 +79,7 @@ def receipt_route(db, observed, expires):
             p.require(receipt in ("pending_desktop", "stored_in_fixture_desktop",
                                   "processed_in_fixture_desktop", "rejected_in_fixture_desktop"))
             status = receipt
-        return ProtectedResult({"proposal_id": proposal_id, "status": status}, own_scope)
+        return ProtectedResult({"proposal_id": proposal_id, "status": status}, recheck)
 
     return Route(validate, handle, handle)
 

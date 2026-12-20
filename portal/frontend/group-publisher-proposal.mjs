@@ -4,6 +4,7 @@ const copy = {
   da:{title:'Foreslå ny forkynder', name:'Navn', reason:'Kort begrundelse', submit:'Gem forslag',
       hint:'Forslaget bliver i din gruppe. Der oprettes ingen konto, og der sendes ingen invitation.',
       pending:'Gemmer forslaget…', done:'Gemt i Portal. Afventer Desktop.',
+      latest:'Tjek seneste forslag', none:'Du har ingen forslag i denne gruppe endnu.',
       check:'Tjek modtagelse', checkAgain:'Tjek afgørelse', processed:'Behandlet i Desktop-prøven. Ingen person er oprettet.', rejected:'Afvist i Desktop-prøven.', delivered:'Modtaget i Desktop-prøven. Ikke godkendt.',
       checkError:'Modtagelsen kunne ikke bekræftes. Forslaget er ikke sendt igen.',
       invalid:'Angiv navn og en kort begrundelse uden linjeskift.',
@@ -11,6 +12,7 @@ const copy = {
   en:{title:'Suggest a new publisher', name:'Name', reason:'Short reason', submit:'Save proposal',
       hint:'The proposal stays in your group. It does not create an account or send an invitation.',
       pending:'Saving the proposal…', done:'Saved in Portal. Waiting for Desktop.',
+      latest:'Check latest proposal', none:'You have no proposals in this group yet.',
       check:'Check receipt', checkAgain:'Check decision', processed:'Processed by the Desktop test. No publisher was created.', rejected:'Rejected by the Desktop test.', delivered:'Received by the Desktop test. Not approved.',
       checkError:'Receipt could not be confirmed. The proposal was not resent.',
       invalid:'Enter a name and a short reason without line breaks.',
@@ -29,11 +31,13 @@ export function publisherProposalInput(name,reason) {
   return {name:field(name,100),reason:field(reason,240)};
 }
 
+function proposalUUID(value) {
+  return typeof value==='string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
 export function publisherProposalQueued(receipt) {
   return !!receipt && typeof receipt==='object' && !Array.isArray(receipt) &&
-    Object.keys(receipt).length===2 && receipt.status==='pending_desktop' &&
-    typeof receipt.proposal_id==='string' &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(receipt.proposal_id);
+    Object.keys(receipt).length===2 && receipt.status==='pending_desktop' && proposalUUID(receipt.proposal_id);
 }
 
 export function mountPublisherProposal(root,{send,language='da',delivery=false}={}) {
@@ -63,7 +67,8 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
     submit.textContent=t.submit;
     submit.disabled=name.disabled=reason.disabled=!live||pending||locked;
     status.textContent=t[state]||'';
-    check.textContent=state==='delivered'?t.checkAgain:t.check;check.hidden=!live||!proposalId||state==='processed'||state==='rejected';check.disabled=pending;
+    check.textContent=!proposalId?t.latest:state==='delivered'?t.checkAgain:t.check;
+    check.hidden=!live||state==='processed'||state==='rejected';check.disabled=pending;
   }
   function hide() {
     live=false;name.value=reason.value='';state='';proposalId=null;paint();
@@ -87,16 +92,19 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
     } finally {pending=false;if(live) paint();}
   }
   async function checkReceipt() {
-    if (!live || pending || !proposalId) return;
+    if (!live || pending) return;
     const id=proposalId;
     pending=true;paint();
     try {
-      const result=await send('groups.publisher.fixture.receipt',{proposal_id:id});
+      const result=await send('groups.publisher.fixture.receipt',id?{proposal_id:id}:{latest:true});
       if(!live||proposalId!==id) return;
       const states={pending_desktop:'done',stored_in_fixture_desktop:'delivered',
                     processed_in_fixture_desktop:'processed',rejected_in_fixture_desktop:'rejected'};
-      if(Object.keys(result??{}).length!==2 || result.proposal_id!==id || !Object.hasOwn(states,result.status))
+      if(!result || Object.keys(result).length!==2) throw new Error('Unconfirmed receipt');
+      if(!id && result.status==='no_proposal' && result.proposal_id===null) {state='none';return;}
+      if((id?result.proposal_id!==id:!proposalUUID(result.proposal_id)) || !Object.hasOwn(states,result.status))
         throw new Error('Unconfirmed receipt');
+      proposalId=result.proposal_id;
       state=states[result.status];
     } catch { if(live) state='checkError'; }
     finally { pending=false;if(live)paint(); }

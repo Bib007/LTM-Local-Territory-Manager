@@ -71,3 +71,7 @@ flytter ikke nogen. I Portal vælges først **Tjek modtagelse**, derefter
 eget forslag, aldrig det valgte navn, forkynder-ID eller en begrundelse.
 Dette er fortsat én privat, fiktiv prøve, ikke en ny A05-protokol eller
 del af en virkelig HAOS-installation.
+
+Efter et nyt login kan afsenderen vælge **Tjek seneste forslag**. Kun
+status for det seneste forslag fra samme konto og grupperevision vises.
+Navn og begrundelse genindlæses ikke, og der sendes ikke et nyt forslag.
