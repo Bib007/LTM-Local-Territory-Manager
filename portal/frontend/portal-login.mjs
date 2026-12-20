@@ -575,7 +575,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     finally {
       clearTimeout(limit);
       if(mapRead===read){mapRead=null;mapAbort=null;}
-      if(!disposed&&client===current&&stage==='confirmed') paint();
+      if(!disposed&&client===current&&stage==='confirmed') {
+        // A cancelled read still repaints to re-enable actions. Preserve the
+        // focus that closeMap just restored rather than replacing it with body.
+        const index=mapHistoryKey&&!mapRow ? mineRows.indexOf(row) : -1;
+        const selector=index<0 ? null : '[data-map-index="'+index+'"]';
+        const keepFocus=selector&&mineList.querySelector(selector)===document.activeElement;
+        paint();
+        if(keepFocus) mineList.querySelector(selector)?.focus({preventScroll:true});
+      }
     }
   }
   function moveMap(dx,dy) {
