@@ -90,7 +90,10 @@ class FixtureProposalDecisionsTest(unittest.TestCase):
         import json
         import re
         import sys
+        import sqlite3
+        from contextlib import closing
         from threading import Thread
+        from unittest.mock import patch
         from urllib.error import HTTPError
         from urllib.request import build_opener, HTTPCookieProcessor, Request
 
@@ -157,6 +160,18 @@ class FixtureProposalDecisionsTest(unittest.TestCase):
                          "TEST-PUBLISHER-001")
         self.assertEqual(request(route, data)[0], 403)
         self.assertEqual(request(route, data | {"group_id": uid()}, token)[0], 400)
+
+        def copy_db(src, dst):
+            self.assertFalse(dst.exists())
+            dst.touch(mode=0o600, exist_ok=False)
+            with (closing(sqlite3.connect(src.as_uri() + "?mode=ro", uri=True)) as source,
+                  closing(sqlite3.connect(dst)) as output):
+                source.backup(output)
+                self.assertEqual(output.execute("PRAGMA quick_check").fetchall(), [("ok",)])
+
+        original = receiver.path
+        old_copy = root / "f71-test-before-decision.sqlite"
+        copy_db(original, old_copy)
         for _ in range(2):
             code, response = request(route, data, token)
             self.assertEqual(code, 200, response)
@@ -170,3 +185,26 @@ class FixtureProposalDecisionsTest(unittest.TestCase):
         desktop.public_key().verify(signature, decision)
         self.assertEqual(p.loads(decision), {"version": VERSION, "proposal": row["proposal"],
                                              "digest": data["digest"], "state": "rejected_in_fixture_desktop"})
+
+        # Rehearse a cold restore into newly created, disconnected test
+        # storage. The existing browser-authorized HTTP handler and signed
+        # response read the copied SQLite bytes, not a mock decision.
+        original_bytes = original.read_bytes()
+        backup = root / "f71-test-current-checkpoint.sqlite"
+        restored = root / "f71-test-restored.sqlite"
+        copy_db(original, backup)
+        copy_db(backup, restored)
+        with patch.object(receiver, "path", old_copy):
+            self.assertIsNone(receiver.signed_decision(row["proposal"]))
+        with patch.object(receiver, "path", restored):
+            self.assertEqual(receiver.signed_decision(row["proposal"]), (decision, signature))
+            self.assertEqual(receiver.deliver(raw, sender.sign(raw)), (ack, desktop.sign(ack)))
+            self.assertEqual(receiver.inbox(), [{"name": "TEST-PUBLISHER-001", "reason": "Fictitious"}])
+            self.assertEqual(request(route, data, token)[0], 200)
+            result_code, result_body = request("/api/state", token=token)
+            self.assertEqual(result_code, 200)
+            restored_state = json.loads(result_body)
+            self.assertEqual(restored_state["settings"]["fixture_proposal_review"],
+                             after["settings"]["fixture_proposal_review"])
+            self.assertEqual(restored_state["publishers"], before["publishers"])
+        self.assertEqual(original.read_bytes(), original_bytes)

@@ -81,3 +81,10 @@ fiktive session. Testen taber de midlertidige kvitteringer, genlæser den
 committede kø og kontrollerer, at Desktop ikke får dubletter. En slukket
 konto må ikke åbne leveringen igen. Testen gemmer ikke nøgler på disk og
 er ikke en genstart af HAOS eller en gendannelse fra backup.
+
+Gendannelsesprøven kopierer den lukkede, fiktive SQLite-indbakke til et
+nyt lager i testsuiten. Efter gendannelse viser den samme Desktop-rute
+afgørelsen, og et eksakt gensend giver samme kvittering uden en ny post.
+En kopi fra før afgørelsen indeholder ikke en godkendt status for den.
+Prøven ændrer ikke det oprindelige lager og dokumenterer ikke HAOS-backup
+eller en produktionsregel for at vælge mellem gamle sikkerhedskopier.
