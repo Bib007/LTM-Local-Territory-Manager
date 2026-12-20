@@ -1,5 +1,19 @@
 """Private V2 Desktop-to-Portal hello across processes; no sync authority."""
 import argparse
+
+
+def _require_fictional_cli():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--private-fictional", action="store_true", required=True)
+    parser.parse_args()
+
+
+# Reject a missing opt-in even when fixture-only imports are unavailable.
+# Spawned peers load definitions as __mp_main__ and do not parse CLI flags.
+if __name__ == "__main__":
+    _require_fictional_cli()
+
+
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -230,12 +244,5 @@ def run():
         return {**result, "separate_process": True, "portal_domain_writes": False}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--private-fictional", action="store_true", required=True)
-    parser.parse_args()
-    print(json.dumps(run(), sort_keys=True))
-
-
 if __name__ == "__main__":
-    main()
+    print(json.dumps(run(), sort_keys=True))
