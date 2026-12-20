@@ -78,3 +78,19 @@ for(const [last_probe,copy] of [['verified','Seneste test bekræftede forbindels
     assert.match(show({portal_setup:settings}), /tjekket er udløbet/);
 }
 assert.doesNotMatch(show({portal_setup:{state:'setup',can_test_connection:true,last_probe:'<test>'}}),/<test>/);
+
+const publisherForm = app.split('\n').find(line => line.startsWith('function editPublisher('));
+assert.ok(publisherForm);
+const publisher = {
+    ui: value => value, esc: value => String(value),
+    I18n: {text: value => value, language: () => 'da'},
+    ProfilesUI: {has: () => true}, publisherRoleLabels: {'':'Ingen'},
+    formEnd: () => '', openDialog: html => { publisher.html=html; },
+};
+vm.runInNewContext(publisherForm, publisher);
+for(const portal_setup of [{state:'disabled'},{state:'setup',last_probe:'verified'}]){
+    publisher.state={profile:{},settings:{portal_setup},publishers:[]};
+    publisher.editPublisher();
+    assert.match(publisher.html, /name="name"/);
+    assert.doesNotMatch(publisher.html, /type="email"|name="email"|portal_email|portal-account|invitation/i);
+}
