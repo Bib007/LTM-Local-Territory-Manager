@@ -50,6 +50,10 @@ class PublicBetaLoginTests(unittest.TestCase):
                 self.assertEqual(json.loads(raw)["descriptor"]["origin"], BETA_ORIGIN)
                 self.assertIs(json.loads(raw)["fictional_cards"], True)
                 self.assertNotIn(handoff.invitation.encode(), raw)
+                status, asset_headers, module = await request(
+                    local, None, "/s12-front.mjs", headers=headers, scheme="https")
+                self.assertEqual((status, asset_headers[b"cache-control"]), (200, b"no-store"))
+                self.assertIn(b"export async function renderS12Front", module)
                 self.assertEqual((await request(app, "192.168.10.2", "/device-sign-in",
                                                 headers=headers, scheme="https"))[0], 403)
                 self.assertEqual((await request(local, None, "/device-sign-in",
@@ -182,6 +186,13 @@ class PublicBetaLoginTests(unittest.TestCase):
                 page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
                 page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
                 page.locator("[data-map-body]").wait_for(state="visible")
+                page.get_by_role("button", name="Show S-12 front", exact=True).click()
+                front = page.locator("[data-front-view] canvas")
+                front.wait_for(state="visible")
+                self.assertGreater(front.evaluate("canvas => canvas.width"), 0)
+                self.assertEqual(page.locator("[data-back], [data-map-ib], a[download]").count(), 0)
+                page.get_by_role("button", name="Hide S-12 front", exact=True).click()
+                front.wait_for(state="detached")
                 self.assertFalse(page.get_by_text("Fiktiv adresse A", exact=True).is_visible())
             finally:
                 browser.close()

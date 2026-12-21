@@ -61,6 +61,7 @@ class DeviceLoginTests(unittest.TestCase):
             self.assertNotIn(handoff.invitation, repr(handoff))
             self.assertEqual(call(app, "/device-sign-in", peer="192.168.10.6")[0], 403)
             self.assertEqual(call(app, "/fixture-sign-in")[0], 404)
+            self.assertEqual(call(app, "/s12-front.mjs")[0], 404)
             meta = json.loads(raw)
             self.assertEqual(meta["descriptor"]["origin"], ORIGIN)
             self.assertNotIn("fictional_cards", meta)

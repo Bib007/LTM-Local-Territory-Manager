@@ -16,8 +16,9 @@ if (root && globalThis.isSecureContext && /^[a-f0-9]{64}$/.test(fingerprint ?? '
     const makeClient = () => createContentClient(descriptor, fingerprint);
     // Verify the out-of-band pin before showing any controls.
     (await makeClient()).discard();
+    const renderS12 = cards ? (await import('/s12-front.mjs')).renderS12Front : null;
     mountPortalLogin(root, {accountId: account_id, showMine:cards, showAvailable:cards,
-      showMap:cards, mapBrowserBack:cards, localOnly:cards, createReadyClient: async () => {
+      showMap:cards, mapBrowserBack:cards, localOnly:cards, renderS12, createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;
