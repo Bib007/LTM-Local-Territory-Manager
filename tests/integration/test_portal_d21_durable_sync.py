@@ -2061,10 +2061,29 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
         # Independent Desktop transaction adopts the committed Portal stream.
         receipt = adopt_portal_poll(*self.d23_poll(source))
+        self.assert_portal_return_saved_in_desktop(receipt)
+
+    def assert_portal_return_saved_in_desktop(self, receipt):
         self.assertEqual(receipt["contiguous_sequence"],3)
-        imported = [row[0] for row in self.store.db.execute(
-                    "SELECT json_extract(envelope,'$.event_type') FROM d23_inbox ORDER BY sequence")]
-        self.assertEqual(imported,["digital.claim","digital.retain","digital.return"])
+        rows = self.store.db.execute(
+            "SELECT json_extract(envelope,'$.event_type'), local_loan_id, completion_id"
+            " FROM main.d23_inbox ORDER BY sequence").fetchall()
+        self.assertEqual([row[0] for row in rows],
+                         ["digital.claim","digital.retain","digital.return"])
+        loan_id = rows[0][1]
+        self.assertIsNotNone(loan_id)
+        self.assertEqual([row[1] for row in rows],[loan_id]*3)
+        completion_id = rows[1][2]
+        self.assertIsNotNone(completion_id)
+        self.assertEqual([row[2] for row in rows],[None,completion_id,None])
+        loan = self.store.require("loans",loan_id)
+        self.assertEqual(loan["returned"],self.d23_v2_day())
+        self.assertIsNone(loan["return_completion_id"])
+        self.assertIsNone(self.store.active_loan(self.digital))
+        # Recording the return is not the subsequent reservation release.
+        self.assertEqual(self.store.db.execute(
+            "SELECT ownership FROM main.d20_cards WHERE local_id=?",
+            (self.digital,)).fetchone()[0],"reserved")
 
     def _v2_browser_journey(self, origin, descriptor, account, invitation, *, route=None, launch_args=None,
                             synthetic_ib_display=False, real_trial_url=None):
@@ -2418,7 +2437,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 job.result(timeout=30)
 
         receipt = adopt_portal_poll(*self.d23_poll(source))
-        self.assertEqual(receipt["contiguous_sequence"],3)
+        self.assert_portal_return_saved_in_desktop(receipt)
 
     def test_d66_owned_writer_cohorts_ingress_replay_and_domain(self):
         # Rehearse the transaction boundary, not a browser or WebAuthn login.
