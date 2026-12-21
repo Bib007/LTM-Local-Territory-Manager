@@ -46,9 +46,21 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         raise ValueError("Synthetic receipts require the explicit proposal fixture")
     if type(with_audit) is not bool:
         raise ValueError("Audit must be an explicit fixture option")
+    with _owned_fixture_login(
+        config.profile, origin=config.fixture_origin, rp_id=config.fixture_rp,
+        with_card=with_card, with_ib=with_ib, with_proposals=with_proposals,
+        with_statistics=with_statistics, proposal_receipt=proposal_receipt, with_audit=with_audit,
+    ) as fixture:
+        yield fixture
+
+
+@contextmanager
+def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
+                         with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False):
+    # Private to explicitly validated compositions. Always fresh, never opens
+    # or pairs a persistent database or uses a production account.
     role = "group_assistant" if with_proposals else "publisher"
-    origin = config.fixture_origin
-    with development_store(config.profile) as path, closing(sqlite3.connect(
+    with development_store(profile) as path, closing(sqlite3.connect(
         path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
     )) as db:
         db.execute("PRAGMA foreign_keys=ON")
@@ -133,7 +145,7 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
                 db.execute(AUDIT_SCHEMA)
                 fixture_audit.initialize(db)
         transport = create_passkey_transport(
-            db, content, origin=origin, rp_id=config.fixture_rp, keys=keys, routes=routes,
+            db, content, origin=origin, rp_id=rp_id, keys=keys, routes=routes,
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
             fixture_audit=fixture_audit,
         )
