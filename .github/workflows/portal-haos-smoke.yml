@@ -430,7 +430,7 @@ jobs:
           set -euo pipefail
           bundle="$RUNNER_TEMP/ltm-haos-runtime-content.mjs"
           revision="$(git rev-parse HEAD)"
-          stage="$(python3 -m scripts.stage_haos_device_preview --private-fictional --bundle "$bundle" \
+          stage="$(python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --bundle "$bundle" \
             --expected-revision "$revision" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
           trap 'rm -rf -- "$(dirname "$stage")"' EXIT
           test "$(basename "$stage")" = ltm_portal_fixture_preview
@@ -438,8 +438,29 @@ jobs:
           test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-device-preview:ci)" = "${{ matrix.arch }}"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-device-preview:ci)" = "$revision"
           docker run --rm --network none --read-only --cap-drop ALL --user 10001:10001 \
+            --entrypoint cloudflared ltm-haos-device-preview:ci --version | grep -F '2026.12.2'
+          docker run --rm --network none --read-only --cap-drop ALL --user 10001:10001 \
             --security-opt no-new-privileges --entrypoint python ltm-haos-device-preview:ci -c \
             'from portal.container.haos_device_preview import PLAN; from portal.container.haos_preview import create_preview_app; assert not PLAN.exists(); assert "/device-sign-in" not in {route.path for route in create_preview_app().routes}'
+          docker run --rm --network none --read-only --cap-drop ALL --user 10001:10001 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m -i --entrypoint python ltm-haos-device-preview:ci - <<'PY'
+          import json, subprocess, tempfile
+          from pathlib import Path
+          from portal.container.haos_public_beta_tunnel import CLOUDFLARED, tunnel_config
+          from portal.public_beta_login import BETA_ORIGIN
+          with tempfile.TemporaryDirectory() as work:
+              directory = Path(work)
+              config = directory / "test.yml"
+              config.write_text(json.dumps(tunnel_config(directory / "fictional.json", directory,
+                  directory / "ca.pem", tunnel="c57ca30a-90ad-4b91-965a-1cf024604be6")))
+              command = [CLOUDFLARED, "tunnel", "--no-autoupdate", "--config", str(config), "ingress"]
+              subprocess.run([*command, "validate"], check=True, timeout=10)
+              def route(origin):
+                  return subprocess.check_output([*command, "rule", origin], text=True,
+                                                 stderr=subprocess.STDOUT, timeout=10)
+              assert "unix+tls:" in route(BETA_ORIGIN)
+              assert "http_status:404" in route("https://portal.localterritorymanager.com")
+          PY
       - name: Check offline Supervisor evidence model (no Supervisor connected)
         if: matrix.arch == 'amd64'
         run: python3 -m unittest discover -s tests/integration -p test_haos_beta1_supervisor_rehearsal.py -v

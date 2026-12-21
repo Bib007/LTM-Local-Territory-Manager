@@ -20,3 +20,22 @@ den kode. Brug derfor kun fiktive testdata i denne profil.
 
 Denne ændring opretter ikke DNS, tunnel eller HAOS-port. Bekræft netvej,
 betaens HTTPS-certifikat og den faktiske installationspakke før den åbnes.
+
+## Klargøring i samme Home Assistant-app
+
+Den separate pakkevariant `--public-tunnel` bruger samme appidentitet, men
+indeholder en versions- og checksumfastlåst cloudflared. Indstillingen
+`public_beta_login` er som standard slået fra og kan ikke bruges sammen
+med LAN-login. Den genererer kun en regel for betaens værtsnavn; alle andre
+værtsnavne får 404. Der åbnes ingen port i routeren eller i appens manifest.
+
+Operatøren lægger tunnelens afgrænsede legitimationsfil i
+`/config/public-beta/tunnel.json`. Brug app-brugeren som ejer, mode 0700
+på mappen og 0600 på legitimationsfilen. Brug aldrig en legitimationsfil
+fra normal Portal. Send den ikke i chat, og læg den ikke i kildepakken.
+Appen genererer selv et separat syvdages certifikat til den lokale
+socket. Det erstatter ikke Cloudflares offentlige HTTPS-certifikat og
+skal ikke installeres på testenheder. Start kun med
+testtunnelens egne legitimationsdata, når den faktiske DNS-rute, offentlig
+HTTPS og ejerskab er verificeret. Link og fiktiv engangskode genereres i en
+privat `run-*`-mappe og fjernes ved normalt stop.
