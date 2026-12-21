@@ -30,17 +30,19 @@ def _open(envelope, *, key):
 
 
 def _fingerprint(db):
-    if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+    if (db.execute("PRAGMA main.quick_check").fetchall() != [("ok",)]
+            or db.execute("PRAGMA main.foreign_key_check").fetchone() is not None):
         raise ValueError("Invalid synthetic snapshot")
-    return {
-        "identity": db.execute("SELECT installation_id,epoch_id FROM instance").fetchone(),
-        "schema": db.execute("PRAGMA user_version").fetchone()[0],
-        "rows": tuple((name, db.execute(query).fetchall()) for name, query in (
-            ("groups", "SELECT * FROM groups ORDER BY group_id"),
-            ("publishers", "SELECT * FROM publishers ORDER BY publisher_id"),
-            ("cards", "SELECT * FROM cards ORDER BY card_id"),
-        )),
-    }
+    # Compare every durable table, row and index definition, not just the
+    # counters returned to CI. Never print the logical dump or its contents.
+    digest = sha256()
+    for line in db.iterdump():
+        digest.update((line + "\n").encode("utf-8"))
+    return (
+        db.execute("PRAGMA main.application_id").fetchone()[0],
+        db.execute("PRAGMA main.user_version").fetchone()[0],
+        digest.digest(),
+    )
 
 
 def run():
@@ -48,18 +50,26 @@ def run():
 
     key = AESGCM.generate_key(bit_length=256)
     with development_store("load") as path, closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
+        canary = token_bytes(32)
+        source.execute("PRAGMA temp_store=MEMORY")
+        source.execute("CREATE TEMP TABLE fixture_runtime_canary (value BLOB NOT NULL)")
+        source.execute("INSERT INTO temp.fixture_runtime_canary VALUES (?)", (canary,))
+        before = _fingerprint(source)
         with closing(sqlite3.connect(":memory:")) as snapshot:
-            source.backup(snapshot)
-            before = _fingerprint(snapshot)
+            source.backup(snapshot, name="main")
             serialized = snapshot.serialize()
+    if canary in serialized:
+        raise ValueError("Synthetic snapshot contains temporary state")
     envelope = _seal(serialized, key=key, nonce=token_bytes(NONCE_SIZE))
     with closing(sqlite3.connect(":memory:")) as recovered:
         recovered.deserialize(_open(envelope, key=key))
-        after = _fingerprint(recovered)
-    if before != after:
-        raise ValueError("Synthetic snapshot mismatch")
-    return {"synthetic_only": True, "counts": {name: len(rows) for name, rows in after["rows"]},
-            "envelope_sha256": sha256(envelope).hexdigest()}
+        if _fingerprint(recovered) != before:
+            raise ValueError("Synthetic snapshot mismatch")
+        if recovered.execute("SELECT 1 FROM main.sqlite_schema WHERE name='fixture_runtime_canary'").fetchone():
+            raise ValueError("Synthetic snapshot contains temporary schema")
+        counts = {name: recovered.execute(f"SELECT count(*) FROM main.{name}").fetchone()[0]
+                  for name in ("groups", "publishers", "cards")}
+    return {"synthetic_only": True, "counts": counts, "envelope_sha256": sha256(envelope).hexdigest()}
 
 
 if __name__ == "__main__":

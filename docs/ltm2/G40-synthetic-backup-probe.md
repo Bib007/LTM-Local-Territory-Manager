@@ -7,7 +7,9 @@ installation og tager ikke imod filstier.
 
 Prøven laver et SQLite-snapshot, krypterer det med en frisk separat nøgle
 og dekrypterer til en ny, midlertidig database i hukommelsen. Databasens
-identitet, skemaversion og alle grupper, personer og kort sammenlignes.
+identitet, skemaversion og hele det varige indhold (tabeller, rækker og
+indekser) sammenlignes. Prøven kontrollerer også fremmednøgler og at en
+fiktiv, midlertidig markør ikke indgår i sikkerhedskopien.
 Kommandoen viser kun antal og en kontrolsum for den krypterede pakke.
 Nøgle, pakke og gendannet database gemmes ikke.
 
