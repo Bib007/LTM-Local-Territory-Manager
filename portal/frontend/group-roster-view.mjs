@@ -7,6 +7,7 @@ const COPY = {
     'no-loans': 'Uden kort', members: 'Medlemmer', empty: 'Der er ingen medlemmer i gruppen.',
     'no-results': 'Ingen passer til søgningen eller filteret.', unavailable: 'Gruppeoversigten er ikke tilgængelig.',
     loading: 'Henter gruppeoversigten…', current: 'Gruppeoversigten er indlæst.',
+    matches: (n, count) => n === 1 ? 'Viser 1 medlem.' : 'Viser ' + count + ' medlemmer.',
     days: n => n === 1 ? '1 dag' : n + ' dage',
   },
   en: {
@@ -15,6 +16,7 @@ const COPY = {
     'no-loans': 'No cards', members: 'Members', empty: 'There are no members in this group.',
     'no-results': 'No matches for this search or filter.', unavailable: 'The group overview is unavailable.',
     loading: 'Loading the group overview…', current: 'The group overview is loaded.',
+    matches: (n, count) => n === 1 ? 'Showing 1 member.' : 'Showing ' + count + ' members.',
     days: n => n === 1 ? '1 day' : n + ' days',
   },
 };
@@ -107,7 +109,12 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
     toolbar.hidden = !available || view.status === 'empty';
     totals.hidden = !available;
     list.hidden = view.status !== 'ready';
-    status.textContent = copy[view.status === 'ready' ? 'current' : view.status] || copy.unavailable;
+    const filtered = search.value.trim() !== '' || filter.value !== 'all';
+    const message = view.status === 'ready' && filtered
+      ? copy.matches(view.rows.length, format.format(view.rows.length))
+      : copy[view.status === 'ready' ? 'current' : view.status] || copy.unavailable;
+    // Keep the live region mounted and don't repeat an identical announcement.
+    if (status.textContent !== message) status.textContent = message;
     if (available) {
       for (const key of ['members', 'physical', 'digital', 'overdue']) {
         const cell = make('div');
