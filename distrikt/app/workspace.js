@@ -772,6 +772,15 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const next=known[0];
   return {value:next?elapsedLabel(next.last_completed):ui(queue.length?'Ukendt':'Ingen kort i køen'),card:next||null,unknown:queue.length-known.length};
  },
+ portalSetupNotice(){
+  // Only the administrator's server projection carries setup state.
+  // A manual probe is deliberately not treated as an online Portal.
+  if(state.settings?.portal_setup?.state!=='setup')return '';
+  return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
+    <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
+    <p class="hint">${ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p></div>
+  </section>`;
+ },
  dashboard(){
   if(state.dashboard_summary&&!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view'))return this.dashboardSummary(state.dashboard_summary);
   const y=serviceYear(state.today),start=`${y-1}-09-01`,s=this.stats(start,state.today),ids=new Set(state.cards.map(c=>c.id));
@@ -779,6 +788,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const returnAverage=this.completedReturnAverage(),avg=returnAverage===null?ui('Ikke nok historik endnu'):this.intervalLabel(returnAverage),oldest=this.oldestQueueCard();
   const open=this.actionableTasks().length,folder=state.settings.folder_enabled===false?0:state.cards.filter(c=>c.in_folder&&!loanFor(c.id)).length,box=Math.max(0,home-folder);
   return `<div class="dashboardHome" data-dashboard-layout="compact">
+    ${this.portalSetupNotice()}
     <div class="dashboardPrimary">
       ${this.dashboardCoverage(covered,total,this.coverageVisitEstimate(s.events,state.cards,s.done),true)}
       <section class="panel dashboardSpotlight dashboardQueue">
