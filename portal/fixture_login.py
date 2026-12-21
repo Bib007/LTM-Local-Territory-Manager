@@ -130,7 +130,7 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             routes = content.routes()
             if card_journey_only:
                 routes = {name: routes[name] for name in
-                          ("cards.available", "cards.mine", "cards.claim", "cards.detail")}
+                          ("cards.available", "cards.mine", "cards.claim", "cards.detail", "cards.s12")}
         if with_statistics:
             from .fixture_statistics import compose_statistics_fixture
             statistic_routes = compose_statistics_fixture(db, content, installation=installation, epoch=epoch,

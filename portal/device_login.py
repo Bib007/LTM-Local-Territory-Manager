@@ -36,7 +36,7 @@ def private_device_login(plan, *, enabled=False, bundle):
 
 @contextmanager
 def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False):
-    """The auth-only shell; each transport must install its own boundary."""
+    """The device shell; each transport must install its own boundary."""
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise PlanError("An exact staged browser bundle is required")
     with _owned_fixture_login("small", origin=origin, rp_id=rp_id, with_card=fictional_cards,
@@ -66,7 +66,10 @@ def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False):
         async def content_bundle():
             return Response(bundle, media_type="text/javascript")
 
-        for name in ("portal.css", "portal.js", "portal-login.mjs", "passkey.mjs", "device-login.mjs"):
+        assets = ("portal.css", "portal.js", "portal-login.mjs", "passkey.mjs", "device-login.mjs")
+        if fictional_cards:
+            assets += ("s12-front.mjs",)
+        for name in assets:
             def route_for(asset):
                 async def asset_route():
                     media = "text/css" if asset.endswith(".css") else "text/javascript"
