@@ -26,13 +26,36 @@ if (root && globalThis.isSecureContext && /^[a-f0-9]{64}$/.test(fingerprint ?? '
     if (cards) {
       const notice = document.createElement('p');
       notice.dataset.fixtureSyncNotice = '';
+      const shortcut = document.createElement('details');
+      shortcut.className = 'portal-shortcut';
+      shortcut.dataset.betaStartShortcut = '';
+      const title = document.createElement('summary');
+      const instructions = document.createElement('p');
+      const link = document.createElement('a');
+      const start = new URL('/', location.origin);
+      start.hash = new URLSearchParams({'device-key': fingerprint}).toString();
+      link.href = start.href;
+      link.textContent = start.href;
+      shortcut.append(title, instructions, link);
+      const showShortcut = () => {
+        shortcut.hidden = root.dataset.authState !== 'confirmed';
+        if (shortcut.hidden) shortcut.open = false;
+      };
       const paint = () => {
-        notice.textContent = document.documentElement.lang === 'en'
+        const en = document.documentElement.lang === 'en';
+        notice.textContent = en
           ? 'Fictional test card. Changes stay here and are not sent to Desktop.'
           : 'Fiktivt testkort. Ændringer bliver her og sendes ikke til Desktop.';
+        title.textContent = en ? 'Save this Beta start link' : 'Gem dette startlink til Beta';
+        instructions.textContent = en
+          ? 'Save the full link below. On iPhone or Android, use the browser’s home screen shortcut. On a computer, bookmark it. You still sign in with your passkey.'
+          : 'Gem hele linket herunder. Brug browserens genvej til hjemmeskærmen på iPhone eller Android. På computeren kan du gemme et bogmærke. Du logger stadig ind med din adgangsnøgle.';
       };
       paint();
-      root.prepend(notice);
+      showShortcut();
+      root.prepend(notice, shortcut);
+      const observer = new MutationObserver(showShortcut);
+      observer.observe(root, {attributes:true, attributeFilter:['data-auth-state']});
       document.addEventListener('portal-language-change', paint);
     }
   } catch {

@@ -101,6 +101,7 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .portal-shortcut dl { margin-top: .2rem; }
 .portal-shortcut dt { font-weight: 700; }
 .portal-shortcut dd { margin: 0 0 .65rem; color: var(--muted); }
+[data-beta-start-shortcut] a { overflow-wrap: anywhere; }
 
 .group-roster { margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
 .group-roster-controls:not([hidden]), .group-roster-totals:not([hidden]) {
