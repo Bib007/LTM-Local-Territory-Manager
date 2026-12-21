@@ -220,6 +220,46 @@ class ProfilesIntegrationTests(unittest.TestCase):
                 self.assertIn(b'(F334)', pdf)
                 self.assertEqual(pdf.count(b'(Fiktiv F34)'), 2)
 
+    def test_g37_local_s13_includes_only_relevant_publisher_information(self):
+        from datetime import date
+
+        def change(action, data):
+            return self.change(self.admin, self.state(self.admin), action, data)
+
+        day = self.state(self.admin)['today']
+        when = date.fromisoformat(day)
+        year = when.year + (when.month >= 9)
+        publisher = change('publisher.save', {
+            'name': 'Fiktiv G37 Rapportnavn',
+            'contact_phone': '+45 00000037',
+            'group': 'Fiktiv G37 Gruppe som ikke skal med',
+        })['result']['id']
+        change('publisher.save', {'name': 'Fiktiv G37 Uden udlaan'})
+        self.assertEqual(self.store.require('publishers', publisher)['contact_phone'], '+4500000037')
+        card = change('card.save', {'number': 'G3701', 'kind': 'By'})['result']['id']
+        change('folder.set', {'ids': [card], 'in_folder': True})
+        change('loan.issue', {'card_id': card, 'publisher_id': publisher, 'date': day})
+
+        permissions = ['history.view', 'loans.view', 'publishers.view', 'cards.view']
+        reader, role, _ = self.reader(permissions)
+        for language in ('da', 'en'):
+            with self.subTest(language=language):
+                path = f'/api/export/s13?year={year}&language={language}'
+                with self.request(path, session=reader) as response:
+                    self.assertEqual(response.headers['Content-Type'], 'application/pdf')
+                    pdf = response.read()
+                self.assertIn(b'(G3701)', pdf)
+                self.assertIn(b'(Fiktiv G37 Rapportnavn)', pdf)
+                for excluded in (b'00000037', b'G37 Gruppe som ikke skal med', b'G37 Uden udlaan'):
+                    self.assertNotIn(excluded, pdf)
+        # Viewing the publisher list is not by itself permission to export the report.
+        self.value('/api/profiles/roles/save',
+                   {'id': role, 'name': 'Fiktiv rolle', 'permissions': ['publishers.view']},
+                   self.admin)
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.request(f'/api/export/s13?year={year}&language=da', session=reader)
+        self.assertEqual(denied.exception.code, 403)
+
     def test_f31_portal_opt_in_requires_admin_and_only_changes_local_setup(self):
         admin = self.state(self.admin)
         self.assertEqual(admin['settings']['portal_setup'], {'state': 'disabled'})
