@@ -32,3 +32,9 @@ med en separat midlertidig nøgle og kontrollerer gendannelse i hukommelsen.
 Prøven er ikke en HTTP-rute, åbner ingen ny port, opretter ingen varige
 backups og køres ikke automatisk ved opstart. Supervisor-backup, vedvarende
 lagring, nøgler i drift og fysisk HAOS-gendannelse er fortsat uprøvet.
+
+G42: Når den fiktive browserindgang svarer, kontrollerer CI selve
+Portal-processen (PID 1), ikke kun brugeren på containerbilledet. Den skal
+køre med bruger og gruppe 10001, uden ekstra grupper eller aktive Linux-
+privilegier, og containerens rodfilsystem skal være skrivebeskyttet.
+Prøven kontrollerer Docker-opsætningen, ikke rettighederne i en fysisk Supervisor.
