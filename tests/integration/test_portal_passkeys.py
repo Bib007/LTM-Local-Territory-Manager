@@ -691,8 +691,19 @@ class PasskeyWireBrowser(unittest.TestCase):
                         self.assertEqual(page.evaluate("()=>document.documentElement.scrollWidth"),320)
                         # E28 reads C17 details only when the owner opens this card.
                         self.assertNotIn("cards.detail",page.evaluate("()=>mineOps"))
-                        page.get_by_role("button",name="View map · Territory "+number).click()
-                        page.get_by_role("heading",name="Territory map · "+number).wait_for()
+                        map_button=page.get_by_role("button",name="View map · Territory "+number)
+                        # Simulate a long list on a short screen. This mount
+                        # does not opt into browser-history integration.
+                        map_button.evaluate("""button=>{
+                          document.querySelector('.territory-map').style.marginTop='1000px';
+                          button.addEventListener('click',()=>{window.mapListScroll=scrollY},
+                            {once:true,capture:true});
+                        }""")
+                        map_button.click()
+                        map_heading=page.get_by_role("heading",name="Territory map · "+number)
+                        map_heading.wait_for()
+                        self.assertTrue(map_heading.evaluate("e=>document.activeElement===e"))
+                        self.assertTrue(map_heading.evaluate("e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight}"))
                         viewport=page.get_by_role("img",name="Geographical territory boundary")
                         viewport.wait_for()
                         outline=page.locator("[data-map-outline]")
@@ -803,6 +814,9 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_role("button",name="Back to My territories").click()
                         self.assertEqual(outline.get_attribute("d"),"")
                         self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.detail').length"),1)
+                        self.assertTrue(map_button.evaluate("e=>document.activeElement===e"))
+                        self.assertAlmostEqual(page.evaluate("()=>scrollY"),page.evaluate("()=>mapListScroll"),delta=1)
+                        page.evaluate("()=>document.querySelector('.territory-map').style.removeProperty('margin-top')")
                         for protected in (ADDRESS,STREET,CANARY,own["loan_id"],own["card_id"]):
                             self.assertNotIn(protected,page.content())
                         self.assertTrue(page.evaluate("()=>document.documentElement.scrollWidth===innerWidth"))
