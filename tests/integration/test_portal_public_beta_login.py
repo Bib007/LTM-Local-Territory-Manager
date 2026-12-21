@@ -1,12 +1,14 @@
 """Public beta origin tests over a private disposable socket, never Cloudflare."""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
+from hashlib import sha256
 from http.client import HTTPResponse
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import socket
 import ssl
 import stat
@@ -25,6 +27,59 @@ from portal.public_beta_login import BETA_HOST, BETA_ORIGIN, public_beta_login
 from scripts.ltm2_public_beta_login import SOCKET_NAME, run
 from scripts.ltm2_v2_fictional_certificates import _authority, _leaf
 from test_portal_haos_smoke import request
+
+
+def _packaged_request(sock, tls, method, path, headers=(), body=b""):
+    with socket.socket(socket.AF_UNIX) as raw:
+        raw.settimeout(4)
+        raw.connect(str(sock))
+        with tls.wrap_socket(raw, server_hostname=BETA_HOST) as stream:
+            fields = [(b"Host", BETA_HOST.encode()), (b"Connection", b"close")]
+            fields += [(k, v) for k, v in headers if k.lower() not in
+                       {b"host", b"connection", b"content-length", b"transfer-encoding", b"accept-encoding"}]
+            if body or method == "POST":
+                fields.append((b"Content-Length", str(len(body)).encode()))
+            stream.sendall(f"{method} {path} HTTP/1.1\r\n".encode("ascii") +
+                           b"".join(k + b": " + v + b"\r\n" for k, v in fields) + b"\r\n" + body)
+            with HTTPResponse(stream) as reply:
+                reply.begin()
+                return reply.status, {k: v for k, v in reply.getheaders() if k.lower() not in
+                                      {"transfer-encoding", "content-length", "connection"}}, reply.read()
+
+
+@contextmanager
+def _staged_beta(app, config, name, certificate, key, roots):
+    """Run the actual staged app launcher, no real tunnel or Supervisor."""
+    runtime = config / ("run-" + name)
+    runtime.mkdir(mode=0o700)
+    handoff = runtime / "portal-device-login.json"
+    process = subprocess.Popen([
+        sys.executable, "-m", "scripts.ltm2_public_beta_login", "--public-beta-fictional",
+        "--bundle", str(app / "content.mjs"), "--runtime-directory", str(runtime),
+        "--beta-config", str(config), "--certificate", str(certificate), "--key", str(key),
+        "--ca-bundle", str(roots),
+    ], cwd=app, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+    try:
+        deadline = time.monotonic() + 10
+        while not handoff.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(.025)
+        if not handoff.exists():
+            raise RuntimeError("Staged fictional beta process did not start")
+        # _handoff creates the file before writing it. Wait for a complete line.
+        while not (raw := handoff.read_bytes()).endswith(b"\n") and time.monotonic() < deadline:
+            time.sleep(.025)
+        data = SimpleNamespace(**json.loads(raw))
+        sock = runtime / SOCKET_NAME
+        tls = ssl.create_default_context(cafile=str(roots))
+        yield (sock, tls), data
+    finally:
+        process.terminate()
+        try:
+            process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate(timeout=4)
 
 
 class PublicBetaLoginTests(unittest.TestCase):
@@ -158,33 +213,46 @@ class PublicBetaLoginTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires B12 Chromium/WebAuthn CI")
     def test_public_beta_signed_in_user_can_open_one_fictional_map(self):
         from playwright.sync_api import sync_playwright
+        import shutil
+        from scripts import stage_haos_device_preview as stage
 
-        bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes()
-        with (tempfile.TemporaryDirectory() as work, ExitStack() as lifetime,
-              ThreadPoolExecutor(max_workers=1) as worker, sync_playwright() as pw):
-            def start():
-                return public_beta_login(enabled=True, bundle=bundle, beta_config=Path(work))
+        bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).resolve()
+        with (tempfile.TemporaryDirectory(prefix="ltm-update-", dir="/tmp") as work,
+              ExitStack() as lifetime, sync_playwright() as pw):
+            base = Path(work)
+            config = base / "config"
+            config.mkdir(mode=0o700)
+            now = datetime.now(timezone.utc)
+            ca, signer, roots = _authority(base, "package-rehearsal-ca", now)
+            certificate, key = _leaf(base, "package-rehearsal", ca, signer, now, x509.DNSName(BETA_HOST),
+                                     ExtendedKeyUsageOID.SERVER_AUTH)
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+            def prepare(payload):
+                return stage.stage(payload, expected_revision=revision, output_parent=base,
+                    expected_bundle_sha256=sha256(payload.read_bytes()).hexdigest(), public_tunnel=True)
 
-            app, handoff = lifetime.enter_context(start())
+            original = prepare(bundle)
+            installed = json.loads((original / "config.json").read_bytes())
+            replacement = base / "replacement.mjs"
+            next_bundle = bundle.read_bytes() + b"\n// package replacement rehearsal\n"
+            replacement.write_bytes(next_bundle)
+            with patch.object(stage, "PUBLIC_VERSION", "0.1.5"):
+                updated = prepare(replacement)
+            next_config = json.loads((updated / "config.json").read_bytes())
+            self.assertEqual(installed, {**next_config, "version": installed["version"]})
+            self.assertNotEqual(installed["version"], next_config["version"])
+            endpoint, handoff = lifetime.enter_context(_staged_beta(original, config, "old", certificate, key, roots))
             original_url = handoff.url
             browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
             try:
                 page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
 
-                async def local(scope, receive, send):
-                    return await app({**scope, "client": None}, receive, send)
-
                 def fulfill(route):
                     req = route.request
-                    headers = [(k.encode(), v.encode()) for k, v in req.all_headers().items()
-                               if k.lower() != "host"]
-                    headers.append((b"host", BETA_HOST.encode()))
-                    response = request(local, None, urlsplit(req.url).path, scheme="https",
-                                       method=req.method, headers=headers,
-                                       body=req.post_data_buffer or b"")
-                    code, headers, body = worker.submit(asyncio.run, response).result(timeout=10)
-                    route.fulfill(status=code, headers={k.decode(): v.decode() for k, v in headers.items()},
-                                  body=body)
+                    headers = [(k.encode(), v.encode()) for k, v in req.all_headers().items()]
+                    code, headers, body = _packaged_request(*endpoint, req.method, urlsplit(req.url).path,
+                                                          headers, req.post_data_buffer or b"")
+                    route.fulfill(status=code, headers=headers, body=body)
 
                 page.route(BETA_ORIGIN + "/**", fulfill)
                 cdp = page.context.new_cdp_session(page)
@@ -218,9 +286,11 @@ class PublicBetaLoginTests(unittest.TestCase):
                 front.wait_for(state="detached")
                 self.assertFalse(page.get_by_text("Fiktiv adresse A", exact=True).is_visible())
                 lifetime.close()
-                app, handoff = lifetime.enter_context(start())
+                shutil.rmtree(original.parent)
+                endpoint, handoff = lifetime.enter_context(_staged_beta(updated, config, "new", certificate, key, roots))
                 self.assertEqual(handoff.url, original_url)
                 self.assertIsNone(handoff.invitation)
+                self.assertEqual(_packaged_request(*endpoint, "GET", "/device-content.mjs")[2], next_bundle)
                 page.reload()
                 page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
                 page.get_by_role("button", name="Continue on this device", exact=True).click()
