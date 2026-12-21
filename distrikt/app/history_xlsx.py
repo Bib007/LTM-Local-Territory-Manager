@@ -139,7 +139,9 @@ def template_xlsx():
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for filename, xml in parts.items():
-            archive.writestr(filename, xml)
+            # A static workbook has no file modification time. Use ZIP's
+            # fixed default instead of the local clock in writestr(str, ...).
+            archive.writestr(zipfile.ZipInfo(filename), xml, compress_type=zipfile.ZIP_DEFLATED)
     return stream.getvalue()
 
 
