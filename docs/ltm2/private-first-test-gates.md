@@ -1,5 +1,7 @@
 # Første private LTM 2.0.0-prøve: hvad der mangler
 
+Start med [installations- og driftsguiden](J55-private-operator-guide.md) for at vælge den fiktive testvej.
+
 Dette er ikke en installationsgodkendelse. Brug kun et nyt testmiljø og
 fiktive data. Ændr ikke en eksisterende HAOS-installation, dens DNS,
 certifikater eller backups.
