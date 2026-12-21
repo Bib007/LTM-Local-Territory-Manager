@@ -169,8 +169,12 @@ class ContentTransport:
             monotonic=monotonic, verify_passkey=passkey, verify_recovery=verify_recovery,
             challenge=challenge, verify_client=self._verify_client,
             request_deadline=self._check_evidence_deadline)
+        # Session expiry can also run through trusted B11 maintenance, not
+        # only exchange(). Keep the browser binding's lifetime tied to its
+        # session in the same TEMP schema and transaction.
         db.execute("""CREATE TEMP TABLE b62_bindings (
-            session_id TEXT PRIMARY KEY NOT NULL, client_id TEXT UNIQUE NOT NULL,
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES b11_sessions(session_id) ON DELETE CASCADE,
+            client_id TEXT UNIQUE NOT NULL,
             signing BLOB NOT NULL, encryption BLOB NOT NULL, server_kid TEXT NOT NULL,
             challenge TEXT, confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1))
         ) STRICT""")
