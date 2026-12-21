@@ -19,6 +19,14 @@ assert.match(disabled, /portalEnableForm/);
 assert.doesNotMatch(disabled, /portalAddressForm|portalBrowserOrigin|synkroniseret/);
 const setup = show({portal_setup:{state:'setup',origin:'<test"'}});
 assert.match(setup, /portalAddressForm/);
+assert.match(setup, /aria-describedby="portalPauseScope"/);
+assert.match(setup, /Det er ikke et nødstop for Portal/);
+assert.doesNotMatch(disabled, /portalDisableForm|portalPauseScope/);
+for (const state of ['paired', 'decommissioning', 'offline']) {
+    assert.equal(show({portal_setup:{state,can_test_connection:true}}), '',
+                 'Local setup controls must not double as paired shutdown controls');
+}
+assert.match(app,/case 'portalDisableForm':await mutate\('portal\.setup\.disable',\{\},\{close:false,message:I18n\.text\('Den lokale Portalopsætning er sat på pause\.'\)\}\)/);
 assert.match(setup, /&lt;test&quot;/);
 assert.doesNotMatch(setup, /portalEnableForm|<test/);
 console.log('Portal settings view: hidden, disabled and setup states passed');
