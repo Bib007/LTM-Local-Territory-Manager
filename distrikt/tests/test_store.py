@@ -304,6 +304,39 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(self.s.get('completions', 'older-than-one-year'))
         self.assertIsNotNone(self.s.get('completions', 'within-one-year'))
 
+    def test_g38_explicit_history_cleanup_keeps_cutoff_and_active_loan_after_restart(self):
+        self.s.mutate('settings.save', {'history_years': 1})
+        cutoff = self.s.history_cutoff()
+        previous = (date.fromisoformat(cutoff) - timedelta(days=1)).isoformat()
+
+        def issue_on(number, day):
+            card = self.make_card(number)
+            loan = self.s.mutate('loan.issue', {
+                'card_id': card, 'publisher_id': self.publisher, 'date': day, 'initial': True,
+            })['id']
+            return card, loan
+
+        _, excluded = issue_on('G3801', previous)
+        self.s.mutate('loan.finish', {'id': excluded, 'date': previous, 'complete': True})
+        _, boundary = issue_on('G3802', cutoff)
+        self.s.mutate('loan.finish', {'id': boundary, 'date': cutoff, 'complete': True})
+        active_card, active = issue_on('G3803', previous)
+        self.assertEqual(len(self.s.all('completions')), 2)
+
+        result = self.s.mutate('history.cleanup', {})
+        self.assertEqual(result['count'], 2)
+        self.s.close()
+        self.s = Store(self.tmp.name)
+        self.assertIsNone(self.s.get('loans', excluded))
+        self.assertEqual(self.s.require('loans', boundary)['returned'], cutoff)
+        self.assertEqual(self.s.active_loan(active_card)['id'], active)
+        self.assertEqual([row['loan_id'] for row in self.s.all('completions')], [boundary])
+
+        self.s.mutate('restore', {'batch': result['batch']})
+        self.assertEqual(self.s.require('loans', excluded)['returned'], previous)
+        self.assertEqual({row['loan_id'] for row in self.s.all('completions')}, {excluded, boundary})
+        self.assertEqual(self.s.active_loan(active_card)['id'], active)
+
     def test_separate_files_and_persistence(self):
         c=self.make_card();self.issue(c,True);before=self.s.state()
         self.assertEqual(len(list(Path(self.tmp.name).glob('*.sqlite3'))),len(MODULES))
