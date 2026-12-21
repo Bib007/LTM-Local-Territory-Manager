@@ -744,6 +744,50 @@ class ProfilesIntegrationTests(unittest.TestCase):
             'id':loan,'date':day,'complete':False,'retain':False,'revise_ib':True})
         return 'ib-review:'+loan
 
+    def test_f71_local_group_and_ib_follow_current_rights_without_portal(self):
+        review = self.create_fictional_ib_review()
+        publisher = self.change(self.admin, self.state(self.admin), 'publisher.save',
+            {'name': 'Fiktiv papirbruger F71', 'group': 'Fiktiv gruppe A'})['result']['id']
+        read = ['cards.view', 'publishers.view', 'ib.view']
+        editor, role, _ = self.reader([*read, 'publishers.manage', 'ib.edit'])
+        first = self.state(editor)
+        self.assertNotIn('portal_setup', first['settings'])
+        self.change(editor, first, 'publisher.save',
+                    {'id': publisher, 'name': 'Fiktiv papirbruger F71', 'group': 'Fiktiv gruppe B', 'group_role': 'assistant'})
+
+        def rights(*permissions):
+            self.value('/api/profiles/roles/save',
+                       {'id': role, 'name': 'Fiktiv rolle', 'permissions': [*read, *permissions]}, self.admin)
+
+        for mode in ('disabled', 'setup'):
+            if mode == 'setup':
+                self.change(self.admin, self.state(self.admin), 'portal.setup.enable', {})
+            with self.subTest(mode=mode):
+                saved = self.state(editor)
+                row = next(p for p in saved['publishers'] if p['id'] == publisher)
+                self.assertEqual((row['group'], row['group_role']), ('Fiktiv gruppe B', 'assistant'))
+                self.assertNotIn('email', row)
+                self.assertEqual([r['id'] for r in saved['ib_reviews']], [review])
+                self.assertNotIn('portal_setup', saved['settings'])
+                # Keep the same signed-in session and check the new server rights,
+                # not just the controls visible when that session was opened.
+                rights('ib.edit')
+                with self.assertRaises(urllib.error.HTTPError) as denied:
+                    self.change(editor, saved, 'publisher.save',
+                                {'id': publisher, 'name': 'Fiktiv papirbruger F71', 'group': 'Fiktiv gruppe C'})
+                self.assertEqual(denied.exception.code, 403)
+                rights('publishers.manage')
+                with self.assertRaises(urllib.error.HTTPError) as denied:
+                    self.change(editor, saved, 'ib.review.resolve', {'id': review})
+                self.assertEqual(denied.exception.code, 403)
+                self.assertEqual(self.store.require('publishers', publisher)['group'], 'Fiktiv gruppe B')
+                self.assertFalse(self.store.require('notes', review)['resolved'])
+
+        rights('ib.edit')
+        self.change(editor, self.state(editor), 'ib.review.resolve', {'id': review})
+        self.assertTrue(self.store.require('notes', review)['resolved'])
+        self.assertFalse(self.store.require('notes', self.note)['resolved'])
+
     def test_ib_review_is_not_a_note_and_note_editor_cannot_close_it_over_http(self):
         review_id=self.create_fictional_ib_review()
         editor,_,_=self.reader(['cards.view','notes.view','notes.edit','notes.complete'])
