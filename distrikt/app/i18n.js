@@ -3049,6 +3049,7 @@ const I18n={
   "Slettet · kan gendannes i 48 timer ved fejl":"Deleted · restore within 48 hours if needed",
   "Posten er slettet permanent":"Record permanently deleted",
   "Forbindelser":"Connections",
+  "Åbn forbindelsesindstillinger":"Open connection settings",
   "Administrer forbindelsen til adressehentning her.":"Manage the address download connection here.",
   "Administrer adresseforbindelsen":"Manage the address connection",
   "Den opdaterede oversigt kunne ikke læses. Kontrollér data med Opdater.":"The updated overview could not be read. Check your data with Refresh.",
