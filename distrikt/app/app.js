@@ -728,7 +728,8 @@ const PortalProbeDisplay={
 };
 function portalSetupSettings(cfg){
  const setup=cfg.portal_setup;
- if(!setup)return '';
+ // This form only controls local setup, never a paired installation.
+ if(!setup||!['disabled','setup'].includes(setup.state))return '';
  const fictional=Array.isArray(cfg.fixture_proposal_inbox)?`<section class="settingsSection" data-fixture-proposal-inbox>
  <h3>${ui('Fiktive forslag modtaget i Desktop')}</h3>
  <p class="hint">${ui('Kun en modtagelseskvittering. Ingen personer er oprettet eller godkendt.')}</p>
@@ -754,7 +755,8 @@ function portalSetupSettings(cfg){
  <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
  `<p class="hint">${setup.can_test_connection===true?ui('Synkronisering er ikke aktiveret.'):ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
- <form id="portalDisableForm"><button type="submit">${ui('Sæt lokal Portalopsætning på pause')}</button></form>
+ <p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>
+ <form id="portalDisableForm"><button type="submit" aria-describedby="portalPauseScope">${ui('Sæt lokal Portalopsætning på pause')}</button></form>
  <form id="portalAddressForm"><div class="settingsField"><label for="portalBrowserOrigin">${ui('Portaladresse')}</label>
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
@@ -1284,7 +1286,7 @@ case 'ibMatchSettings':await mutate('settings.save',{ib_auto_match_threshold:Num
 case 'settingsForm':await mutate('settings.save',{...fields,...(fields.publisher_suggestion_limit===undefined?{}:{publisher_suggestion_limit:Number(fields.publisher_suggestion_limit)}),folder_minimum:Number(fields.folder_minimum??state.settings.folder_minimum??0),rural_minimum:Number(fields.rural_minimum??state.settings.rural_minimum??0),split_visit_limit:Number(fields.split_visit_limit??state.settings.split_visit_limit??50),publisher_card_guidance:Object.fromEntries(publisherGuidanceRoles.map(([role])=>[role,Number(fields['guide_'+role]??state.settings.publisher_card_guidance?.[role]??publisherGuidanceDefaults[role])])),require_revision:fd.has('require_revision'),folder_enabled:fd.has('folder_mode_present')?fd.has('folder_enabled'):state.settings.folder_enabled!==false,location_labels:Object.fromEntries(['home','folder','issued'].map(key=>[key,fields['location_'+key]??state.settings.location_labels?.[key]??''])),...(form.dataset.folderTouched==='yes'?{folder_minimum_confirmed:true}:{})},{close:false,message:I18n.text("Indstillinger gemt")});break;
 case 'driveTransparencyForm':await mutate('settings.save',{drive_map_transparency:Number(fields.drive_map_transparency)},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'portalEnableForm':await mutate('portal.setup.enable',{},{close:false,message:I18n.text('Indstillinger gemt')});break;
-case 'portalDisableForm':await mutate('portal.setup.disable',{},{close:false,message:I18n.text('Indstillinger gemt')});break;
+case 'portalDisableForm':await mutate('portal.setup.disable',{},{close:false,message:I18n.text('Den lokale Portalopsætning er sat på pause.')});break;
 case 'portalAddressForm':await mutate('portal.setup.address',{origin:fields.origin},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'externalDataForm':await mutate('settings.save',{external_data_enabled:fd.has('external_data_enabled')},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'historySettingsForm':await mutate('settings.save',{history_years:Number(fields.history_years)},{close:false,message:I18n.text('Indstillinger gemt')});break;

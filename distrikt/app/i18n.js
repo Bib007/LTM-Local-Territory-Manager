@@ -583,6 +583,8 @@ const I18n={
 
   "Kun en modtagelseskvittering. Ingen personer er oprettet eller godkendt.":"Receipt only. No publishers have been created or approved.",
   "Sæt lokal Portalopsætning på pause":"Pause local Portal setup",
+  "Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.":"This only pauses setup on this device. The saved address and local cards are kept. It is not a Portal emergency stop.",
+  "Den lokale Portalopsætning er sat på pause.":"Local Portal setup is paused.",
   "Aktivér Portal før opsætning.":"Enable Portal before setup.",
   "Angiv en HTTPS-adresse til Portal uden sti eller login.":"Enter an HTTPS Portal address without a path or sign-in details.",
   "Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.":"Portal is not paired. No territory data will be synced.",
