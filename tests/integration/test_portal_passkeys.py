@@ -753,6 +753,17 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.keyboard.press("Escape")
                         page.get_by_role("dialog").wait_for(state="hidden")
                         self.assertTrue(viewport.is_visible())
+                        before_keys=transform.get_attribute("transform")
+                        shortcuts=[{"key":"ArrowLeft","altKey":True},
+                                   {"key":"ArrowLeft","metaKey":True},
+                                   {"key":"r","ctrlKey":True},
+                                   {"key":"r","metaKey":True},
+                                   {"key":"+","ctrlKey":True}]
+                        for shortcut in shortcuts:
+                            self.assertTrue(viewport.evaluate(
+                                "(target, keys)=>target.dispatchEvent(new KeyboardEvent('keydown',"
+                                "{...keys,bubbles:true,cancelable:true}))",shortcut),shortcut)
+                        self.assertEqual(before_keys,transform.get_attribute("transform"))
                         viewport.press("ArrowRight")
                         self.assertIn("translate(18 0)",transform.get_attribute("transform"))
                         page.get_by_role("button",name="Rotate 45°").click()
