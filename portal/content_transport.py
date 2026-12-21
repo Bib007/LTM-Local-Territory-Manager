@@ -124,10 +124,16 @@ class Reply:
 
 
 class ContentTransport:
+    _fixture_audit = None
+
     def __init__(self, db, authority, *, origin, keys, routes=None,
                  verify_passkey=None, verify_recovery=None, challenge=None,
                  clock=None, monotonic=None, auth_rate=None, auth_finalize=None,
-                 auth_revoke=None, otp=None, publisher_proposals=None):
+                 auth_revoke=None, otp=None, publisher_proposals=None, fixture_audit=None):
+        if fixture_audit is not None:
+            from .technical_audit import AuditJournal
+            p.require(type(fixture_audit) is AuditJournal)
+            self._fixture_audit = fixture_audit
         self._otp = otp
         p.require(type(keys) is ServerKeys)
         self._auth_rate = auth_rate
@@ -504,6 +510,15 @@ class ContentTransport:
             p.require(payload == {})
             self._b11._logout_locked(request, now)
             self._cleanup()
+            if ctx.kind == "authenticated" and self._fixture_audit is not None:
+                from .technical_audit import AuditRecordInvalid
+
+                try:
+                    self._fixture_audit.append(self._db, "session.end", "signed_out")
+                except AuditRecordInvalid:
+                    # An invalid/full fixture journal must not prevent logout
+                    # or overwrite prior evidence. No identifying data is logged.
+                    pass
             return {"closed": True}, self._clear_session_cookie()
         p.require(ctx.kind == "authenticated" and op in self._routes)
         route = self._routes[op]
