@@ -594,6 +594,7 @@ const I18n={
   "Synkronisering er ikke aktiveret.":"Sync is not enabled.",
   "Test Portalforbindelse":"Test Portal connection",
   "Tester Portalforbindelsen…":"Testing the Portal connection…",
+  "Gem Portaladressen, før du tester forbindelsen.":"Save the Portal address before testing the connection.",
   "Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.":"Secure connection verified. Sync is not enabled.",
   "Den sikre Portalforbindelse kunne ikke bekræftes.":"The secure Portal connection could not be verified.",
   "Portalens lokale forbindelse svarer ikke. Prøv igen senere.":"The local Portal connection is not responding. Try again later.",

@@ -764,16 +764,22 @@ function portalSetupSettings(cfg){
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}`}</section>${fictional}`;
 }
 async function testPortalConnection(button){
- const output=button.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
+ const panel=button.closest('#settings-portal');
+ const output=panel?.querySelector('[data-portal-connection-result]');
  if(!output||button.disabled)return;
- const began=PortalProbeDisplay.clock(),limit=PortalProbeDisplay.ttl;
+ const address=panel.querySelector('#portalBrowserOrigin');
+ const addressChanged=()=>address&&address.value.trim()!==address.defaultValue.trim();
+ const saveFirst=()=>{output.textContent=I18n.text('Gem Portaladressen, før du tester forbindelsen.');};
  PortalProbeDisplay.cancel(output);
+ if(addressChanged()){saveFirst();return;}
+ const began=PortalProbeDisplay.clock(),limit=PortalProbeDisplay.ttl;
  button.disabled=true;
  output.textContent=I18n.text('Tester Portalforbindelsen…');
  const stillCurrent=()=>button.isConnected&&output.isConnected;
  try{
   const result=await (await api('/api/portal/connection-test',{})).json();
   if(!stillCurrent())return;
+  if(addressChanged()){saveFirst();return;}
   const messages={
    verified:'Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.',
    unverified:'Den sikre Portalforbindelse kunne ikke bekræftes.',
@@ -786,7 +792,7 @@ async function testPortalConnection(button){
   if(result?.ok===true&&['verified','unverified','unreachable'].includes(status))
    PortalProbeDisplay.mount(output,{wall:began.wall+limit,mono:began.mono+limit});
  }catch(error){
-  if(stillCurrent())I18n.errorContent(output,error);
+  if(stillCurrent()){if(addressChanged())saveFirst();else I18n.errorContent(output,error);}
  }finally{
   if(stillCurrent())button.disabled=false;
  }
