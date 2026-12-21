@@ -119,6 +119,7 @@ class LocalFixtureLogin(unittest.TestCase):
 
     def test_synthetic_group_projection_contains_paper_member_only_in_own_group(self):
         from portal.access_policy import AccessPolicy, Session
+        from portal.content_transport import VerifiedEnvelope
         from portal.fixtures import fixture_id
 
         with local_fixture_login(self.config(profile="load"), with_proposals=True) as auth:
@@ -142,6 +143,29 @@ class LocalFixtureLogin(unittest.TestCase):
                 loan, = paper["loans"]
                 self.assertEqual((loan["card_number"], loan["loan_type"], loan["overdue_boolean"]),
                                  ("TEST-002", "physical", True))
+                # Observe the actual response adapter, after the authority has
+                # checked the original IDs in the owned fixture transaction.
+                evidence = VerifiedEnvelope(
+                    operation="groups.mine", body=b"{}", payload_sha256="",
+                    request_id="", operation_id="", client_id="", signing_kid="",
+                    encryption_kid="", installation_id=instance["installation_id"],
+                    epoch_id=instance["security_epoch_id"], session_id="",
+                    auth_revision=1, origin=instance["origin"], server_signing_kid="",
+                    server_encryption_kid="", nonce_id="", issued_at=0,
+                    expires_at=0, request_hash="",
+                )
+                protected = route.handler(policy, session, evidence)
+                members = protected.result["members"]
+                self.assertEqual(list(protected.result), ["members"])
+                self.assertEqual([row["row_ref"] for row in members], list(range(1, 22)))
+                self.assertTrue(all(set(row) == {"row_ref", "display_name", "loans"} for row in members))
+                self.assertEqual([row["display_name"] for row in members],
+                                 [row["display_name"] for row in result])
+                visible_loan, = [item for row in members for item in row["loans"]]
+                self.assertEqual(visible_loan, {"row_ref": 1, "card_number": "TEST-002",
+                                               "loan_type": "physical", "age_days": 155,
+                                               "overdue_boolean": True})
+                self.assertGreater(protected.final_check(), datetime.now(timezone.utc))
             finally:
                 db.execute("ROLLBACK")
         with local_fixture_login(self.config()) as auth:

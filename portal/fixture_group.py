@@ -65,10 +65,17 @@ def compose_group_fixture(db, authority, *, group, installation, epoch, started,
             p.require(is_current() and policy.own_group_status(session) == result)
             return valid_until
 
-        display = [{"publisher_id": row["publisher_id"], "display_name": row["display_name"],
-                    "loans": [{key: loan[key] for key in ("card_id", "card_number", "loan_type",
-                                                        "age_days", "overdue_boolean")}
-                              for loan in row["loans"]]} for row in result]
+        # Visibility is read-only. Number rows within this response for the
+        # presentation guard instead of exposing durable publisher/card UUIDs.
+        display = []
+        loan_ref = 0
+        for member_ref, row in enumerate(result, start=1):
+            loans = []
+            for loan in row["loans"]:
+                loan_ref += 1
+                loans.append({"row_ref": loan_ref, **{key: loan[key] for key in
+                              ("card_number", "loan_type", "age_days", "overdue_boolean")}})
+            display.append({"row_ref": member_ref, "display_name": row["display_name"], "loans": loans})
         return ProtectedResult({"members": display}, final)
 
     return {"groups.mine": Route(lambda raw: raw == b"{}", read, read)}

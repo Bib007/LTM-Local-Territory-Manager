@@ -15,21 +15,21 @@ export function groupRoster(members, {query = "", filter = "all", language = "da
     const rows = [];
 
     for (const member of members) {
-        if (typeof member?.publisher_id !== "string" || seenMembers.has(member.publisher_id)
+        if (!Number.isSafeInteger(member?.row_ref) || member.row_ref < 1 || seenMembers.has(member.row_ref)
             || typeof member.display_name !== "string" || !Array.isArray(member.loans)) {
             return {status: "unavailable"};
         }
-        seenMembers.add(member.publisher_id);
+        seenMembers.add(member.row_ref);
         const loans = [];
         for (const loan of member.loans) {
-            if (typeof loan?.card_id !== "string" || seenCards.has(loan.card_id)
+            if (!Number.isSafeInteger(loan?.row_ref) || loan.row_ref < 1 || seenCards.has(loan.row_ref)
                 || typeof loan.card_number !== "string"
                 || !["digital", "physical"].includes(loan.loan_type)
                 || !Number.isSafeInteger(loan.age_days) || loan.age_days < 0
                 || typeof loan.overdue_boolean !== "boolean") {
                 return {status: "unavailable"};
             }
-            seenCards.add(loan.card_id);
+            seenCards.add(loan.row_ref);
             counts[loan.loan_type]++;
             if (loan.overdue_boolean) counts.overdue++;
             loans.push({number: loan.card_number, type: loan.loan_type,
