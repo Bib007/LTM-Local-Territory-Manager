@@ -1,8 +1,10 @@
 """Supervisor-only, persistent fictional preview; never serves Portal authentication."""
 from contextlib import ExitStack, asynccontextmanager
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 
 from fastapi import FastAPI, Request
@@ -118,7 +120,32 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID, *, rehearsal=F
         os.close(top)
 
 
-def create_preview_app(*, store=persistent_store, rehearsal=False):
+def device_login_requested(options=Path("/data/options.json")):
+    """Only opt in on the separately staged device-capable preview."""
+    try:
+        with options.open("rb") as source:
+            raw = source.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("Unexpected Supervisor options")
+        value = json.loads(raw)
+    except FileNotFoundError:
+        return False
+    if type(value) is not dict or set(value) - {"private_device_login"}:
+        raise ValueError("Unexpected Supervisor options")
+    return value.get("private_device_login") is True
+
+
+def _stop_device_login(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False):
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -128,10 +155,16 @@ def create_preview_app(*, store=persistent_store, rehearsal=False):
             if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
+            process = None
             try:
+                if device_login and not rehearsal:
+                    process = subprocess.Popen([sys.executable, "-m", "portal.container.haos_device_preview"],
+                                               stdin=subprocess.DEVNULL)
                 yield
             finally:
                 app.state.path = None
+                if process is not None:
+                    _stop_device_login(process)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   debug=False, redirect_slashes=False)
@@ -216,6 +249,8 @@ if __name__ == "__main__":
     if args not in ([], ["--v2-storage-rehearsal"]):
         raise SystemExit("Unknown private Supervisor app variant")
     rehearsal = bool(args)
+    device_login = (not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1"
+                    and device_login_requested())
     initialize_private_home(rehearsal=rehearsal)
     os.setgroups([])
     os.setgid(ID)
@@ -224,7 +259,7 @@ if __name__ == "__main__":
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(
-        create_preview_app(rehearsal=rehearsal), host="0.0.0.0", port=PORT, workers=1, reload=False,
+        create_preview_app(rehearsal=rehearsal, device_login=device_login), host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
     ))
