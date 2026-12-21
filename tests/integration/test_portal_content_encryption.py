@@ -28,7 +28,7 @@ def keys():
 
 
 class Fixture:
-    def __init__(self, origin=ORIGIN, *, live=False, b12=True):
+    def __init__(self, origin=ORIGIN, *, live=False, b12=True, audit=False):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / "portal.sqlite3"
         self.origin, self.live, self.b12 = origin, live, b12
@@ -46,6 +46,19 @@ class Fixture:
         self.server = keys()
         self.fail = False
         self.calls = 0
+        self.audit = None
+        if audit:
+            from portal.technical_audit import AUDIT_SCHEMA, AuditJournal, TechnicalAudit
+            from uuid import UUID
+
+            self.audit = AuditJournal(TechnicalAudit(
+                key=b"S" * 32, retention_seconds=3600,
+                clock=lambda: int(self.clock().timestamp()),
+            ), stream_id=UUID(self.i))
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute(AUDIT_SCHEMA)
+                self.audit.initialize(self.db)
         self.transport = self.service()
 
     def close(self):
@@ -130,7 +143,8 @@ class Fixture:
         return ContentTransport(self.db,self.authority(),origin=self.origin,keys=self.server,
             routes={"cards.claim":Route(validate,handler,retry)},clock=self.clock,monotonic=self.monotonic,
             verify_passkey=proof if self.b12 else None, verify_recovery=recovery if self.b12 else None,
-            challenge=options if self.b12 else None,publisher_proposals=self.publisher_proposals())
+            challenge=options if self.b12 else None,publisher_proposals=self.publisher_proposals(),
+            fixture_audit=self.audit)
 
     def publisher_proposals(self):
         return None
@@ -253,6 +267,41 @@ class ContentTests(unittest.TestCase):
         self.rejected(c,m,c.wire(m))
         self.assertEqual(c.send("auth.complete",{"assertion":"SYNTHETIC_ASSERTION_CANARY"})["kind"],"authenticated")
         self.assertEqual(c.send("cards.claim",payload())["status"],"committed")
+
+    def test_g39_only_authenticated_committed_logout_is_audited(self):
+        f = Fixture(audit=True)
+        self.addCleanup(f.close)
+        pre_auth = Client(f)
+        pre_auth.begin()
+        self.assertEqual(pre_auth.send("session.logout", {}), {"closed": True})
+        active = Client(f).login()
+        session_id = active.session
+        token = active.token
+        invalid = active.prepare("session.logout", {"unexpected": True})
+        self.rejected(active, invalid, active.wire(invalid))
+        valid = active.prepare("session.logout", {})
+        with patch.object(f.transport, "_response", side_effect=sqlite3.OperationalError):
+            failed = active.wire(valid)
+        self.assertEqual((failed.status, failed.body), (503, "UNAVAILABLE"))
+        self.assertEqual(f.db.execute("SELECT kind FROM temp.b11_sessions WHERE session_id=?",
+                                      (session_id,)).fetchone(), ("authenticated",))
+        f.db.execute("BEGIN")
+        try:
+            self.assertEqual(f.audit.current(f.db), ())
+        finally:
+            f.db.execute("ROLLBACK")
+        self.assertEqual(active.send("session.logout", {}), {"closed": True})
+        f.db.execute("BEGIN")
+        try:
+            event, = f.audit.current(f.db)
+            self.assertEqual((event.event, event.outcome, event.actor_ref),
+                             ("session.end", "signed_out", None))
+            self.assertEqual(event.utc_seconds, int(f.clock().timestamp()))
+            blob, = f.db.execute("SELECT signed_state FROM technical_audit_state").fetchone()
+            for value in (session_id, token, active.id, f.a, f.pub):
+                self.assertNotIn(value.encode(), blob)
+        finally:
+            f.db.execute("ROLLBACK")
 
     def test_g38_pre_auth_expiry_cleans_binding_without_removing_active_data(self):
         expired = Client(self.f)

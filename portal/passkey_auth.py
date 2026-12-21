@@ -330,7 +330,8 @@ class PasskeyAuth:
 
 
 def create_passkey_transport(db, authority, *, origin, rp_id, keys, verify_grant=None,
-                             routes=None, clock=None, monotonic=None, otp=None, publisher_proposals=None):
+                             routes=None, clock=None, monotonic=None, otp=None, publisher_proposals=None,
+                             fixture_audit=None):
     """Explicit synthetic composition; no change to default app/listener."""
     if otp is not None:
         from .limited_otp import LimitedOTP
@@ -343,4 +344,4 @@ def create_passkey_transport(db, authority, *, origin, rp_id, keys, verify_grant
         verify_passkey=auth.complete,verify_recovery=auth.recover,challenge=auth.options,
         clock=clock,monotonic=monotonic,auth_rate=auth.charge,
         auth_finalize=auth.finalize,auth_revoke=auth.revoke_locked,otp=otp,
-        publisher_proposals=publisher_proposals)
+        publisher_proposals=publisher_proposals,fixture_audit=fixture_audit)

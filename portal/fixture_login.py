@@ -4,7 +4,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import secrets
 import sqlite3
+from uuid import UUID
 
 from . import content_profile as p
 from .access_policy import Freshness
@@ -30,7 +32,7 @@ class FixtureLogin:
 
 
 @contextmanager
-def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False, with_statistics=False, proposal_receipt=None):
+def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False):
     """Own a new fixture; no path, externally provisioned authorizer, mail or sync."""
     if type(config) is not PortalConfig or config.mode != "test" or config.persistent_slot is not None:
         raise ValueError("An ephemeral test configuration is required")
@@ -42,6 +44,8 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
         raise ValueError("Statistics cannot be combined with the separate group fixture")
     if proposal_receipt is not None and (not with_proposals or not callable(proposal_receipt)):
         raise ValueError("Synthetic receipts require the explicit proposal fixture")
+    if type(with_audit) is not bool:
+        raise ValueError("Audit must be an explicit fixture option")
     role = "group_assistant" if with_proposals else "publisher"
     origin = config.fixture_origin
     with development_store(config.profile) as path, closing(sqlite3.connect(
@@ -114,9 +118,24 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
             statistic_routes = compose_statistics_fixture(db, content, installation=installation, epoch=epoch,
                                                           started=started, valid_until=valid_until)
             routes = {**(routes or {}), **statistic_routes}
+        fixture_audit = None
+        if with_audit:
+            from .technical_audit import AUDIT_SCHEMA, AuditJournal, TechnicalAudit
+
+            # Opt-in and owned by this disposable database only. Not a
+            # production retention setting or a recoverable audit key.
+            fixture_audit = AuditJournal(TechnicalAudit(
+                key=secrets.token_bytes(32), retention_seconds=3600,
+                clock=lambda: int(datetime.now(timezone.utc).timestamp()),
+            ), stream_id=UUID(installation))
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(AUDIT_SCHEMA)
+                fixture_audit.initialize(db)
         transport = create_passkey_transport(
             db, content, origin=origin, rp_id=config.fixture_rp, keys=keys, routes=routes,
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
+            fixture_audit=fixture_audit,
         )
         invitation = invitations.issue(decision)
         if re.fullmatch(r"[a-f0-9]{64}", invitation) is None:

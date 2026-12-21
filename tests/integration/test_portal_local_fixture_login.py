@@ -179,6 +179,14 @@ class LocalFixtureLogin(unittest.TestCase):
             self.assertIn("statistics.congregation", auth.transport._routes)
             self.assertNotIn("groups.mine", auth.transport._routes)
 
+    def test_audit_is_explicit_and_never_part_of_default_fixture_startup(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), local_fixture_login(self.config(), with_audit=enabled) as auth:
+                db = auth.transport._db
+                count = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='technical_audit_state'").fetchone()[0]
+                self.assertEqual(count, int(enabled))
+                self.assertEqual(auth.transport._fixture_audit is not None, enabled)
+
     def test_rejects_non_test_or_persistent_composition(self):
         for config in (self.config(mode="development"),
                        self.config(persistent_slot="not-allowed"), None):
