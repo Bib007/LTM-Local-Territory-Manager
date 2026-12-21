@@ -87,6 +87,16 @@ class HistoryXlsxTests(unittest.TestCase):
         return self.store.mutate('setup.history-import.apply',
                                  {'token': result['token'], 'confirm': 'IMPORTÉR HISTORIK'})
 
+    def test_template_zip_is_independent_of_wall_clock(self):
+        def generate(second):
+            with patch('zipfile.time.localtime', return_value=(2026, 12, 21, 12, 0, second, 0, 0, -1)):
+                return template_xlsx()
+
+        first = generate(0)
+        self.assertEqual(first, generate(4))
+        with zipfile.ZipFile(io.BytesIO(first)) as archive:
+            self.assertTrue(all(info.compress_type == zipfile.ZIP_DEFLATED for info in archive.infolist()))
+
     def test_template_worksheet_follows_openxml_element_order(self):
         # CT_Worksheet requires autoFilter before mergeCells and validations.
         # Excel rejects the workbook when these valid XML elements are reordered.
