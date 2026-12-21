@@ -10,9 +10,9 @@ import {groupRoster} from '/group-roster.mjs';
 import {mountGroupRoster} from '/group-roster-view.mjs';
 import {mountFixtureStatistics} from '/fixture-statistics.mjs';
 const lang = new URLSearchParams(location.search).get('lang');
-const make = (i) => ({publisher_id: 'p'+i, display_name: i===0 ? '<b>Åse Test</b>' : 'Fiktiv '+i, loans: i===0 ? [
-{card_id:'1',card_number:'Kort 104',loan_type:'physical',age_days:130,overdue_boolean:true},
-{card_id:'2',card_number:'Kort 12',loan_type:'digital',age_days:23,overdue_boolean:false}] : []});
+const make = (i) => ({row_ref: i+1, display_name: i===0 ? '<b>Åse Test</b>' : 'Fiktiv '+i, loans: i===0 ? [
+{row_ref:1,card_number:'Kort 104',loan_type:'physical',age_days:130,overdue_boolean:true},
+{row_ref:2,card_number:'Kort 12',loan_type:'digital',age_days:23,overdue_boolean:false}] : []});
 const members = Array.from({length:21},(_,i)=>make(i));
 const view=mountGroupRoster(document.querySelector('#test'),opts=>view.paint(groupRoster(members,{language:lang,...opts}),lang));
 view.paint(groupRoster(members,{language:lang}),lang);

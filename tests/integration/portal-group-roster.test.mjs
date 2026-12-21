@@ -3,13 +3,13 @@ import test from "node:test";
 import {groupRoster} from "../../portal/frontend/group-roster.mjs";
 
 const loan = (id, number, type, overdue) => ({
-    card_id: id, card_number: number, loan_type: type, age_days: overdue ? 101 : 16,
+    row_ref: id, card_number: number, loan_type: type, age_days: overdue ? 101 : 16,
     overdue_boolean: overdue, address: "deliberately omitted",
 });
-const member = (id, name, loans) => ({publisher_id: id, display_name: name, loans, phone: "omitted"});
+const member = (id, name, loans) => ({row_ref: id, display_name: name, loans, phone: "omitted"});
 const roster = [
-    member("a", "Åse Test", [loan("1", "Kort 10", "physical", true), loan("2", "Kort 2", "digital", false)]),
-    member("b", "Ørn Test", []),
+    member(1, "Åse Test", [loan(1, "Kort 10", "physical", true), loan(2, "Kort 2", "digital", false)]),
+    member(2, "Ørn Test", []),
 ];
 
 test("roster keeps verified group totals and minimizes display data", () => {
@@ -31,7 +31,15 @@ test("Danish names, card numbers and status filters can be combined", () => {
 test("missing and duplicate data do not turn into zeros or partial results", () => {
     assert.deepEqual(groupRoster(null), {status:"unavailable"});
     assert.equal(groupRoster([]).status,"empty");
-    assert.deepEqual(groupRoster([roster[0],member("c","Test Extraneous",[roster[0].loans[0]])]),
+    assert.deepEqual(groupRoster([roster[0],member(3,"Test Extraneous",[roster[0].loans[0]])]),
         {status:"unavailable"});
     assert.deepEqual(groupRoster([roster[0],roster[0]]), {status:"unavailable"});
+});
+
+test("durable identifiers cannot substitute for response-local references", () => {
+    const {row_ref, ...row} = roster[0];
+    assert.deepEqual(groupRoster([{...row, publisher_id: "old-id"}]), {status:"unavailable"});
+    assert.deepEqual(groupRoster([{...roster[0], row_ref: 0}]), {status:"unavailable"});
+    assert.deepEqual(groupRoster([{...roster[0], loans:[{...row.loans[0], row_ref:"1"}]}]),
+        {status:"unavailable"});
 });
