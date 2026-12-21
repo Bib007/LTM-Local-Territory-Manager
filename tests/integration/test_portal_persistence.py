@@ -166,6 +166,32 @@ class PersistentStorage(unittest.TestCase):
             self.assertEqual(snapshot(path), original)
         self.assertEqual(archive.read_bytes(), archived_bytes)
 
+    def test_i53_backup_keeps_committed_cards_during_a_pending_edit(self):
+        with persistent_store("small", "i53-source") as source:
+            with closing(connect(source)) as writer:
+                writer.execute("UPDATE cards SET card_revision=7")
+                committed = snapshot(source)
+                writer.execute("BEGIN IMMEDIATE")
+                writer.execute("UPDATE cards SET card_revision=8")
+                self.assertEqual(writer.execute(
+                    "SELECT DISTINCT card_revision FROM cards").fetchall(), [(8,)])
+                archive = Path(self.temp.name) / "i53-during-edit.sqlite"
+                with closing(connect(source)) as reader, closing(connect(archive)) as backup:
+                    reader.backup(backup)
+                writer.execute("COMMIT")
+            self.assertNotEqual(snapshot(source)["cards"], committed["cards"])
+
+        restored = self.slot("i53-restored")
+        restored.touch(mode=0o600, exist_ok=False)
+        restored.write_bytes(archive.read_bytes())
+        with persistent_store("load", "i53-restored") as opened:
+            self.assertEqual(opened, restored)
+            self.assertTrue(database_ready(opened))
+            self.assertEqual(snapshot(opened), committed)
+            with closing(connect(opened)) as conn:
+                self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_concurrent_fresh_and_upgrade(self):
         self.old_store("concurrent-upgrade")
         for slot in ("concurrent-fresh", "concurrent-upgrade"):
