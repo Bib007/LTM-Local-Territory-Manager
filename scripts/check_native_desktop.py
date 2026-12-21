@@ -9,8 +9,42 @@ import os
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+
+OVERTURE_ERROR_KEY = 'Overture-hentningen mislykkedes ({code}). Ingen lokale data er ændret.'
+OVERTURE_CODES = frozenset({
+    'OV-TLS', 'OV-PACKAGE', 'OV-NET', 'OV-TIMEOUT', 'OV-SOURCE',
+    'OV-WORKER-SIGNAL', 'OV-WORKER', 'OV-START', 'OV-NO-RESULT',
+})
+OVERTURE_LOCAL_ERRORS = {
+    'Angiv vest,syd,øst,nord i WGS84.': 'invalid-bbox',
+    'Vælg et lille gyldigt WGS84-udsnit (maks. 25 km²).': 'invalid-bbox',
+    'Overture-klienten er ikke installeret i denne version.': 'client-unavailable',
+    'En Overture-hentning kører allerede.': 'worker-busy',
+}
+
+
+def overture_failure_reason(raw):
+    # CI must never print arbitrary response bodies, local paths or tokens.
+    try:
+        if len(raw) > 8192:
+            return 'unclassified'
+        data = json.loads(raw)
+        ui = data.get('ui_error')
+        if isinstance(ui, dict) and ui.get('key') == OVERTURE_ERROR_KEY:
+            params = ui.get('params')
+            code = params.get('code') if isinstance(params, dict) else None
+            if isinstance(code, str) and code in OVERTURE_CODES:
+                return code
+        error = data.get('error')
+        if isinstance(error, str):
+            return OVERTURE_LOCAL_ERRORS.get(error, 'unclassified')
+    except (ValueError, AttributeError, RecursionError):
+        pass
+    return 'unclassified'
 
 
 def request(base, url, token=None, body=None, timeout=8):
@@ -21,8 +55,15 @@ def request(base, url, token=None, body=None, timeout=8):
         headers["Content-Type"] = "application/json"
     payload = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + url, data=payload, headers=headers)
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
-        return json.load(response)
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if url != '/api/address-source/overture-preview':
+            raise
+        with error:
+            reason = overture_failure_reason(error.read(8193))
+        raise RuntimeError(f'Native Overture preview failed: HTTP {error.code} ({reason})') from None
 
 
 def check(executable):
