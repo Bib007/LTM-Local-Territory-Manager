@@ -112,6 +112,9 @@ vm.runInNewContext(publisherForm, publisher);
 for(const portal_setup of [{state:'disabled'},{state:'setup',last_probe:'verified'}]){
     publisher.state={profile:{},settings:{portal_setup},publishers:[]};
     publisher.editPublisher();
-    assert.match(publisher.html, /name="name"/);
+    assert.match(publisher.html, /<label for="publisherNameField">Navn<\/label><input id="publisherNameField" name="name"/);
+    assert.match(publisher.html, /<label for="publisherGroupField">Tjenestegruppe<\/label><input id="publisherGroupField" name="group"[^>]+list="publisherGroups"/);
+    assert.match(publisher.html, /<label for="publisherGroupRole">Gruppefunktion<\/label><select id="publisherGroupRole" name="group_role" aria-describedby="publisherLocalRoleHint"/);
+    assert.match(publisher.html, /<p id="publisherLocalRoleHint" class="hint">Tjenestegruppe og funktion giver ikke adgang/);
     assert.doesNotMatch(publisher.html, /type="email"|name="email"|portal_email|portal-account|invitation/i);
 }
