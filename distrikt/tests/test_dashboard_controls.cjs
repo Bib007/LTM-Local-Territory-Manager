@@ -188,6 +188,24 @@ assert.match(run("Workspace.dashboardCoverage(23,100,null,false,'2026-11-24')"),
 assert.doesNotMatch(run("Workspace.dashboardCoverage(0,0,null,false,'2026-11-24')"),/procentpoint bag årets mål/);
 run("state.loans=state.loans.filter(l=>!['old-completed','boundary-completed','future-completed'].includes(l.id));state.completions=state.completions.filter(e=>!['old-completed','boundary-completed','future-completed'].includes(e.loan_id))");
 
+// F35: unpaired setup is visibly distinct from both standalone and sync.
+const beforePortalDashboard=requests.length;
+for(const lang of ['da','en']){
+ run(`I18n.set('${lang}'); delete state.settings.portal_setup;`);
+ const local=run('Workspace.dashboard()');
+ assert.doesNotMatch(local,/data-portal-setup-notice/);
+ for(const status of ['disabled','unexpected']){
+  run(`state.settings.portal_setup={state:'${status}',last_probe:'verified'};`);
+  assert.equal(run('Workspace.dashboard()'),local);
+ }
+ run("state.settings.portal_setup={state:'setup',can_test_connection:true,last_probe:'verified',origin:'https://fictional.example.test'}");
+ const setup=run('Workspace.dashboard()');
+ assert.match(setup,/data-portal-setup-notice/);
+ assert.match(setup,lang==='da'?/Portal er ikke parret/:/Portal is not paired/);
+ assert.doesNotMatch(setup,/fictional\.example\.test|data-portal-connection-test/);
+}
+run("I18n.set('da'); delete state.settings.portal_setup;");
+assert.equal(requests.length,beforePortalDashboard,'Status rendering must not start any request');
 const spotlightHtml=run('Workspace.dashboard()');
 assert.match(spotlightHtml,/Hvor længe en forkynder gennemsnitligt har kortet/);
 assert.ok(spotlightHtml.indexOf('dashboardSpotlight dashboardQueue')<spotlightHtml.indexOf('dashboardSpotlight dashboardAverage'),'The oldest territory comes before the average holding time');
