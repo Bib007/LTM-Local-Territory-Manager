@@ -56,9 +56,12 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
 
 @contextmanager
 def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
-                         with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False):
+                         with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False,
+                         card_journey_only=False):
     # Private to explicitly validated compositions. Always fresh, never opens
     # or pairs a persistent database or uses a production account.
+    if card_journey_only and (not with_card or with_ib or with_proposals or with_statistics):
+        raise ValueError("The fictional map journey must be isolated from other data features")
     role = "group_assistant" if with_proposals else "publisher"
     with development_store(profile) as path, closing(sqlite3.connect(
         path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
@@ -125,6 +128,9 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
                                         started=started, valid_until=valid_until, with_ib=with_ib)
             routes = content.routes()
+            if card_journey_only:
+                routes = {name: routes[name] for name in
+                          ("cards.available", "cards.mine", "cards.claim", "cards.detail")}
         if with_statistics:
             from .fixture_statistics import compose_statistics_fixture
             statistic_routes = compose_statistics_fixture(db, content, installation=installation, epoch=epoch,

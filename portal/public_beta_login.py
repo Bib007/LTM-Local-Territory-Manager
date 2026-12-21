@@ -1,4 +1,4 @@
-"""Public beta hostname for the disposable, invitation-only login shell."""
+"""Public beta hostname for disposable invitation and a fictional card."""
 from contextlib import contextmanager
 
 from .device_access import PlanError
@@ -48,9 +48,9 @@ def public_beta_login(*, enabled=False, bundle):
     """Mount only on the owned, private TLS Unix socket with proxy handling off.
 
     Cloudflare can deliver browser code; this mode is restricted to disposable
-    fictional auth data. No paired V2, real accounts, maps, IB, or persistence.
+    fictional data. No paired V2, real accounts, real maps, IB, or persistence.
     """
     if enabled is not True:
         raise PlanError("Public fictional beta sign-in requires explicit opt-in")
-    with _device_fixture_login(BETA_ORIGIN, BETA_HOST, bundle) as (app, handoff):
+    with _device_fixture_login(BETA_ORIGIN, BETA_HOST, bundle, fictional_cards=True) as (app, handoff):
         yield _tunnel_socket_only(app), handoff
