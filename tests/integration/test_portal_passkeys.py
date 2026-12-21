@@ -506,6 +506,11 @@ class PasskeyWireBrowser(unittest.TestCase):
                 return FileResponse(helper.with_name("protected-ib-list.mjs"),media_type="text/javascript",
                                     headers={"Cache-Control":"no-store"})
 
+            @app.get("/ib-case-summary.mjs")
+            def ib_case_summary_module():
+                return FileResponse(helper.with_name("ib-case-summary.mjs"),media_type="text/javascript",
+                                    headers={"Cache-Control":"no-store"})
+
             @app.get("/content.js")
             def bundle():
                 return FileResponse(BUNDLE,media_type="text/javascript",headers={"Cache-Control":"no-store"})
@@ -892,7 +897,8 @@ class PasskeyWireBrowser(unittest.TestCase):
                         from zoneinfo import ZoneInfo
                         ib_api=IBChanges(f.db,delivery.accounts(f.db),authority=delivery.source,
                                          stream_id=delivery.pstream,clock=f.clock,
-                                         synthetic_ib_enabled=True,synthetic_ib_display=True,synthetic_ib_edit=True)
+                                         synthetic_ib_enabled=True,synthetic_ib_display=True,synthetic_ib_edit=True,
+                                         synthetic_ib_case_list=True)
                         f.transport._b11._authority=ib_api
                         f.transport._routes=ib_api.routes()
                         ib_card=delivery.projection(index=9)
@@ -932,8 +938,10 @@ class PasskeyWireBrowser(unittest.TestCase):
                           const {mountPortalLogin}=await import('/portal-login.mjs');
                           const {mountIbNote}=await import('/ib-note.mjs');
                           const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
+                          const {mountIbCaseSummary}=await import('/ib-case-summary.mjs');
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,mountIbNote,editIb:true,
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,
+                            mountIbCases:mountIbCaseSummary,mountIbNote,editIb:true,
                             createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
                             },
@@ -996,6 +1004,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                         change.click()
                         target.get_by_text("Request received. Awaiting decision.",exact=True).wait_for(timeout=4000)
                         self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=? AND kind='ib.date.request'",(ib_card["card_id"],)).fetchone()[0],1)
+                        self.assertEqual(target.locator("time").get_attribute("datetime"),date)
                         original=panel.get_by_role("listitem").filter(has_text=ib_label)
                         remove=original.get_by_role("button",name="Request deletion")
                         page.once("dialog",lambda dialog:dialog.dismiss())
@@ -1011,6 +1020,21 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_text("Test sign-in ended.").wait_for()
                         self.assertEqual(entry.input_value(),"")
                         self.assertNotIn(ib_label,page.content())
+
+                        # A new sign-in must read the persistent case counts and
+                        # the authoritative date, not restore the submitted draft.
+                        page.get_by_role("button",name="Sign in with a passkey").click()
+                        page.get_by_role("button",name="Continue on this device").click()
+                        page.get_by_role("button",name="View map · Territory "+ib_number).click()
+                        cases=page.locator("[data-map-ib-cases]")
+                        cases.get_by_role("button",name="Load my case status").click()
+                        cases.get_by_text("Awaiting administrator: 3",exact=True).wait_for(timeout=4000)
+                        cases.get_by_text("Waiting for Desktop: 1",exact=True).wait_for(timeout=4000)
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        self.assertEqual(target.locator("time").get_attribute("datetime"),date)
+                        self.assertEqual(target.get_by_label("New date").input_value(),date)
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
                         page.evaluate("()=>unmountLogin()")
                     finally:
                         browser.close()
