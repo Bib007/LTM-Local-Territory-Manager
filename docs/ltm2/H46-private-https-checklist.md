@@ -36,6 +36,11 @@ adgangsnøgler. Beta og Stable må ikke dele adgangsnøgler eller browser-origin
 | Certifikatfornyelse på samme Beta-origin | Et nyt gyldigt certifikat accepteres. Den eksisterende fiktive adgangsnøgle virker stadig. Forkert certifikat afvises uden manuel undtagelse; afprøv kun fejl i den isolerede prøve. |
 | Afgrænsning fra den godkendte private testklient | Kun den tilsigtede Portal kan åbnes. Beskyttede svar caches ikke, og HA, Desktop og sync er ikke tilgængelige via samme vej. |
 
+Den lokale gennemgang af certifikatfornyelse bruger et udløbet testcertifikat
+og derefter et nyt certifikat og en ny servernøgle fra samme fiktive CA.
+Loopback-prøven beholder samme Beta-origin og RP ID. Den erstatter ikke
+testen af en eksisterende adgangsnøgle på en fysisk enhed.
+
 Skriv særskilt, hvad der er bestået lokalt, i browseremulering og på fysiske
 enheder. Godkend først telefonadgang, når den relevante fysiske prøve er
 gennemført. Den særskilte proxy- og indholdsprøve hører til H47.
