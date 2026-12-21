@@ -14,6 +14,37 @@ class LocalFixtureLogin(unittest.TestCase):
     def config(self, **overrides):
         return PortalConfig(**({"mode": "test", "port": 18790} | overrides))
 
+    def test_h47_fixture_login_surface_preserves_private_headers(self):
+        import asyncio
+        import json
+
+        from portal.app import create_app
+        from test_portal_haos_smoke import request
+
+        async def verify():
+            config = self.config()
+            with local_fixture_login(config) as auth:
+                app = create_app(config=config, synthetic_login=auth,
+                                 synthetic_bundle=b"// fictional header check")
+                headers = [(b"host", b"localhost:18790")]
+                async with app.router.lifespan_context(app):
+                    for path in ("/", "/fixture-sign-in", "/fixture-login.mjs",
+                                 "/fixture-content.mjs", "/portal-login.mjs"):
+                        with self.subTest(path=path):
+                            status, outgoing, body = await request(
+                                app, "127.0.0.1", path, scheme="https", headers=headers)
+                            self.assertEqual(status, 200)
+                            self.assertEqual(outgoing[b"cache-control"], b"no-store")
+                            self.assertEqual(outgoing[b"referrer-policy"], b"no-referrer")
+                            self.assertEqual(outgoing[b"x-content-type-options"], b"nosniff")
+                            self.assertNotIn(b"set-cookie", outgoing)
+                            self.assertNotIn(auth.invitation.encode(), body)
+                            if path == "/fixture-sign-in":
+                                self.assertEqual(json.loads(body)["descriptor"]["origin"],
+                                                 config.fixture_origin)
+
+        asyncio.run(verify())
+
     def test_ephemeral_authenticated_composition_uses_single_use_invitation(self):
         class Clock:
             @staticmethod
