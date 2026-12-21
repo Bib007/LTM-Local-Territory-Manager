@@ -1053,7 +1053,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(event.key==='Escape'){event.preventDefault();closeMapFromUI();}
     });
     mapView.addEventListener('keydown',event=>{
-      if(mapLocked) return;
+      // Leave browser navigation, reload and zoom shortcuts to the browser.
+      if(mapLocked||mapState!=='ready'||event.defaultPrevented||event.isComposing||
+        event.ctrlKey||event.metaKey||event.altKey) return;
       const deltas={ArrowLeft:[-18,0],ArrowRight:[18,0],ArrowUp:[0,-18],ArrowDown:[0,18]};
       const action={'+':'plus','=':'plus','-':'minus',r:'turn',R:'turn',Home:'reset'}[event.key];
       if(deltas[event.key]){event.preventDefault();moveMap(...deltas[event.key]);}
