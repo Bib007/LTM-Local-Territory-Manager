@@ -129,7 +129,7 @@ def run(config=CONFIG):
         subprocess.run([*cmd, "ingress", "validate"], check=True, timeout=10,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         origin = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_public_beta_login",
-            "--public-beta-fictional", "--runtime-directory", str(runtime),
+            "--public-beta-fictional", "--runtime-directory", str(runtime), "--beta-config", str(config),
             "--certificate", str(certificate), "--key", str(key),
             "--ca-bundle", str(ca)], stdin=subprocess.DEVNULL)
         cleanup.callback(_stop, origin)
