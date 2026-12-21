@@ -214,6 +214,15 @@ def state_for(raw,user):
     for module,right in MODULE_RIGHT.items():
         result[module]=[{k:deepcopy(v) for k,v in row.items() if k in FIELDS[module]}
                         for row in raw[module] if module!='notes' or (not is_ib_review(row) and task_visible(row,user['id']))] if right in p else []
+    # A same-day review is not necessarily the review that closed the loan.
+    # Expose only the derived flag, not the underlying completion identifier.
+    if {'loans.view','history.view'} <= p and not user.get('desk_only'):
+        completions={(e['card_id'],e.get('loan_id'),e['id']) for e in result['completions']}
+        visible_loans={row['id']:row for row in result['loans']}
+        for loan in raw['loans']:
+            if loan['id'] in visible_loans and 'return_completion_id' in loan:
+                visible_loans[loan['id']]['return_completed']=bool(loan.get('returned') and
+                    (loan['card_id'],loan['id'],loan['return_completion_id']) in completions)
     if user.get('desk_only') or not ({'publishers.phone_view','publishers.phone'} & p):
         for publisher in result['publishers']:publisher.pop('contact_phone',None)
     # Follow-up identity without exposing the full private task/notes module.

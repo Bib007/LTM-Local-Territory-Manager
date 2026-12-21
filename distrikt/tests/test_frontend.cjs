@@ -528,3 +528,21 @@ assert.equal(run("compactAddressNumbers('36A & 36C-36D (lige)')"),'36A & 36C-36D
 assert.equal(run("compactAddressNumbers('20, 22, 24, 28, 30 (lige)')"),'20-24 & 28-30 (lige)');
 
 
+
+// F34: preview agrees with the server PDF when a review and an incomplete
+// hand-back occurred on the same day. Legacy records without a flag still work.
+function f34(flag){
+ return JSON.parse(run(`(()=>{
+  const original=state;
+  try{
+   state={cards:[{id:'one',number:'1'}], publishers:[{id:'p',name:'Fiktiv'}],
+    loans:[{id:'l',card_id:'one',publisher_id:'p',assigned:'2026-10-01',cycle_start:'2026-10-17',returned:'2026-10-17'}],
+    completions:[{id:'r',card_id:'one',loan_id:'l',date:'2026-10-17'}]};
+   if(typeof ${flag}==='boolean') state.loans[0].return_completed=${flag};
+   return JSON.stringify(allocationRows('2026-09-01','2027-08-31')[0].allocations.map(a=>a.completed));
+  }finally{state=original;}
+ })()`));
+}
+assert.deepEqual(f34(false),['2026-10-17',null]);
+assert.deepEqual(f34(true),['2026-10-17']);
+assert.deepEqual(f34(undefined),['2026-10-17']);

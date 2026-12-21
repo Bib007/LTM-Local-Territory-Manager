@@ -600,7 +600,10 @@ function allocationRows(start=`${year-1}-09-01`,end=`${year}-08-31`){
       let cycle=l.assigned;
       for(const e of finished){const assigned=e.assigned||cycle;if(assigned<=end&&e.date>=start)allocations.push({person:publisherName(l.publisher_id),assigned,completed:e.date<=end?e.date:null});cycle=e.date;}
       cycle=l.cycle_start||cycle;
-      if((!l.returned||l.returned>=start)&&cycle<=end&&!(finished.length&&l.returned===finished[finished.length-1].date))allocations.push({person:publisherName(l.publisher_id),assigned:cycle,completed:null});
+      const completedReturn=typeof l.return_completed==='boolean'?l.return_completed:
+        typeof l.return_completion_id!=='undefined'?!!(l.returned&&finished.some(e=>e.id===l.return_completion_id)):
+        !!(finished.length&&l.returned===finished[finished.length-1].date);
+      if((!l.returned||l.returned>=start)&&cycle<=end&&!completedReturn)allocations.push({person:publisherName(l.publisher_id),assigned:cycle,completed:null});
     }
     for(const entry of unlinked)allocations.push(entry);
     allocations.sort((a,b)=>cmp(a.assigned||a.completed,b.assigned||b.completed));

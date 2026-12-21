@@ -140,6 +140,50 @@ class ProfilesIntegrationTests(unittest.TestCase):
                 self.assertFalse(self.store.require('cards', paper)['in_folder'])
         self.assertEqual(probes, [True], 'Paper issue never runs a Portal availability check')
 
+    def test_f34_paper_review_and_return_reach_s13_after_portal_pause(self):
+        from datetime import date
+        from pdf_export import allocation_rows
+
+        def change(action, data):
+            return self.change(self.admin, self.state(self.admin), action, data)
+
+        publisher = change('publisher.save', {'name': 'Fiktiv F34'})['result']['id']
+        card = change('card.save', {'number': 'F334', 'kind': 'By'})['result']['id']
+        change('folder.set', {'ids': [card], 'in_folder': True})
+        day = self.state(self.admin)['today']
+        when = date.fromisoformat(day)
+        year = when.year + (when.month >= 9)
+        loan = change('loan.issue', {'card_id': card, 'publisher_id': publisher,
+                                     'date': day})['result']['id']
+        change('portal.setup.enable', {})
+        change('loan.finish', {'id': loan, 'date': day, 'complete': True, 'retain': True})
+        self.assertEqual(self.store.active_loan(card)['id'], loan)
+
+        change('portal.setup.disable', {})
+        change('loan.finish', {'id': loan, 'date': day, 'complete': False, 'retain': False})
+        self.assertIsNone(self.store.active_loan(card))
+        persisted = self.state(self.admin)
+        self.assertEqual(persisted['settings']['portal_setup'], {'state': 'disabled'})
+        recorded = next(row for row in persisted['loans'] if row['id'] == loan)
+        self.assertEqual(recorded['returned'], day)
+        self.assertIs(recorded['return_completed'], False)
+        self.assertNotIn('return_completion_id', recorded)
+        reader, _, _ = self.reader(['loans.view', 'cards.view'])
+        restricted = next(row for row in self.state(reader)['loans'] if row['id'] == loan)
+        self.assertNotIn('return_completed', restricted)
+        self.assertEqual(len([row for row in persisted['completions'] if row.get('card_id') == card]), 1)
+        for language in ('da', 'en'):
+            with self.subTest(language=language):
+                row = next(row for row in allocation_rows(self.store.state(), year, language) if row['number'] == 'F334')
+                self.assertEqual([(a['person'], a['completed']) for a in row['allocations']],
+                                 [('Fiktiv F34', day), ('Fiktiv F34', None)])
+                with self.request(f'/api/export/s13?year={year}&language={language}', session=self.admin) as response:
+                    self.assertEqual(response.headers['Content-Type'], 'application/pdf')
+                    pdf = response.read()
+                self.assertTrue(pdf.startswith(b'%PDF'))
+                self.assertIn(b'(F334)', pdf)
+                self.assertEqual(pdf.count(b'(Fiktiv F34)'), 2)
+
     def test_f31_portal_opt_in_requires_admin_and_only_changes_local_setup(self):
         admin = self.state(self.admin)
         self.assertEqual(admin['settings']['portal_setup'], {'state': 'disabled'})
