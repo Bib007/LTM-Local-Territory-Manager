@@ -206,8 +206,14 @@ class BrowserInterop(unittest.TestCase):
                 try:
                     conn.request("POST","/v1/content",body=b"plaintext",headers={"Origin":origin,"Content-Type":"application/json"})
                     r=conn.getresponse();self.assertEqual((r.status,r.read()),(400,b"DENIED"))
+                    self.assertEqual(r.getheader("Cache-Control"), "no-store")
+                    self.assertEqual(r.getheader("Referrer-Policy"), "no-referrer")
+                    self.assertIsNone(r.getheader("Set-Cookie"))
                     conn.request("POST","/v1/content?operation=cards.claim",body=b"plaintext",headers={"Origin":origin,"Content-Type":"application/jose"})
                     r=conn.getresponse();self.assertEqual((r.status,r.read()),(400,b"DENIED"))
+                    self.assertEqual(r.getheader("Cache-Control"), "no-store")
+                    self.assertEqual(r.getheader("Referrer-Policy"), "no-referrer")
+                    self.assertIsNone(r.getheader("Set-Cookie"))
                 finally:
                     conn.close()
                 exchanges=[entry for entry in seen if entry[0]=="POST" and entry[4]==200]
@@ -215,7 +221,11 @@ class BrowserInterop(unittest.TestCase):
                 for method,path,headers,raw,status,response_headers,out in exchanges:
                     self.assertEqual(path,"/v1/content")
                     self.assertEqual(status,200)
-                    self.assertEqual({k.lower():v for k,v in response_headers.items()}["cache-control"],"no-store")
+                    safe_headers = {k.lower(): v for k, v in response_headers.items()}
+                    self.assertEqual(safe_headers["cache-control"], "no-store")
+                    self.assertEqual(safe_headers["referrer-policy"], "no-referrer")
+                    self.assertEqual(safe_headers["x-content-type-options"], "nosniff")
+                    self.assertEqual(safe_headers["content-type"], "application/jose")
                     self.assertEqual(len(raw.split(b".")),5)
                     self.assertEqual(len(out.split(b".")),5)
                     for marker in (b"SYNTHETIC_OTP_CANARY",b"SYNTHETIC_AUTH_CANARY",b"SYNTHETIC_ASSERTION_CANARY",
