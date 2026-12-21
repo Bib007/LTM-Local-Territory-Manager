@@ -476,6 +476,18 @@ class ContentTransport:
                       server_challenge=challenge)
         return result, self._session_cookie(secret.token)
 
+    def _record_fixture_audit(self, event, outcome):
+        if self._fixture_audit is None:
+            return
+        from .technical_audit import AuditRecordInvalid
+
+        try:
+            self._fixture_audit.append(self._db, event, outcome)
+        except AuditRecordInvalid:
+            # An invalid/full fixture journal must not prevent session changes
+            # or overwrite prior evidence. No identifying data is logged.
+            pass
+
     def _dispatch(self, m, ctx, binding, request, evidence, now, final_checks):
         op, payload = m["operation"], m["payload"]
         self._journal.reserve(m)
@@ -498,7 +510,10 @@ class ContentTransport:
             return self._b11._options_locked(request, now), None
         if op == "auth.complete":
             p.require(ctx.kind in ("pre_auth", "recovery_only"))
-            return self._transition(ctx, binding, self._b11._complete_locked(request, now))
+            result, cookie = self._transition(ctx, binding, self._b11._complete_locked(request, now))
+            if result["kind"] == "authenticated":
+                self._record_fixture_audit("passkey.verify", "accepted")
+            return result, cookie
         if op in ("auth.recover", "auth.invitation.verify"):
             # B12 must distinguish purpose and verified one-use grant by operation.
             p.require(ctx.kind == "pre_auth")
@@ -510,15 +525,8 @@ class ContentTransport:
             p.require(payload == {})
             self._b11._logout_locked(request, now)
             self._cleanup()
-            if ctx.kind == "authenticated" and self._fixture_audit is not None:
-                from .technical_audit import AuditRecordInvalid
-
-                try:
-                    self._fixture_audit.append(self._db, "session.end", "signed_out")
-                except AuditRecordInvalid:
-                    # An invalid/full fixture journal must not prevent logout
-                    # or overwrite prior evidence. No identifying data is logged.
-                    pass
+            if ctx.kind == "authenticated":
+                self._record_fixture_audit("session.end", "signed_out")
             return {"closed": True}, self._clear_session_cookie()
         p.require(ctx.kind == "authenticated" and op in self._routes)
         route = self._routes[op]
