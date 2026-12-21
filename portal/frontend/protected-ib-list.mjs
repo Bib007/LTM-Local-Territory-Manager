@@ -73,12 +73,12 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
     list.hidden = state !== 'ready';
     list.replaceChildren(...rows.map((entry,index) => {
       const row = doc.createElement('li'), date = doc.createElement('time');
-      const address=doc.createElement('span');
-      address.textContent=entry.address;
       date.dateTime = entry.date;
       date.textContent = entry.date;
-      row.append(address,doc.createTextNode(' · '),date);
       if(edit) {
+        const address=doc.createElement('span');
+        address.textContent=entry.address;
+        row.append(address,doc.createTextNode(' · '),date);
         const input=doc.createElement('input'),change=doc.createElement('button'),remove=doc.createElement('button');
         const feedback=doc.createElement('p');
         feedback.setAttribute('role','status');
@@ -113,6 +113,8 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
         change.addEventListener('click',()=>request(false));
         remove.addEventListener('click',()=>request(true));
         updateRows.push(update);row.append(input,change,remove,feedback);
+      } else {
+        row.append(doc.createTextNode(entry.address + ' · '),date);
       }
       return row;
     }));
