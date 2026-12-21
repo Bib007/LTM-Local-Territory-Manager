@@ -163,6 +163,35 @@ class AccessPolicyTest(unittest.TestCase):
         self.assertFalse(own["loans"][0]["overdue_boolean"])  # retained, new cycle
         self.assertNotIn("TEST-PRIVATE", str(group_results))
 
+    def test_i50_group_view_follows_a_current_role_handover(self):
+        # Model normal, successive Desktop role updates and fresh Portal
+        # sign-ins. Keep the group fixed so only the role/revision changes.
+        current = self.s2
+        expected = {p for p, in self.db.execute(
+            "SELECT publisher_id FROM publishers WHERE group_id=?", (self.g2,))}
+        self.assertIn(self.p2, expected)
+        self.denied(self.policy.own_group_status, current)
+
+        for revision, role, sees_group in [
+            (2, "group_assistant", True),
+            (3, "publisher", False),
+            (4, "group_overseer", True),
+            (5, "administrator", False),
+        ]:
+            with self.subTest(role=role, revision=revision):
+                previous = current
+                self.db.execute("UPDATE accounts SET auth_revision=? WHERE account_id=?",
+                                (revision,self.a2))
+                self.evidence.auth[self.a2] = replace(
+                    self.evidence.auth[self.a2],role=role,revision=revision)
+                current = replace(current,auth_revision=revision)
+                self.denied(self.policy.own_group_status,previous)
+                if sees_group:
+                    roster = self.policy.own_group_status(current)
+                    self.assertEqual({row["publisher_id"] for row in roster},expected)
+                else:
+                    self.denied(self.policy.own_group_status,current)
+
     def test_minimized_nested_fields_and_asset(self):
         available = self.policy.available(self.s1, self.c3)
         self.assertEqual(set(available), {"card_id","number","name","area","boundary_simplified",
