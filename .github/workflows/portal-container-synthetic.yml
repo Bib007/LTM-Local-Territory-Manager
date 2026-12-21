@@ -63,11 +63,12 @@ jobs:
           done
           test "$status" = healthy
           docker exec "$container" python portal/container/health.py --isolated
-      - name: Recreate the container and verify its synthetic store
+      - name: Verify volume persistence and independent fresh installation
         shell: bash
         run: |
           set -euo pipefail
           volume="$(docker volume create)"
+          fresh_volume=''
           container=''
           cleanup() {
             if [[ -n "$container" ]]; then
@@ -75,13 +76,14 @@ jobs:
               docker rm -f "$container" >/dev/null || true
             fi
             docker volume rm "$volume" >/dev/null
+            if [[ -n "$fresh_volume" ]]; then docker volume rm "$fresh_volume" >/dev/null; fi
           }
           trap cleanup EXIT
           start() {
             container="$(docker run -d --network none --read-only --cap-drop ALL \
               --security-opt no-new-privileges --pids-limit 128 \
               --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m \
-              --mount "type=volume,source=$volume,target=/var/lib/ltm-synthetic/.ltm-portal-synthetic" \
+              --mount "type=volume,source=$1,target=/var/lib/ltm-synthetic/.ltm-portal-synthetic" \
               ltm-portal-synthetic:ci --persistent-slot ci)"
             local status=''
             for _ in {1..30}; do
@@ -92,15 +94,30 @@ jobs:
             done
             test "$status" = healthy
           }
-          start
-          before="$(docker exec "$container" python portal/container/health.py --isolated --persistent-fingerprint)"
-          docker stop --time 8 "$container" >/dev/null
-          stop_status="$(docker inspect --format '{{.State.ExitCode}}' "$container")"
-          # Uvicorn may re-emit SIGTERM after shutdown. Do not accept SIGKILL.
-          [[ "$stop_status" == 0 || "$stop_status" == 143 ]]
-          docker rm "$container" >/dev/null
-          container=''
-          start
-          after="$(docker exec "$container" python portal/container/health.py --isolated --persistent-fingerprint)"
+          stop() {
+            local stop_status
+            docker stop --time 8 "$container" >/dev/null
+            stop_status="$(docker inspect --format '{{.State.ExitCode}}' "$container")"
+            # Uvicorn may re-emit SIGTERM after shutdown. Do not accept SIGKILL.
+            [[ "$stop_status" == 0 || "$stop_status" == 143 ]]
+            docker rm "$container" >/dev/null
+            container=''
+          }
+          fingerprint() {
+            docker exec "$container" python portal/container/health.py --isolated --persistent-fingerprint
+          }
+          start "$volume"
+          before="$(fingerprint)"
+          stop
+          start "$volume"
+          after="$(fingerprint)"
           [[ "$before" =~ ^[0-9a-f]{64}$ ]]
           test "$before" = "$after"
+          stop
+
+          fresh_volume="$(docker volume create)"
+          start "$fresh_volume"
+          fresh="$(fingerprint)"
+          [[ "$fresh" =~ ^[0-9a-f]{64}$ ]]
+          test "$fresh" != "$before"
+          echo 'A fresh volume starts a distinct healthy synthetic Portal installation.'
