@@ -313,7 +313,7 @@ class FixtureLoginBrowser(unittest.TestCase):
                     if statistics:
                         stats = page.locator("[data-fixture-stats]")
                         stats.get_by_role("heading", name="Congregation statistics").wait_for()
-                        self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120"])
+                        self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120", "90", "54"])
                         self.assertEqual(stats.locator("input, select, button, a").count(), 0)
                         self.assertNotIn("TEST-PUBLISHER", stats.inner_text())
                         page.get_by_role("button", name="Sign out of the test").click()
@@ -407,7 +407,7 @@ class FixtureLoginBrowser(unittest.TestCase):
                     toggle.click()
                     stats = page.locator("[data-fixture-stats]")
                     stats.get_by_role("heading", name="Congregation statistics").wait_for()
-                    self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120"])
+                    self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120", "90", "54"])
                     self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
                     page.get_by_role("button", name="Back to territories").click()
                     self.assertEqual(stats.locator("dd").count(), 0)
