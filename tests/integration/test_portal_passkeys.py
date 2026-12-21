@@ -646,6 +646,15 @@ class PasskeyWireBrowser(unittest.TestCase):
                                   finally { window.fetch=fetch; }
                                 }
                                 const result=await client.send(op,body,ids,signal);
+                                if(op==='loans.return'&&window.loseI51ReturnReceipt){
+                                  window.loseI51ReturnReceipt=false;
+                                  await new Promise(resolve=>window.dropI51Receipt=resolve);
+                                  throw new Error('I51 fictional lost response');
+                                }
+                                if(op==='cards.mine'&&window.holdI51Refresh){
+                                  window.holdI51Refresh=false;
+                                  await new Promise(resolve=>window.resumeI51Refresh=resolve);
+                                }
                                 if(op==='cards.mine'&&mode==='hold'){
                                   mode='normal';await new Promise(resolve=>window.releaseMine=resolve);
                                 }
@@ -886,6 +895,40 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.get_by_text("Territory "+number,exact=True).wait_for()
                         ops=page.evaluate("()=>mineOps")
                         self.assertEqual((ops.count("loans.retain"),ops.count("loans.return")),(1,1))
+                        page.get_by_role("button",name="Sign out of the test").click()
+                        page.get_by_text("Test sign-in ended.").wait_for()
+                        page.evaluate("()=>unmountLogin()")
+
+                        # I51: Portal commits a second fictional return, but its
+                        # receipt never reaches the UI. Refresh reads state only.
+                        delayed,_,_=delivery.digital(index=10,claimed=False)
+                        delayed_number=delayed["card"]["base"]["number"]
+                        page.evaluate(init,args)
+                        self.assertEqual(page.evaluate("a=>pk.usePasskey(client,a)",f.a)["kind"],"authenticated")
+                        page.evaluate("b=>client.send('cards.claim',b)",delivery.body(delayed))
+                        page.evaluate("()=>client.send('session.logout',{})")
+                        sign_in(f.a,"normal")
+                        delayed_button=page.get_by_role("button",name="Return territory · Territory "+delayed_number)
+                        delayed_button.click()
+                        page.evaluate("()=>window.loseI51ReturnReceipt=true")
+                        confirm=page.get_by_role("button",name="Confirm return",exact=True)
+                        confirm.click()
+                        page.wait_for_function("typeof window.dropI51Receipt==='function'")
+                        self.assertTrue(confirm.is_disabled())
+                        self.assertFalse(receipt_line.is_visible())
+                        page.evaluate("()=>window.dropI51Receipt()")
+                        page.get_by_text("No receipt came back.",exact=False).wait_for()
+                        self.assertTrue(delayed_button.is_disabled())
+                        refresh=page.get_by_role("button",name="Refresh My territories",exact=True)
+                        page.evaluate("()=>window.holdI51Refresh=true")
+                        refresh.click()
+                        page.wait_for_function("typeof window.resumeI51Refresh==='function'")
+                        self.assertTrue(refresh.is_disabled())
+                        page.evaluate("()=>window.resumeI51Refresh()")
+                        page.get_by_text("Territory "+number,exact=True).wait_for()
+                        self.assertFalse(delayed_button.is_visible())
+                        self.assertFalse(receipt_line.is_visible())
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='loans.return').length"),1)
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
                         page.evaluate("()=>unmountLogin()")

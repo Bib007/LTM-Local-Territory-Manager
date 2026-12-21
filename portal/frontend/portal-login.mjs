@@ -86,7 +86,7 @@ const actionCopies = {
     saving:'Afventer sikker kvittering fra Portal…',
     returned:'Afleveringen er gemt i Portal. Synkronisering med Desktop sker særskilt.',
     retained:'Gennemgangen er gemt i Portal, og du beholder kortet. Synkronisering med Desktop sker særskilt.',
-    problem:'Portal kunne ikke bekræfte ændringen. Kontrollér status, før du prøver igen.',
+    problem:'Der kom ingen kvittering. Opdatér Mine distrikter for at se, om ændringen blev gemt, før du prøver igen.',
     refresh:'Opdatér Mine distrikter'},
   en:{return:'Return territory',retain:'Report completed and keep territory',complete:'Mark as completed',
     confirmReturn:'Confirm return',confirmRetain:'Confirm completion',cancel:'Back to My territories',
@@ -95,7 +95,7 @@ const actionCopies = {
     saving:'Waiting for a secure Portal receipt…',
     returned:'The return is saved in Portal. Desktop sync happens separately.',
     retained:'The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.',
-    problem:'Portal could not confirm the change. Check the status before trying again.',
+    problem:'No receipt came back. Refresh My territories to see whether the change was saved before trying again.',
     refresh:'Refresh My territories'}
 };
 const availableCopies = {
@@ -909,6 +909,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     actionResult.textContent=t[actionMessage]||'';
     actionRefresh.hidden=actionMessage!=='problem'||stage!=='confirmed';
     actionRefresh.textContent=t.refresh;
+    actionRefresh.disabled=!!(mineRead||mapRead||actionRead||availableRead);
     actionQuestion.textContent=actionDraft?(t[actionDraft.kind]+' · '+actionDraft.row.number):'';
     actionDescription.textContent=actionDraft?t[actionDraft.kind+'Intro']:'';
     actionComplete.parentElement.hidden=actionDraft?.kind!=='return';
