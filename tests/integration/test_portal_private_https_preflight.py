@@ -57,8 +57,9 @@ class FixtureCA:
 
 
 class PreflightTest(FixtureCA, unittest.TestCase):
-    def run_cli(self, origin, san="localhost", *, ca_bundle=None, expired=False, opt_in=True, key_file=None, beta_rp=None):
-        cert = issue("localhost", self.key, self.ca.subject, self.ca_key, san=san, expired=expired)
+    def run_cli(self, origin, san="localhost", *, ca_bundle=None, expired=False, opt_in=True,
+                key_file=None, leaf_key=None, beta_rp=None):
+        cert = issue("localhost", leaf_key or self.key, self.ca.subject, self.ca_key, san=san, expired=expired)
         chain = self.write("CERT.pem", cert.public_bytes(serialization.Encoding.PEM))
         argv = [sys.executable, "-I", ROOT / "scripts/preflight_ltm2_private_https.py",
                 "--origin", origin, "--certificate", chain, "--key", key_file or self.key_path,
@@ -94,6 +95,25 @@ class PreflightTest(FixtureCA, unittest.TestCase):
         wrong_leaf = self.run_cli("https://" + host, "*.local", beta_rp=host)
         self.assertEqual(wrong_leaf.returncode, 1)
         self.assertEqual(wrong_leaf.stdout, "")
+
+    def test_h46_fictional_cert_renewal_preserves_the_beta_origin(self):
+        host = "ltm-beta1-renewal.local"
+        origin = f"https://{host}:8443"
+        expired = self.run_cli(origin, host, expired=True, beta_rp=host)
+        self.assertEqual(expired.returncode, 1)
+        self.assertEqual(expired.stdout, "")
+        self.assertIn("expired", expired.stderr)
+
+        renewal_key = ec.generate_private_key(ec.SECP256R1())
+        renewal_path = self.write("RENEWAL.pem", renewal_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        renewed = self.run_cli(origin, host, leaf_key=renewal_key, key_file=renewal_path, beta_rp=host)
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        report = json.loads(renewed.stdout)
+        self.assertEqual((report["origin"], report["expected_rp_id"]), (origin, host))
+        self.assertIs(report["tls_chain_and_exact_san_verified"], True)
+        self.assertIs(report["external_or_browser_reachability_verified"], False)
+        self.assertIs(report["mobile_passkey_verified"], False)
 
     def test_exact_local_identity_and_other_identity_do_not_claim_haos_readiness(self):
         for origin, name, compatible in (
