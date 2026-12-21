@@ -498,6 +498,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     ibAddress?.setLanguage(document.documentElement.lang);
     ibNote?.setBlocked(!!mapRead);
     ibNote?.setLanguage(document.documentElement.lang);
+    ibPanel?.setBlocked?.(!!mapRead);
     ibPanel?.setLanguage(document.documentElement.lang);
     ibCases?.setLanguage(document.documentElement.lang);
     map.querySelectorAll('[data-map-copy]').forEach(el=>{el.textContent=t[el.dataset.mapCopy];});
