@@ -1,7 +1,6 @@
 """Read-only preflight for a proposed private device Portal origin. No sockets."""
 import argparse
 from datetime import datetime, timedelta, timezone
-from ipaddress import IPv4Address, IPv4Network
 import json
 from pathlib import Path
 import re
@@ -10,23 +9,9 @@ import sys
 from cryptography import x509
 from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
-from scripts.preflight_ltm2_private_https import origin_identity
+from portal.device_access import PROFILE, PlanError, _require, approved_device_scope
 
-PROFILE = "ltm-beta1-private-device-plan-1"
-PRIVATE = tuple(IPv4Network(a) for a in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-NONPUBLIC_SUFFIXES = {"arpa", "example", "internal", "invalid", "lan", "local", "localhost", "onion", "test"}
-PLAN_KEYS = {"profile", "origin", "rp_id", "owned_suffix", "ha_control_origin", "reachability"}
-EDGE_KEYS = {"dns_visibility", "transport", "edge_address", "allowed_clients", "wan_forwarding"}
 PEM = re.compile(rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----")
-
-
-class PlanError(ValueError):
-    """Fixed, safe operator-facing diagnostic."""
-
-
-def _require(condition, detail):
-    if not condition:
-        raise PlanError(detail)
 
 
 def _small_file(path, limit):
@@ -40,43 +25,6 @@ def _unique_pairs(pairs):
     result = dict(pairs)
     _require(len(result) == len(pairs), "Duplicate plan field")
     return result
-
-
-def _private_ipv4(value):
-    _require(type(value) is str, "Expected an exact private IPv4 address, not a CIDR or hostname")
-    address = IPv4Address(value)
-    _require(str(address) == value and any(address in network for network in PRIVATE),
-             "Use only an exact RFC1918 IPv4 address for this profile")
-    return address
-
-
-def _check_plan(plan):
-    _require(type(plan) is dict and set(plan) == PLAN_KEYS and plan["profile"] == PROFILE,
-             "Unexpected device plan profile or fields")
-    _require(all(type(plan[k]) is str for k in ("origin", "rp_id", "owned_suffix", "ha_control_origin")),
-             "Expected exact origin and RP text")
-    suffix, suffix_type, suffix_port = origin_identity("https://" + plan["owned_suffix"])
-    control, _, _ = origin_identity(plan["ha_control_origin"])
-    host, san_type, port = origin_identity(plan["origin"])
-    _require(suffix_type == "DNS" and suffix_port is None and "." in suffix
-             and suffix.rsplit(".", 1)[-1] not in NONPUBLIC_SUFFIXES and suffix == plan["owned_suffix"],
-             "Declare an owned DNS suffix suitable for ordinary browser trust")
-    _require(san_type == "DNS" and host == plan["rp_id"] == "beta." + suffix
-             and port is None and host != control,
-             "Use the dedicated Beta exact HTTPS origin and RP, distinct from HA/control")
-    edge = plan["reachability"]
-    _require(type(edge) is dict and set(edge) == EDGE_KEYS
-             and edge["dns_visibility"] == "private-only" and edge["transport"] == "tls-passthrough"
-             and edge["wan_forwarding"] is False,
-             "Declare private DNS, TLS pass-through, and no WAN forwarding")
-    address = _private_ipv4(edge["edge_address"])
-    clients = edge["allowed_clients"]
-    _require(type(clients) is list and 1 <= len(clients) <= 8,
-             "Declare one to eight individually approved private clients")
-    selected = {_private_ipv4(client) for client in clients}
-    _require(len(selected) == len(clients) and address not in selected,
-             "Declare distinct client addresses, separate from the edge")
-    return host
 
 
 def _certificates(raw):
@@ -110,7 +58,7 @@ def _verify_chain(raw, hostname, store, now):
 
 def inspect(plan_path, chain_path):
     plan = json.loads(_small_file(plan_path, 8192), object_pairs_hook=_unique_pairs)
-    host = _check_plan(plan)
+    host = approved_device_scope(plan).rp_id
     roots, root_version = _reference_roots()
     leaf = _verify_chain(_small_file(chain_path, 65536), host, roots, datetime.now(timezone.utc))
     # No DNS, sockets, probing, keys, or trust changes. Do not treat this

@@ -7,31 +7,12 @@ import socket
 import ssl
 import sys
 from threading import Thread
-from urllib.parse import urlsplit
+from pathlib import Path
 
 
-def origin_identity(origin):
-    parsed = urlsplit(origin)
-    host, port = parsed.hostname, parsed.port
-    if parsed.scheme != "https" or not host or parsed.path or parsed.query or parsed.fragment:
-        raise ValueError("An exact HTTPS browser origin is required (no path, query or fragment)")
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        if len(host) > 253 or not all(
-            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
-            for label in host.split(".")
-        ) or all(label.isdecimal() for label in host.split(".")):
-            raise ValueError("Use a canonical DNS hostname or IP address") from None
-        name, san_type = host, "DNS"
-    else:
-        name, san_type = address.compressed, "IP Address"
-    authority = f"[{name}]" if ":" in name else name
-    if port not in (None, 443):
-        authority += f":{port}"
-    if port == 0 or origin != f"https://{authority}":
-        raise ValueError("Use the exact canonical browser origin, without credentials or default port")
-    return name, san_type, port
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from portal.device_access import origin_identity
 
 
 def verified_server_context(origin, certificate, key, ca_bundle):
