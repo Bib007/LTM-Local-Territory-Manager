@@ -1,6 +1,7 @@
 """Public beta origin tests over a private disposable socket, never Cloudflare."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.client import HTTPResponse
 import json
@@ -27,6 +28,23 @@ from test_portal_haos_smoke import request
 
 
 class PublicBetaLoginTests(unittest.TestCase):
+    def test_persistent_beta_keeps_start_url_and_refuses_missing_state(self):
+        from portal.public_beta_state import KEYS_NAME, STATE_NAME
+
+        with tempfile.TemporaryDirectory() as work:
+            config = Path(work)
+            def start():
+                return public_beta_login(enabled=True, bundle=b"// fictional", beta_config=config)
+
+            with start() as (_, original):
+                self.assertIsNotNone(original.invitation)
+            with start() as (_, restored):
+                self.assertEqual(restored.url, original.url)
+                self.assertNotEqual(restored.invitation, original.invitation)
+            (config / STATE_NAME / KEYS_NAME).unlink()
+            with self.assertRaises((OSError, ValueError)), start():
+                self.fail("A partial state must not create another login")
+
     def test_explicit_opt_in(self):
         with self.assertRaises(PlanError), public_beta_login(bundle=b"// fictional"):
             self.fail("Public beta was not enabled")
@@ -142,8 +160,13 @@ class PublicBetaLoginTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
 
         bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes()
-        with (public_beta_login(enabled=True, bundle=bundle) as (app, handoff),
+        with (tempfile.TemporaryDirectory() as work, ExitStack() as lifetime,
               ThreadPoolExecutor(max_workers=1) as worker, sync_playwright() as pw):
+            def start():
+                return public_beta_login(enabled=True, bundle=bundle, beta_config=Path(work))
+
+            app, handoff = lifetime.enter_context(start())
+            original_url = handoff.url
             browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
             try:
                 page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
@@ -194,5 +217,14 @@ class PublicBetaLoginTests(unittest.TestCase):
                 page.get_by_role("button", name="Hide S-12 front", exact=True).click()
                 front.wait_for(state="detached")
                 self.assertFalse(page.get_by_text("Fiktiv adresse A", exact=True).is_visible())
+                lifetime.close()
+                app, handoff = lifetime.enter_context(start())
+                self.assertEqual(handoff.url, original_url)
+                self.assertIsNone(handoff.invitation)
+                page.reload()
+                page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+                page.get_by_role("button", name="Continue on this device", exact=True).click()
+                page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
+                page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
             finally:
                 browser.close()

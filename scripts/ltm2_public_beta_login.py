@@ -31,18 +31,21 @@ def _origin_socket(directory):
             path.unlink(missing_ok=True)
 
 
-def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory):
+def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory, beta_config=None):
     if enabled is not True:
         raise PlanError("Public fictional beta sign-in requires explicit opt-in")
     _safe_ancestors(runtime_directory)
     _private(runtime_directory, directory=True)
+    if beta_config is not None and (beta_config != runtime_directory.parent or
+                                    not runtime_directory.name.startswith("run-")):
+        raise PlanError("Persistent fictional login belongs beside its owned run directory")
     if os.path.lexists(runtime_directory / "portal-device-login.json"):
         raise PlanError("Private handoff file already exists")
     _safe_ancestors(key.parent)
     _private(key)
     tls = verified_server_context(BETA_ORIGIN, certificate, key, ca_bundle)
     with ExitStack() as stack:
-        app, handoff = stack.enter_context(public_beta_login(enabled=True, bundle=bundle))
+        app, handoff = stack.enter_context(public_beta_login(enabled=True, bundle=bundle, beta_config=beta_config))
         listener = stack.enter_context(_origin_socket(runtime_directory))
         config = uvicorn.Config(
             app, uds=str(runtime_directory / SOCKET_NAME),
@@ -62,13 +65,14 @@ def main():
     for option in ("certificate", "key", "ca-bundle", "runtime-directory"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--bundle", type=Path, default=BUNDLE)
+    parser.add_argument("--beta-config", type=Path)
     args = parser.parse_args()
     try:
         with args.bundle.open("rb") as source:
             bundle = source.read(MAX_BUNDLE + 1)
         run(enabled=args.public_beta_fictional, bundle=bundle,
             certificate=args.certificate, key=args.key, ca_bundle=args.ca_bundle,
-            runtime_directory=args.runtime_directory)
+            runtime_directory=args.runtime_directory, beta_config=args.beta_config)
     except (ValueError, OSError):
         print("Fictional beta origin did not start. Check its private directory and TLS inputs.",
               file=sys.stderr)
