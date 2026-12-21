@@ -3,7 +3,7 @@ import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from .access_policy import DIGITAL, Freshness, require
 from .card_assignments import DesktopEvidence, _pack
@@ -47,18 +47,23 @@ class LocalCardProof:
         return None
 
 
-def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until, with_ib=False):
+def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until,
+                      with_ib=False, persistent_beta=False):
     # The display geometry is a deliberately fictitious offshore shape. No
     # address, real assignment, print template, IB, or Desktop data is loaded.
     card_id = fixture_id("card", 1)
     raw_pdf = static_pdf(b"0 0 0 RG\n10 10 m\n80 80 l\nS\n"
                          b"BT /F1 14 Tf 20 60 Td (FIKTIVT TESTKORT) Tj ET\n")
     asset_hash = sha256(raw_pdf).hexdigest()
-    asset = dict(asset_id=str(uuid4()), asset_revision=1, media_type="application/pdf",
+    require(not (persistent_beta and with_ib))
+    def fixture_uuid(label):
+        return str(uuid5(UUID(installation), "fictional-beta-v1:" + label) if persistent_beta else uuid4())
+
+    asset = dict(asset_id=fixture_uuid("asset"), asset_revision=1, media_type="application/pdf",
                  content_sha256=asset_hash, content_b64=base64.b64encode(raw_pdf).decode("ascii"),
                  byte_length=len(raw_pdf))
     data = dict(projection_version="1.0.0", card_id=card_id, projection_revision=1, card_revision=1,
-                generation=1, handover_id=str(uuid4()), scope=DIGITAL, card=dict(
+                generation=1, handover_id=fixture_uuid("handover"), scope=DIGITAL, card=dict(
                     base=dict(number="TEST-001", name="Fiktivt testkort", area="TEST",
                               boundary_simplified=[[[-17, -5], [-17, -4.9], [-16.9, -4.9], [-17, -5]]],
                               visit_count=0, last_completed_date=None),
@@ -77,7 +82,7 @@ def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until
         data["ib_count"] = len(data["ib_entries"])
     grant = {k: data[k] for k in ("card_id", "generation", "handover_id",
                                   "card_revision", "projection_revision")}
-    sender, d_stream, p_stream = (str(uuid4()) for _ in range(3))
+    sender, d_stream, p_stream = map(fixture_uuid, ("sender", "desktop-stream", "portal-stream"))
     version = fixture_contract(db)
 
     def event(kind, payload, sequence):
@@ -101,6 +106,11 @@ def seed_digital_card(db, accounts, *, installation, epoch, started, valid_until
                             synthetic_ib_edit=True, synthetic_ib_case_list=True)
     else:
         service = ProtectedCardDelivery(db, accounts, authority=proof, stream_id=p_stream)
+    if persistent_beta:
+        stored = db.execute("SELECT card_id,payload,grant_payload FROM c16_projections").fetchall()
+        if stored:
+            require(stored == [(card_id, minimal, _pack(grant))])
+            return service
     db.execute("BEGIN IMMEDIATE")
     try:
         # Seed the fictional source once. Only normal guarded Portal actions

@@ -1,18 +1,21 @@
-# LTM Portal HAOS-test 0.1.3
+# LTM Portal HAOS-test 0.1.4
 
-Behold dit samme app-repository:
+Behold det samme app-repository:
 `https://github.com/Bib007/LTM-Local-Territory-Manager#portal-haos-preview`.
 Har du allerede appen, vælg **Opdater**.
 
-Dette er en installationsprøve med fiktive data, ikke hele LTM 2.0.0 Beta 1.
-Den almindelige HAOS-visning fungerer som før. Appen forbereder
-invitation og login på `https://betaportal.localterritorymanager.com`,
-men valget er slået fra fra start. Det offentlige link virker først efter
-separat tunnel- og DNS-opsætning.
+Tag det fiktive testkort TEST-001, åbn kortvisningen og prøv S-12-forsiden.
+Dette er en installationsprøve, ikke hele LTM 2.0.0 Beta 1.
+
+Fra 0.1.3: Brug nyt privat startlink og invitation til at oprette adgangsnøglen
+én sidste gang. 0.1.3 gemte ikke adgangsnøglens offentlige registrering.
+Fremover genbruges adgangsnøglen, startlinket og korttildelingen ved genstart
+og appopdatering, når den samme app og dens private konfiguration bevares.
+Webadressen er stadig `https://betaportal.localterritorymanager.com`.
 
 Normal Portal, Desktop, Stable og deres data ændres ikke. Prøven har
-ikke synkronisering, IB, parring eller rigtige konti.
+ikke S-12-bagside, IB, parring, synkronisering eller rigtige konti.
 
 [Opsætning af fiktiv beta](ltm_portal_fixture_preview/DOCS.md)
 
-Kilderevision: `3bf5a45c70465da9a2432e83aed64b3584ac658f`.
+Kilderevision: `09eaa0da6aeefce6f5dc8e21b53fde5e89efdb74`.

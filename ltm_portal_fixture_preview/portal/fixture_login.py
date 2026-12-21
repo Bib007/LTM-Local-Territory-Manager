@@ -1,5 +1,5 @@
 """Loopback-only passkey building block for a disposable synthetic Portal."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +24,7 @@ class FixtureLogin:
     path: Path
     account_id: str
     transport: ContentTransport = field(repr=False)
-    invitation: str = field(repr=False)
+    invitation: str | None = field(repr=False)
     has_card: bool = False
     has_ib: bool = False
     has_proposals: bool = False
@@ -56,13 +56,24 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
 
 @contextmanager
 def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
-                         with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False):
-    # Private to explicitly validated compositions. Always fresh, never opens
-    # or pairs a persistent database or uses a production account.
+                         with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False,
+                         card_journey_only=False, beta_config=None):
+    # Private to explicitly validated fictional compositions; never paired.
+    if card_journey_only and (not with_card or with_ib or with_proposals or with_statistics):
+        raise ValueError("The fictional map journey must be isolated from other data features")
     role = "group_assistant" if with_proposals else "publisher"
-    with development_store(profile) as path, closing(sqlite3.connect(
-        path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
-    )) as db:
+    if beta_config is not None and (not card_journey_only or with_audit or profile != "small"):
+        raise ValueError("Persistent login requires the isolated fictional Beta")
+    with ExitStack() as stack:
+        if beta_config is None:
+            path = stack.enter_context(development_store(profile))
+            keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
+        else:
+            from .public_beta_state import public_beta_state
+            path, keys = stack.enter_context(public_beta_state(beta_config))
+        db = stack.enter_context(closing(sqlite3.connect(
+            path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
+        )))
         db.execute("PRAGMA foreign_keys=ON")
         installation, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
         account, publisher, group = (fixture_id(k, 1) for k in ("account", "publisher", "group"))
@@ -93,8 +104,12 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
         active_seed = True
         db.execute("BEGIN IMMEDIATE")
         try:
-            authority.apply(create)
-            authority.apply(snapshot)
+            existing = db.execute("SELECT account_id,publisher_id,auth_revision,enabled FROM accounts").fetchall()
+            if not existing:
+                authority.apply(create)
+                authority.apply(snapshot)
+            elif beta_config is None or existing != [(account, publisher, 1, 1)] or not authority.authorization(account):
+                raise ValueError("Unexpected beta account state; no reset was attempted")
             db.execute("COMMIT")
         finally:
             active_seed = False
@@ -102,10 +117,11 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
                 db.execute("ROLLBACK")
 
         issued = int(started.timestamp())
-        decision = Decision(account, publisher, installation, epoch, 1, PURPOSE, 1,
+        previous = db.execute("SELECT sequence,expires,redemption_hash FROM c13_invitations WHERE account_id=?",
+                              (account,)).fetchone() if beta_config is not None else None
+        decision = Decision(account, publisher, installation, epoch, 1, PURPOSE, (previous[0]+1) if previous else 1,
                             issued, issued + TTL)
         invitations = Invitations(db, authority, verify_admin=lambda actual: actual == decision)
-        keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
         content = authority
         routes = None
         proposals = None
@@ -123,8 +139,12 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
         if with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
-                                        started=started, valid_until=valid_until, with_ib=with_ib)
+                                        started=started, valid_until=valid_until, with_ib=with_ib,
+                                        persistent_beta=beta_config is not None)
             routes = content.routes()
+            if card_journey_only:
+                routes = {name: routes[name] for name in
+                          ("cards.available", "cards.mine", "cards.claim", "cards.detail", "cards.s12")}
         if with_statistics:
             from .fixture_statistics import compose_statistics_fixture
             statistic_routes = compose_statistics_fixture(db, content, installation=installation, epoch=epoch,
@@ -149,7 +169,9 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
             fixture_audit=fixture_audit,
         )
-        invitation = invitations.issue(decision)
-        if re.fullmatch(r"[a-f0-9]{64}", invitation) is None:
+        enrolled = beta_config is not None and db.execute("SELECT 1 FROM b12_credentials LIMIT 1").fetchone()
+        pending = previous and previous[2] is not None and issued < previous[1]
+        invitation = None if enrolled or pending else invitations.issue(decision)
+        if invitation is not None and re.fullmatch(r"[a-f0-9]{64}", invitation) is None:
             raise RuntimeError("Unexpected local fixture invitation")
         yield FixtureLogin(path, account, transport, invitation, with_card, with_ib, with_proposals, with_statistics)

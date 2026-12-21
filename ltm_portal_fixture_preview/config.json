@@ -1,7 +1,7 @@
 {
   "name": "LTM Portal · privat fiktiv HAOS-visning",
   "description": "Fiktiv Portal-prøve. Beta-login og tunnel er slået fra som standard.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "slug": "ltm_portal_fixture_preview",
   "arch": [
     "amd64",

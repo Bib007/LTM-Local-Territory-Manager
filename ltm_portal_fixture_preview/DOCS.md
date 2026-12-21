@@ -2,8 +2,11 @@
 
 - Beta: `https://betaportal.localterritorymanager.com`.
 - Normal Portal: `https://portal.localterritorymanager.com`. Denne ændres ikke.
-- Betaen bruger en kortlivet, fiktiv invitation. Rigtige konti, parring, IB,
-  distriktshændelser og vedvarende data er ikke tilkoblet.
+- Betaen bruger en kortlivet, fiktiv invitation. Preview 0.1.4 tilføjer et
+  fiktivt distrikt, TEST-001. Tag kortet, åbn kortvisningen og prøv
+  S-12-forsiden. Der er ingen bagside, download eller Desktop-synkronisering.
+  Rigtige konti, parring og IB er ikke tilkoblet. Det fiktive testlogin og
+  kortets lokale teststatus gemmes kun i denne apps private mappe.
 
 Den separate beta-proces skal have sin egen private TLS Unix-socket i en mappe,
 som kun processen og den aftalte tunnelconnector kan læse. Der er ingen
@@ -39,3 +42,11 @@ skal ikke installeres på testenheder. Start kun med
 testtunnelens egne legitimationsdata, når den faktiske DNS-rute, offentlig
 HTTPS og ejerskab er verificeret. Link og fiktiv engangskode genereres i en
 privat `run-*`-mappe og fjernes ved normalt stop.
+
+Ved overgangen fra 0.1.3 skal testlogin oprettes én sidste gang; den version
+gemmer ikke adgangsnøglens offentlige registrering ved genstart. Derefter
+beholder den samme HAOS-app startlinket, den offentlige registrering og
+den fiktive korttildeling. Efter en genstart skal du logge ind igen med din
+allerede oprettede adgangsnøgle. Sessioner fortsættes ikke hen over genstart.
+Passkeyens private del bliver på enheden. Hvis dele af den gemte tilstand
+mangler eller er beskadigede, starter appen ikke stille med et nyt login.
