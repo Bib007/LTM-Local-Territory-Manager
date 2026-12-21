@@ -30,9 +30,16 @@ def private_device_login(plan, *, enabled=False, bundle):
     if enabled is not True:
         raise PlanError("Private device sign-in requires explicit opt-in")
     scope = approved_device_scope(plan)
+    with _device_fixture_login(scope.origin, scope.rp_id, bundle) as (app, handoff):
+        yield private_device_app(app, plan, enabled=True), handoff
+
+
+@contextmanager
+def _device_fixture_login(origin, rp_id, bundle):
+    """The auth-only shell; each transport must install its own boundary."""
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise PlanError("An exact staged browser bundle is required")
-    with _owned_fixture_login("small", origin=scope.origin, rp_id=scope.rp_id) as auth:
+    with _owned_fixture_login("small", origin=origin, rp_id=rp_id) as auth:
         app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)
 
         @app.middleware("http")
@@ -66,5 +73,4 @@ def private_device_login(plan, *, enabled=False, bundle):
             app.add_api_route("/" + name, route_for(name), methods=["GET"])
 
         fingerprint = digest(auth.transport.descriptor())
-        yield (private_device_app(app, plan, enabled=True),
-               DeviceLoginHandoff(f"{scope.origin}/#device-key={fingerprint}", auth.invitation))
+        yield app, DeviceLoginHandoff(f"{origin}/#device-key={fingerprint}", auth.invitation)
