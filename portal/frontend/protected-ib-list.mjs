@@ -49,6 +49,13 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
   root.replaceChildren(title,load,hide,status,list);
   let generation = 0, pending = null, binding = null, state = '', rows = [], disposed = false;
 
+  let blocked = false, updateRows = [];
+
+  function updateControls() {
+    load.disabled = !binding || state === 'loading' || blocked;
+    updateRows.forEach(update => update());
+  }
+
   function paint() {
     const t = text[language === 'en' ? 'en' : 'da'];
     root.hidden = !binding || disposed;
@@ -56,7 +63,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
     const shown = state === 'ready' || state === 'empty';
     load.textContent = ['unavailable','error'].includes(state) ? t.retry : shown ? t.reload : t.load;
     load.hidden = shown && !edit;
-    load.disabled = !binding || state === 'loading';
+    updateRows = [];
     hide.textContent = t.hide;
     hide.hidden = !state;
     status.textContent = t[state] || '';
@@ -76,13 +83,13 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
         input.value=entry.draft||entry.date;
         change.type=remove.type='button';change.textContent=t.change;remove.textContent=t.remove;
         const update=()=>{
-          input.disabled=remove.disabled=!!entry.state;
-          change.disabled=!!entry.state||!input.value||input.value===entry.date||!input.checkValidity();
+          input.disabled=remove.disabled=blocked||!!entry.state;
+          change.disabled=blocked||!!entry.state||!input.value||input.value===entry.date||!input.checkValidity();
           feedback.textContent=t[entry.state]||'';
         };
         input.addEventListener('input',()=>{entry.draft=input.value;update();});
         async function request(deleting) {
-          if(entry.state||!binding||disposed||!rows.includes(entry)) return;
+          if(blocked||entry.state||!binding||disposed||!rows.includes(entry)) return;
           if(deleting?!window.confirm(t.confirm):change.disabled) return;
           const version=generation;
           entry.state='pending';update();
@@ -99,10 +106,11 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
         }
         change.addEventListener('click',()=>request(false));
         remove.addEventListener('click',()=>request(true));
-        update();row.append(input,change,remove,feedback);
+        updateRows.push(update);row.append(input,change,remove,feedback);
       }
       return row;
     }));
+    updateControls();
   }
   function clearList() {
     generation++;
@@ -113,7 +121,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
     paint();
   }
   async function loadList() {
-    if (disposed || !binding || pending) return;
+    if (disposed || !binding || pending || blocked) return;
     const expected = binding, generationAtStart = ++generation, controller = new AbortController();
     const live = () => !disposed && binding === expected && generation === generationAtStart;
     pending = controller;
@@ -153,6 +161,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
       binding = disposed || !next ? null : Object.freeze({...next});
       clearList();
     },
+    setBlocked(value) { if (blocked !== value) { blocked = value; updateControls(); } },
     setLanguage(next) { if(next!==language){language=next;paint();} },
     clear() { binding=null;clearList(); },
     dispose() {
