@@ -24,6 +24,24 @@ run(`state={today:'2026-10-16',cards:[
  completions:[{card_id:'c0',date:'2026-09-03',visits:5},{card_id:'c0',date:'2026-10-03',visits:4},{card_id:'c1',date:'2026-10-05',visits:2},{card_id:'old',date:'2026-10-06',visits:3}],
  visits:[{date:'2026-09-20'}],notes:[{text:'Private invented note',task:true,resolved:false}],settings:{saved_views:[{id:'v',name:'Gemte visninger'}]}};`);
 const original=run('JSON.stringify(state)');
+assert.equal(run("Workspace.dashboardGoal('loan',50)"),'');
+run("I18n.set('da');state.settings.dashboard_goal_days={queue:180,loan:120}");
+assert.match(run("Workspace.dashboardGoal('loan',60)"),/<progress max="120" value="60"/);
+assert.match(run("Workspace.dashboardGoal('queue',195)"),/dashboardGoalOver[\s\S]*value="180"[\s\S]*Grænse: 6 måneder[\s\S]*15 dage over grænsen/);
+assert.doesNotMatch(run("Workspace.dashboardGoal('queue',null)"),/<progress/);
+assert.doesNotMatch(run("Workspace.dashboardGoal('loan',60)"),/data-work="dashboard-goal-task"/);
+assert.match(run("Workspace.dashboardGoal('loan',112)"),/8 dage til grænsen/);
+assert.match(run("Workspace.dashboardGoal('loan',120)"),/Grænsen er nået/);
+run("state.profile={};ProfilesUI={has:()=>true};I18n.set('en')");
+assert.match(run("Workspace.dashboardGoal('loan',135)"),/15 days over the limit/);
+assert.doesNotMatch(run("Workspace.dashboardGoal('loan',135)"),/data-work="dashboard-goal-task"/);
+assert.doesNotMatch(run("Workspace.dashboardGoal('loan',120)"),/over the limit/);
+run("ProfilesUI.canAction=()=>true;ProfilesUI.dialog=()=>{};Workspace.dashboardGoalsForm()");
+assert.equal((get('dialog').innerHTML.match(/data-work="dashboard-goal-task"/g)||[]).length,2);
+run("ProfilesUI.has=()=>false;Workspace.dashboardGoalsForm()");
+assert.doesNotMatch(get('dialog').innerHTML,/data-work="dashboard-goal-task"/);
+run("I18n.set('da');state=JSON.parse("+JSON.stringify(original)+");ProfilesUI=undefined");
+
 run("state.settings.last_backup='2026-10-01T23:59:59Z';state.today='2026-10-15'");
 assert.match(run('Workspace.backupReminder()'),/backupReminder/,'Exactly 14 calendar days is due');
 run("state.today='2026-10-14'");assert.equal(run('Workspace.backupReminder()'),'');
@@ -79,7 +97,9 @@ for(const language of ['da','en']){
  run(`I18n.set('${language}')`);
  for(const [days,months,remainder] of [[0,0,0],[1,0,1],[29,0,29],[30,1,0],[31,1,1],[59.5,2,0],[60,2,0],[365,12,5]]){
   const label=run(`Workspace.intervalLabel(${days})`).replace(/<[^>]*>/g,'');
-  assert.equal(label,language==='en'?`${months} ${months===1?'month':'months'} and ${remainder} ${remainder===1?'day':'days'}`:`${months} ${months===1?'måned':'måneder'} og ${remainder} ${remainder===1?'dag':'dage'}`);
+  const dayPart=language==='en'?`${remainder} ${remainder===1?'day':'days'}`:`${remainder} ${remainder===1?'dag':'dage'}`;
+  const monthPart=language==='en'?`${months} ${months===1?'month':'months'}`:`${months} ${months===1?'måned':'måneder'}`;
+  assert.equal(label,[months?monthPart:'',remainder||!months?dayPart:''].filter(Boolean).join(language==='en'?' and ':' og '));
  }
  assert.doesNotMatch(run('Workspace.intervalLabel(NaN)'),/NaN/);
 }
@@ -214,11 +234,11 @@ for(const lang of ['da','en']){
 run("I18n.set('da'); delete state.settings.portal_setup;");
 assert.equal(requests.length,beforePortalDashboard,'Status rendering must not start any request');
 const spotlightHtml=run('Workspace.dashboard()');
-assert.match(spotlightHtml,/Hvor længe en forkynder gennemsnitligt har kortet/);
+assert.match(spotlightHtml,/Gennemsnitlig udlånstid/);
 assert.ok(spotlightHtml.indexOf('dashboardSpotlight dashboardQueue')<spotlightHtml.indexOf('dashboardSpotlight dashboardAverage'),'The oldest territory comes before the average holding time');
-assert.match(run('Workspace.dashboard()'),/Fra udlevering til aflevering/);
+assert.doesNotMatch(spotlightHtml,/Fra udlevering til aflevering/);
 assert.match(run('Workspace.dashboard()'),/Ældste kort i rækken/);
-assert.match(run('Workspace.dashboard()'),/Tallet hjælper dig med at vurdere, hvor ofte distriktet bliver gennemgået/);
+assert.doesNotMatch(spotlightHtml,/Tallet hjælper dig med at vurdere/);
 run("state.completions=state.completions.filter(e=>e.loan_id!=='done-20'&&e.loan_id!=='done-10')");
 assert.equal(run('Workspace.completedReturnAverage()'),null,'No completed returns should never turn into a misleading zero duration');
 run(`state.cards=[

@@ -594,6 +594,14 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if review:review.finish(self,dict(touched))
                 changed=any(before!=tuple(after) if after else before is not None for (m,i),before in touched.items() for after in [self.db.execute('SELECT id,payload,deleted_at,batch FROM '+self.record_table(m)+' WHERE id=?',(i,)).fetchone()])
                 private_task_change=note_action and (bool((previous_note or {}).get('private_creator_id')) or data.get('private_task') is True)
+                # Composite recovery/undo operations may touch a private task
+                # even though their action is not note.*. Do not write a public
+                # audit event for those transactions.
+                private_task_change = private_task_change or any(
+                    module == 'notes' and (
+                        (json.loads(before[1]).get('private_creator_id') if before else False)
+                        or (self.get('notes', ident, deleted=True) or {}).get('private_creator_id'))
+                    for (module, ident), before in touched.items())
                 if changed and not private_task_change and not action.startswith(('geo.import','geo.postcode','geo.main.download')):
                     self._tracking=None
                     targets=set();fields=set();assignments=[];changes=[]
@@ -619,11 +627,15 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                         elif current.get('card_id'):
                             target=self.get('cards',current['card_id'])
                             if target:targets.add(target['number'])
-                    self.put('notes',{'id':new_id(),'entity':'activity','at':datetime.now(timezone.utc).isoformat(timespec='microseconds'),'action':action,'count':len(touched),'card_id':None,'cards':sorted(targets),'fields':sorted(fields),**({'assignments':assignments} if assignments else {}),**({'changes':changes} if changes else {}),'batches':sorted({row['batch'] for (module,ident) in touched for row in self.db.execute('SELECT batch FROM '+self.record_table(module)+' WHERE id=? AND deleted_at IS NOT NULL',(ident,)) if row['batch']}),**({'actor_id':review.actor,'actor_name':getattr(review,'actor_name','')} if review else {})})
+                    from activity import capture
+                    details = capture(self, touched, action, data)
+                    self.put('notes',{'id':new_id(),'entity':'activity','at':datetime.now(timezone.utc).isoformat(timespec='microseconds'),'action':action,'result_status':'recorded','count':len(touched),**details,'card_id':None,'cards':sorted(targets),'fields':sorted(fields),**({'assignments':assignments} if assignments else {}),**({'changes':changes} if changes else {}),'batches':sorted({row['batch'] for (module,ident) in touched for row in self.db.execute('SELECT batch FROM '+self.record_table(module)+' WHERE id=? AND deleted_at IS NOT NULL',(ident,)) if row['batch']}),**({'actor_id':review.actor,'actor_name':getattr(review,'actor_name','')} if review else {})})
                 reversible=action in ('card.save','card.front_labels.save','card.color','publisher.save','publisher.merge','loan.issue','loan.finish','folder.set','folder.set_many','note.save','note.resolve','note.complete','note.task','completion.record','history.grid.add','history.grid.edit','visit.save','ib.save','ib.bulk.apply','ib.global.apply','revision.approve','revision.approve_many') or (action=='card.restructure.apply' and data.get('mode') in ('split','multi_split'))
                 undo_context = {}
                 if changed and reversible:
                     undo_context = {key: bool(data[key]) for key in ('complete', 'note', 'assignee_id', 'initial_completed', 'id') if key in data}
+                    if action=='history.grid.edit' and data.get('field')=='completed':
+                        undo_context.update(field='completed', completed=data['completed'])
                     if action=='revision.approve':
                         undo_context['side']=data.get('side')
                     if action=='revision.approve_many':
@@ -1136,6 +1148,17 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 transparency=data['drive_map_transparency']
                 if type(transparency) is not int or not 0<=transparency<=100:raise ValueError('Gennemsigtigheden skal være 0–100 %.')
                 c['drive_map_transparency']=transparency
+            if 'dashboard_chart_period' in data:
+                period=data['dashboard_chart_period']
+                if period not in ('service','calendar'):
+                    raise UIError('Vælg tjenesteår eller kalenderår for forsidens månedsgraf.')
+                c['dashboard_chart_period']=period
+            if 'dashboard_goal_days' in data:
+                goals=data['dashboard_goal_days']
+                if (not isinstance(goals,dict) or set(goals)!={'queue','loan'}
+                        or any(value is not None and (type(value) is not int or not 1<=value<=1095) for value in goals.values())):
+                    raise UIError('Vælg mellem 1 og 1.095 dage for hvert forsidemål, eller lad feltet stå tomt.')
+                c['dashboard_goal_days']=dict(goals)
             if 'publisher_suggestion_limit' in data:
                 count=data['publisher_suggestion_limit']
                 if type(count) is not int or not 0<=count<=15:raise ValueError('Vælg mellem 0 og 15 forkynderforslag.')
@@ -1268,16 +1291,23 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.put('settings', config)
             return {}
         if action == 'visit.save':
-            day = valid_day(data.get('date'))
             old = self.get('visits', data.get('id')) if data.get('id') else None
             if data.get('id') and not old:
                 raise ValueError('Posten er ændret eller slettet. Opdater siden.')
+            scheduled = data.get('scheduled', (old or {}).get('scheduled', False))
+            if type(scheduled) is not bool:
+                raise UIError('Vælg en gyldig status for KTM-besøget.')
+            day = valid_day(data.get('date'), future=scheduled)
+            if scheduled and day < date.today().isoformat() and (not old or not old.get('scheduled') or day != old['date']):
+                raise UIError('Vælg dags dato eller en fremtidig dato for planlagte KTM-besøg.')
             # Existing non-Tuesday dates remain readable and can be saved unchanged.
             # New dates represent the Tuesday in the CO visit week.
             if (not old or day != old['date']) and date.fromisoformat(day).weekday() != 1:
                 raise UIError('Vælg tirsdagen i KTM-ugen')
             item = dict(old or {'id': new_id(), 'note': ''})
             item['date'] = day
+            if scheduled:item['scheduled'] = True
+            else:item.pop('scheduled',None)
             # Omitted note means untouched, not cleared: preserve all historic remarks.
             if 'note' in data:
                 item['note'] = clean_text(data['note'], 200)
@@ -1527,6 +1557,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     c = self.require('cards', item['card_id'])
                     if c.get('archived'):
                         raise ValueError('Kortet er arkiveret efter sammenlægning.')
+                    if c.get('planned'):
+                        raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
                     if self.active_loan(c['id']):
                         raise ValueError('Kortet har allerede et nyt aktivt udlån.')
                     if c.get('in_folder'):

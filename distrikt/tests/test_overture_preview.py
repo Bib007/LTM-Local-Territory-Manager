@@ -1,10 +1,15 @@
+import importlib.util
+import io
 import json
+import subprocess
+import urllib.error
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from overture_preview import bbox_value,parse_preview,failure_code,worker_failure
+from overture_preview import bbox_value,parse_preview,failure_code,worker_failure,download_preview,s3_proxy
 
 class OverturePreviewTests(unittest.TestCase):
     def test_diagnostic_codes_never_include_private_content(self):
@@ -13,10 +18,83 @@ class OverturePreviewTests(unittest.TestCase):
                          ('Could not resolve host: secret','OV-NET'),
                          ('Operation timed out','OV-TIMEOUT'),
                          ('AccessDenied secret','OV-SOURCE'),
+                         ('AWS Error SLOW_DOWN during GetObject','OV-SOURCE-TEMP'),
+                         ('HTTP Error 503: Service Unavailable','OV-SOURCE-TEMP'),
+                         ('path /private/503-value','OV-WORKER'),
                          ('private path','OV-WORKER')]:
             self.assertEqual(failure_code(1,raw),code)
             self.assertNotIn(raw,str(worker_failure(code)))
         self.assertEqual(failure_code(-11,''),'OV-WORKER-SIGNAL')
+
+    def test_retries_a_transient_fetch_with_clean_output_once(self):
+        calls=[]
+        def process(args, **kw):
+            target=Path(args[-1])
+            self.assertFalse(target.exists(), 'Partial files must not cross attempts')
+            calls.append(kw['timeout'])
+            if len(calls)==1:
+                target.write_text('fictional partial file')
+                kw['stderr'].write(b'HTTP Error 503: Service Unavailable')
+                return subprocess.CompletedProcess(args,1)
+            target.write_text(json.dumps({'type':'FeatureCollection','features':[]}))
+            return subprocess.CompletedProcess(args,0)
+        with patch('overture_preview.available',return_value=True), patch('overture_preview.subprocess.run',side_effect=process), patch('overture_preview.time.sleep') as backoff:
+            result=download_preview('4.885,52.365,4.895,52.375')
+        self.assertEqual(len(calls),2)
+        self.assertLessEqual(calls[1],calls[0])
+        self.assertEqual(result['database_writes'],0)
+        backoff.assert_called_once_with(2)
+
+    def test_permanent_failure_is_not_retried_and_transient_can_still_exhaust_attempts(self):
+        for raw,code,attempts in [(b'AccessDenied private','OV-SOURCE',1),
+                                  (b'certificate private','OV-TLS',1),
+                                  (b'HTTP Error 429: private','OV-SOURCE-TEMP',3)]:
+            with self.subTest(code=code):
+                def process(args, **kw):
+                    kw['stderr'].write(raw)
+                    return subprocess.CompletedProcess(args,1)
+                with patch('overture_preview.available',return_value=True), patch('overture_preview.subprocess.run',side_effect=process) as run, patch('overture_preview.time.sleep'):
+                    with self.assertRaisesRegex(ValueError,code) as failed:
+                        download_preview('4.885,52.365,4.895,52.375')
+                self.assertEqual(run.call_count,attempts)
+                self.assertNotIn('private',str(failed.exception))
+
+    def test_boundary_job_classifies_source_failure_as_retryable_not_validation(self):
+        from geodata import Downloads
+        from ui_errors import error_payload
+        downloads=Downloads(None,address_source=object())
+        downloads.jobs['fictional']={}
+        failure=worker_failure('OV-SOURCE-TEMP')
+        self.assertEqual(error_payload(failure)['ui_error']['params']['code'],'OV-SOURCE-TEMP')
+        with patch('overture_download.download',side_effect=failure):
+            downloads.run('fictional','boundary',{'_provider':'overture'})
+        self.assertEqual(downloads.jobs['fictional']['reason'],'source')
+        self.assertTrue(downloads.jobs['fictional']['retryable'])
+        self.assertGreaterEqual(downloads.jobs['fictional']['retry_after'],15)
+
+    def test_native_s3_uses_only_configured_https_proxy_and_honors_no_proxy(self):
+        proxy='http://proxy.example.invalid:8080'
+        with patch('overture_preview.urllib.request.getproxies',return_value={'https':proxy}), patch('overture_preview.urllib.request.proxy_bypass',return_value=False) as bypass:
+            self.assertEqual(s3_proxy(),proxy)
+            bypass.assert_called_once_with('overturemaps-us-west-2.s3.us-west-2.amazonaws.com')
+        with patch('overture_preview.urllib.request.getproxies',return_value={'https':proxy}), patch('overture_preview.urllib.request.proxy_bypass',return_value=True):
+            self.assertIsNone(s3_proxy())
+        for config in ({'http':proxy},{'https':'socks5://proxy.example.invalid:8080'}):
+            with patch('overture_preview.urllib.request.getproxies',return_value=config), patch('overture_preview.urllib.request.proxy_bypass',return_value=False):
+                self.assertIsNone(s3_proxy())
+
+    def test_native_smoke_reports_controlled_reason_without_private_response(self):
+        path=Path(__file__).resolve().parents[2]/'scripts/check_native_desktop.py'
+        spec=importlib.util.spec_from_file_location('check_native_desktop',path)
+        smoke=importlib.util.module_from_spec(spec);spec.loader.exec_module(smoke)
+        for supplied,expected in [('OV-SOURCE','OV-SOURCE'),('/private/blob','unclassified')]:
+            body=json.dumps({'error':'private provider payload','ui_error':{'params':{'code':supplied}}}).encode()
+            failure=urllib.error.HTTPError('http://127.0.0.1/',400,'private',{},io.BytesIO(body))
+            with patch.object(smoke.urllib.request,'build_opener') as opener:
+                opener.return_value.open.side_effect=failure
+                with self.assertRaisesRegex(AssertionError,f'HTTP 400, {expected}') as raised:
+                    smoke.request('http://127.0.0.1','/api/address-source/overture-preview')
+            self.assertNotIn('private',str(raised.exception))
 
     def test_brandenburg_license_specific_allowlist(self):
         from overture_licenses import notices,check_output,BRANDENBURG_NOTICE

@@ -6,7 +6,7 @@ import hmac
 import json
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs,urlsplit
 from profile_accounts import PERMISSIONS
 from profile_policy import route,mutation,state_for
 from profile_edits import ReviewedMutation,capture
@@ -38,11 +38,24 @@ class ProfileRuntime:
         self.cookie='ltm_profiles_beta' if server.beta else 'ltm_profiles'
         self.bases=EditSnapshots(capacity=512)
         self.workspace=ProfileWorkspace(accounts,server.store,self.bases)
+        self._native_login_window=None
+        self.recap_claims={}
         from profile_resolutions import ProfileResolutions
         self.reviews=ProfileResolutions(self)
 
     @property
     def enabled(self):return bool(self.accounts.data['users'])
+
+    def native_login_window(self):
+        """Record the first authorized dashboard visit of this server process."""
+        from login_window import InstallationVisits
+        with self.accounts.lock:
+            if self._native_login_window is None:
+                visits=InstallationVisits(self.server.store.root,'native-beta' if self.server.beta else 'native')
+                window=visits.prepare(time.time())
+                visits.commit(window)
+                self._native_login_window=window
+            return self._native_login_window
 
     def token(self,cookie):
         try:
@@ -58,8 +71,8 @@ class ProfileRuntime:
             with self.accounts.authorized_session(self.token(cookie)):return True
         except PermissionError:return False
 
-    def cookie_header(self,token,remember=False):
-        return self.cookie+'='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+('604800' if token and remember else '43200' if token else '0')
+    def cookie_header(self,token):
+        return self.cookie+'='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+('43200' if token else '0')
 
     def authors(self,items):
         # Resolve legacy IDs only to known accounts; never guess an author.
@@ -285,13 +298,24 @@ class ProfileRoutes:
             length=int(self.headers.get('Content-Length',0))
             if not 0<length<4096:raise ValueError()
             data=json.loads(self.rfile.read(length))
-            remember=data.get('remember',False)
-            token=self.server.accounts.login(data.get('name'),data.get('password'),self.client_address[0],remember=remember)
-            self.send({'ok':True},headers={'Set-Cookie':self.server.profiles.cookie_header(token,remember)})
+            token=self.server.accounts.login(data.get('name'),data.get('password'),self.client_address[0])
+            self.send({'ok':True},headers={'Set-Cookie':self.server.profiles.cookie_header(token)})
         except (ValueError,TypeError,AttributeError,PermissionError):
             self.send({'error':'Forkert brugernavn eller adgangskode. Vent fem minutter efter gentagne forsøg.'},status=401)
 
     def profile_get(self,path):
+        if path=='/api/profiles/since-login' and not self.server.profiles.enabled:
+            # profile_get runs before the generic API token check. Preserve
+            # the same CSRF/host/LAN boundary for the profile-less route.
+            if not self.allowed(token=True):return True
+            from profile_recap import recap
+            runtime=self.server.profiles
+            if self.server.access:
+                previous,current=self.server.access.login_window(self.headers.get('Cookie'))
+            else:
+                previous,current=runtime.native_login_window()
+            self.send(recap(runtime,{'permissions':PERMISSIONS,'id':None},previous,current,False))
+            return True
         if not self.server.profiles.enabled:return False
         runtime=self.server.profiles;token=self.profile_token()
         if path=='/api/profiles/since-login':
@@ -311,7 +335,11 @@ class ProfileRoutes:
             runtime.bases.limit_session(token)
             edit=runtime.bases.create(token,'accounts','accounts',{'id':'accounts','data':deepcopy(runtime.accounts.data)})
             self.send({**overview,'permissions':sorted(PERMISSIONS),'edit_snapshot':edit});return True
-        if path=='/api/profiles/online':self.send(self.server.accounts.online(token));return True
+        if path=='/api/profiles/online':
+            q=parse_qs(urlsplit(self.path).query)
+            result=(runtime.accounts.online_with_events(token,q.get('epoch',[''])[0],q.get('after',[''])[0])
+                    if q.get('events')==['1'] else runtime.accounts.online(token))
+            self.send(result);return True
         if path=='/api/profiles/conflicts':
             self.send(runtime.reviews.list(token));return True
         return False
@@ -323,6 +351,27 @@ class ProfileRoutes:
             if data.get('confirmation')!='AKTIVÉR PROFILER':raise ValueError('Skriv AKTIVÉR PROFILER for at bekræfte.')
             self.server.accounts.bootstrap(data.get('name'),data.get('password'))
             self.send({'ok':True,'login_required':True});return True
+        if path=='/api/profiles/since-login/ack' and (data.get('mark_read') is True or data.get('claim_popup') is True or 'popup_rendered' in data):
+            from profile_recap import acknowledge_popup, claim_popup, mark_read
+            def receipt(user,previous,current,forced=False,token=None):
+                if data.get('claim_popup') is True:
+                    return claim_popup(runtime,user,current,data.get('login_at'),data.get('version'),
+                                       data.get('history') is True,data.get('news') is True,data.get('owner'),previous,forced)
+                if 'popup_rendered' in data:
+                    return {'ok':acknowledge_popup(runtime,user,current,data.get('login_at'),data['popup_rendered'])}
+                mark_read(runtime,user,current,data.get('login_at'),token)
+                return {'ok':True}
+            if runtime.enabled:
+                with runtime.accounts.authorized_session(token) as user:
+                    previous,current,forced=runtime.accounts.login_window(token)
+                    response=receipt(user,previous,current,forced,token)
+            else:
+                if self.server.access:
+                    previous,current=self.server.access.login_window(self.headers.get('Cookie'))
+                else:
+                    previous,current=runtime.native_login_window()
+                response=receipt({'permissions':PERMISSIONS,'id':None},previous,current)
+            self.send(response);return True
         if not runtime.enabled:return False
         if path=='/api/profiles/since-login/reset':
             runtime.accounts.reset_recap(token,data.get('user_id'))
@@ -379,6 +428,19 @@ class ProfileRoutes:
         if path=='/api/profiles/guide/progress':
             self.send(self.server.accounts.guide_progress(token,data.get('run_id'),data.get('request_id'),data.get('step_id')));return True
         if path=='/api/profiles/heartbeat':
+            if 'presence_tab' in data:
+                accounts=self.server.accounts
+                closed=data.get('presence_closed',False)
+                response={'ok':False}
+                with accounts.lock:
+                    returned=accounts.presence_pulse(token,data.get('presence_tab'),data.get('presence_visible'),closed)
+                    accepted=returned is not None
+                    if accepted:
+                        changed=returned is True and accounts.record_recap_return(token)
+                        accounts.record_recap_contact(token,flush=closed is True)
+                        response={'ok':True,'recap_changed':changed,'recap_visit_at':accounts.recap_return_at(token)}
+                self.send(response,status=200 if accepted else 400)
+                return True
             self.server.accounts.heartbeat(token)
             runtime.bases.keep_workspace_alive(token,data.get('edit_bases'))
             status={'ok':True,'language':self.profile_user['language'],'desk_only':self.profile_user['desk_only'],'permissions':sorted(self.profile_user['permissions']),'auth_revision':self.server.accounts.generation,

@@ -1,5 +1,82 @@
 # Ændringslog
 
+## 2.0.0-beta.1
+
+- **Desktop-kandidat:** Bevarer 1.16.0 som grundlag. Home Assistant-betaen bruger fortsat sit eget login, port 8788 og sit eget datalager.
+- **Portal:** Opsætning er frivillig. Denne kandidat aktiverer ikke parret synkronisering eller Portal-login fra telefonen. Dette er endnu ikke en udgivelse.
+
+## 1.16.0 · 2026-12-18
+
+- **Daglig brug:** Find en bestemt forkynders kort, sortér efter kortnummer eller ældste udlevering, og udlevér flere kort til samme forkynder. Kort ude åbner den filtrerede distriktsliste. Hurtige handlinger, opfølgninger, lånekø og kortfiltre er lettere at bruge på små skærme.
+- **Kort og navigation:** Aktive filtre er tydelige; søgning og placering i oversigten bevares. Se og justér opdelingsforslag med forhåndsvisning, og flyt skillelinjer uden at ødelægge gyldige grænser. Midlertidige Overture-fejl forsøges igen inden for en fast grænse.
+- **Sket siden sidst og ændringshistorik:** Åbn listen i et popupvindue med detaljer pr. hændelse og en læsestatus pr. konto. Historikken har direkte links til det, rollen må se. Fortryd handling findes under Indstillinger.
+- **Brugsstatistik og login:** Vis antal online brugere uden at tælle flere faner, og se de seneste 200 registrerede login, udlogninger, afgange og tilbagevendinger. Et kendt browsernavn kan vises på loginsiden; en frisk anonym browser viser kun LTM. Den syv dage lange huskede loginmulighed er fjernet.
+- **Forside og rapporter:** Stil selv grænser for ældste ledige kort og gennemsnitlig udlånstid. Lad månedsgrafen følge tjenesteår eller kalenderår. KTM-markeringer skelner planlagt fra gennemført; rapporten har en ny printforside med LTM-logo.
+- **Indstillinger og rettigheder:** Mere overskuelig adgang til forbindelser, eksport og backup; bedre afgrænsning af blandt andet opgaver, import, IB, print og områder. Gendannelse af historiske udlån og advarsler om ugemte ændringer beskytter eksisterende data.
+
+## 1.16.0-beta.10 · 2026-12-17
+
+- **Login og indlæsning:** LTM-logoet er lidt større på brede skærme. Mobilvisning og privat håndtering af menighedsnavnet er uændret.
+- **Nyheder:** Popupoverskriften er nu »Nyt i version 1.16« uden gentaget versionsmærke.
+
+## 1.16.0-beta.9 · 2026-12-17
+
+- **Aktivitet:** En tilbagevenden efter »Forlod LTM« vises og meddeles uden at blive forvekslet med et nyt login. »Forlod LTM« har også 10 sekunders nedtælling. Brugsstatistik viser de seneste 200 hændelser med mere luft i listen.
+- **Daglig brug:** »Kort ude« åbner de udleverede distriktskort. I forkynderopslaget kan du sortere efter ældste udlevering eller kortnummer.
+- **Forsiden:** Månedsgrafen kan følge tjenesteåret eller kalenderåret. De to grænsekort har tydeligere titler.
+- **1.16-nyheder:** Se eksempler på forkynderopslaget og de to forsidegrænser øverst i popupvinduet.
+- **Navigation og opstart:** Tydeligere tandhjul og et centreret ikon i den foldede menu. Logo og menighedsnavn har bedre plads, hvor skærmen er bred nok.
+
+## 1.16.0-beta.8 · 2026-12-17
+
+- **Brugsstatistik:** Åbn historikken fra en knap i Indstillinger. Listen skelner mellem login, udlogning og »Forlod LTM«, også når man logger ind igen kort efter. Login- og udlogningsbeskeder viser en nedtælling, og forbindelsesstatus viser antallet af online brugere.
+- **Sket siden sidst:** Hver hændelse har en kort beskrivelse, med flere detaljer når man åbner den.
+- **Login, indlæsning og navigation:** Mere plads til logo og menighedsnavn. Sidemenuknappen er rykket op ved navnet. Menighedsnavnet vises fortsat kun, når det allerede er kendt eller den aktuelle indlæsning er godkendt.
+- **Forside og rapport:** Grænsekortene matcher Årets fremdrift bedre, og rapportens printforside har LTM-logo og slogan.
+
+## 1.16.0-beta.7 · 2026-12-17
+
+- **Online og aktivitet:** LTM følger hver fane. Et modtaget lukkesignal har en kort frist til genindlæsning. Ellers registreres fravær efter cirka 15 sekunder uden kontakt. »Forlod LTM« er ikke det samme som »Loggede af«. Én tilbageværende fane holder brugeren online eller i baggrunden.
+- **Sket siden sidst:** Genåbning kan vise ændringer også uden nyt login. Oversigten bevarer ulæste hændelser og fjerner knappen fra nyheden om forkynderopslag.
+- **Login og indlæsning:** Den godkendte indlæsningsside viser menighedens navn før resten af data. En kendt browser husker navnet på loginsiden; en ny, anonym browser viser kun LTM. Logo og navn står side om side.
+- **Ændringshistorik og fortryd:** Ikoner og blå aktør er tilbage, og detaljer og links findes bag pilen. Fortryd handling er flyttet til Indstillinger med de eksisterende adgangskrav.
+- **Kort og samlet udlevering:** Synlige filtre, samlet valg i filterrækken, tæller ved Opdelingsforslag og mere fleksible skillelinjer. Valgte udleveringskort holder sig fri af forslag, så Fjern kan bruges. Sidepanelknappen er et kompakt ikon.
+- **Forsiden:** Udlåns- og gennemgangsgrænser viser dage til eller over grænsen. Flere statistikker og Popularitet er flyttet ned under Opfølgninger.
+
+## 1.16.0-beta.6 · 2026-12-17
+
+- **Login og Sket siden sidst:** Oversigten åbner kun som popup. Se ændringer siden sidste bekræftede session med præcise tidspunkter. Udgivelsesnyheder vises højst én gang pr. konto og version; en læst nyhed vender ikke tilbage.
+- **Historik og aktivitet:** Ændringshistorikken har korte rækker med åbnebare detaljer og præcise links. Brugsstatistik viser, hvor mange unikke brugere der er logget ind, og de seneste registrerede login og udlogninger. Notifikationer er nemmere at læse.
+- **Rapporter og mål:** KTM-rapporten starter med de seneste 12 måneder. Besøg placeres efter dato. Forsiden viser de to mål med større overskrifter og færre detaljer; opgaver om målene oprettes i redigeringen.
+- **Daglig brug:** Mere luft og retning i knapperne. Se aktive og for gamle kort hver for sig, åbn lånekøen ved siden af Print liste, og rul i den uden at flytte siden bagved. Oftest valgte forkyndere er nemmere at få øje på.
+- **Kortopdeling:** Se en opdeling i 3–20 kort inden navngivning. Håndtag forbliver læsbare ved zoom, og en ydre skillelinje kan tilsluttes en fælles skillelinje i en gyldig opdeling.
+- **Login og indlæsning:** Vis LTM-logo og den sidst autoriserede menighed på den samme browser og installation. Skift sprog fra globussen ved login. Login kan ikke længere gemmes i syv dage.
+- **Samlet udlevering:** Vælg flere kort til samme forkynder i et overskueligt panel. Med mappefunktionen slået til foreslås kun andre egnede kort i mappen.
+
+## 1.16.0-beta.5 · 2026-12-17
+
+- **Forløb efter login:** Vis kun relevant aktivitet eller nye funktioner. Opsummeringen har separate tællere, detaljer åbner ved valg, og ældre huskede login får vejledning, hvis deres interval ikke blev gemt.
+- **Historik:** Se resultat på nye registreringer, hvor det er kendt. Afsluttede udlån viser, om de er gennemgået, og kan rettes med de eksisterende rettigheder og gendannelsesmuligheder.
+- **KTM og rapporter:** Registrér et kommende besøg som planlagt uden at tælle det som gennemført. Se flere tidligere besøg i rapporter og på forsiden.
+- **Mål på forsiden:** Vælg separate vejledende mål for ældste ledige kort og gennemsnitlig udlånstid, og opret opgaver om at følge op. Målene ændrer ikke udlånsreglerne.
+- **Daglig brug:** Bedre plads til knapper på mobil, synlig indlæsning af opfølgninger og lokale data, og en liste over op til 25 kort tættere på fristen. Afgrænsningshåndtag kan flyttes rundt om hjørnerne.
+- **Aktivitet:** Nyligt aktive findes under Brugsstatistik. Korte beskeder skelner mellem login, udlogning og inaktivitet uden gentagelser ved almindelige statusopdateringer.
+- **Overture:** Brug den konfigurerede HTTPS-proxy til kortdata. Midlertidige kildefejl forsøges igen inden for en fast grænse og vises tydeligere, hvis de fortsætter.
+
+## 1.16.0-beta.4 · 2026-12-17
+
+- **Indstillinger:** Find forbindelser, eksport og backup lettere. Oprydningen ændrer ikke dine gemte indstillinger.
+- **Daglig brug:** De vigtigste kort- og opfølgningshandlinger er tydeligere. Filtre, tastaturfokus og trykflader fungerer bedre på små skærme.
+- **Kort og navigation:** Søgning, filtre, valgt kort og listeposition bevares, når du går tilbage fra kortvisningen.
+- **Sket siden sidst:** Relevante ændringer åbner i en oversigt, der kan markeres som læst. Læsestatus gemmes pr. konto, og nyheden om forkyndersøgningen har et eksempelbillede med fiktive data.
+- **Historik og kladder:** Forkynderhistorik sorteres efter indleveringsdato. Gendannelse af gamle udlån bevarer kortets korrekte status, og appen advarer før ugemt forsidetekst og opgavesvar kasseres.
+
+## 1.16.0-beta.3 · 2026-12-16
+
+- **Ændringshistorik:** Se læsbare hændelser med tidspunkt, relevante detaljer og links til de poster, du har adgang til.
+- **Sket siden sidst:** Oversigten viser ændringer siden dit forrige login. Den bliver stående på forsiden og følger dine rettigheder.
+- **Forkynderopslag:** Knappen hedder nu Se specifik forkynders kort. Nyheden vises på forsiden for brugere med adgang.
+
 ## 1.16.0-beta.2 · 2026-12-11
 
 - **Daglig brug:** Knappen Se forkynderens kort er flyttet hen ved siden af Udlever og Aflever og matcher deres design. Hvert kort vises i sin egen boks med udleveringsdato og tid siden udlevering.

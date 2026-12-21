@@ -8,7 +8,7 @@ const c={console,Date,Intl,Math,Number,String,Map,Set,Array,Object,JSON,Promise,
  setTimeout(){},clearTimeout(){},frontResizeObserver:null,DistrictMap:{dispose(){}},
  window:{addEventListener(){},confirm(){return true;}},document:{getElementById:get,querySelector(){return {content:'INVENTED_TOKEN'};},addEventListener(k,fn){(listeners[k]??=[]).push(fn);}},
  fetch:async(url,options)=>{requests.push({url,options});return {ok:true,json:async()=>({warning:'Servertekst <invented>',token:'INVENTED_RESTORE',counts:{cards:3,ib:2}})};}};
-vm.createContext(c);for(const name of ['i18n.js','workspace.js','navigation.js','transfer-ui.js','address-source-ui.js','overdue-loans.js'])vm.runInContext(read(name),c);
+vm.createContext(c);for(const name of ['i18n.js','activity-view.js','workspace.js','navigation.js','transfer-ui.js','address-source-ui.js','overdue-loans.js'])vm.runInContext(read(name),c);
 const source=read('app.js');vm.runInContext(source.slice(0,source.indexOf('(async()=>{try{await refresh();')),c);
 const run=s=>vm.runInContext(s,c);
 run(`ShareUI={html:()=>''};GeoUI={load:async()=>{}};state={today:'2026-10-16',version:'1.12.0-beta.7',
@@ -25,14 +25,14 @@ const form=(id,fields,dataset={})=>({id,dataset,fields,elements:{},reportValidit
  const payloads={};
  for(const language of ['da','en']){
   run(`I18n.set('${language}');Workspace.activityData=[{action:'settings.save',fields:['name','Kort'],cards:['101 <invented>'],at:'2026-10-15T12:00:00Z',count:1},{action:'Gem',at:'2026-10-15T12:00:00Z',count:1}]`);const html=run('settingsPage()');contracts[language]=[contract(html),contract(run('Workspace.settingsNav()'))];
-  const activity=run('Workspace.activity()');assert.match(activity,language==='en'?/>Settings changed<\//:/>Indstillinger ændret<\//);assert.match(activity,/101 &lt;invented&gt;/);assert.match(activity,/>Gem</,'Unknown action identifiers stay unchanged');assert.match(activity,/, Kort</,'Unknown field identifiers stay unchanged');
+  const activity=run('Workspace.activity()');assert.match(activity,language==='en'?/<strong>Territory 101 &lt;invented&gt; – Settings changed<\/strong>/:/<strong>Distrikt 101 &lt;invented&gt; – Indstillinger ændret<\/strong>/);assert.match(activity,language==='en'?/Older or unknown change/:/Ældre eller ukendt ændring/,'Unknown actions have a localized safe fallback');assert.match(activity,language==='en'?/Changed fields: Name/:/Ændrede felter: Navn/);assert.doesNotMatch(activity,/>Gem<|, Kort</,'Unknown raw identifiers must not leak into activity labels');
   assert.match(html,/Områder &lt;invented&gt; &amp; Kort/);assert.match(html,/Menighed og mappe &lt;invented&gt;/);assert.match(html,/Gendan &lt;invented&gt;/);
   assert.match(html,/name="history_years" type="number" min="1" max="100" step="1" required value="2"/);
   assert.match(html,/<form id="settingsForm"><section class="settingsSection">/);
   assert.equal((html.match(/<form id="settingsForm">/g)||[]).length,1);
   assert.match(html,/id="settings-connections"[\s\S]*?<form id="externalDataForm">[\s\S]*?role="switch"/);
   assert.match(html,/<fieldset id="folderWorkflowOptions"[^>]*><legend>/);
-  assert.match(html,/data-overdue="edit-templates"/);
+  assert.doesNotMatch(html,/data-overdue="edit-templates"|id="splitVisitLimit"/);
   assert.doesNotMatch(html,/id="overdueTemplate"|id="ibAutoMatchThreshold"/);
   assert.match(html,/<div class="actions settingsSaveActions"><button class="primary">/);
   assert.match(html,/value="manual" selected/);assert.match(html,/name="rural_minimum"[^>]*max="30"/);

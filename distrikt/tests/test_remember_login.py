@@ -1,5 +1,6 @@
 """Restart-safe login over the real LAN/HA-style HTTP path, using fictional accounts."""
 import json
+from datetime import date
 import os
 import sys
 import tempfile
@@ -35,11 +36,11 @@ class RememberedLoginHTTPTests(unittest.TestCase):
         self.tmp.cleanup()
         self.env.stop()
 
-    def start(self):
+    def start(self,lan=True):
         # A loopback-only test listener with the same private access-host path
         # that Home Assistant starts; never reach a real HA installation.
         self.server = Server(('127.0.0.1', 0), self.store,
-                             access_host='192.168.1.77', password=LAN_PASSWORD)
+                             **({'access_host':'192.168.1.77','password':LAN_PASSWORD} if lan else {}))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -51,7 +52,7 @@ class RememberedLoginHTTPTests(unittest.TestCase):
             self.server = None
 
     def request(self, path, data=None, cookie='', csrf='', extra=None):
-        headers = {'Host': '192.168.1.77:' + str(self.server.server_port)}
+        headers = {'Host': ('192.168.1.77:' if self.server.access else '127.0.0.1:') + str(self.server.server_port)}
         if cookie:
             headers['Cookie'] = cookie
         if csrf:
@@ -81,7 +82,7 @@ class RememberedLoginHTTPTests(unittest.TestCase):
         cookie = headers['Set-Cookie'].split(';', 1)[0]
         self.assertIn('HttpOnly', headers['Set-Cookie'])
         self.assertIn('SameSite=Strict', headers['Set-Cookie'])
-        self.assertIn('Max-Age=' + ('604800' if remember else '43200'), headers['Set-Cookie'])
+        self.assertIn('Max-Age=43200', headers['Set-Cookie'])
         token = cookie.split('=', 1)[1]
         csrf = self.server.profiles.csrf(token) if profile else self.server.token
         return cookie, csrf, token
@@ -97,59 +98,96 @@ class RememberedLoginHTTPTests(unittest.TestCase):
         self.assertIn(b'loginForm', self.request('/', cookie=cookie)[2])
         self.assertEqual(self.request('/api/state', cookie=cookie, csrf=self.server.token)[0], 401)
 
-    def test_opted_in_lan_reload_restart_logout_and_expiry(self):
-        self.start()
-        cookie, csrf, token = self.login(remember=True)
+    def test_legacy_shared_client_gets_normal_cookie_and_old_lease_is_rejected(self):
+        old = Access(self.tmp.name, LAN_PASSWORD)
+        old_token = old.login(LAN_PASSWORD, 'fictional-old-client', remember=True)
+        old_cookie = old.cookie_name + '=' + old_token
         path = Path(self.tmp.name) / 'login-remembered-access.json'
-        self.assertTrue(path.exists())
-        text = path.read_text()
-        self.assertNotIn(token, text)
-        self.assertNotIn(LAN_PASSWORD, text)
-        if os.name != 'nt':
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        self.assertIn(b'app.js', self.request('/', cookie=cookie)[2])
-        self.stop()
+        original = path.read_bytes()
         self.start()
-        self.assertIn(b'app.js', self.request('/', cookie=cookie)[2])
-        self.assertEqual(self.request('/api/state', cookie=cookie, csrf=self.server.token)[0], 200)
-        self.assertEqual(self.request('/api/logout', {}, cookie, self.server.token)[0], 200)
-        self.assertIn(b'loginForm', self.request('/', cookie=cookie)[2])
-        self.stop()
-        self.start()
-        self.assertEqual(self.request('/api/state', cookie=cookie, csrf=self.server.token)[0], 401)
-        cookie, csrf, token = self.login(remember=True)
-        record = self.server.access.remembered.records
-        for item in record.values():
-            item['until'] = self.server.access.remembered.clock() - 1
-        self.server.access.remembered._replace(record)
-        self.stop()
-        self.start()
+        self.assertIn(b'loginForm', self.request('/', cookie=old_cookie)[2])
+        self.assertEqual(self.request('/api/state', cookie=old_cookie, csrf=self.server.token)[0], 401)
+        cookie, csrf, _ = self.login(remember=True)
+        self.assertEqual(self.request('/api/state', cookie=cookie, csrf=csrf)[0], 200)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.request('/api/logout', {}, cookie, csrf)[0], 200)
         self.assertIn(b'loginForm', self.request('/', cookie=cookie)[2])
 
-    def test_profile_remembered_session_rechecks_csrf_rights_and_reset(self):
-        accounts = ProfileAccounts(self.tmp.name)
-        admin_id = accounts.bootstrap('Fiktiv admin', PROFILE_PASSWORD)
+    def issue_fictional_card(self):
+        card=self.store.mutate('card.save',{'number':'F1','temporary':True})['id']
+        publisher=self.store.mutate('publisher.save',{'name':'Fiktiv modtager'})['id']
+        self.store.mutate('loan.issue',{'card_id':card,'publisher_id':publisher,
+                          'date':date.today().isoformat(),'initial':True})
+
+    def test_shared_login_recap_is_stable_across_reload_and_fresh_login_after_restart(self):
+        path='/api/profiles/since-login'
         self.start()
-        cookie, csrf, token = self.login(profile=True, remember=True)
-        self.assertIn('ltm_profiles=', cookie)
-        self.assertIn(b'app.js', self.request('/', cookie=cookie)[2])
+        self.assertEqual(self.request(path,csrf=self.server.token)[0],401)
+        first,csrf,_=self.login(remember=True)
+        self.assertEqual(self.request(path,cookie=first,csrf='invalid')[0],403)
+        status,_,body=self.request(path,cookie=first,csrf=csrf)
+        self.assertEqual(status,200)
+        initial=json.loads(body)
+        self.assertTrue(initial['first_login'])
+        self.issue_fictional_card()
+        second,csrf,_=self.login(remember=True)
+        current=json.loads(self.request(path,cookie=second,csrf=csrf)[2])
+        self.assertEqual(current['previous_login_at'],initial['login_at'])
+        self.assertEqual(current['issued'],1)
+        self.assertEqual(json.loads(self.request(path,cookie=first,csrf=csrf)[2]),initial)
+        self.assertEqual(json.loads(self.request(path,cookie=second,csrf=csrf)[2]),current)
         self.stop()
         self.start()
-        self.assertIn(b'app.js', self.request('/', cookie=cookie)[2])
-        self.assertEqual(self.request('/api/state', cookie=cookie, csrf=csrf)[0], 403)
-        fresh_csrf = self.server.profiles.csrf(token)
-        self.assertEqual(self.request('/api/state', cookie=cookie, csrf=fresh_csrf)[0], 200)
-        self.assertEqual(self.request('/api/profiles/admin', cookie=cookie, csrf=fresh_csrf)[0], 200)
-        profile = self.server.accounts.overview(token)['users'][0]
-        self.server.accounts.save_user(token, profile['name'], profile['roles'],
-                                       admin_id, password='Fiktiv-ny-kode-12345')
-        self.assertEqual(self.request('/api/state', cookie=cookie, csrf=fresh_csrf)[0], 401)
+        self.assertEqual(self.request(path,cookie=second,csrf=self.server.token)[0],401)
+        third,csrf,_=self.login()
+        following=json.loads(self.request(path,cookie=third,csrf=csrf)[2])
+        self.assertEqual(following['previous_login_at'],current['login_at'])
+        self.assertEqual(following['events'],[])
+
+    def test_native_program_window_is_not_a_page_reload(self):
+        path='/api/profiles/since-login'
+        self.start(lan=False)
+        self.assertEqual(self.request(path,csrf='invalid')[0],403)
+        marker=Path(self.tmp.name)/'login-visit-native.json'
+        self.assertFalse(marker.exists())
+        status,_,body=self.request(path,csrf=self.server.token)
+        self.assertEqual(status,200)
+        initial=json.loads(body)
+        self.assertTrue(initial['first_login'])
+        self.assertTrue(marker.exists())
+        self.issue_fictional_card()
+        self.assertEqual(json.loads(self.request(path,csrf=self.server.token)[2]),initial)
+        self.stop()
+        self.start(lan=False)
+        current=json.loads(self.request(path,csrf=self.server.token)[2])
+        self.assertEqual(current['previous_login_at'],initial['login_at'])
+        self.assertEqual(current['issued'],1)
+        self.assertEqual(json.loads(self.request(path,csrf=self.server.token)[2]),current)
+        self.stop()
+        self.start(lan=False)
+        following=json.loads(self.request(path,csrf=self.server.token)[2])
+        self.assertEqual(following['previous_login_at'],current['login_at'])
+        self.assertEqual(following['events'],[])
+
+    def test_legacy_profile_client_gets_normal_cookie_and_old_lease_is_rejected(self):
+        accounts = ProfileAccounts(self.tmp.name)
+        admin_id = accounts.bootstrap('Fiktiv admin', PROFILE_PASSWORD)
+        old_token = accounts.login('Fiktiv admin', PROFILE_PASSWORD, 'fixture-old', remember=True)
+        path = Path(self.tmp.name) / 'login-remembered-profiles.json'
+        original = path.read_bytes()
+        self.start()
+        old_cookie = self.server.profiles.cookie + '=' + old_token
+        self.assertIn(b'loginForm', self.request('/', cookie=old_cookie)[2])
+        self.assertEqual(self.request('/api/state', cookie=old_cookie)[0],401)
+        cookie, csrf, token = self.login(profile=True, remember=True)
+        self.assertIn('ltm_profiles=', cookie)
+        self.assertEqual(self.request('/api/state', cookie=cookie, csrf='invalid')[0],403)
+        self.assertEqual(self.request('/api/profiles/admin', cookie=cookie, csrf=csrf)[0],200)
+        self.assertEqual(path.read_bytes(),original)
+        self.assertEqual(self.server.accounts.overview(token)['users'][0]['id'],admin_id)
         self.stop()
         self.start()
         self.assertIn(b'loginForm', self.request('/', cookie=cookie)[2])
-        record_text = (Path(self.tmp.name) / 'login-remembered-profiles.json').read_text()
-        self.assertNotIn(token, record_text)
-        self.assertNotIn(PROFILE_PASSWORD, record_text)
 
     def test_profile_logout_and_denied_rights_survive_restart(self):
         accounts = ProfileAccounts(self.tmp.name)
@@ -168,9 +206,7 @@ class RememberedLoginHTTPTests(unittest.TestCase):
                                       cookie=cookie, csrf=self.server.profiles.csrf(token))[0], 403)
         self.stop()
         self.start()
-        csrf = self.server.profiles.csrf(token)
-        self.assertEqual(self.request('/api/profiles/admin', cookie=cookie, csrf=csrf)[0], 403)
-        self.assertEqual(self.request('/api/logout', {}, cookie, csrf)[0], 200)
+        self.assertEqual(self.request('/api/profiles/admin', cookie=cookie)[0], 401)
         self.stop()
         self.start()
         self.assertIn(b'loginForm', self.request('/', cookie=cookie)[2])

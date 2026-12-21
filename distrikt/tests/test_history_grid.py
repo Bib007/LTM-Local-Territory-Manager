@@ -84,6 +84,50 @@ class HistoryGridTests(unittest.TestCase):
         self.assertEqual(self.store.require('loans', loan)['cycle_start'], self.ago(110))
         self.assertEqual(self.store.all('completions')[0]['assigned'], self.ago(110))
 
+    def test_toggle_only_return_completion_and_keep_recovery(self):
+        older = self.add(200, 150, True)
+        loan = self.add(140, 50)
+        self.store.mutate('completion.record', {'card_id': self.card, 'date': self.ago(100), 'loan_id': loan})
+        before = self.store.require('loans', loan)
+        self.edit('history.grid.edit', id=loan, field='completed', completed=True)
+        event = next(e for e in self.store.all('completions') if e['date'] == self.ago(50))
+        self.assertEqual(event['loan_id'], loan)
+        self.assertTrue(event['visits_unknown'])
+        self.assertEqual(self.store.require('cards', self.card)['last_completed'], self.ago(50))
+        self.assertTrue(self.edit('history.grid.edit', id=loan, field='completed', completed=True)['unchanged'])
+        self.edit('history.grid.edit', id=loan, field='completed', completed=False)
+        self.assertEqual(self.store.require('loans', loan), before)
+        self.assertEqual([e['id'] for e in self.store.all('completions', deleted=True)], [event['id']])
+        self.assertIn(older, [e['loan_id'] for e in self.store.all('completions')])
+        self.assertEqual(self.store.require('cards', self.card)['last_completed'], self.ago(100))
+        with self.assertRaisesRegex(ValueError, 'Gendan ved fejl'):
+            self.edit('history.grid.edit', id=loan, field='completed', completed=True)
+        self.store.mutate('workflow.undo', {})
+        self.assertEqual(self.store.require('completions', event['id'])['loan_id'], loan)
+
+    def test_toggle_ambiguous_stale_active_and_invalid_do_not_change_state(self):
+        loan = self.add(100, 50)
+        self.store.mutate('completion.record', {'card_id': self.card, 'date': self.ago(50)})
+        active = self.add(45)
+        before = digest(self.store)
+        for data in ({'id':loan, 'completed':True}, {'id':loan, 'completed':False},
+                     {'id':loan, 'completed':'true'}, {'id':active, 'completed':True},
+                     {'id':loan, 'completed':True, 'revision':'old'}):
+            with self.assertRaises(ValueError):
+                self.edit('history.grid.edit', field='completed', **data)
+            self.assertEqual(digest(self.store),before)
+
+    def test_removing_return_completion_requires_existing_delete_right(self):
+        user = {'permissions': frozenset(('cards.view','loans.view','loans.manage','publishers.view','history.view','history.edit')),
+                'id': 'user-fictive'}
+        loan = self.add(100,40,True)
+        data = {'id':loan, 'field':'completed', 'completed':False}
+        with self.assertRaises(PermissionError):
+            mutation(user, 'history.grid.edit', data, self.store)
+        mutation(user, 'history.grid.edit', {**data,'completed':True}, self.store)
+        user['permissions'] |= {'history.delete'}
+        mutation(user, 'history.grid.edit', data, self.store)
+
     def test_overlap_future_and_out_of_order_rejected_without_changes(self):
         loan = self.add(200, 100)
         before = digest(self.store)

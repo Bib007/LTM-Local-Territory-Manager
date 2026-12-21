@@ -47,7 +47,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     const printed=await context.newPage();
     try{
      printed.on('pageerror',error=>errors.push(error.message));
+     await context.setOffline(true);
      await printed.setContent(html,{waitUntil:'load'});
+     const logo=printed.locator('.reportCover > .reportCoverLogo');
+     assert.equal(await logo.count(),1,'One logo on the report cover, not on subsequent pages');
+     const cover=await logo.evaluate(async image=>{await image.decode();return {src:image.src,width:image.naturalWidth};});
+     assert.match(cover.src,/^data:image\/svg\+xml;base64,/,'The print cover must work offline');
+     assert.ok(cover.width>0);
+     assert.match(Buffer.from(cover.src.split(',')[1],'base64').toString('utf8'),/JW · LOCAL BY CHOICE/);
      assert.equal(await printed.locator('.reportchart').count(),choice==='all'?3:1);
      assert.equal(await printed.locator('.reportMapPage').count(),choice==='all'?3:1);
      assert.equal(await printed.locator('.s13Original').count(),choice==='all'?3:1,'All periods use the actual original S-13 form');
@@ -68,6 +75,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      if(result.error)throw result.error;
      assert.equal(result.status,0,result.stderr);
      const pages=result.stdout.split('\f').map(p=>p.replace(/\s+/g,' ').trim()).filter(Boolean),text=pages.join(' ');
+     assert.match(pages[0],/Rapport udarbejdet den/,'First page remains the dedicated report cover');
+     assert.doesNotMatch(pages[0],/Gennemgange pr\. måned|FIKTIVT_KORT_/);
      assert(!text.includes(fixture.origin),'Installation URL must not be printed by LTM');
      assert.match(text,/Gennemgange pr\. måned/);
      for(const [mode,label] of Object.entries(names)){
@@ -80,7 +89,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      assert.equal(text.includes('S-13-formular med periodedata'),choice!=='service');
      if(!empty&&choice!=='service')assert.match(text,/0?1\.10\.2026/,'The extract uses the selected period completion date');
      assert.doesNotMatch(text,/NaN|Infinity|undefined/);
-    }finally{await printed.close();}
+    }finally{await context.setOffline(false);await printed.close();}
    }
   }
   // Three real original-form pages per period: first banner only, no extra cover.
@@ -99,6 +108,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     assert.equal(await printed.locator('.s13Original').count(),3);
     assert.equal(await printed.locator('.s13PeriodBanner').count(),mode==='service'?0:1);
     assert.equal(await printed.locator('.reportCover').count(),0);
+    assert.equal(await printed.locator('.reportCoverLogo').count(),0);
     const pdf=await printed.pdf({format:'A4',preferCSSPageSize:true,printBackground:true,displayHeaderFooter:false});
     const result=spawnSync('pdftotext',['-','-'],{input:pdf,encoding:'utf8',maxBuffer:10000000});assert.equal(result.status,0,result.stderr);
     const pages=result.stdout.split('\f');if(!pages[pages.length-1].trim())pages.pop();

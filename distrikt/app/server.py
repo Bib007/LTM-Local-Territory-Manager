@@ -2,9 +2,11 @@
 """Local desktop or authenticated private LAN server. Only approved PNGs leave it."""
 import argparse
 import hashlib
+from html import escape as escape_html
 import io
 import json
 import os
+import re
 import secrets
 import hmac
 import signal
@@ -42,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.0-beta.2'
+VERSION='2.0.0-beta.1'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -73,14 +75,25 @@ class Server(ThreadingHTTPServer):
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()
         self.beta=os.environ.get('LTM_CHANNEL')=='beta'
+        # Public, opaque cache scope; never embed congregation data or a credential.
+        self.brand_scope=''
+        scope_path=Path(store.root)/('brand-scope-beta.json' if self.beta else 'brand-scope-stable.json')
+        try:
+            try: scope=json.loads(scope_path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                scope=secrets.token_hex(16)
+                write_private(scope_path,scope)
+            if isinstance(scope,str) and len(scope)==32 and all(c in '0123456789abcdef' for c in scope):
+                self.brand_scope=scope
+        except (OSError,ValueError):pass
         self.address_source=Datafordeler(store.root)
         self.downloads=Downloads(store,self.address_source)
         self.token=secrets.token_urlsafe(32)
-        self.accounts=ProfileAccounts(store.root)
+        self.accounts=ProfileAccounts(store.root,allow_remembered=False)
         self.profiles=ProfileRuntime(self,self.accounts)
         # A listener bound to one LAN interface cannot be reached through loopback.
         self.origin='http://%s:%s'%('127.0.0.1' if self.server_name=='0.0.0.0' else self.server_name,self.server_port)
-        self.access=Access(store.root,password) if access_host else None
+        self.access=Access(store.root,password,allow_remembered=False) if access_host else None
         self.hosts={'127.0.0.1:%s'%self.server_port}
         self.public_url=self.origin
         if access_host:
@@ -236,7 +249,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
 
     def _get(self):
         parsed=urlsplit(self.path);path=parsed.path;q=parse_qs(parsed.query)
-        public=path in ('/','/login.js','/style.css','/theme.js','/theme.css','/brand-mark.svg','/apple-touch-icon.png','/api/ping')
+        public=path in ('/','/login.js','/style.css','/theme.js','/theme.css','/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg','/apple-touch-icon.png','/api/ping')
         if not self.allowed(public=public):return
         try:
             if self.profile_get(path):return
@@ -256,18 +269,39 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 profile=self.server.profiles.enabled
                 valid=self.server.profiles.valid(self.headers.get('Cookie')) if profile else not self.server.access or self.server.access.valid(self.headers.get('Cookie'))
                 if not valid:
-                    login=LOGIN
+                    login=LOGIN.replace("__BRAND_SCOPE__",self.server.brand_scope)
                     if profile:login=login.replace('<label for="loginPassword"', '<label for="loginName" data-ui="Brugernavn">Brugernavn</label><input id="loginName" name="name" autocomplete="username" maxlength="100" required><label for="loginPassword"')
                     return self.send(login.encode(),'text/html')
-                html=(APP/'index.html').read_text().replace('__TOKEN__',self.server.profiles.csrf(self.profile_token()) if profile else self.server.token)
+                html=(APP/'index.html').read_text().replace('__BRAND_SCOPE__',self.server.brand_scope).replace('__TOKEN__',self.server.profiles.csrf(self.profile_token()) if profile else self.server.token)
+                # The installation label is available to authenticated users
+                # only. This does not grant access to any other settings.
+                name=''
+                try:
+                    if profile:
+                        with self.server.accounts.authorized_session(self.profile_token()),self.server.store.lock:
+                            name=(self.server.store.get('settings','config') or {}).get('congregation','')
+                    else:
+                        with self.server.store.lock:
+                            name=(self.server.store.get('settings','config') or {}).get('congregation','')
+                except PermissionError:pass
+                brand_label=escape_html(name.strip() if isinstance(name,str) else '',quote=True)
+                html=html.replace('__AUTHORIZED_BRAND__',brand_label)
+                if brand_label:
+                    html=html.replace('<p id="initialDataCongregation" hidden></p>',
+                                      '<p id="initialDataCongregation">'+brand_label+'</p>')
                 if self.server.beta and '<b>LTM</b>' in html:html=html.replace('<b>LTM</b>','<b>LTM Beta</b>').replace('<body>','<body class="betaChannel">')
                 if self.server.access or profile:html=html.replace('<button class="stop" data-action="stop" data-ui="Luk den lokale app">Luk den lokale app</button>','<button class="stop" data-action="logout" data-ui="Log ud">Log ud</button>')
                 return self.send(html.encode(),'text/html')
-            if path in ('/profile-backup-ui.js','/profile-review-ui.js','/profiles-ui.js','/profile-guide.js','/profiles-ui.css','/theme.js','/theme.css','/updates.css','/updates.js','/app.js','/overdue-loans.js','/usage-stats.js','/front-label-ui.js','/i18n.js','/welcome.js','/onboarding.js','/column-import-ui.js','/card-import-ui.js','/territory-helper-ui.js','/publisher-import-ui.js','/photo-import-ui.js','/history-import-ui.js','/history-grid.js','/history-grid.css','/workspace.js','/ktm-report-ui.js','/split-suggestions.js','/setup-ui.js','/overview-map.js','/login.js','/transfer-ui.js','/readable-export-ui.js','/connection-backup-ui.js','/address-source-ui.js','/share-ui.js','/desk-schedule-ui.js','/navigation.js','/ib-ui.js','/basemaps.js','/geo.js','/street-suggestions.js','/road-search.js','/publisher-search.js','/map-export.js','/s12-layout.js','/printing.js','/admin.js','/territory-numbering-ui.js','/district-map.js','/main-boundary.js','/boundary-import.js','/s13-template.js','/report-print.js','/report-map.js','/style.css','/workspace.css'):
+            if path in ('/profile-backup-ui.js','/profile-review-ui.js','/profiles-ui.js','/profile-guide.js','/profiles-ui.css','/theme.js','/theme.css','/updates.css','/updates.js','/app.js','/overdue-loans.js','/usage-stats.js','/front-label-ui.js','/i18n.js','/welcome.js','/onboarding.js','/column-import-ui.js','/card-import-ui.js','/territory-helper-ui.js','/publisher-import-ui.js','/photo-import-ui.js','/history-import-ui.js','/history-grid.js','/history-grid.css','/workspace.js','/activity-view.js','/release-news.js','/ktm-report-ui.js','/split-suggestions.js','/setup-ui.js','/overview-map.js','/login.js','/transfer-ui.js','/readable-export-ui.js','/connection-backup-ui.js','/address-source-ui.js','/share-ui.js','/desk-schedule-ui.js','/navigation.js','/ib-ui.js','/basemaps.js','/geo.js','/street-suggestions.js','/road-search.js','/publisher-search.js','/map-export.js','/s12-layout.js','/printing.js','/admin.js','/territory-numbering-ui.js','/district-map.js','/main-boundary.js','/boundary-import.js','/s13-template.js','/report-print.js','/report-map.js','/style.css','/workspace.css'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
             if path in ('/vendor/leaflet.js','/vendor/leaflet.css','/vendor/connection-crypto.js'):
                 return self.send((APP/path[1:]).read_bytes(),'text/javascript' if path.endswith('.js') else 'text/css')
             if path in ('/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg'):return self.send((APP/path[1:]).read_bytes(),'image/svg+xml')
+            # Only bundled, fictional release-news screenshots. Never serve a
+            # path into the installation data directory.
+            if re.fullmatch(r'/recap-news/[a-z0-9-]+\.png',path):
+                image=APP/path[1:]
+                if image.is_file() and not image.is_symlink():return self.send(image.read_bytes(),'image/png')
             if path=='/territory-helper-icon.webp':return self.send((APP/path[1:]).read_bytes(),'image/webp')
             if path=='/apple-touch-icon.png':return self.send((APP/'apple-touch-icon.png').read_bytes(),'image/png')
             if path=='/s12-template-en.png':return self.send((APP.parent/'templates'/'S-12-E-source.png').read_bytes(),'image/png')
@@ -322,13 +356,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send(self.server.update_checker.check() if external_data_enabled(self.server.store) else None)
             if path=='/api/activity':
                 items=self.server.profiles.authors(self.server.store.activity())
-                if self.profile_user:
-                    rights=self.profile_user['permissions']
-                    for item in items:
-                        if not {'cards.view','loans.view'}<=rights:item.pop('assignments',None)
-                        elif 'publishers.view' not in rights:
-                            item['assignments']=[{k:v for k,v in a.items() if k!='publisher'} for a in item.get('assignments',[])]
-                        if 'cards.view' not in rights:item.pop('changes',None)
+                from activity import project
+                rights = self.profile_user['permissions'] if self.profile_user else None
+                items = [project(item, rights) for item in items]
                 return self.send({'items':items})
             if path=='/api/usage-statistics':
                 from usage_stats import summarize
@@ -409,9 +439,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('Ugyldigt format.')
                 length=int(self.headers.get('Content-Length',0))
                 if not 0<length<4096:raise ValueError('Ugyldigt login.')
-                data=json.loads(self.rfile.read(length));remember=data.get('remember',False)
-                session=self.server.access.login(data.get('password'),self.client_address[0],remember=remember)
-                return self.send({'ok':True},headers={'Set-Cookie':self.server.access.cookie_name+'='+session+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+('604800' if remember else '43200')})
+                data=json.loads(self.rfile.read(length))
+                session=self.server.access.login(data.get('password'),self.client_address[0])
+                return self.send({'ok':True},headers={'Set-Cookie':self.server.access.cookie_name+'='+session+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'})
             except (ValueError,TypeError,AttributeError):return self.send({'error':'Forkert adgangskode eller for mange forsøg. Vent fem minutter efter gentagne forsøg.'},status=401)
         if not self.allowed(token=True):return
         if self.path=='/api/restore/preview':
