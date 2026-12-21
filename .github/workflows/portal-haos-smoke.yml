@@ -424,6 +424,22 @@ jobs:
           echo "The image passed mutual peer authentication across processes; sync authority remained closed."
 
           bash tests/integration/haos_peer_bridge.sh ltm-haos-private-runtime:ci
+      - name: Build the update for the existing HAOS Portal preview without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/ltm-haos-runtime-content.mjs"
+          revision="$(git rev-parse HEAD)"
+          stage="$(python3 -m scripts.stage_haos_device_preview --private-fictional --bundle "$bundle" \
+            --expected-revision "$revision" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
+          trap 'rm -rf -- "$(dirname "$stage")"' EXIT
+          test "$(basename "$stage")" = ltm_portal_fixture_preview
+          docker build --platform linux/${{ matrix.arch }} -t ltm-haos-device-preview:ci "$stage"
+          test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-device-preview:ci)" = "${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-device-preview:ci)" = "$revision"
+          docker run --rm --network none --read-only --cap-drop ALL --user 10001:10001 \
+            --security-opt no-new-privileges --entrypoint python ltm-haos-device-preview:ci -c \
+            'from portal.container.haos_device_preview import PLAN; from portal.container.haos_preview import create_preview_app; assert not PLAN.exists(); assert "/device-sign-in" not in {route.path for route in create_preview_app().routes}'
       - name: Check offline Supervisor evidence model (no Supervisor connected)
         if: matrix.arch == 'amd64'
         run: python3 -m unittest discover -s tests/integration -p test_haos_beta1_supervisor_rehearsal.py -v
