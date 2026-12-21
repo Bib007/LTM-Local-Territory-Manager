@@ -213,3 +213,7 @@ Installér ikke på den fysiske HAOS, og ændr ikke DNS eller enhedstillid
 uden godkendelse. Brug ikke offentlig adgang eller virkelige data. Hvis
 den lokale HTTPS-adresse ikke er klar, fortsæt med den isolerede
 udviklingsprøve og hold den fysiske loginprøve åben.
+
+Se også [H46-tjeklisten for den senere private HTTPS-prøve](H46-private-https-checklist.md)
+for at skelne mellem godkendt certifikat, browserens tillid og den faktiske
+adgangsnøgleprøve på telefonen.
