@@ -254,6 +254,23 @@ jobs:
           trap cleanup EXIT
           preview="$(docker run -d --network "$network" --ip 172.30.32.3             --read-only --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID             --security-opt no-new-privileges --pids-limit 128             --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m             -v /data ltm-haos-preview:ci)"
           test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$preview")" = 0
+          test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
+          docker inspect "$preview" | python3 -c '
+          import json, sys
+
+          container, = json.load(sys.stdin)
+          host = container["HostConfig"]
+          assert set(container["NetworkSettings"]["Networks"]) == {sys.argv[1]}
+          assert not any(host.get(field) for field in ("Devices", "DeviceRequests", "DeviceCgroupRules"))
+          mounts = container["Mounts"]
+          persistent = [mount for mount in mounts if mount["Type"] != "tmpfs"]
+          data, = persistent
+          assert data["Type"] == "volume" and data["Destination"] == "/data" and data["RW"]
+          assert all(mount["Destination"] == "/tmp" for mount in mounts if mount["Type"] == "tmpfs")
+          assert set(host["Tmpfs"]) == {"/tmp"}
+          assert set(host["Tmpfs"]["/tmp"].split(",")) >= {"rw", "noexec", "nosuid", "nodev"}
+          print("Private preview has only its internal network, data volume and restricted temporary storage.")
+          ' "$network"
           docker run --rm -i --network "$network" --ip 172.30.32.2             --read-only --cap-drop ALL --user 10001:10001             --security-opt no-new-privileges --pids-limit 32             --entrypoint python ltm-haos-preview:ci - <<'PY'
           import json
           import time
