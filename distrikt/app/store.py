@@ -919,13 +919,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.put('notes',item)
             return {'id':item['id']}
         if action == 'loan.reminder.add':
-            from calendar import monthrange
+            from loan_calendar import review_deadline
             loan=self.require('loans',data.get('id'))
             if loan.get('returned') or loan.get('cycle_start')!=data.get('cycle_start') or loan.get('publisher_id')!=data.get('publisher_id'):
                 raise ValueError('Udleveringen er ændret. Opdater oversigten.')
-            start=date.fromisoformat(loan['cycle_start'])
-            year,month=divmod(start.year*12+start.month-1+4,12)
-            threshold=date(year,month+1,min(start.day,monthrange(year,month+1)[1]))
+            threshold=review_deadline(loan['cycle_start'])
             if threshold>=date.today():raise ValueError('Kortet er ikke udleveret for længe.')
             card=self.require('cards',loan['card_id'])
             if card.get('archived') or card.get('planned'):raise ValueError('Vælg et aktivt kort.')
