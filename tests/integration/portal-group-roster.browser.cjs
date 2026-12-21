@@ -13,9 +13,11 @@ const lang = new URLSearchParams(location.search).get('lang');
 const make = (i) => ({row_ref: i+1, display_name: i===0 ? '<b>Åse Test</b>' : 'Fiktiv '+i, loans: i===0 ? [
 {row_ref:1,card_number:'Kort 104',loan_type:'physical',age_days:130,overdue_boolean:true},
 {row_ref:2,card_number:'Kort 12',loan_type:'digital',age_days:23,overdue_boolean:false}] : []});
-const members = Array.from({length:21},(_,i)=>make(i));
-const view=mountGroupRoster(document.querySelector('#test'),opts=>view.paint(groupRoster(members,{language:lang,...opts}),lang));
-view.paint(groupRoster(members,{language:lang}),lang);
+let members = Array.from({length:21},(_,i)=>make(i));
+const paint=opts=>view.paint(groupRoster(members,{language:lang,...opts}),lang);
+const view=mountGroupRoster(document.querySelector('#test'),paint);
+paint();
+window.showEmptyGroup=()=>{members=[];paint();};
 window.clearView=()=>view.clear();
 const period={start:'2026-09-01',end:'2026-12-18',completions:101,
   territories:180,completed_territories:90,missing:90,assigned:60,home:120,
@@ -54,6 +56,21 @@ window.clearFigures=()=>stats.dispose();
         assert.doesNotMatch(await page.locator('.group-roster-members').innerText(),/Kort 12/);
         await page.getByRole('searchbox').fill('Does not exist');
         assert.equal(await page.locator('#test').getByRole('status').innerText(),lang==='da'?'Ingen passer til søgningen eller filteret.':'No matches for this search or filter.');
+        const roster=page.locator('#test');
+        await roster.getByRole('searchbox').fill('');
+        await roster.getByRole('combobox').selectOption('physical');
+        const cards=roster.locator('.group-roster-members > li');
+        assert.equal(await cards.count(),1);
+        assert.match(await cards.innerText(),/Kort 104/);
+        assert.match(await cards.innerText(),lang==='da'?/Papir/:/Paper/);
+        assert.doesNotMatch(await cards.innerText(),/Kort 12/);
+        assert.deepEqual(await roster.locator('.group-roster-totals dd').allTextContents(),['21','1','1','1']);
+        await page.evaluate(()=>window.showEmptyGroup());
+        assert.equal(await roster.getByRole('status').innerText(),lang==='da'?'Der er ingen medlemmer i gruppen.':'There are no members in this group.');
+        assert.equal(await roster.getByRole('searchbox').isVisible(),false);
+        assert.equal(await roster.getByRole('combobox').isVisible(),false);
+        assert.equal(await cards.count(),0);
+        assert.deepEqual(await roster.locator('.group-roster-totals dd').allTextContents(),['0','0','0','0']);
         await page.evaluate(()=>window.clearView());
         assert.equal(await page.locator('#test').isHidden(),true);
         assert.equal(await page.locator('#test input').inputValue(),'');
