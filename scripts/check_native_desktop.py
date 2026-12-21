@@ -17,7 +17,7 @@ from pathlib import Path
 
 OVERTURE_ERROR_KEY = 'Overture-hentningen mislykkedes ({code}). Ingen lokale data er ændret.'
 OVERTURE_CODES = frozenset({
-    'OV-TLS', 'OV-PACKAGE', 'OV-NET', 'OV-TIMEOUT', 'OV-SOURCE',
+    'OV-TLS', 'OV-PACKAGE', 'OV-NET', 'OV-TIMEOUT', 'OV-SOURCE', 'OV-SOURCE-TEMP',
     'OV-WORKER-SIGNAL', 'OV-WORKER', 'OV-START', 'OV-NO-RESULT',
 })
 OVERTURE_LOCAL_ERRORS = {

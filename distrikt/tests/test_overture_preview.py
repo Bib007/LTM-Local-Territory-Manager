@@ -87,13 +87,16 @@ class OverturePreviewTests(unittest.TestCase):
         path=Path(__file__).resolve().parents[2]/'scripts/check_native_desktop.py'
         spec=importlib.util.spec_from_file_location('check_native_desktop',path)
         smoke=importlib.util.module_from_spec(spec);spec.loader.exec_module(smoke)
-        for supplied,expected in [('OV-SOURCE','OV-SOURCE'),('/private/blob','unclassified')]:
-            body=json.dumps({'error':'private provider payload','ui_error':{'params':{'code':supplied}}}).encode()
+        for supplied,expected in [('OV-SOURCE','OV-SOURCE'),('OV-SOURCE-TEMP','OV-SOURCE-TEMP'),
+                                  ('OV-NOT-A-REAL-CODE','unclassified'),('/private/blob','unclassified')]:
+            body=json.dumps({'error':'private provider payload','ui_error':{
+                'key':smoke.OVERTURE_ERROR_KEY,'params':{'code':supplied}}}).encode()
             failure=urllib.error.HTTPError('http://127.0.0.1/',400,'private',{},io.BytesIO(body))
             with patch.object(smoke.urllib.request,'build_opener') as opener:
                 opener.return_value.open.side_effect=failure
-                with self.assertRaisesRegex(AssertionError,f'HTTP 400, {expected}') as raised:
+                with self.assertRaises(RuntimeError) as raised:
                     smoke.request('http://127.0.0.1','/api/address-source/overture-preview')
+            self.assertEqual(str(raised.exception),f'Native Overture preview failed: HTTP 400 ({expected})')
             self.assertNotIn('private',str(raised.exception))
 
     def test_brandenburg_license_specific_allowlist(self):
