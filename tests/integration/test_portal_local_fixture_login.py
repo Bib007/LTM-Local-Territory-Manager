@@ -14,6 +14,37 @@ class LocalFixtureLogin(unittest.TestCase):
     def config(self, **overrides):
         return PortalConfig(**({"mode": "test", "port": 18790} | overrides))
 
+    def test_h47_fixture_login_surface_preserves_private_headers(self):
+        import asyncio
+        import json
+
+        from portal.app import create_app
+        from test_portal_haos_smoke import request
+
+        async def verify():
+            config = self.config()
+            with local_fixture_login(config) as auth:
+                app = create_app(config=config, synthetic_login=auth,
+                                 synthetic_bundle=b"// fictional header check")
+                headers = [(b"host", b"localhost:18790")]
+                async with app.router.lifespan_context(app):
+                    for path in ("/", "/fixture-sign-in", "/fixture-login.mjs",
+                                 "/fixture-content.mjs", "/portal-login.mjs"):
+                        with self.subTest(path=path):
+                            status, outgoing, body = await request(
+                                app, "127.0.0.1", path, scheme="https", headers=headers)
+                            self.assertEqual(status, 200)
+                            self.assertEqual(outgoing[b"cache-control"], b"no-store")
+                            self.assertEqual(outgoing[b"referrer-policy"], b"no-referrer")
+                            self.assertEqual(outgoing[b"x-content-type-options"], b"nosniff")
+                            self.assertNotIn(b"set-cookie", outgoing)
+                            self.assertNotIn(auth.invitation.encode(), body)
+                            if path == "/fixture-sign-in":
+                                self.assertEqual(json.loads(body)["descriptor"]["origin"],
+                                                 config.fixture_origin)
+
+        asyncio.run(verify())
+
     def test_ephemeral_authenticated_composition_uses_single_use_invitation(self):
         class Clock:
             @staticmethod
@@ -313,7 +344,7 @@ class FixtureLoginBrowser(unittest.TestCase):
                     if statistics:
                         stats = page.locator("[data-fixture-stats]")
                         stats.get_by_role("heading", name="Congregation statistics").wait_for()
-                        self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120"])
+                        self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120", "90", "54"])
                         self.assertEqual(stats.locator("input, select, button, a").count(), 0)
                         self.assertNotIn("TEST-PUBLISHER", stats.inner_text())
                         page.get_by_role("button", name="Sign out of the test").click()
@@ -407,7 +438,7 @@ class FixtureLoginBrowser(unittest.TestCase):
                     toggle.click()
                     stats = page.locator("[data-fixture-stats]")
                     stats.get_by_role("heading", name="Congregation statistics").wait_for()
-                    self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120"])
+                    self.assertEqual(stats.locator("dd").all_text_contents(), ["50%", "720", "101", "120", "90", "54"])
                     self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
                     page.get_by_role("button", name="Back to territories").click()
                     self.assertEqual(stats.locator("dd").count(), 0)
@@ -418,6 +449,24 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Take territory", exact=False).click()
                     page.get_by_role("button", name="Confirm assignment").click()
                     page.get_by_text("The territory is saved in Portal. Desktop syncs separately.").wait_for()
+                    # Resume the same staged candidate after a normal page reload,
+                    # without resetting its store or reusing the invitation.
+                    active = page.locator("[data-mine-list] > li")
+                    expect(active).to_have_count(1)
+                    territory = active.locator("strong").inner_text()
+                    page.reload()
+                    page.locator("#language").select_option("en")
+                    sign_in = page.get_by_role("button", name="Sign in with a passkey")
+                    expect(sign_in).to_be_visible()
+                    expect(active).to_have_count(0)
+                    sign_in.click()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_text(expected_login, exact=True).wait_for()
+                    expect(active).to_have_count(1)
+                    expect(active.locator("strong")).to_have_text(territory)
+                    page.get_by_role("button", name="Load available territories").click()
+                    page.get_by_text("No digital territories are available.", exact=True).wait_for()
+                    expect(active.locator("strong")).to_have_text(territory)
                     # The served, signed-in fixture must fail closed if the
                     # connection drops, then recover without a new passkey.
                     context.set_offline(True)

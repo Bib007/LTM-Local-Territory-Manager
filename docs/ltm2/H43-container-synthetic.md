@@ -11,7 +11,10 @@ brugers arbejdskopi. Containeren kører uden root, eksternt netværk, integrered
 rettigheder eller åbne porte. Den første prøve bruger kun skrivbar
 `/tmp`. En særskilt genstartsprøve opretter et tomt Docker-lager kun til
 fiktive data, lukker og genskaber containeren og sammenligner en
-kontrolsum af den tilfældige databaseidentitet og datasættets størrelser. Prøven kontrollerer loopback-`/health`, den fiktive forside,
+kontrolsum af den tilfældige databaseidentitet og datasættets størrelser.
+Prøven starter også en ren installation på et andet tomt Docker-lager,
+som skal have sin egen identitet og bestå samme helbredstjek.
+Prøven kontrollerer loopback-`/health`, den fiktive forside,
 fravær af Desktop-filer og at forsøgets adgangsnøgle-rute ikke er åbnet i
 denne indpakning. Det fiktive testlager fjernes efter kørslen.
 

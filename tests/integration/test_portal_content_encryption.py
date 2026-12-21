@@ -268,13 +268,20 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(c.send("auth.complete",{"assertion":"SYNTHETIC_ASSERTION_CANARY"})["kind"],"authenticated")
         self.assertEqual(c.send("cards.claim",payload())["status"],"committed")
 
-    def test_g39_only_authenticated_committed_logout_is_audited(self):
+    def test_g39_fixture_audits_committed_login_and_only_authenticated_logout(self):
         f = Fixture(audit=True)
         self.addCleanup(f.close)
         pre_auth = Client(f)
         pre_auth.begin()
         self.assertEqual(pre_auth.send("session.logout", {}), {"closed": True})
+        f.db.execute("BEGIN")
+        try:
+            self.assertEqual(f.audit.current(f.db), ())
+        finally:
+            f.db.execute("ROLLBACK")
         active = Client(f).login()
+        signed_in_at = int(f.clock().timestamp())
+        f.advance(1)
         session_id = active.session
         token = active.token
         invalid = active.prepare("session.logout", {"unexpected": True})
@@ -287,18 +294,22 @@ class ContentTests(unittest.TestCase):
                                       (session_id,)).fetchone(), ("authenticated",))
         f.db.execute("BEGIN")
         try:
-            self.assertEqual(f.audit.current(f.db), ())
+            login, = f.audit.current(f.db)
+            self.assertEqual((login.event, login.outcome, login.actor_ref, login.utc_seconds),
+                             ("passkey.verify", "accepted", None, signed_in_at))
         finally:
             f.db.execute("ROLLBACK")
         self.assertEqual(active.send("session.logout", {}), {"closed": True})
         f.db.execute("BEGIN")
         try:
-            event, = f.audit.current(f.db)
+            first, event = f.audit.current(f.db)
+            self.assertEqual(first, login)
             self.assertEqual((event.event, event.outcome, event.actor_ref),
                              ("session.end", "signed_out", None))
             self.assertEqual(event.utc_seconds, int(f.clock().timestamp()))
             blob, = f.db.execute("SELECT signed_state FROM technical_audit_state").fetchone()
-            for value in (session_id, token, active.id, f.a, f.pub):
+            for value in (session_id, token, active.id, f.a, f.pub,
+                          "SYNTHETIC_ASSERTION_CANARY", "SYNTHETIC_AUTH_CANARY"):
                 self.assertNotIn(value.encode(), blob)
         finally:
             f.db.execute("ROLLBACK")

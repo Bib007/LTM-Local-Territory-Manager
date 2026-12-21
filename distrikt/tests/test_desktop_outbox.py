@@ -304,6 +304,42 @@ class DesktopOutboxTests(unittest.TestCase):
         self.assertIsNone(self.store.active_loan(reserved))
         self.assertIsNone(self.store.active_loan(unresolved))
 
+    def test_f33_two_local_operators_can_issue_the_same_paper_card_only_once(self):
+        paper, reserved, unresolved = self.cards
+        other = self.store.mutate("publisher.save", {"name": "Fiktiv anden modtager"})["id"]
+        self.store.mutate("folder.set", {"ids": self.cards, "in_folder": True})
+        self.fixture(ownership=("desktop", "reserved", "unresolved"))
+
+        # Two ordinary operator actions on the same offline Desktop.
+        from threading import Barrier
+        start = Barrier(2)
+
+        def issue_to(publisher):
+            start.wait(timeout=5)
+            try:
+                result = self.store.mutate("loan.issue", {"card_id": paper,
+                    "publisher_id": publisher, "date": date.today().isoformat()})
+            except ValueError as exc:
+                return publisher, str(exc), None
+            return publisher, None, result["id"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(issue_to, (self.publisher, other)))
+        winners = [(person, loan) for person, error, loan in outcomes if error is None]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual([error for _, error, _ in outcomes if error is not None],
+                         ["Kortet er allerede udleveret."])
+        person, loan = winners[0]
+        self.store.close()
+        self.store = open_fixture(self.root)
+        recorded = self.store.active_loan(paper)
+        self.assertEqual((recorded["id"], recorded["publisher_id"]), (loan, person))
+        self.assertEqual([row["id"] for row in self.store.all("loans")], [loan])
+        self.assertFalse(self.store.require("cards", paper)["in_folder"])
+        for card in (reserved, unresolved):
+            self.assertIsNone(self.store.active_loan(card))
+            self.assertTrue(self.store.require("cards", card)["in_folder"])
+
     def test_jcs_and_exact_schema_direction(self):
         self.fixture(self.cards)
         self.assertEqual(canonical({"z":-0.0,"a":[1e-7,55.1234,1e20]}),

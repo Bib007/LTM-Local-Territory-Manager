@@ -48,13 +48,21 @@ for(const language of ['da','en']){
   run(`finish('loan',${retain})`);assert.equal(get('dialog').lang,language);
   assert.match(html(),new RegExp('data-retain="'+(retain?'yes':'no')+'"'));
   assert.match(html(),/min="2026-09-12" max="2026-10-16" required/);
-  assert.match(html(),/name="note" maxlength="1000"/);
-  if(!retain){assert.match(html(),/option value="yes"/);assert.match(html(),/option value="no"/);assert.match(html(),/<input type="checkbox" name="revise_ib" value="yes">/);assert.doesNotMatch(html(),/<input[^>]*name="revise_ib"[^>]*checked/);}
+  assert.match(html(),/<label for="finishDate">[^<]+<\/label><input id="finishDate" name="date"/);
+  assert.match(html(),/<label for="returnTaskNote" [^>]+>[^<]+<\/label><textarea id="returnTaskNote" name="note" maxlength="1000" aria-describedby="returnTaskNoteHint"/);
+  assert.match(html(),/<p id="returnTaskNoteHint" class="hint" /);
+  if(!retain){assert.match(html(),/<label for="finishComplete">[^<]+<\/label><select id="finishComplete" name="complete">/);assert.match(html(),/option value="yes" selected/);assert.match(html(),/option value="no"/);assert.match(html(),/<input type="checkbox" name="revise_ib" value="yes">/);assert.doesNotMatch(html(),/<input[^>]*name="revise_ib"[^>]*checked/);}
   else {assert(!html().includes('name="complete"'));assert(!html().includes('name="revise_ib"'));}
   if(language==='en')assert.match(html(),retain?/publisher keeps the card/:/return without completion/);
   forms[language].push(contract(html()));
  }
  run("recordCompletion('available')");assert.match(html(),/id="completionForm" data-id="available"/);
+ assert.match(html(),/<label for="knownCompletionDate">[^<]+<\/label><input id="knownCompletionDate" name="date"/);
+ run("globalThis.ProfilesUI={canAction:(_action,fields)=>fields?.complete!==true,has:()=>false,dialog:()=>{}};finish('loan',false)");
+ assert.match(html(),/option value="yes" disabled/);
+ assert.match(html(),/option value="no" selected/);
+ assert.doesNotMatch(html(),/returnTaskNote/);
+ run("delete globalThis.ProfilesUI;recordCompletion('available')");
  assert.match(html(),language==='en'?/Known completion · card/:/Kendt gennemgang · kort/);
  forms[language].push(contract(html()));
  run("recordCompletion('assigned')");assert.match(html(),/id="finishForm" data-id="loan" data-retain="yes"/);

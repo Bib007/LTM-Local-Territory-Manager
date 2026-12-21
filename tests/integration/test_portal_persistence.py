@@ -146,6 +146,20 @@ class PersistentStorage(unittest.TestCase):
         self.assertEqual(snapshot(restored), original)
         self.assertNotEqual(snapshot(restored), snapshot(source))
 
+        # A failed retry of the final migration on the restored copy must
+        # leave that copy at the old version and preserve the original archive.
+        restored_bytes = restored.read_bytes()
+        bad = Path(self.temp.name) / "h48-interrupted-final.sql"
+        bad.write_text("CREATE TABLE h48_partial (id INTEGER);\n"
+                       "CREATE TABLE h48_invalid (id INVALID SYNTAX !!!);\n")
+        with patch("portal.storage.MIGRATIONS", (*MIGRATIONS[:-1], bad)):
+            with self.assertRaises(sqlite3.Error):
+                with persistent_store("load", "h48-restored"):
+                    self.fail("An incomplete migration must not start Portal")
+        self.assertEqual(restored.read_bytes(), restored_bytes)
+        self.assertEqual(archive.read_bytes(), archived_bytes)
+        self.assertFalse(database_ready(restored))
+
         with persistent_store("load", "h48-restored") as path:
             self.assertEqual(path, restored)
             self.assertTrue(database_ready(path))

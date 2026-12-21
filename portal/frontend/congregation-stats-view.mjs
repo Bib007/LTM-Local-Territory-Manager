@@ -2,11 +2,13 @@
 // summary. No source records, filter inputs, URLs, or requests belong here.
 const labels = {
   da: {title:'Menighedens statistik', unavailable:'Menighedens statistik er ikke tilgængelig.',
-    coveragePercent:'Dækning i tjenesteåret', visits:'Kendte besøgspunkter', completions:'Gennemgange i tjenesteåret', stock:'Kort hjemme'},
+    coveragePercent:'Dækning i tjenesteåret', visits:'Kendte besøgspunkter', completions:'Gennemgange i tjenesteåret', stock:'Kort hjemme',
+    outstanding:'Kort der mangler gennemgang i tjenesteåret', outstandingHome:'Heraf kort hjemme'},
   en: {title:'Congregation statistics', unavailable:'Congregation statistics are unavailable.',
-    coveragePercent:'Service-year coverage', visits:'Known visit points', completions:'Service-year completions', stock:'Cards at home'},
+    coveragePercent:'Service-year coverage', visits:'Known visit points', completions:'Service-year completions', stock:'Cards at home',
+    outstanding:'Cards still due this service year', outstandingHome:'Of those, cards at home'},
 };
-const fields = ['coveragePercent','visits','completions','stock'];
+const fields = ['coveragePercent','visits','completions','stock','outstanding','outstandingHome'];
 const PERIOD_KEYS = ['start','end','completions','territories','completed_territories',
   'missing','assigned','home','missing_assigned','missing_home'];
 const TOTAL_KEYS = ['visit_points','unknown_visit_cards','complete_visit_points','temporary_cards'];
@@ -37,6 +39,8 @@ export function readCongregationStats(result) {
     visits: result.territory_totals.visit_points,
     completions: service.completions,
     stock: service.home,
+    outstanding: service.missing,
+    outstandingHome: service.missing_home,
   };
 }
 

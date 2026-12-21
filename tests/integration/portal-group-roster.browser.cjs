@@ -79,7 +79,7 @@ window.clearFigures=()=>stats.dispose();
         await stats.getByRole('heading',{name:lang==='da'?'Menighedens statistik':'Congregation statistics'}).waitFor();
         assert.equal(await stats.locator('input,select,button,a').count(),0);
         assert.match(await stats.locator('dd').first().innerText(),/50\s*%/);
-        assert.deepEqual((await stats.locator('dd').allTextContents()).slice(1),['720','101','120']);
+        assert.deepEqual((await stats.locator('dd').allTextContents()).slice(1),['720','101','120','90','54']);
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
         await page.evaluate(()=>window.clearFigures());
         assert.equal(await stats.isHidden(),true);

@@ -779,6 +779,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
     <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
     <p class="hint">${ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p></div>
+    ${this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
   </section>`;
  },
  dashboard(){

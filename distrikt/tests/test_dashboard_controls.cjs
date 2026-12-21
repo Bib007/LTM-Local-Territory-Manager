@@ -202,6 +202,13 @@ for(const lang of ['da','en']){
  const setup=run('Workspace.dashboard()');
  assert.match(setup,/data-portal-setup-notice/);
  assert.match(setup,lang==='da'?/Portal er ikke parret/:/Portal is not paired/);
+ assert.match(setup,/<button type="button" class="attentionLink" data-work="connections">/);
+ assert.match(setup,lang==='da'?/Åbn forbindelsesindstillinger/:/Open connection settings/);
+ assert.doesNotMatch(local,/data-work="connections"/);
+ run("globalThis.ProfilesUI={settingsAllowed:()=>false}");
+ assert.match(run('Workspace.portalSetupNotice()'),/data-portal-setup-notice/);
+ assert.doesNotMatch(run('Workspace.portalSetupNotice()'),/data-work="connections"/);
+ run("delete globalThis.ProfilesUI");
  assert.doesNotMatch(setup,/fictional\.example\.test|data-portal-connection-test/);
 }
 run("I18n.set('da'); delete state.settings.portal_setup;");

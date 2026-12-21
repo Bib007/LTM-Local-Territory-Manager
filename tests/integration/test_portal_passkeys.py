@@ -753,6 +753,17 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.keyboard.press("Escape")
                         page.get_by_role("dialog").wait_for(state="hidden")
                         self.assertTrue(viewport.is_visible())
+                        before_keys=transform.get_attribute("transform")
+                        shortcuts=[{"key":"ArrowLeft","altKey":True},
+                                   {"key":"ArrowLeft","metaKey":True},
+                                   {"key":"r","ctrlKey":True},
+                                   {"key":"r","metaKey":True},
+                                   {"key":"+","ctrlKey":True}]
+                        for shortcut in shortcuts:
+                            self.assertTrue(viewport.evaluate(
+                                "(target, keys)=>target.dispatchEvent(new KeyboardEvent('keydown',"
+                                "{...keys,bubbles:true,cancelable:true}))",shortcut),shortcut)
+                        self.assertEqual(before_keys,transform.get_attribute("transform"))
                         viewport.press("ArrowRight")
                         self.assertIn("translate(18 0)",transform.get_attribute("transform"))
                         page.get_by_role("button",name="Rotate 45°").click()
@@ -986,7 +997,12 @@ class PasskeyWireBrowser(unittest.TestCase):
                             accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,
                             mountIbCases:mountIbCaseSummary,mountIbNote,editIb:true,
                             createReadyClient:async()=>{
-                              const client=await mod.createContentClient(d,p);await client.bootstrap();return client;
+                              const client=await mod.createContentClient(d,p);await client.bootstrap();
+                              return {discard:()=>client.discard(),send:async(op,...args)=>{
+                                const result=await client.send(op,...args);
+                                if(op==='ib.date.requests') await new Promise(resolve=>window.releaseIbDate=resolve);
+                                return result;
+                              }};
                             },
                           });
                         }""",[descriptor,p.digest(descriptor),f.a])
@@ -1045,7 +1061,16 @@ class PasskeyWireBrowser(unittest.TestCase):
                         earlier=(datetime.fromisoformat(date)-timedelta(days=1)).date().isoformat()
                         target.get_by_label("New date").fill(earlier)
                         change.click()
+                        page.wait_for_function("typeof window.releaseIbDate==='function'")
+                        other_remove=panel.get_by_role("listitem").filter(has_text=ib_label).get_by_role(
+                            "button",name="Request deletion")
+                        self.assertTrue(other_remove.is_disabled())
+                        self.assertTrue(panel.get_by_role("button",name="Reload approved addresses").is_disabled())
+                        page.evaluate("()=>window.releaseIbDate()")
                         target.get_by_text("Request received. Awaiting decision.",exact=True).wait_for(timeout=4000)
+                        self.assertTrue(other_remove.is_enabled())
+                        self.assertTrue(panel.get_by_role("button",name="Reload approved addresses").is_enabled())
+                        self.assertEqual(target.get_by_label("New date").input_value(),earlier)
                         self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases WHERE card_id=? AND kind='ib.date.request'",(ib_card["card_id"],)).fetchone()[0],1)
                         self.assertEqual(target.locator("time").get_attribute("datetime"),date)
                         original=panel.get_by_role("listitem").filter(has_text=ib_label)
