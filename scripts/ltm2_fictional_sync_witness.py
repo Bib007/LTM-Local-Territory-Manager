@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 
-from profile_recap import overdue_on
+from loan_calendar import review_deadline
 from distrikt.app.assignment_sync import capture_synthetic_snapshot
 from portal.access_policy import DESKTOP_CALENDAR_RULE, Freshness, OverdueDeadline, require
 from portal.card_assignments import DesktopEvidence, _load, _pack
@@ -218,7 +218,7 @@ class CommittedSource:
         if not loans or (cycle_start is not None and loans[-1]["cycle_start"] != cycle_start):
             return None
         cycle_start = loans[-1]["cycle_start"]
-        deadline = overdue_on(cycle_start)-timedelta(days=1)
+        deadline = review_deadline(cycle_start)
         return OverdueDeadline(group_id,group_revision,publisher_id,card_id,loan_type,issued_date,
                                cycle_start,as_of,deadline.isoformat(),DESKTOP_CALENDAR_RULE,1,1,self.freshness)
 
