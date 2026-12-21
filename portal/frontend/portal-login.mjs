@@ -553,11 +553,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   async function loadMap(row) {
     if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft||mapBackTimer) return;
-    const opening=!!mapHistoryKey&&!mapRow;
+    const opening=!mapRow;
     if (opening) {
       // Keep the list position only in this mounted view, not in history or storage.
       mapReturnScroll={left:window.scrollX,top:window.scrollY};
-      if (!ownsMapEntry()) {
+      if (mapHistoryKey&&!ownsMapEntry()) {
         try { window.history.pushState({ltmFictionalMap:mapHistoryKey},''); } catch {}
       }
     }
@@ -583,7 +583,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(!disposed&&client===current&&stage==='confirmed') {
         // A cancelled read still repaints to re-enable actions. Preserve the
         // focus that closeMap just restored rather than replacing it with body.
-        const index=mapHistoryKey&&!mapRow ? mineRows.indexOf(row) : -1;
+        const index=!mapRow ? mineRows.indexOf(row) : -1;
         const selector=index<0 ? null : '[data-map-index="'+index+'"]';
         const keepFocus=selector&&mineList.querySelector(selector)===document.activeElement;
         paint();
