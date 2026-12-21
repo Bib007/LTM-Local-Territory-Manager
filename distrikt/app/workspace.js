@@ -752,12 +752,13 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return {issued,returned,active,overdue,returnAverage:mean(returnedDays),activeAverage:mean(activeDays)};
  },
  completedReturnAverage(){
-  // Only a return explicitly completed on the same date is a finished
-  // assignment. An older retained-card completion or a return without
-  // a completed territory must not enter the average.
+  // Modern loans carry a recorded result, even if a different review
+  // happened on the same day. Only old loans need the date heuristic.
   const cutoff=this.rollingCompletionStart(state.today);
   const completed=new Set(state.completions.filter(e=>e.loan_id&&this.reportDay(e.date)&&e.date>=cutoff).map(e=>e.loan_id+'|'+e.date));
-  const durations=state.loans.filter(l=>l.id&&this.reportDay(l.assigned)&&completed.has(l.id+'|'+l.returned))
+  const durations=state.loans.filter(l=>l.id&&this.reportDay(l.assigned)&&
+   this.reportDay(l.returned)&&l.returned>=cutoff&&
+   (typeof l.return_completed==='boolean'?l.return_completed:completed.has(l.id+'|'+l.returned)))
    .map(l=>dayDiff(l.returned,l.assigned)).filter(d=>Number.isInteger(d)&&d>=0);
   return durations.length?durations.reduce((sum,d)=>sum+d,0)/durations.length:null;
  },

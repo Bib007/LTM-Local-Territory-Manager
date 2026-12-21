@@ -147,6 +147,17 @@ state.completions=[
 ];`);
 assert.equal(run('Workspace.completedReturnAverage()'),15,'Only matching completed returns contribute their full issue-to-return duration');
 run(`state.loans.push(
+ {id:'same-day-not-completed',card_id:'c0',assigned:'2026-09-01',returned:'2026-10-10',return_completed:false},
+ {id:'earlier-review-closed',card_id:'c1',assigned:'2026-10-01',returned:'2026-10-11',return_completed:true},
+ {id:'recorded-future',card_id:'c1',assigned:'2026-10-01',returned:'2026-10-17',return_completed:true}
+);state.completions.push(
+ {loan_id:'same-day-not-completed',card_id:'c0',date:'2026-10-10'},
+ {loan_id:'earlier-review-closed',card_id:'c1',date:'2026-10-10'}
+);`);
+assert.equal(run('Workspace.completedReturnAverage()'),40/3,'Recorded status wins; exclude same-day incomplete and future returns');
+run("state.loans=state.loans.filter(l=>!['same-day-not-completed','earlier-review-closed','recorded-future'].includes(l.id));state.completions=state.completions.filter(e=>!['same-day-not-completed','earlier-review-closed'].includes(e.loan_id))");
+
+run(`state.loans.push(
  {id:'old-completed',card_id:'c0',assigned:'2024-01-01',returned:'2025-10-15'},
  {id:'boundary-completed',card_id:'c0',assigned:'2025-09-26',returned:'2025-10-16'},
  {id:'future-completed',card_id:'c0',assigned:'2026-10-01',returned:'2026-10-17'}
