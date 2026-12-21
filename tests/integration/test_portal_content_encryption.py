@@ -254,6 +254,34 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(c.send("auth.complete",{"assertion":"SYNTHETIC_ASSERTION_CANARY"})["kind"],"authenticated")
         self.assertEqual(c.send("cards.claim",payload())["status"],"committed")
 
+    def test_g38_pre_auth_expiry_cleans_binding_without_removing_active_data(self):
+        expired = Client(self.f)
+        expired.begin(confirm=False)
+        self.f.advance(PRE_AUTH - 1)
+        active = Client(self.f).login()
+        claim = payload()
+        self.assertEqual(active.send("cards.claim", claim)["status"], "committed")
+        db = self.f.db
+        temp_tables = ("temp.b11_sessions", "temp.b62_bindings")
+        durable_tables = ("accounts", "b62_domain_requests", "test_receipts")
+        durable_before = [db.execute("SELECT * FROM " + table).fetchall() for table in durable_tables]
+        for table in temp_tables:
+            self.assertEqual({sid for sid, in db.execute("SELECT session_id FROM " + table)},
+                             {expired.session, active.session})
+
+        # A trusted maintenance transaction performs the existing expiry at the
+        # exact deadline, not a browser exchange (which sweeps bindings too).
+        self.f.advance(1)
+        self.f.transport.descriptor()
+        for table in temp_tables:
+            self.assertEqual(db.execute("SELECT session_id FROM " + table).fetchall(), [(active.session,)])
+        self.assertEqual([db.execute("SELECT * FROM " + table).fetchall() for table in durable_tables],
+                         durable_before)
+        stale = expired.prepare("auth.options", {"account": "SYNTHETIC_AUTH_CANARY"})
+        self.rejected(expired, stale, expired.wire(stale))
+        self.assertEqual(active.send("cards.claim", payload("still active"))["status"], "committed")
+        self.assertEqual(self.f.calls, 2)
+
     def test_wrong_key_tamper_context_expiry(self):
         c=Client(self.f).login()
         m=c.prepare("cards.claim",payload())
@@ -384,8 +412,15 @@ class ContentTests(unittest.TestCase):
                         challenge.assert_not_called();proof.assert_not_called();recovery.assert_not_called()
                     self.assertEqual(f.count("b62_nonces"),before)
                     self.assertEqual(f.count("test_proofs"),0)
+                    # After signature verification, the committed denial path
+                    # performs normal expiry; before verification the writer
+                    # rolls back without committing session maintenance.
+                    stable = [(int(confirm),)] if stage == "decrypt" else []
                     self.assertEqual(f.db.execute("SELECT confirmed FROM temp.b62_bindings WHERE session_id=?",
-                                                  (c.session,)).fetchone(),(int(confirm),))
+                                                  (c.session,)).fetchall(), stable)
+                    self.assertEqual(f.db.execute("SELECT session_id FROM temp.b11_sessions WHERE session_id=?",
+                                                  (c.session,)).fetchall(),
+                                     [(c.session,)] if stage == "decrypt" else [])
                 finally:
                     f.close()
 
