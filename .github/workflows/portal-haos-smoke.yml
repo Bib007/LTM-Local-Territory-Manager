@@ -285,6 +285,22 @@ jobs:
           assert b"fetch('./health'," in get("/portal.js")
           print("HTTP, frontend assets and health verified from the dedicated CI peer; no Supervisor was run.")
           PY
+          # After the HTTP probe succeeds, inspect the serving process, not
+          # the bootstrap user or the separate health-check process.
+          test "$(docker inspect --format '{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}}' "$preview")" = 'false true'
+          docker exec -i --user 10001:10001 "$preview" python - <<'PY'
+          from pathlib import Path
+
+          status = dict(line.split(":", 1)
+                        for line in Path("/proc/1/status").read_text().splitlines() if ":" in line)
+          assert status["Uid"].split() == ["10001"] * 4
+          assert status["Gid"].split() == ["10001"] * 4
+          assert not status["Groups"].split()
+          assert all(int(status[field].strip(), 16) == 0
+                     for field in ("CapInh", "CapPrm", "CapEff", "CapAmb"))
+          assert status["NoNewPrivs"].strip() == "1"
+          print("Serving Portal process runs without root IDs, supplementary groups or Linux capabilities.")
+          PY
       - name: Rehearse cold restart of the private unpaired 2.0 storage app
         shell: bash
         run: |
