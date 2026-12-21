@@ -63,6 +63,7 @@ class DeviceLoginTests(unittest.TestCase):
             self.assertEqual(call(app, "/fixture-sign-in")[0], 404)
             meta = json.loads(raw)
             self.assertEqual(meta["descriptor"]["origin"], ORIGIN)
+            self.assertNotIn("fictional_cards", meta)
             c = HttpClient(Clock(), descriptor=meta["descriptor"])
             c.begin()
             result = c.send("auth.invitation.verify", {"invitation_token": handoff.invitation})

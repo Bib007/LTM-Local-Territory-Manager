@@ -1,8 +1,10 @@
 """Public beta origin tests over a private disposable socket, never Cloudflare."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.client import HTTPResponse
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
@@ -45,6 +48,7 @@ class PublicBetaLoginTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(response_headers[b"cache-control"], b"no-store")
                 self.assertEqual(json.loads(raw)["descriptor"]["origin"], BETA_ORIGIN)
+                self.assertIs(json.loads(raw)["fictional_cards"], True)
                 self.assertNotIn(handoff.invitation.encode(), raw)
                 self.assertEqual((await request(app, "192.168.10.2", "/device-sign-in",
                                                 headers=headers, scheme="https"))[0], 403)
@@ -111,6 +115,7 @@ class PublicBetaLoginTests(unittest.TestCase):
                 status, cache, raw = request("/device-sign-in")
                 self.assertEqual((status, cache), (200, "no-store"))
                 self.assertEqual(json.loads(raw)["descriptor"]["origin"], BETA_ORIGIN)
+                self.assertIs(json.loads(raw)["fictional_cards"], True)
                 self.assertNotIn(handoff["invitation"].encode(), raw)
                 self.assertEqual(request("/device-sign-in", host="portal.localterritorymanager.com")[0], 403)
                 self.assertEqual(request("/device-sign-in", extra="X-Ingress-Path: /ha\r\n")[0], 403)
@@ -127,3 +132,56 @@ class PublicBetaLoginTests(unittest.TestCase):
                     _, log = process.communicate(timeout=4)
                 self.assertFalse(handoff_path.exists(), log.decode(errors="replace"))
                 self.assertFalse(sock.exists())
+
+    @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires B12 Chromium/WebAuthn CI")
+    def test_public_beta_signed_in_user_can_open_one_fictional_map(self):
+        from playwright.sync_api import sync_playwright
+
+        bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes()
+        with (public_beta_login(enabled=True, bundle=bundle) as (app, handoff),
+              ThreadPoolExecutor(max_workers=1) as worker, sync_playwright() as pw):
+            browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
+            try:
+                page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
+
+                async def local(scope, receive, send):
+                    return await app({**scope, "client": None}, receive, send)
+
+                def fulfill(route):
+                    req = route.request
+                    headers = [(k.encode(), v.encode()) for k, v in req.all_headers().items()
+                               if k.lower() != "host"]
+                    headers.append((b"host", BETA_HOST.encode()))
+                    response = request(local, None, urlsplit(req.url).path, scheme="https",
+                                       method=req.method, headers=headers,
+                                       body=req.post_data_buffer or b"")
+                    code, headers, body = worker.submit(asyncio.run, response).result(timeout=10)
+                    route.fulfill(status=code, headers={k.decode(): v.decode() for k, v in headers.items()},
+                                  body=body)
+
+                page.route(BETA_ORIGIN + "/**", fulfill)
+                cdp = page.context.new_cdp_session(page)
+                cdp.send("WebAuthn.enable")
+                cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+                    "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+                    "hasUserVerification": True, "isUserVerified": True,
+                    "automaticPresenceSimulation": True,
+                }})
+                page.goto(handoff.url)
+                self.assertFalse(page.get_by_role("button", name="Load available territories").is_visible())
+                page.get_by_role("button", name="I have an invitation").click()
+                page.get_by_label("Invitation code").fill(handoff.invitation)
+                page.get_by_role("button", name="Verify invitation").click()
+                page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
+                page.get_by_role("button", name="Continue on this device").click()
+                page.get_by_role("button", name="Load available territories").click()
+                page.get_by_text("TEST-001", exact=False).wait_for()
+                page.get_by_role("button", name="Take territory · Territory TEST-001", exact=True).click()
+                page.get_by_role("button", name="Confirm assignment", exact=True).click()
+                page.get_by_text("Test card saved here. Nothing was sent to Desktop.", exact=True).wait_for()
+                page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
+                page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
+                page.locator("[data-map-body]").wait_for(state="visible")
+                self.assertFalse(page.get_by_text("Fiktiv adresse A", exact=True).is_visible())
+            finally:
+                browser.close()

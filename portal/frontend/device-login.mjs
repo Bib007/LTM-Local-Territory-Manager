@@ -10,15 +10,30 @@ if (root && globalThis.isSecureContext && /^[a-f0-9]{64}$/.test(fingerprint ?? '
       cache: 'no-store', credentials: 'omit', redirect: 'error',
     });
     if (!response.ok) throw new Error('Unavailable');
-    const {account_id, descriptor} = await response.json();
+    const {account_id, descriptor, fictional_cards} = await response.json();
+    if (descriptor.origin !== location.origin) throw new Error('Unexpected Portal origin');
+    const cards = fictional_cards === true;
     const makeClient = () => createContentClient(descriptor, fingerprint);
     // Verify the out-of-band pin before showing any controls.
     (await makeClient()).discard();
-    mountPortalLogin(root, {accountId: account_id, createReadyClient: async () => {
+    mountPortalLogin(root, {accountId: account_id, showMine:cards, showAvailable:cards,
+      showMap:cards, mapBrowserBack:cards, localOnly:cards, createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;
     }});
+    if (cards) {
+      const notice = document.createElement('p');
+      notice.dataset.fixtureSyncNotice = '';
+      const paint = () => {
+        notice.textContent = document.documentElement.lang === 'en'
+          ? 'Fictional test card. Changes stay here and are not sent to Desktop.'
+          : 'Fiktivt testkort. Ændringer bliver her og sendes ikke til Desktop.';
+      };
+      paint();
+      root.prepend(notice);
+      document.addEventListener('portal-language-change', paint);
+    }
   } catch {
     // Invalid or absent launch details leave the normal setup instruction.
   }
