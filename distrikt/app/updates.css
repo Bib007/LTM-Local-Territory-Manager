@@ -126,10 +126,12 @@
  #dialog .dialogClose{margin:0 0 4px 8px}
 }
 
-/* Compact district-list filters. The existing controls are shared with desktop. */
-.territoryMobileFilterActions{display:none}
+/* Keep district filters and bulk selection in one visible, wrapping grid. */
 .territoryFilterPanel{min-width:0;max-width:100%}
-@media(max-width:600px){.territoryMobileFilterActions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}.territoryMobileFilterActions button{max-width:100%;white-space:normal}.territoryFilterPanel:not(.isOpen){display:none}.territoryFilterPanel.isOpen{margin-top:8px}}
+.territoryFilterPanel .pageFilterToolbar{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.1rem),1fr));align-items:end;gap:8px 12px}
+.territoryFilterPanel .pageFilterToolbar>button{margin:0;min-height:44px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.territorySplitCount{display:inline-flex;align-items:center;gap:7px;min-height:44px;max-width:100%;white-space:normal}
+.territorySplitCount .badge{white-space:nowrap;line-height:1.2}
 
 /* Keep mode outlines readable even while switching appearance. */
 @media screen{
@@ -141,4 +143,35 @@
 /* A background-saving editor is modeless; keep its close control below the fixed header. */
 @media screen{
  #dialog[data-background-save="yes"]{max-height:calc(100vh - var(--shell-height) - 24px);max-height:calc(100dvh - var(--shell-height) - 24px);z-index:101}
+}
+
+/* District list and map: keep the common controls visible and touch-sized. */
+.territorySearch{align-items:center}
+.territorySearch input{min-width:0;max-width:100%;min-height:44px;flex:1 1 16rem}
+.territoryFilterPanel .pageFilterToolbar{align-items:end}
+.territoryFilterPanel .pageFilterToolbar>label{margin:0;min-width:0}
+.territoryFilterPanel .pageFilterToolbar>label select,.overviewFilters label :is(input,select){display:block;width:100%;min-width:0}
+.territoryFilterStatus button,.territoryViewSwitch button,.overviewPage :is(button,input,select,summary){min-height:44px}
+.overviewPage{min-width:0}
+.overviewPage>[data-overview=list]{margin-bottom:12px}
+.overviewPage :is(button,summary){max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.overviewPage .overviewAdvanced summary{align-content:center}
+.overviewPage .toolbar>label{min-width:0;max-width:100%}
+.overviewPage .overviewAdvanced .toolbar :is(input,select){min-width:0;max-width:100%}
+#overviewActiveFilters{display:flex;flex-wrap:wrap;gap:6px;min-width:0;align-items:center}
+#overviewActiveFilters:empty{display:none}
+#overviewActiveFilters .badge{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:600px){
+ .overviewFilters>label{flex:1 1 100%;width:100%}
+ .overviewPage .overviewAdvanced .toolbar>label{flex:1 1 100%}
+}
+
+/* Daily task controls fit narrow screens without sacrificing touch targets. */
+.taskSearchRow{flex-wrap:wrap}
+.taskSearchRow input{flex:1 1 11rem;min-height:44px}
+.taskSearchRow .primary{white-space:normal;max-width:100%;min-height:44px}
+.taskStatusFilters button,.taskOwnerPicker select,[data-work=reset-task-filters]{min-height:44px}
+.taskStatusFilters button[aria-pressed=true]{border-color:var(--link)}
+@media screen and (any-pointer:coarse){
+ #dialog .dialogClose{min-width:44px;min-height:44px}
 }

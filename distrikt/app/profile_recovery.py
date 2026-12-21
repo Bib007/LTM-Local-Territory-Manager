@@ -58,6 +58,7 @@ def backup_value(accounts):
         data=accounts._copy()
         for user in data['users'].values():
             user.pop('last_login',None)
+            user.pop('last_logout',None)
             user.pop('recap_since',None)
             user.pop('recap_last_since',None)
             user.pop('recap_reset_at',None)

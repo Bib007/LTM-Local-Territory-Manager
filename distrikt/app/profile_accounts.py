@@ -8,8 +8,10 @@ import threading
 import time
 import unicodedata
 import uuid
+from collections import deque
 from copy import deepcopy
-from datetime import datetime,timedelta,timezone
+from datetime import datetime,timezone
+from login_window import window_at, restore_window, preceding_visit, RecapContacts
 from concurrent_edits import reconcile
 from pathlib import Path
 from contextlib import contextmanager
@@ -50,6 +52,9 @@ def can_see_recap(rights):
 
 SESSION_LIFETIME=12*60*60
 ONLINE_WINDOW=90
+PRESENCE_VISIBLE_SECONDS=15
+PRESENCE_BACKGROUND_SECONDS=120
+PRESENCE_HISTORY_LIMIT=200
 KDF_ITERATIONS=600000
 
 
@@ -71,10 +76,17 @@ def _credential(password):
 
 
 class ProfileAccounts(GuideAccounts):
-    def __init__(self,root,clock=time.monotonic,*,load=True,wall_clock=time.time):
+    def __init__(self,root,clock=time.monotonic,*,load=True,wall_clock=time.time,allow_remembered=True):
+        self.allow_remembered=allow_remembered
         self.root=Path(root);self.path=self.root/'profiles.json';self.clock=clock;self.wall_clock=wall_clock
         self.remembered=RememberedSessions(root,'profiles-beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'profiles',clock=wall_clock)
         self.lock=threading.RLock();self.sessions={};self.attempts={};self.account_attempts={};self.generation=0
+        self.recap_contacts=RecapContacts(self.root/('login-contacts-beta.json' if os.environ.get('LTM_CHANNEL')=='beta' else 'login-contacts-stable.json'))
+        self.presence_tabs={};self.presence_present=set();self.presence_left=set();self.presence_departed=set();self.presence_stale={}
+        self.presence_events=deque(maxlen=PRESENCE_HISTORY_LIMIT);self.presence_sequence=0;self.presence_epoch=uuid.uuid4().hex
+        channel='beta' if os.environ.get('LTM_CHANNEL')=='beta' else 'stable'
+        self.presence_history_path=self.root/f'presence-history-{channel}.json'
+        if load:self._load_presence_history()
         self.data=json.loads(self.path.read_text(encoding='utf-8')) if load and self.path.exists() else {'users':{},'roles':{},'permission_schema':PERMISSION_SCHEMA}
         if self.data['users'] and self.data.get('permission_schema')!=PERMISSION_SCHEMA:self._write(self._copy())
 
@@ -168,14 +180,15 @@ class ProfileAccounts(GuideAccounts):
         if not session or session['expires']<=now:
             self.sessions.pop(token,None)
             session=None
-            record=self.remembered.get(token)
+            record=self.remembered.get(token) if self.allow_remembered else None
             user=self.data['users'].get(record['user']) if record else None
             if (user and not user.get('disabled')
                     and hmac.compare_digest(record['credential'],self._credential_id(user))):
                 remaining=record['until']-self.wall_clock()
                 if remaining>0:
                     session={'user':user['id'],'expires':now+remaining,'seen':now,'remembered_credential':record['credential'],
-                             'guide_assignment':deepcopy(record.get('assignment'))}
+                             'guide_assignment':deepcopy(record.get('assignment')),
+                             'login_window':restore_window(record.get('login_window'))}
                     self.sessions[token]=session
             if not session:raise PermissionError('Sign in again')
         user=self.data['users'].get(session['user'])
@@ -220,6 +233,7 @@ class ProfileAccounts(GuideAccounts):
 
     def login(self,name,password,client,*,remember=False,_verify_only=False):
         if type(remember) is not bool:raise ValueError('Invalid remember option')
+        remember=remember and self.allow_remembered
         with self.lock:
             if not isinstance(client,str) or not client or len(client)>100:raise ValueError('Invalid client')
             now=self.clock()
@@ -247,29 +261,74 @@ class ProfileAccounts(GuideAccounts):
             if not user or user.get('disabled') or not valid:raise PermissionError('Incorrect login')
             self.attempts.pop(client,None);self.account_attempts.pop(account,None)
             if _verify_only:return user['id']
-            previous_login=(user.get('recap_since') or user.get('last_login')) if can_see_recap(self._permissions(self.data,user)) else None
-            login_at=datetime.fromtimestamp(self.wall_clock(),timezone.utc).isoformat(timespec='microseconds')
+            last_login=user.get('last_login')
+            contact=self.recap_contacts.last(user['id'],last_login)
+            window=window_at(preceding_visit(last_login,user.get('last_logout'),contact),self.wall_clock())
             data=self._copy()
-            account=data['users'][user['id']]
-            account['last_login']=login_at
-            account['recap_since']=previous_login
-            write_private(self.path,data)
-            self.data=data
+            data['users'][user['id']]['last_login']=window[1]
             token=secrets.token_urlsafe(40)
+            # Do not advance the account marker if persisting the remembered
+            # lease fails. A token is not disclosed until both writes succeed.
+            if remember:
+                self.remembered.issue(token,user['id'],self._credential_id(user),
+                                      user.get('intro',{}).get('assigned'),login_window=window)
+            try:
+                write_private(self.path,data)
+            except OSError:
+                if remember:self.remembered.revoke(token)
+                raise
+            self.data=data
             self.sessions={k:v for k,v in self.sessions.items() if v['expires']>now}
             if len(self.sessions)>=100:self.sessions.pop(next(iter(self.sessions)))
-            if remember:self.remembered.issue(token,user['id'],self._credential_id(user),user.get('intro',{}).get('assigned'))
             self.sessions[token]={'user':user['id'],'expires':now+(REMEMBER_LIFETIME if remember else SESSION_LIFETIME),'seen':now,'guide_assignment':deepcopy(user.get('intro',{}).get('assigned')),
+                                  'login_window':window,
                                   **({'remembered_credential':self._credential_id(user)} if remember else {})}
+            self._presence_event(user['id'],'login')
             return token
+
+    def _recap_window(self,session,user):
+        auth = restore_window(session.get('login_window'))
+        if auth[1] is not None and auth[1] == user.get('last_login'):
+            visit = self.recap_contacts.visit(user['id'],auth[1])
+            if visit[1] is not None:return visit
+        return auth
 
     def login_window(self,token):
         with self.lock:
-            _,user=self._session(token)
-            upper=max(filter(None,(user.get('last_login'),user.get('recap_reset_at'))),default=None)
-            return user.get('recap_since'),upper,bool(user.get('recap_reset_at'))
+            session,user=self._session(token)
+            previous,current=self._recap_window(session,user)
+            return previous,current,bool(session.get('recap_forced'))
+
+    def recap_return_at(self,token):
+        with self.lock:
+            session,user=self._session(token)
+            _,auth_at=restore_window(session.get('login_window'))
+            if auth_at is not None and auth_at==user.get('last_login'):
+                return self.recap_contacts.visit(user['id'],auth_at)[1]
+            return None
+
+    def record_recap_return(self,token):
+        """Start a recap-only visit after presence observed a final-tab departure."""
+        with self.lock:
+            try:session,user=self._session(token)
+            except PermissionError:return False
+            _,auth_at=restore_window(session.get('login_window'))
+            if auth_at is None or auth_at!=user.get('last_login'):return False
+            try:return self.recap_contacts.reopen(user['id'],auth_at,self.wall_clock(),self.data['users'])
+            except OSError:return False
+
+    def record_recap_contact(self,token,*,flush=False):
+        """A successful authenticated connection observed by the server, not a logout."""
+        with self.lock:
+            try:session,user=self._session(token)
+            except PermissionError:return
+            _,current=restore_window(session.get('login_window'))
+            if current is None or current!=user.get('last_login'):return
+            try:self.recap_contacts.record(user['id'],current,self.wall_clock(),self.data['users'],flush=flush)
+            except OSError:pass # Recap persistence must not affect authenticated use.
 
     def reset_recap(self,token,ident):
+        """Compatibility for the old modal: replay only an actual lease window."""
         with self.lock:
             self.authorize(token,'users.manage')
             user=self.data['users'].get(ident) if isinstance(ident,str) else None
@@ -277,33 +336,152 @@ class ProfileAccounts(GuideAccounts):
             self.require_user_edit(token,user,user['roles'])
             if not can_see_recap(self._permissions(self.data,user)):
                 raise ValueError('Brugeren skal have adgang til Sket siden sidst.')
-            current=datetime.fromtimestamp(self.wall_clock(),timezone.utc)
-            data=self._copy()
-            account=data['users'][ident]
-            account['recap_since']=(user.get('recap_since') or user.get('recap_last_since')
-                                    or (current-timedelta(days=7)).isoformat(timespec='microseconds'))
-            account['recap_reset_at']=current.isoformat(timespec='microseconds')
-            write_private(self.path,data)
-            self.data=data
+            for session in self.sessions.values():
+                if session['user']==ident and session['expires']>self.clock():
+                    previous,current=self._recap_window(session,user)
+                    if previous is not None and current is not None:
+                        session['recap_forced']=True
 
     def acknowledge_recap(self,token,login_at):
+        """Closing the old modal never consumes or moves a login interval."""
         with self.lock:
-            _,user=self._session(token)
-            since,upper,_=self.login_window(token)
-            if not can_see_recap(self._permissions(self.data,user)) or not isinstance(login_at,str) or login_at!=upper or not since:
-                return
-            data=self._copy()
-            account=data['users'][user['id']]
-            account['recap_last_since']=since
-            account['recap_since']=None
-            account.pop('recap_reset_at',None)
-            write_private(self.path,data)
-            self.data=data
+            session,user=self._session(token)
+            _,current=self._recap_window(session,user)
+            if can_see_recap(self._permissions(self.data,user)) and current is not None and login_at==current:
+                session.pop('recap_forced',None)
 
     def logout(self,token):
         with self.lock:
+            try:session,user=self._session(token)
+            except PermissionError:session,user=None,None
             self.remembered.revoke(token)
             self.sessions.pop(token,None)
+            if user:
+                _,current=restore_window(session.get('login_window'))
+                if current is not None and current==user.get('last_login'):
+                    data=self._copy()
+                    data['users'][user['id']]['last_logout']=window_at(current,self.wall_clock())[1]
+                    try:self._write(data)
+                    except OSError:pass # Recap persistence must not prevent sign-out.
+                self._presence_event(user['id'],'logout')
+
+    @staticmethod
+    def _presence_deadline(row):
+        _,seen,visible,closing=row
+        return closing if closing is not None else seen+(PRESENCE_VISIBLE_SECONDS if visible else PRESENCE_BACKGROUND_SECONDS)
+
+    def _presence_sweep(self,now):
+        old_seen={};before=self.presence_tabs
+        for row in before.values():
+            ident=row[0];expires=self._presence_deadline(row)
+            old_seen[ident]=max(expires,old_seen.get(ident,expires))
+        self.presence_departed.intersection_update(self.sessions)
+        self.presence_left.intersection_update(self.data['users'])
+        self.presence_tabs={key:row for key,row in self.presence_tabs.items()
+                            if now<self._presence_deadline(row) and key[0] in self.sessions
+                            and self.sessions[key[0]]['expires']>now}
+        self.presence_stale={key:ident for key,ident in self.presence_stale.items() if key[0] in self.sessions}
+        for key,row in before.items():
+            if key not in self.presence_tabs and key[0] in self.sessions:
+                self.presence_stale[key]=row[0]
+        while len(self.presence_stale)>1024:self.presence_stale.pop(next(iter(self.presence_stale)))
+        states={}
+        for ident,_,visible,_ in self.presence_tabs.values():
+            if visible or ident not in states:states[ident]='online' if visible else 'background'
+        for ident in sorted(self.presence_present-states.keys()):
+            self.presence_departed.update(key[0] for key,owner in self.presence_stale.items() if owner==ident)
+            left_at=min(now,old_seen.get(ident,now))
+            if ident not in self.presence_left:
+                self.presence_left.add(ident)
+                self._presence_event(ident,'left',left_at)
+        self.presence_present=set(states)
+        return states
+
+    def presence_pulse(self,token,tab,visible,closed=False):
+        if not isinstance(tab,str) or len(tab)!=32 or any(ch not in '0123456789abcdef' for ch in tab) or type(visible) is not bool or type(closed) is not bool:
+            return None
+        with self.lock:
+            _,user=self._session(token)
+            now=self.clock()
+            # Record the current tab before sweeping: a returning/same browser pulse
+            # never creates a speculative sign-out/sign-in pair by itself.
+            key=(token,tab)
+            if closed:
+                if key in self.presence_tabs:
+                    ident,seen,was_visible,closing=self.presence_tabs[key]
+                    if closing is None:self.presence_tabs[key]=(ident,seen,was_visible,now+3)
+                self._presence_sweep(now)
+                return False
+            if key not in self.presence_tabs:self._presence_sweep(now)
+            if key not in self.presence_tabs and len(self.presence_tabs)>=1024:return None
+            if key in self.presence_tabs and self.presence_tabs[key][3] is not None:return False
+            returned=token in self.presence_departed and key not in self.presence_stale
+            self.presence_departed.discard(token)
+            self.presence_stale.pop(key,None)
+            self.presence_tabs[key]=(user['id'],now,visible,None)
+            if visible and user['id'] in self.presence_left:
+                self.presence_left.discard(user['id'])
+                self._presence_event(user['id'],'returned')
+            self.presence_present.add(user['id'])
+            self._presence_sweep(now)
+            return returned
+
+    def _load_presence_history(self):
+        try:rows=json.loads(self.presence_history_path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):return
+        if not isinstance(rows,list):return
+        now=self.clock()
+        for row in rows[-self.presence_events.maxlen:]:
+            if (not isinstance(row,list) or len(row)!=3 or not isinstance(row[0],str)
+                or row[1] not in ('login','logout','left','returned') or type(row[2]) is not int
+                or not 0<=row[2]<=8640000000000000):continue
+            self.presence_sequence+=1
+            self.presence_events.append((self.presence_sequence,now,row[0],row[1],row[2]))
+
+    def _presence_event(self,ident,kind,at=None):
+        if kind=='login':
+            self.presence_left.discard(ident)
+            self.presence_departed.difference_update(key for key,session in self.sessions.items() if session['user']==ident)
+        if kind=='logout':
+            # The explicit event already explains the absence when this was the last tab.
+            if not any(row[0]==ident and key[0] in self.sessions and self.clock()<min(self.sessions[key[0]]['expires'],self._presence_deadline(row))
+                       for key,row in self.presence_tabs.items()):
+                self.presence_present.discard(ident)
+                self.presence_left.discard(ident)
+        self.presence_sequence+=1
+        now=self.clock()
+        at=now if at is None else at
+        self.presence_events.append((self.presence_sequence,at,ident,kind,int((self.wall_clock()-max(0,now-at))*1000)))
+        # Save only the bounded audit entries, never credentials, names or tab IDs.
+        # A read-only disk must not prevent login or logout.
+        try:
+            write_private(self.presence_history_path,[(actor,event,wall) for _,_,actor,event,wall in self.presence_events])
+        except OSError:pass
+
+    def online_with_events(self,token,epoch='',after=''):
+        with self.lock:
+            users=self.online(token)  # Existing presence.view authorization.
+            cursor=int(after) if isinstance(after,str) and after.isascii() and after.isdigit() and len(after)<=16 else -1
+            now=self.clock();states=self._presence_sweep(now);events=[];history=[]
+            oldest=self.presence_events[0][0] if self.presence_events else 1
+            incremental=epoch==self.presence_epoch and oldest-1<=cursor<=self.presence_sequence
+            for sequence,at,ident,kind,wall_time in self.presence_events:
+                user=self.data['users'].get(ident)
+                if not user or user.get('disabled'):continue
+                event={'seq':sequence,'id':ident,'name':user['name'],'kind':kind,'at':wall_time,'recent':0<=now-at<=ONLINE_WINDOW}
+                if not incremental:history.append(event)
+                elif sequence>cursor:events.append(event)
+            signed_in={session['user'] for session in self.sessions.values() if session['expires']>now}
+            payload={'users':users,'events':events,'epoch':self.presence_epoch,'cursor':self.presence_sequence,'signed_in':len(signed_in),
+                     'online_count':sum(status=='online' and ident in self.data['users'] and not self.data['users'][ident].get('disabled')
+                                        for ident,status in states.items())}
+            tracked={ident for _,_,ident,_,_ in self.presence_events}|set(states)
+            payload['presence']=[{'id':ident,'name':self.data['users'][ident]['name'],'status':states.get(ident,'offline')}
+                                 for ident in sorted(tracked)
+                                 if ident in self.data['users'] and not self.data['users'][ident].get('disabled')]
+            if not incremental:payload['history']=history
+            return payload
+
 
     def _admin(self,token):self.authorize(token,'users.manage')
 
@@ -392,7 +570,7 @@ class ProfileAccounts(GuideAccounts):
             actor=self.require_user_edit(token,old,roles)
             credential=_credential(password) if password is not None else {k:old[k] for k in ('salt','hash','iterations')}
             proposed={'id':ident,'name':name,'roles':roles,'disabled':disabled,**credential,
-                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','recap_since','recap_last_since','recap_reset_at') if k in old} if old else {})}
+                                  **({k:deepcopy(old[k]) for k in ('onboarded','intro','last_login','last_logout','recap_since','recap_last_since','recap_reset_at') if k in old} if old else {})}
             if old and base is not None and password is None:
                 # No password field in the form means the editor did not change
                 # the observed credential, even if another admin just reset it.

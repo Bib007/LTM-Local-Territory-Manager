@@ -5,7 +5,7 @@ const listeners={},nodes=new Map(),tagged=[],aria=[],placeholders=[],calls=[];
 const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',style:{},dataset:{},addEventListener(){},showModal(){this.open=true;},close(){this.open=false;}});return nodes.get(id);};
 class TestFormData{constructor(form){this.values=new Map(form.fields);}has(k){return this.values.has(k);}[Symbol.iterator](){return this.values[Symbol.iterator]();}}
 const c={console,Date,Intl,Number,String,Math,Map,Set,JSON,Array,Object,Promise,FormData:TestFormData,calls,
- setTimeout(){},clearTimeout(){},frontResizeObserver:null,DistrictMap:{dispose(){}},AdminUI:{selected:new Set(),selection(){return '';}},
+ setTimeout(){},clearTimeout(){},frontResizeObserver:null,DistrictMap:{dispose(){}},AdminUI:{selected:new Set(),selectShown(){return '';},selection(){return '';}},
  window:{addEventListener(){}},document:{addEventListener(k,f){(listeners[k]??=[]).push(f);},getElementById:get,
   querySelector(){return {content:'FICTIONAL_TOKEN'};},querySelectorAll(selector){return selector==='[data-ui]'?tagged:selector==='[data-ui-aria]'?aria:selector==='[data-ui-placeholder]'?placeholders:[];}},
  fetch(){throw Error('Network forbidden');}};

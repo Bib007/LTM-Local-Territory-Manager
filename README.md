@@ -2,7 +2,7 @@
 
 Free territory administration for congregations of Jehovah’s Witnesses. Keep territory cards, assignments, returns and history together on your own computer or Home Assistant.
 
-[Website](https://localterritorymanager.com/en/) · [Try the demo](https://bib007.github.io/LTM-Local-Territory-Manager/) · [Install LTM](https://localterritorymanager.com/en/install/) · [Dansk](README.da.md)
+[Website](https://localterritorymanager.com/en/) · [Try the demo](https://localterritorymanager.com/demo/) · [Install LTM](https://localterritorymanager.com/en/install/) · [Dansk](README.da.md)
 
 - Find available cards and record assignments and returns.
 - Import existing records and add addresses and map boundaries.

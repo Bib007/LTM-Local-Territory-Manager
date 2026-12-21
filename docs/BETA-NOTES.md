@@ -1,7 +1,9 @@
-# LTM 1.16.0-beta.2
+# LTM 1.16.0-beta.10
 
-- **Daglig brug:** Knappen Se forkynderens kort er flyttet hen ved siden af Udlever og Aflever og matcher deres design. Hvert kort vises i sin egen boks med udleveringsdato og tid siden udlevering.
+- **Login og indlæsning:** LTM-logoet er lidt større på brede skærme. Mobilvisning og privat håndtering af menighedsnavnet er uændret.
+- **Nyheder:** Popupoverskriften er nu »Nyt i version 1.16« uden gentaget versionsmærke.
 
 ## English
 
-- **Daily use:** The publisher card lookup now sits alongside Issue and Return and matches their styling. Each card has its own panel showing the issue date and time since issue.
+- **Sign-in and loading:** The LTM logo is slightly larger on wide screens. Mobile layout and congregation-name privacy are unchanged.
+- **Highlights:** The pop-up now says “New in version 1.16” without a duplicate version badge.

@@ -70,6 +70,8 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-streets-') as root:
     server.downloads.road=road
     server.accounts.bootstrap('Fictional admin','Fictional-password-123')
     cookie=server.accounts.login('Fictional admin','Fictional-password-123','fictional-admin')
+    from browser_state import returning_admin
+    returning_admin(server, cookie)
     def stop(*args):raise SystemExit(0)
     signal.signal(signal.SIGTERM,stop)
     fronts=[workbook(['Card','Street','Range','Visits'],['M'+str(i),'Manual road '+str(i),'hele vejen' if i==0 else '23-25 & 24-26',12]) for i in range(2)]

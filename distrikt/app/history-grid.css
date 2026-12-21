@@ -72,3 +72,7 @@
  .hg-date-text{min-height:44px}
  .hg-date-picker{flex-basis:44px;width:44px;min-width:44px;max-width:44px;min-height:44px}
 }
+
+.hg-completion{display:flex;align-items:center;gap:.5rem;min-height:44px;width:fit-content;margin:.25rem 0 0;cursor:pointer}
+.hg-completion input{width:1.15rem;height:1.15rem;margin:0;flex-shrink:0}
+.hg-completion:has(input:disabled){cursor:default}

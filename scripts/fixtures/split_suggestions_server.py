@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-split-') as root:
     server=Server(('127.0.0.1',0),store);accounts=server.accounts
     accounts.bootstrap('Fictional admin','Fictional-password-123')
     admin=accounts.login('Fictional admin','Fictional-password-123','fictional-admin')
+    from browser_state import returning_admin
+    returning_admin(server, admin)
     def stop(*args):raise SystemExit(0)
     signal.signal(signal.SIGTERM,stop)
     print(json.dumps({'origin':server.origin,'cards':cards,'cookie':{'name':server.profiles.cookie,'value':admin,'url':server.origin}}),flush=True)

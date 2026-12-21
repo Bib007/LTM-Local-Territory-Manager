@@ -53,7 +53,7 @@ class RememberedSessions:
         write_private(self.path, records)
         self.records = records
 
-    def issue(self, token, user, credential, assignment=None):
+    def issue(self, token, user, credential, assignment=None, *, login_window=None):
         now = self.clock()
         records = {key: value for key, value in self.records.items() if value['until'] > now}
         while len(records) >= MAX_REMEMBERED:
@@ -61,6 +61,8 @@ class RememberedSessions:
         until = now + REMEMBER_LIFETIME
         records[self._key(token)] = {'user': user, 'credential': credential, 'until': until,
                                      'assignment': deepcopy(assignment)}
+        if login_window is not None:
+            records[self._key(token)]['login_window'] = list(login_window)
         self._replace(records)
         return until
 

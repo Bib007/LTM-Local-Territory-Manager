@@ -7,7 +7,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),root=path.
  const state={revision:'fictional-1',today:'2026-10-21',version:'fictional',cards:[],areas:[],publishers:[],loans:[],completions:[],ib:[],ignored:[],notes:[],tasks:[],visits:[],recovery:[],maps:[],settings:{onboarding:{completed:true},folder_minimum:0,rural_minimum:0},public_maps:[],address_task:{available:true,enabled:false,days:7,time:'02:00',status:'complete',completed_at:'2026-10-21T02:00:00Z',last_result:{new:2,changed:1,retired:1},pending:4}};
  page.on('pageerror',e=>errors.push(e.message));
  await context.route('**/*',async route=>{const u=new URL(route.request().url());assert.equal(u.hostname,'ltm.address-task.test','All test traffic stays fictional');const json=data=>route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
- if(u.pathname==='/api/state')return json(state);
+ if(u.pathname==='/api/profiles/since-login')return json({events:[],previous_login_at:null,login_at:'2026-12-15T12:00:00+00:00',first_login:true,issued:0,returned:0,extra:{},forced:false});
+   if(u.pathname==='/api/state')return json(state);
  if(u.pathname==='/api/geo')return json({addresses:[],buildings:[],roads:[],info:{},status:{},changes:[{id:'fictional-change',kind:'new',at:'2026-10-21',after:{label:'Fiktiv vej 1',count:1}}]});
  if(u.pathname==='/api/geo/job')return json({status:'idle'});
  if(u.pathname==='/api/update-check')return json(null);if(u.pathname==='/api/ping')return json({ok:true});

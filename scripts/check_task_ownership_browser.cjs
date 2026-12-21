@@ -8,7 +8,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const fixture=await new Promise((resolve,reject)=>{const lines=createInterface({input:child.stdout}),timer=setTimeout(()=>reject(Error('Fixture timed out')),15000);lines.once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line));});child.once('exit',code=>reject(Error('Fixture exited '+code)));});
   browser=await chromium.launch({args:['--no-sandbox'],...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});
   const errors=[],out=process.env.LTM_BROWSER_OUTPUT||'/tmp/ltm-task-ownership';fs.mkdirSync(out,{recursive:true});
-  async function page(cookie,width=1440){const context=await browser.newContext({viewport:{width,height:950}});await context.addCookies([cookie]);await context.route('**/*',r=>{assert.equal(new URL(r.request().url()).origin,fixture.origin);return r.continue();});const p=await context.newPage();p.on('pageerror',e=>errors.push(e.message));await p.goto(fixture.origin);await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');if(await p.locator('[data-profile=welcome-done]').count())await p.locator('[data-profile=welcome-done]').click();return p;}
+  async function page(cookie,width=1440){const context=await browser.newContext({viewport:{width,height:950}});await context.addCookies([cookie]);await context.route('**/*',r=>{assert.equal(new URL(r.request().url()).origin,fixture.origin);return r.continue();});const p=await context.newPage();p.on('pageerror',e=>errors.push(e.message));await p.goto(fixture.origin);await p.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');if(await p.locator('[data-profile=welcome-done]').count())await p.locator('[data-profile=welcome-done]').click();await p.waitForFunction(()=>!SinceLogin.allowed()||['ready','error'].includes(SinceLogin.status)&&!SinceLogin.opening);if(await p.locator('[data-recap-read]').isVisible())await p.locator('[data-recap-read]').click();return p;}
   async function navigate(p,item){if(p.viewportSize().width<800)await p.locator('.mobileMenu').click();await p.locator(`[data-navigation="${item}"]`).click();}
   const admin=await page(fixture.admin);
   await navigate(admin,'1:3');await admin.locator('[data-work=new-task]').click();
@@ -18,6 +18,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await admin.locator('#navigationLanguage').selectOption('da');assert.equal(await form.locator('[name=assignee_id]').inputValue(),fixture.reader_id);assert.equal(await form.locator('[name=text]').inputValue(),'Fictional responsibility <safe>');assert.equal(await form.locator('label[for=taskAssignee]').innerText(),'Ansvarshavende (valgfri)');
   await admin.locator('#navigationLanguage').selectOption('en');assert.equal(await form.locator('label[for=taskAssignee]').innerText(),'Responsible person (optional)');await form.locator('button.primary').click();await admin.waitForFunction(()=>state.notes.some(n=>n.assigned)&&SaveStatus.kind==='saved');assert.ok((await admin.locator('.taskOwner').first().innerText()).includes('Fictional reader <test>'));assert.equal(await admin.locator('.taskOwner test').count(),0);
   const reader=await page(fixture.reader,390);await navigate(reader,'1:3');await reader.locator('[data-work-select=task-owner-filter]').selectOption('mine');assert.equal(await reader.locator('.taskRow').count(),1);assert.ok((await reader.locator('.taskOwner').innerText()).includes('Assigned to you'));assert.equal(await reader.evaluate(()=>state.task_users),undefined);
+  const owner=reader.locator('[data-work-select=task-owner-filter]');
+  assert.ok(await owner.evaluate(n=>document.activeElement===n));
+  const all=reader.locator('[data-work=task-filter][data-value=all]');
+  await all.focus();await all.press('Enter');
+  assert.equal(await all.getAttribute('aria-pressed'),'true');
+  assert.ok(await all.evaluate(n=>document.activeElement===n));
+  await reader.locator('[data-work=reset-task-filters]').click();
+  assert.ok(await reader.locator('[data-work-input=tasks]').evaluate(n=>document.activeElement===n));
+  await owner.selectOption('mine');
+  for(const name of ['[data-work-input=tasks]','[data-work=new-task]','[data-work=task-filter]','[data-work-select=task-owner-filter]']){
+   assert.ok((await reader.locator(name).first().boundingBox()).height>=44,name+' has a 44px touch target');
+  }
   const thumbnail=reader.locator('.taskRow .taskImages img');
   await thumbnail.scrollIntoViewIfNeeded();
   await thumbnail.evaluate(img=>img.decode());
@@ -45,6 +57,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.match(await complete.locator('label[for=taskReply]').innerText(),/Svar til Fictional admin/);
   assert.equal(await reader.evaluate(()=>state.notes[0].resolved),false);
   await complete.locator('textarea').fill('God idé <fiktivt svar>');
+  reader.once('dialog',dialog=>dialog.dismiss());
+  await reader.keyboard.press('Escape');
+  assert.equal(await complete.isVisible(),true,'Declining Escape must keep the task reply open');
+  assert.equal(await complete.locator('textarea').inputValue(),'God idé <fiktivt svar>');
+  assert.equal(await reader.evaluate(()=>state.notes[0].resolved),false);
   await complete.locator('button.primary').click();
   await reader.waitForFunction(()=>state.notes[0].resolved&&SaveStatus.kind==='saved');
   await admin.evaluate(()=>refresh());

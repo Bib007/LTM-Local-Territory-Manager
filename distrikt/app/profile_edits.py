@@ -11,8 +11,8 @@ SAVE={
  'note.save':('notes',{'text','card_id','recurrence'}),
  'ib.save':('ib',{'address_id','road','number','date','date_text','postcode'}),
  'area.save':('settings',{'name','map_color'}),
- 'settings.save':('settings',{'congregation','folder_minimum','rural_minimum','rural_mode','require_revision','publisher_card_guidance','publisher_suggestion_limit','folder_enabled','location_labels','history_years','overdue_message_template','overdue_message_row_template','overdue_message_templates','ib_auto_match_threshold','external_data_enabled'}),
- 'visit.save':('visits',{'date','note'}),
+ 'settings.save':('settings',{'dashboard_chart_period','dashboard_goal_days','congregation','folder_minimum','rural_minimum','rural_mode','require_revision','publisher_card_guidance','publisher_suggestion_limit','folder_enabled','location_labels','history_years','overdue_message_template','overdue_message_row_template','overdue_message_templates','ib_auto_match_threshold','external_data_enabled'}),
+ 'visit.save':('visits',{'date','note','scheduled'}),
  'card.color':('cards',{'map_color'}),
  'geo.boundary':('cards',{'geo_polygon'}),
  'geo.assign':('cards',{'map_color','address_ids','geo_polygon'}),
@@ -22,8 +22,8 @@ REVIEW_FIELDS={
  'cards':set('number internal_number internal_name name area_id kind temporary map_color addresses geo_polygon address_ids geo_addresses imported_addresses polygon in_folder last_completed front_revision back_revision'.split()),
  'publishers':{'name','group','group_role','pioneer','contact_phone','exclude_from_suggestions'},'notes':{'text','card_id','recurrence','resolved'},
  'ib':{'address_id','road','number','date','date_text','postcode'},
- 'visits':{'date','note'},'loans':{'assigned','cycle_start','returned','publisher_id'},
- 'settings':set('congregation folder_minimum rural_minimum rural_mode require_revision publisher_card_guidance publisher_suggestion_limit folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates name map_color print_profiles saved_views'.split()),
+ 'visits':{'date','note','scheduled'},'loans':{'assigned','cycle_start','returned','publisher_id'},
+ 'settings':set('dashboard_chart_period dashboard_goal_days congregation folder_minimum rural_minimum rural_mode require_revision publisher_card_guidance publisher_suggestion_limit folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates name map_color print_profiles saved_views'.split()),
  'maps':{'image','name'},
 }
 
