@@ -434,6 +434,21 @@ jobs:
             --expected-revision "$revision" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
           trap 'rm -rf -- "$(dirname "$stage")"' EXIT
           test "$(basename "$stage")" = ltm_portal_fixture_preview
+          python3 - "$stage" "$revision" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from scripts.stage_haos_device_preview import PUBLIC_VERSION
+          root = Path(sys.argv[1])
+          stage = json.loads((root / "stage.json").read_text())
+          config = json.loads((root / "config.json").read_text())
+          assert stage["source_revision"] == sys.argv[2] and stage["publishable"] is False
+          assert config["version"] == stage["version"] == PUBLIC_VERSION
+          assert config["options"] == {"private_device_login": False, "public_beta_login": False}
+          assert config["ports"] == {"8443/tcp": None}
+          for name in ("device-login.mjs", "s12-front.mjs"):
+              path = Path("portal/frontend") / name
+              assert (root / path).read_bytes() == path.read_bytes()
+          PY
           docker build --platform linux/${{ matrix.arch }} -t ltm-haos-device-preview:ci "$stage"
           test "$(docker image inspect --format '{{.Architecture}}' ltm-haos-device-preview:ci)" = "${{ matrix.arch }}"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-device-preview:ci)" = "$revision"
