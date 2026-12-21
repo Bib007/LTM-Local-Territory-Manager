@@ -449,6 +449,24 @@ class FixtureLoginBrowser(unittest.TestCase):
                     page.get_by_role("button", name="Take territory", exact=False).click()
                     page.get_by_role("button", name="Confirm assignment").click()
                     page.get_by_text("The territory is saved in Portal. Desktop syncs separately.").wait_for()
+                    # Resume the same staged candidate after a normal page reload,
+                    # without resetting its store or reusing the invitation.
+                    active = page.locator("[data-mine-list] > li")
+                    expect(active).to_have_count(1)
+                    territory = active.locator("strong").inner_text()
+                    page.reload()
+                    page.locator("#language").select_option("en")
+                    sign_in = page.get_by_role("button", name="Sign in with a passkey")
+                    expect(sign_in).to_be_visible()
+                    expect(active).to_have_count(0)
+                    sign_in.click()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_text(expected_login, exact=True).wait_for()
+                    expect(active).to_have_count(1)
+                    expect(active.locator("strong")).to_have_text(territory)
+                    page.get_by_role("button", name="Load available territories").click()
+                    page.get_by_text("No digital territories are available.", exact=True).wait_for()
+                    expect(active.locator("strong")).to_have_text(territory)
                     # The served, signed-in fixture must fail closed if the
                     # connection drops, then recover without a new passkey.
                     context.set_offline(True)
