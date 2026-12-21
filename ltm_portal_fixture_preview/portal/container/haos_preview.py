@@ -1,8 +1,10 @@
 """Supervisor-only, persistent fictional preview; never serves Portal authentication."""
 from contextlib import ExitStack, asynccontextmanager
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 
 from fastapi import FastAPI, Request
@@ -118,7 +120,44 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID, *, rehearsal=F
         os.close(top)
 
 
-def create_preview_app(*, store=persistent_store, rehearsal=False):
+def _device_login_modes(options=Path("/data/options.json"), *, public_supported=False):
+    """Read Supervisor settings without loading any tunnel credentials."""
+    try:
+        with options.open("rb") as source:
+            raw = source.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("Unexpected Supervisor options")
+        value = json.loads(raw)
+    except FileNotFoundError:
+        return False, False
+    allowed = {"private_device_login"}
+    if public_supported:
+        allowed.add("public_beta_login")
+    if type(value) is not dict or set(value) - allowed:
+        raise ValueError("Unexpected Supervisor options")
+    private = value.get("private_device_login") is True
+    public = value.get("public_beta_login") is True
+    if private and public:
+        raise ValueError("Choose only one fictional login mode")
+    return private, public
+
+
+def device_login_requested(options=Path("/data/options.json")):
+    """Keep the original private-device configuration contract."""
+    return _device_login_modes(options)[0]
+
+
+def _stop_device_login(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False):
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -128,10 +167,23 @@ def create_preview_app(*, store=persistent_store, rehearsal=False):
             if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
+            process = None
             try:
+                child = None
+                if not rehearsal:
+                    if device_login and public_beta:
+                        raise ValueError("Choose only one fictional login mode")
+                    if device_login:
+                        child = "portal.container.haos_device_preview"
+                    elif public_beta:
+                        child = "portal.container.haos_public_beta_tunnel"
+                if child:
+                    process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
                 yield
             finally:
                 app.state.path = None
+                if process is not None:
+                    _stop_device_login(process)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   debug=False, redirect_slashes=False)
@@ -216,6 +268,10 @@ if __name__ == "__main__":
     if args not in ([], ["--v2-storage-rehearsal"]):
         raise SystemExit("Unknown private Supervisor app variant")
     rehearsal = bool(args)
+    device_login = public_beta = False
+    if not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1":
+        device_login, public_beta = _device_login_modes(
+            public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1")
     initialize_private_home(rehearsal=rehearsal)
     os.setgroups([])
     os.setgid(ID)
@@ -224,7 +280,7 @@ if __name__ == "__main__":
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(
-        create_preview_app(rehearsal=rehearsal), host="0.0.0.0", port=PORT, workers=1, reload=False,
+        create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta), host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
     ))

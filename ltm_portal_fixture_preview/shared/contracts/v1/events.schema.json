@@ -1,0 +1,2383 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://localterritorymanager.com/contracts/v1/events.schema.json",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.freeze"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "card_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "paper_removed": {
+              "const": true
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "card_revision",
+            "handover_id",
+            "paper_removed"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.grant"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "card_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "projection_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "card_revision",
+            "handover_id",
+            "projection_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.fence"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "handover_id"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.surrender"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "closing_watermark": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tombstone": {
+              "const": true
+            },
+            "closing_stream_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "closing_commit_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "handover_id",
+            "closing_watermark",
+            "tombstone",
+            "closing_stream_id",
+            "closing_commit_id"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.release"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "handover_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "closing_watermark": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "target": {
+              "const": "in_box"
+            },
+            "proof_event_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "proof_kind": {
+              "enum": [
+                "surrender",
+                "unused_fence"
+              ]
+            },
+            "closing_stream_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "closing_commit_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "handover_id",
+            "closing_watermark",
+            "target",
+            "proof_event_id",
+            "proof_kind",
+            "closing_stream_id",
+            "closing_commit_id"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.claim"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cycle_date": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "publisher_id",
+            "account_id",
+            "loan_revision",
+            "cycle_revision",
+            "cycle_date"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.retain"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "expected_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "next_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "completion_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "completion_date": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "expected_loan_revision",
+            "expected_cycle_revision",
+            "next_cycle_revision",
+            "completion_id",
+            "completion_date"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.return"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "expected_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "complete": {
+              "type": "boolean"
+            },
+            "completion_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "completion_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "revoke_request_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "expected_loan_revision",
+            "expected_cycle_revision",
+            "complete"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "complete": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "complete"
+                ]
+              },
+              "then": {
+                "required": [
+                  "completion_id",
+                  "completion_date"
+                ]
+              },
+              "else": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "completion_id"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "completion_date"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "revoke_request_id"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "complete": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.revoke"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "reason": {
+              "enum": [
+                "admin",
+                "account_disabled",
+                "scope_changed",
+                "emergency"
+              ]
+            }
+          },
+          "required": [
+            "card_id",
+            "generation",
+            "loan_id",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "physical.retain.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "actor_account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "expected_card_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expected_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "completion_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "card_id",
+            "loan_id",
+            "publisher_id",
+            "account_id",
+            "actor_account_id",
+            "expected_card_revision",
+            "expected_loan_revision",
+            "expected_cycle_revision",
+            "completion_date",
+            "auth_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "physical.retain.result"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "source_payload_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "status": {
+              "enum": [
+                "committed",
+                "rejected"
+              ]
+            },
+            "reason_code": {
+              "enum": [
+                "none",
+                "loan_closed",
+                "loan_changed",
+                "wrong_borrower",
+                "scope_revoked",
+                "stale_card",
+                "invalid_date",
+                "conflict"
+              ]
+            },
+            "committed_loan_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "committed_cycle_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "completion_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "loan_id",
+            "status",
+            "reason_code"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "committed"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reason_code": {
+                    "const": "none"
+                  }
+                },
+                "required": [
+                  "committed_loan_revision",
+                  "committed_cycle_revision",
+                  "completion_id"
+                ]
+              },
+              "else": {
+                "properties": {
+                  "reason_code": {
+                    "enum": [
+                      "loan_closed",
+                      "loan_changed",
+                      "wrong_borrower",
+                      "scope_revoked",
+                      "stale_card",
+                      "invalid_date",
+                      "conflict"
+                    ]
+                  }
+                },
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "committed_loan_revision"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "committed_cycle_revision"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "completion_id"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "authorization.snapshot"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "group_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "role": {
+              "enum": [
+                "publisher",
+                "group_assistant",
+                "group_overseer",
+                "administrator"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "issued_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "auth_revision",
+            "account_id",
+            "publisher_id",
+            "group_id",
+            "role",
+            "enabled",
+            "issued_at",
+            "expires_at"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "authorization.revoke"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "reason": {
+              "enum": [
+                "disabled",
+                "group_changed",
+                "emergency",
+                "role_changed"
+              ]
+            }
+          },
+          "required": [
+            "auth_revision",
+            "account_id",
+            "reason"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "account.invite"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "publisher_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "invitation_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "account_id",
+            "publisher_id",
+            "auth_revision",
+            "invitation_id",
+            "expires_at"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "account.disable"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "auth_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "account_id",
+            "auth_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.address.report"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "address_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "address_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "ib_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "card_id",
+            "loan_id",
+            "address_id",
+            "address_revision",
+            "ib_id",
+            "ib_date",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.note.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "card_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "loan_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "ib_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "card_id",
+            "loan_id",
+            "note",
+            "ib_date",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.delete.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "expected_ib_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "ib_id",
+            "expected_ib_revision",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.date.request"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "expected_ib_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "new_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "ib_id",
+            "expected_ib_revision",
+            "new_date",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "ib.case.result"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "status": {
+              "enum": [
+                "pending_admin",
+                "approved",
+                "rejected",
+                "conflict",
+                "new_in_desktop"
+              ]
+            },
+            "ib_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "case_id",
+            "case_revision",
+            "status"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "new_in_desktop"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "required": [
+                  "ib_id"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "group.proposal"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "case_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "group_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "actor_account_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "proposal_kind": {
+              "enum": [
+                "contact_correction",
+                "card_followup"
+              ]
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "case_revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "case_id",
+            "group_id",
+            "actor_account_id",
+            "proposal_kind",
+            "description",
+            "case_revision"
+          ]
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "card.projection.upsert"
+        },
+        "payload": {
+          "$ref": "#/$defs/digitalProjection"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "physical.loan.project"
+        },
+        "payload": {
+          "$ref": "#/$defs/physicalProjection"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "projection.invalidate"
+        },
+        "payload": {
+          "$ref": "#/$defs/projectionInvalidation"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "group.status.project"
+        },
+        "payload": {
+          "$ref": "#/$defs/groupProjection"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "congregation.statistics.project"
+        },
+        "payload": {
+          "$ref": "#/$defs/statisticsProjection"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "digital.revoke.result"
+        },
+        "payload": {
+          "$ref": "#/$defs/revokeResult"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "reservation.fence.result"
+        },
+        "payload": {
+          "$ref": "#/$defs/fenceResult"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_type": {
+          "const": "account.recovery.authorize"
+        },
+        "payload": {
+          "$ref": "#/$defs/recoveryAuthorization"
+        }
+      },
+      "required": [
+        "event_type",
+        "payload"
+      ]
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "cardBase": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "area": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "boundary_simplified": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180
+                },
+                {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                }
+              ],
+              "items": false,
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 4,
+            "maxItems": 10000
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "visit_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_completed_date": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "number",
+        "name",
+        "area",
+        "boundary_simplified",
+        "visit_count",
+        "last_completed_date"
+      ]
+    },
+    "address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "address_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "position": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "address_id",
+        "address_revision",
+        "label"
+      ]
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "asset_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "asset_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "media_type": {
+          "const": "application/pdf"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "content_b64": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "maxLength": 2796204
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_revision",
+        "media_type",
+        "content_sha256",
+        "content_b64",
+        "byte_length"
+      ]
+    },
+    "cardDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/cardBase"
+        },
+        "addresses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/address"
+          },
+          "minItems": 0,
+          "maxItems": 10000
+        },
+        "street_lines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "minItems": 0,
+          "maxItems": 10000
+        },
+        "s12_front": {
+          "$ref": "#/$defs/asset"
+        }
+      },
+      "required": [
+        "base",
+        "addresses",
+        "street_lines",
+        "s12_front"
+      ]
+    },
+    "ibEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ib_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "ib_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "ib_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "address_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "approved_note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "ib_id",
+        "ib_revision",
+        "ib_date"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "address_id"
+          ]
+        },
+        {
+          "required": [
+            "approved_note"
+          ]
+        }
+      ]
+    },
+    "digitalProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projection_version": {
+          "const": "1.0.0"
+        },
+        "card_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projection_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "card_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "generation": {
+          "$ref": "#/$defs/revision"
+        },
+        "handover_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scope": {
+          "const": "digital_reservation"
+        },
+        "card": {
+          "$ref": "#/$defs/cardDetail"
+        },
+        "ib_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ib_entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ibEntry"
+          },
+          "minItems": 0,
+          "maxItems": 10000
+        },
+        "s12_ib_back": {
+          "$ref": "#/$defs/asset"
+        }
+      },
+      "required": [
+        "projection_version",
+        "card_id",
+        "projection_revision",
+        "card_revision",
+        "generation",
+        "handover_id",
+        "scope",
+        "card"
+      ]
+    },
+    "physicalProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projection_version": {
+          "const": "1.0.0"
+        },
+        "card_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projection_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "card_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "scope": {
+          "const": "own_physical_loan"
+        },
+        "loan_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "publisher_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "account_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "auth_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "loan_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "cycle_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "issued_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "cycle_start": {
+          "type": "string",
+          "format": "date"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "card": {
+          "$ref": "#/$defs/cardDetail"
+        }
+      },
+      "required": [
+        "projection_version",
+        "card_id",
+        "projection_revision",
+        "card_revision",
+        "scope",
+        "loan_id",
+        "publisher_id",
+        "account_id",
+        "auth_revision",
+        "loan_revision",
+        "cycle_revision",
+        "issued_date",
+        "cycle_start",
+        "expires_at",
+        "card"
+      ]
+    },
+    "projectionInvalidation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "projection_version": {
+              "const": "1.0.0"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "previous_projection_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "projection_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "scope": {
+              "const": "own_physical_loan"
+            },
+            "loan_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "account_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "reason": {
+              "enum": [
+                "physical_return",
+                "reissued",
+                "card_changed",
+                "auth_changed"
+              ]
+            }
+          },
+          "required": [
+            "projection_version",
+            "card_id",
+            "previous_projection_revision",
+            "projection_revision",
+            "scope",
+            "loan_id",
+            "account_id",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "projection_version": {
+              "const": "1.0.0"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "previous_projection_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "projection_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "scope": {
+              "const": "digital_reservation"
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "handover_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "reason": {
+              "enum": [
+                "card_changed",
+                "fenced",
+                "returned",
+                "auth_changed"
+              ]
+            }
+          },
+          "required": [
+            "projection_version",
+            "card_id",
+            "previous_projection_revision",
+            "projection_revision",
+            "scope",
+            "generation",
+            "handover_id",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "groupMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "publisher_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "physical_loans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "card_id": {
+                "$ref": "#/$defs/uuid"
+              },
+              "card_number": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "issued_date": {
+                "type": "string",
+                "format": "date"
+              },
+              "loan_type": {
+                "const": "physical"
+              }
+            },
+            "required": [
+              "card_id",
+              "card_number",
+              "issued_date",
+              "loan_type"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 1000
+        }
+      },
+      "required": [
+        "publisher_id",
+        "display_name",
+        "physical_loans"
+      ]
+    },
+    "groupProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projection_version": {
+          "const": "1.0.0"
+        },
+        "group_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "group_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "as_of": {
+          "type": "string",
+          "format": "date"
+        },
+        "overdue_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/groupMember"
+          },
+          "minItems": 0,
+          "maxItems": 1000
+        }
+      },
+      "required": [
+        "projection_version",
+        "group_id",
+        "group_revision",
+        "as_of",
+        "overdue_days",
+        "members"
+      ]
+    },
+    "statisticsPeriod": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date"
+        },
+        "end": {
+          "type": "string",
+          "format": "date"
+        },
+        "completions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "territories": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completed_territories": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "assigned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "home": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing_assigned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing_home": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "completions",
+        "territories",
+        "completed_territories",
+        "missing",
+        "assigned",
+        "home",
+        "missing_assigned",
+        "missing_home"
+      ]
+    },
+    "statisticsProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projection_version": {
+          "const": "1.0.0"
+        },
+        "statistics_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "as_of": {
+          "type": "string",
+          "format": "date"
+        },
+        "periods": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "calendar": {
+              "$ref": "#/$defs/statisticsPeriod"
+            },
+            "service": {
+              "$ref": "#/$defs/statisticsPeriod"
+            },
+            "rolling": {
+              "$ref": "#/$defs/statisticsPeriod"
+            }
+          },
+          "required": [
+            "calendar",
+            "service",
+            "rolling"
+          ]
+        },
+        "territory_totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "visit_points": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unknown_visit_cards": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "complete_visit_points": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "temporary_cards": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "visit_points",
+            "unknown_visit_cards",
+            "complete_visit_points",
+            "temporary_cards"
+          ]
+        },
+        "ib_totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ib_total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ib_on_current_cards": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cards_with_ib": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ib_total",
+            "ib_on_current_cards",
+            "cards_with_ib"
+          ]
+        }
+      },
+      "required": [
+        "projection_version",
+        "statistics_revision",
+        "as_of",
+        "periods",
+        "territory_totals"
+      ]
+    },
+    "revokeResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "source_payload_sha256": {
+              "$ref": "#/$defs/hash"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "loan_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "status": {
+              "enum": [
+                "closed",
+                "already_closed"
+              ]
+            },
+            "return_event_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "return_sequence": {
+              "$ref": "#/$defs/revision"
+            },
+            "final_loan_revision": {
+              "$ref": "#/$defs/revision"
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "generation",
+            "loan_id",
+            "status",
+            "return_event_id",
+            "return_sequence",
+            "final_loan_revision"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "source_payload_sha256": {
+              "$ref": "#/$defs/hash"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "loan_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "status": {
+              "const": "rejected"
+            },
+            "reason": {
+              "enum": [
+                "generation_fenced",
+                "wrong_loan",
+                "conflict"
+              ]
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "generation",
+            "loan_id",
+            "status",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "fenceResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "source_payload_sha256": {
+              "$ref": "#/$defs/hash"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "handover_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "status": {
+              "const": "fenced"
+            },
+            "tombstone": {
+              "const": true
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "generation",
+            "handover_id",
+            "status",
+            "tombstone"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "source_payload_sha256": {
+              "$ref": "#/$defs/hash"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "handover_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "status": {
+              "const": "active_loan"
+            },
+            "loan_id": {
+              "$ref": "#/$defs/uuid"
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "generation",
+            "handover_id",
+            "status",
+            "loan_id"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_request_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "source_payload_sha256": {
+              "$ref": "#/$defs/hash"
+            },
+            "card_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "handover_id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "status": {
+              "const": "rejected"
+            },
+            "reason": {
+              "enum": [
+                "generation_fenced",
+                "conflict"
+              ]
+            }
+          },
+          "required": [
+            "source_request_id",
+            "source_payload_sha256",
+            "card_id",
+            "generation",
+            "handover_id",
+            "status",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "recoveryAuthorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "publisher_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "auth_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "recovery_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "admin_verification_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "purpose": {
+          "const": "passkey_recovery"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/utc"
+        }
+      },
+      "required": [
+        "account_id",
+        "publisher_id",
+        "auth_revision",
+        "recovery_id",
+        "admin_verification_id",
+        "purpose",
+        "expires_at"
+      ]
+    }
+  }
+}

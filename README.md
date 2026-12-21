@@ -1,15 +1,18 @@
-# LTM Portal HAOS-test 0.1.1
+# LTM Portal HAOS-test 0.1.3
 
-Denne separate Home Assistant-app er en installationsprøve, ikke LTM
-2.0.0 Beta 1. Den bruger fiktive data og kan ikke logge ind på Portal,
-udlevere kort, vise IB eller synkronisere med Desktop.
-
-Har du allerede appen, vælg **Opdater**. Brug det samme repository:
+Behold dit samme app-repository:
 `https://github.com/Bib007/LTM-Local-Territory-Manager#portal-haos-preview`.
+Har du allerede appen, vælg **Opdater**.
 
-Start appen, vælg **Åbn webgrænseflade**, og prøv de tre fiktive
-kortskitser. Skift mellem dansk og engelsk, åbn og luk et kort,
-og prøv på en smal skærm. Ingen funktion her ændrer dit LTM-lager.
+Dette er en installationsprøve med fiktive data, ikke hele LTM 2.0.0 Beta 1.
+Den almindelige HAOS-visning fungerer som før. Appen forbereder
+invitation og login på `https://betaportal.localterritorymanager.com`,
+men valget er slået fra fra start. Det offentlige link virker først efter
+separat tunnel- og DNS-opsætning.
 
-Testet i Chromium og WebKit samt i containere på amd64 og arm64.
-Kilderevision: `a4ff2c0bf080e4e8e418e955e710a8daa38fdd50`.
+Normal Portal, Desktop, Stable og deres data ændres ikke. Prøven har
+ikke synkronisering, IB, parring eller rigtige konti.
+
+[Opsætning af fiktiv beta](ltm_portal_fixture_preview/DOCS.md)
+
+Kilderevision: `3bf5a45c70465da9a2432e83aed64b3584ac658f`.
