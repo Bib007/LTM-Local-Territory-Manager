@@ -50,12 +50,12 @@ class PersistentStorage(unittest.TestCase):
         folder.mkdir(mode=0o700)
         return folder / DB_NAME
 
-    def v1(self, name):
+    def old_store(self, name, *, target=1):
         path = self.slot(name)
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         with closing(connect(path)) as conn:
-            initialize_fresh(conn, generate("small"), target=1)
+            initialize_fresh(conn, generate("small"), target=target)
         return path
 
     def test_fresh_restart_and_profile_not_reseeded(self):
@@ -81,7 +81,7 @@ class PersistentStorage(unittest.TestCase):
             self.assertNotEqual(snapshot(other)["instance"], initial["instance"])
 
     def test_upgrade_v1_preserves_every_row(self):
-        path = self.v1("upgrade")
+        path = self.old_store("upgrade")
         before = snapshot(path)
         self.assertFalse(database_ready(path))
         with persistent_store("load", "upgrade") as upgraded:
@@ -100,7 +100,7 @@ class PersistentStorage(unittest.TestCase):
             self.assertEqual(snapshot(path), after)
 
     def test_failed_upgrade_rolls_back_all_ddl_and_journal(self):
-        path = self.v1("rollback")
+        path = self.old_store("rollback")
         before = path.read_bytes()
         bad = Path(self.temp.name) / "bad.sql"
         bad.write_text("CREATE TABLE partial (id INTEGER);\nCREATE TABLE invalid (id INVALID SYNTAX !!!);\n")
@@ -113,8 +113,47 @@ class PersistentStorage(unittest.TestCase):
         with persistent_store("small", "rollback"):
             self.assertTrue(database_ready(path))
 
+    def test_h48_pre_upgrade_backup_can_be_restored_and_reupgraded(self):
+        source = self.old_store("h48-source", target=24)
+        with closing(connect(source)) as conn:
+            conn.execute("UPDATE cards SET card_revision=7")
+        original = snapshot(source)
+
+        # Back up before opening the store with the new application version.
+        archive = Path(self.temp.name) / "h48-pre-upgrade.sqlite"
+        with closing(connect(source)) as conn, closing(connect(archive)) as backup:
+            conn.backup(backup)
+        archived_bytes = archive.read_bytes()
+
+        with persistent_store("load", "h48-source"):
+            self.assertTrue(database_ready(source))
+            self.assertEqual(snapshot(source), original)
+            with closing(connect(source)) as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT count(*) FROM e69_publisher_proposals").fetchone(), (0,))
+                # A later edit must not appear when restoring the earlier backup.
+                conn.execute("UPDATE cards SET card_revision=8")
+
+        restored = self.slot("h48-restored")
+        restored.touch(mode=0o600, exist_ok=False)
+        restored.write_bytes(archived_bytes)
+        with closing(connect(restored)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (24,))
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='e69_publisher_proposals'").fetchone())
+        self.assertEqual(snapshot(restored), original)
+        self.assertNotEqual(snapshot(restored), snapshot(source))
+
+        with persistent_store("load", "h48-restored") as path:
+            self.assertEqual(path, restored)
+            self.assertTrue(database_ready(path))
+            self.assertEqual(snapshot(path), original)
+        self.assertEqual(archive.read_bytes(), archived_bytes)
+
     def test_concurrent_fresh_and_upgrade(self):
-        self.v1("concurrent-upgrade")
+        self.old_store("concurrent-upgrade")
         for slot in ("concurrent-fresh", "concurrent-upgrade"):
             barrier = threading.Barrier(4)
 
@@ -140,7 +179,7 @@ class PersistentStorage(unittest.TestCase):
         }
         for name, sql in modifications.items():
             with self.subTest(name=name):
-                path = self.v1(name)
+                path = self.old_store(name)
                 with closing(connect(path)) as conn:
                     conn.execute(sql)
                 before = path.read_bytes()
@@ -199,7 +238,7 @@ class PersistentStorage(unittest.TestCase):
                 self.fail("Linked root accepted")
 
     def test_sidecar_and_lock_symlinks_rejected(self):
-        path = self.v1("sidecar")
+        path = self.old_store("sidecar")
         sidecar = path.with_name(DB_NAME + "-journal")
         sidecar.symlink_to(path)
         before = path.read_bytes()
