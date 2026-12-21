@@ -203,6 +203,39 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 restore(source, target)
 
+    async def test_watchdog_health_tracks_an_unavailable_running_fixture_store(self):
+        for rehearsal in (False, True):
+            with self.subTest(rehearsal=rehearsal), tempfile.TemporaryDirectory() as work:
+                root = Path(work) / "portal-synthetic"
+                with patch.object(storage, "_persistent_root", return_value=root):
+                    app = create_preview_app(rehearsal=rehearsal)
+                    async with app.router.lifespan_context(app):
+                        path = app.state.path
+                        saved = path.with_name("temporarily-offline.sqlite3")
+                        before = path.read_bytes()
+                        for peer in ("127.0.0.1", INGRESS_PEER):
+                            self.assertEqual((await request(app, peer, "/health"))[0], 200)
+
+                        # Only this disposable file is moved. A health request
+                        # must signal failure without creating fresh data.
+                        path.rename(saved)
+                        try:
+                            for peer in ("127.0.0.1", INGRESS_PEER):
+                                code, headers, body = await request(app, peer, "/health")
+                                self.assertEqual(code, 503)
+                                self.assertEqual(headers[b"cache-control"], b"no-store")
+                                status = json.loads(body)
+                                self.assertEqual(status["status"], "unavailable")
+                                self.assertIs(status["synthetic_only"], True)
+                                self.assertIs(status["ib_enabled"], False)
+                                self.assertFalse(path.exists())
+                        finally:
+                            saved.rename(path)
+
+                        for peer in ("127.0.0.1", INGRESS_PEER):
+                            self.assertEqual((await request(app, peer, "/health"))[0], 200)
+                        self.assertEqual(path.read_bytes(), before)
+
     async def test_real_fixture_persists_but_only_ingress_can_view_the_frontend(self):
         with tempfile.TemporaryDirectory() as owner:
             root = Path(owner) / "portal-synthetic"

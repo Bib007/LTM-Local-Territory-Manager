@@ -34,7 +34,10 @@ ligge i en særskilt disponibel udviklings-VM og kun tilgås lokalt. Brug ikke
 værtsnetværk, et rigtigt HA-lager eller en eksisterende Supervisor. Notér
 kildecommit og Supervisor-version, samt om forsiden, dens stil og
 sundhedsstatus alle blev vist. Et almindeligt Docker-start er ikke en
-bestået Supervisor-prøve. CI gendanner kun fra en stoppet, fiktiv
+bestået Supervisor-prøve. Den automatiserede watchdog-kontraktprøve
+viser 503 uden cache, hvis det fiktive lager bliver utilgængeligt efter
+opstart, uden at appen opretter nye data. Samme lager giver 200 igen, når
+det er tilgængeligt. Prøven udløser ikke en faktisk Supervisor-genstart. CI gendanner kun fra en stoppet, fiktiv
 preview-container til en anden disponibel testvolumen. Den midlertidige
 krypteringsnøgle og backup gemmes ikke, og prøven omfatter hverken
 Supervisors backup/restore eller den uafhængige G41-gendannelseskontrol.
