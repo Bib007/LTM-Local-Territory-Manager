@@ -113,6 +113,42 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.assertEqual(self.store.revision,before)
             self.assertEqual(self.store.require('publishers',ident)['name'],name)
 
+    def test_f32_local_editor_keeps_publisher_through_portal_setup_and_pause(self):
+        editor, _, _ = self.reader(['publishers.view', 'publishers.manage'])
+        setup = lambda action, body: self.change(self.admin, self.state(self.admin), action, body)
+        probes = []
+        self.server.portal_transport_probe = lambda: probes.append(True) or 'verified'
+        ident = None
+        for stage, name in [('disabled', 'Fiktiv lokal forkynder'),
+                            ('setup', 'Fiktiv rettelse under opsætning'),
+                            ('disabled', 'Fiktiv rettelse efter pause')]:
+            if ident is not None:
+                if stage == 'setup':
+                    setup('portal.setup.enable', {})
+                    setup('portal.setup.address', {'origin': 'https://portal.example.invalid'})
+                else:
+                    setup('portal.setup.disable', {})
+            with self.subTest(stage=stage, name=name):
+                self.assertEqual(self.state(self.admin)['settings']['portal_setup']['state'], stage)
+                before = self.state(editor)
+                self.assertNotIn('portal_setup', before['settings'])
+                if ident is not None:
+                    self.assertTrue(any(row['id'] == ident for row in before['publishers']))
+                record = {'name': name, 'group': 'Fiktiv gruppe'}
+                if ident is not None:
+                    record['id'] = ident
+                result = self.change(editor, before, 'publisher.save', record)
+                if ident is None:
+                    ident = result['result']['id']
+                for session in (editor, self.admin):
+                    rows = [row for row in self.state(session)['publishers'] if row['id'] == ident]
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]['name'], name)
+                    self.assertNotIn('email', rows[0])
+                    self.assertFalse(any(key.startswith('portal_') for key in rows[0]))
+        self.assertEqual(probes, [], 'Local publisher edits never run a Portal probe')
+        self.assertEqual(len(self.state(editor)['publishers']), 1)
+
     def test_f33_unpaired_portal_keeps_ordinary_paper_issue_available(self):
         def change(action, data):
             return self.change(self.admin, self.state(self.admin), action, data)
