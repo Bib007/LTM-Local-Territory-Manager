@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Real Supervisor in its official disposable Docker-in-Docker devcontainer.
+# This is not Home Assistant OS hardware, the remote Store, or the user's HA.
+set -euo pipefail
+umask 077
+[[ $# == 2 && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
+   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request &&
+   ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
+bundle=$2
+image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
+old=27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+slug=ltm_portal_fixture_preview
+app=local_$slug
+nested_app=addon_$app
+temp="$(mktemp -d)"
+name="ltm-supervisor-${GITHUB_RUN_ID:?}-$$"
+stage=
+cleanup() {
+  docker rm -f -v "$name" >/dev/null 2>&1 || true
+  rm -rf -- "$temp"
+  if [[ -n $stage ]]; then rm -rf -- "$(dirname "$stage")"; fi
+}
+trap cleanup EXIT
+mkdir "$temp/old"
+git archive "$old" -- "$slug" | tar -xf - -C "$temp/old"
+stage="$(python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
+  --expected-revision "$(git rev-parse HEAD)" --bundle "$bundle" \
+  --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
+wanted="$(jq -er .version "$stage/config.json")"
+[[ $wanted == 0.1.6 && $(basename "$stage") == "$slug" ]]
+outer_id="$(docker info --format '{{.ID}}')"
+docker pull "$image"
+# Only official software is privileged, on a fresh hosted Linux VM. No host
+# Docker socket or worktree bind, no mapped ports, credentials, or reused data.
+docker run -d --name "$name" --privileged \
+  --env SUPERVISOR_CHANNEL=stable \
+  --env WORKSPACE_DIRECTORY=/mnt/supervisor/apps/local/ltm-test \
+  --volume /var/lib/docker --volume /var/lib/containerd --volume /mnt/supervisor --tmpfs /tmp \
+  "$image" >/dev/null
+ha() { timeout 300 docker exec "$name" ha "$@"; }
+wait_for() {
+  local until=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    if (( SECONDS >= until )); then return 1; fi
+    sleep 5
+  done
+}
+nested_isolated() {
+  local inner
+  inner="$(timeout 8 docker exec "$name" docker info --format '{{.ID}}' 2>/dev/null)" || return 1
+  [[ -n $inner && $inner != "$outer_id" ]]
+}
+ready() {
+  timeout 12 docker exec "$name" ha supervisor info --raw-json 2>/dev/null |
+    jq -e '.result == "ok" and (.data.version | type == "string")' >/dev/null
+}
+wait_for 120 nested_isolated
+docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
+docker cp "$temp/old/$slug" "$name:/mnt/supervisor/apps/local/ltm-test/"
+docker cp "$stage" "$name:/tmp/ltm-portal-candidate"
+docker exec "$name" bash devcontainer_bootstrap
+docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
+if ! wait_for 360 ready; then
+  echo 'The official devcontainer did not provide a ready Supervisor; no update ran.' >&2
+  docker exec "$name" bash -c 'tail -20 /tmp/ltm-supervisor-bootstrap.log' >&2 || true
+  exit 1
+fi
+echo 'Official isolated Supervisor ready (not a physical HAOS system).'
+ha store reload
+ha apps install "$app"
+ha apps start "$app"
+app_info() {
+  ha apps info "$app" --raw-json | jq -e '
+    if .result != "ok" then error("Supervisor app info unavailable")
+    else .data | {slug, version, version_latest, update_available, state} end'
+}
+portal_home_ready() {
+  timeout 8 docker exec "$name" docker exec --user 10001:10001 "$nested_app" test -d /data/ltm2-private-home
+}
+wait_for 25 portal_home_ready
+cold="$(
+  docker exec "$name" docker exec --user 10001:10001 "$nested_app" sh -ec '
+    f=/data/ltm2-private-home/ci-supervisor-fixture
+    test ! -e "$f"
+    printf "%s\n" "fictional beta app data only" > "$f"
+    sha256sum "$f"
+  '
+)"
+app_info | jq -e --arg app "$app" '.slug == $app and .version == "0.1.4" and .state == "started"' >/dev/null
+ha apps stop "$app"
+docker exec "$name" bash -ec '
+  current=/mnt/supervisor/apps/local/ltm-test/ltm_portal_fixture_preview
+  test -d "$current" && test -f /tmp/ltm-portal-candidate/config.json
+  mv "$current" /tmp/ltm-portal-old
+  mv /tmp/ltm-portal-candidate "$current"
+'
+ha store reload
+app_info | jq -e --arg app "$app" --arg version "$wanted" '
+  .slug == $app and .version == "0.1.4" and .version_latest == $version and .update_available == true' >/dev/null
+ha apps update "$app"
+ha apps start "$app"
+wait_for 25 portal_home_ready
+app_info | jq -e --arg app "$app" --arg version "$wanted" '
+  .slug == $app and .version == $version and .state == "started"' >/dev/null
+[[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"

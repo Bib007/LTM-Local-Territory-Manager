@@ -1,0 +1,52 @@
+name: Private Supervisor Portal update rehearsal
+
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths:
+      - '.github/workflows/ltm2-private-supervisor-portal.yml'
+      - 'tests/integration/haos_supervisor_portal_update.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ltm2-private-supervisor-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  portal-update:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feature/ltm2-g41-fictional-pair-marker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: requested
+        name: Require an explicit private rehearsal commit
+        shell: bash
+        run: |
+          if git log -1 --format=%B "${{ github.event.pull_request.head.sha }}" 2>/dev/null | grep -q '^\[supervisor-ci\]'; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            # A shallow PR checkout may contain only the merge commit.
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.head.sha }}"
+            if git log -1 --format=%B FETCH_HEAD | grep -q '^\[supervisor-ci\]'; then
+              echo 'enabled=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.requested.outputs.enabled == 'true'
+        with:
+          node-version: '24'
+      - name: Install and update Portal using a disposable Supervisor devcontainer
+        if: steps.requested.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          bash tests/integration/haos_supervisor_portal_update.sh --private-fictional "$bundle"
