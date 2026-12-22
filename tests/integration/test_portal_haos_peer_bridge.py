@@ -70,3 +70,35 @@ class PrivateBridgeTests(TestCase):
                 self.assertTrue(ready.wait(5))
                 client = bridge.desktop_once(desktop, mode, durable=(mode == "hello"))
                 bridge.check(server.result(5), client, status)
+
+    def test_paired_application_link_preserves_desktop_and_portal_socket_evidence(self):
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+        from scripts import ltm2_haos_peer_bridge as bridge
+
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        portal = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare(portal, desktop)
+        addresses = {PORTAL: "127.0.0.2", DESKTOP: "127.0.0.3"}
+        with socket.socket() as test_socket:
+            test_socket.bind((addresses[PORTAL], 0))
+            port = test_socket.getsockname()[1]
+        ready = Event()
+
+        def run_portal():
+            with bridge.portal_app_tls(portal, on_ready=ready.set) as (tls, link, binding, credential):
+                self.assertEqual(tls.local_pin(link, binding=binding, credential_id=credential), binding.portal_pin)
+                self.assertEqual(link.recv(4), b"test")
+                link.sendall(b"okay")
+
+        with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", port), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            other = pool.submit(run_portal)
+            self.assertTrue(ready.wait(5))
+            with bridge.desktop_app_tls(desktop) as (store, link, credential):
+                self.assertEqual(store.authorize_transport(link, credential).portal_pin, _metadata(portal)[0].portal_pin)
+                link.sendall(b"test")
+                self.assertEqual(link.recv(4), b"okay")
+            other.result(timeout=5)

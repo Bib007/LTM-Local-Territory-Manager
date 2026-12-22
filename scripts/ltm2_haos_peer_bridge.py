@@ -1,10 +1,14 @@
-"""HAOS-shaped two-app private candidate peer transport; never a sync writer."""
+"""HAOS-shaped two-app private candidate peer transport; no production sync."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from ipaddress import ip_address, ip_network
 import json
+import hmac
+import secrets
+from select import select
 from pathlib import Path
 import socket
 import sqlite3
@@ -18,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import ExtendedKeyUsageOID
 import h11
 
+from distrikt.app.peer_binding import DesktopPeerStore, LocalBinding, admin_message
+from distrikt.app.peer_deadlines import DeadlineBook as DesktopDeadlineBook
 from distrikt.app.desktop_outbox import delivery_config, journal_batch
 from portal.access_policy import require
 from portal.card_assignments import _pack
@@ -25,6 +31,7 @@ from portal.contract_version import V2
 from portal.peer_deadlines import DeadlineBook
 from portal.peer_listener import _reply, _validator
 from portal.peer_pairing import Binding, PairingRegistry
+from portal.peer_tls import BoundPortalTLS
 from portal.storage import _private, _safe_ancestors
 from scripts.ltm2_fictional_desktop_store import Store, open_fixture, provision
 from scripts.ltm2_fictional_exporter_hello import HELLO, _check_envelope, _frame, _paired_registry
@@ -83,7 +90,7 @@ def prepare(portal, desktop):
         ca, signer, bundle = _authority(folder, "haos-peer", now)
         dcert, dkey = _leaf(folder, "desktop", ca, signer, now, x509.DNSName(DESKTOP),
                              ExtendedKeyUsageOID.CLIENT_AUTH)
-        pcert, pkey = _leaf(folder, "portal", ca, signer, now, x509.DNSName(PORTAL),
+        pcert, pkey = _leaf(folder, "portal", ca, signer, now, (x509.DNSName(PORTAL), x509.IPAddress(ip_address("127.0.0.1"))),
                              ExtendedKeyUsageOID.SERVER_AUTH)
         with pair_trial(desktop_cert=dcert, desktop_key=dkey, portal_cert=pcert, portal_key=pkey) as (
                 store, registry, binding, credential):
@@ -107,7 +114,95 @@ def _tls(raw, server, folder, binding, local, remote, deadline):
                     _fixture_addresses=(local, remote, PORTAL))
 
 
-def portal_once(folder, *, idle_timeout=12):
+def _relay(listener, local, remote, deadline):
+    """Relay opaque TLS bytes for the one pinned Desktop transport."""
+    listener.settimeout(max(0.001, deadline - monotonic()))
+    desktop, address = listener.accept()
+    with desktop:
+        require(address[0] == "127.0.0.1" and monotonic() < deadline)
+        with socket.create_connection((remote, PORT), timeout=deadline - monotonic(),
+                                      source_address=(local, 0)) as portal:
+            peers = {desktop: portal, portal: desktop}
+            remaining_bytes = 512 * 1024
+            while peers:
+                remaining = deadline - monotonic()
+                require(remaining > 0)
+                ready, _, _ = select(list(peers), [], [], remaining)
+                require(ready)
+                for source in ready:
+                    target = peers[source]
+                    chunk = source.recv(16384)
+                    if not chunk:
+                        target.shutdown(socket.SHUT_WR)
+                        del peers[source]
+                        continue
+                    remaining_bytes -= len(chunk)
+                    require(remaining_bytes >= 0 and deadline > monotonic())
+                    target.settimeout(deadline - monotonic())
+                    target.sendall(chunk)
+
+
+@contextmanager
+def desktop_app_tls(folder):
+    """Use Desktop's existing TLS authorization over the fixed HAOS app link."""
+    folder = _paths(folder)
+    binding, credential = _metadata(folder)
+    local, remote = _address(DESKTOP), _address(PORTAL)
+    require(local != remote)
+    for name in ("app.key", "app.pem", "ca.pem"):
+        _private(folder / name)
+    # Ephemeral port pin for this connection only. Never opens a new trust
+    # boundary: the relay cannot see plaintext or mint either certificate.
+    with tempfile.TemporaryDirectory(prefix="d19-synthetic-haos-") as work, socket.socket() as listener:
+        base = Path(work)
+        path = base / "admin.key"
+        secret = secrets.token_bytes(32)
+        _write(path, secret)
+        desktop = DesktopPeerStore(base, admin_key_file=path, deadlines=DesktopDeadlineBook())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        local_binding = LocalBinding(binding.desktop_id, binding.portal_id, binding.epoch_id,
+            credential, binding.desktop_pin, binding.portal_pin, listener.getsockname()[1],
+            contract_version=V2)
+        nonce, expiry = desktop.prepare_admin()
+        proof = hmac.digest(secret, admin_message("pair", local_binding, nonce, expiry, None, None, None), "sha256")
+        desktop.provision(local_binding, nonce=nonce, deadline=expiry, signature=proof)
+        del proof, secret
+        deadline = monotonic() + 10
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pump = pool.submit(_relay, listener, local, remote, deadline)
+            with desktop.open_transport(credential, ca_file=folder / "ca.pem",
+                    cert_file=folder / "app.pem", key_file=folder / "app.key") as link:
+                yield desktop, link, credential
+            pump.result(timeout=max(0.01, deadline - monotonic()))
+
+
+@contextmanager
+def portal_app_tls(folder, *, on_ready=None, idle_timeout=8):
+    """Portal's bound TLS accepts only its paired peer on its internal app IP."""
+    folder = _paths(folder)
+    binding, credential = _metadata(folder)
+    local, remote = _address(PORTAL), _address(DESKTOP)
+    require(local != remote)
+    for name in ("app.key", "app.pem", "ca.pem"):
+        _private(folder / name)
+    tls = BoundPortalTLS(ca_file=folder / "ca.pem", cert_file=folder / "app.pem",
+                         key_file=folder / "app.key")
+    with socket.socket() as listener:
+        listener.bind((local, PORT))
+        listener.listen(1)
+        listener.settimeout(idle_timeout)
+        if on_ready is not None:
+            on_ready()
+        raw, address = listener.accept()
+        with raw:
+            require(address[0] == remote)
+            raw.settimeout(6)
+            with tls.wrap(raw, binding=binding, credential_id=credential) as link:
+                yield tls, link, binding, credential
+
+
+def portal_once(folder, *, idle_timeout=12, bound=False):
     """Listen only on the resolved local app address, never wildcard/Ingress."""
     folder = _paths(folder)
     binding, credential = _metadata(folder)
@@ -115,45 +210,58 @@ def portal_once(folder, *, idle_timeout=12):
     require(local != remote)
     # This is intentionally a disposable copy, not a persistent HAOS data
     # adapter. The shipped Portal runtime cannot adopt it as an active slot.
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ltm-portal-b08-") as work, socket.socket() as listener:
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ltm-portal-b08-") as work, ExitStack() as stack:
         path = Path(work) / "portal.sqlite3"
         _private(folder / "portal.sqlite3")
         _write(path, (folder / "portal.sqlite3").read_bytes())
         key = Ed25519PublicKey.from_public_bytes((folder / "admin.pub").read_bytes())
         registry = PairingRegistry(path, admin_public_key=key, deadlines=DeadlineBook())
         _paired_registry(registry, binding, credential)
-        listener.bind((local, PORT))
-        listener.listen(2)
-        listener.settimeout(idle_timeout)
-        print("peer_listening", flush=True)
-        raw, _ = listener.accept()
+        if bound:
+            tls, link, peer_binding, peer_credential = stack.enter_context(portal_app_tls(folder,
+                on_ready=lambda: print("peer_listening", flush=True), idle_timeout=idle_timeout))
+            require((peer_binding, peer_credential) == (binding, credential))
+            def authorized():
+                return registry.transport_binding(link,
+                    local_pin=tls.local_pin(link, binding=binding, credential_id=credential,
+                                            registry_now=registry.clock()), binding=binding) == credential
+            require(authorized())
+        else:
+            listener = stack.enter_context(socket.socket())
+            listener.bind((local, PORT))
+            listener.listen(2)
+            listener.settimeout(idle_timeout)
+            print("peer_listening", flush=True)
+            raw, _ = listener.accept()
+            link = stack.enter_context(_tls(raw, True, folder, binding, local, remote, monotonic() + 8))
         start = registry.clock()
         window = registry.deadlines.capture(start, int(start) + 8)
-        with _tls(raw, True, folder, binding, local, remote, monotonic() + 8) as link:
-            http = h11.Connection(h11.SERVER, max_incomplete_event_size=4096)
-            headers, request = _frame(link, http, h11.Request)
-            message = _check_envelope(request)
-            _paired_registry(registry, binding, credential)
-            require(headers.method == b"POST" and (message["endpoint"], message["installation_id"],
-                    message["peer_id"], message["security_epoch_id"]) ==
-                    (headers.target.decode(), *binding.identity()[:3]))
-            registry.deadlines.check(window, registry.clock())
-            if message["endpoint"] == HELLO:
-                status = 503
-                response = dict(contract_version=V2, request_id=message["request_id"],
-                    operation_id=message["operation_id"], endpoint=HELLO, status="rejected",
-                    error=dict(code="QUARANTINED", retryable=False, message="Peer request denied",
-                               correlation_id=str(uuid4())))
-                _validator(V2, definition="syncResponse").validate(response)
-            else:
-                status, response = 404, None
-            _reply(http, link, status, response)
-            checksum = sha256(request).hexdigest()
-            exporter = link.binding
+        http = h11.Connection(h11.SERVER, max_incomplete_event_size=4096)
+        headers, request = _frame(link, http, h11.Request)
+        message = _check_envelope(request)
+        _paired_registry(registry, binding, credential)
+        require(headers.method == b"POST" and (message["endpoint"], message["installation_id"],
+                message["peer_id"], message["security_epoch_id"]) ==
+                (headers.target.decode(), *binding.identity()[:3]))
+        registry.deadlines.check(window, registry.clock())
+        if message["endpoint"] == HELLO:
+            status = 503
+            response = dict(contract_version=V2, request_id=message["request_id"],
+                operation_id=message["operation_id"], endpoint=HELLO, status="rejected",
+                error=dict(code="QUARANTINED", retryable=False, message="Peer request denied",
+                           correlation_id=str(uuid4())))
+            _validator(V2, definition="syncResponse").validate(response)
+        else:
+            status, response = 404, None
+        if bound:
+            require(authorized())
+        _reply(http, link, status, response)
+        checksum = sha256(request).hexdigest()
+        exporter = None if bound else sha256(link.binding).hexdigest()
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             require(not any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
                             for table in ("d21_state", "assignments", "d21_inbox", "events")))
-        return dict(profile=PROFILE, status=status, digest=checksum, exporter=sha256(exporter).hexdigest(),
+        return dict(profile=PROFILE, status=status, digest=checksum, exporter=exporter,
                     portal_domain_writes=False)
 
 
@@ -207,12 +315,13 @@ def durable_hello(folder):
     return _journal_request(root, binding, "hello")
 
 
-def desktop_once(folder, mode, *, scratch_parent=None, durable=False):
+def desktop_once(folder, mode, *, scratch_parent=None, durable=False, bound=False):
     folder = _paths(folder)
     binding, _ = _metadata(folder)
     local, remote = _address(DESKTOP), _address(PORTAL)
     require(local != remote)
     endpoint = HELLO if mode == "hello" else "/v1/sync/exchange"
+    require(not bound or (durable and mode == "hello"))
     if durable:
         require(mode == "hello")
         message = durable_hello(folder)
@@ -225,8 +334,13 @@ def desktop_once(folder, mode, *, scratch_parent=None, durable=False):
     request = _pack(message)
     _check_envelope(request)
     deadline = monotonic() + 8
-    raw = socket.create_connection((remote, PORT), timeout=8, source_address=(local, 0))
-    with _tls(raw, False, folder, binding, local, remote, deadline) as link:
+    with ExitStack() as stack:
+        if bound:
+            desktop, link, credential = stack.enter_context(desktop_app_tls(folder))
+            desktop.authorize_transport(link, credential)
+        else:
+            raw = socket.create_connection((remote, PORT), timeout=8, source_address=(local, 0))
+            link = stack.enter_context(_tls(raw, False, folder, binding, local, remote, deadline))
         http = h11.Connection(h11.CLIENT)
         for event in (h11.Request(method=b"POST", target=endpoint.encode(), headers=[
                         (b"host", PORTAL.encode()), (b"content-length", str(len(request)).encode())]),
@@ -240,8 +354,10 @@ def desktop_once(folder, mode, *, scratch_parent=None, durable=False):
                     and all(data[k] == message[k] for k in ("request_id", "operation_id", "endpoint")))
         else:
             require(response.status_code == 404 and not payload)
+        if bound:
+            desktop.authorize_transport(link, credential)
         return dict(profile=PROFILE, status=response.status_code, digest=sha256(request).hexdigest(),
-                    exporter=sha256(link.binding).hexdigest())
+                    exporter=None if bound else sha256(link.binding).hexdigest())
 
 
 def check(a, b, status):

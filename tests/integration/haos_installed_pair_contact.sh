@@ -50,7 +50,7 @@ docker run --rm --network none "${opts[@]}" --user 10002:10002 --env PYTHONPATH=
   -m scripts.ltm2_haos_peer_bridge --private-fictional prepare-journal "$peer"
 docker run -d --name "$tag-d" --network "$network" --ip 172.30.32.11 \
   --network-alias local-ltm-desktop-fixture-beta1 "${opts[@]}" --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
-  --mount "$desktop_mount" "$desktop_image" >/dev/null
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --mount "$desktop_mount" "$desktop_image" >/dev/null
 
 docker run -d --name "$tag-p" --network "$network" --ip 172.30.32.12 \
   --network-alias local-ltm-portal-fixture-beta1 "${opts[@]}" \

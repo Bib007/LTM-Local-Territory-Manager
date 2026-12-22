@@ -57,7 +57,7 @@ def peer_probe(capsule):
             from scripts.ltm2_haos_peer_bridge import desktop_once, PROFILE
             from distrikt.app.desktop_outbox import OutboxQuarantined
             try:
-                observation = desktop_once(capsule, "hello", durable=True)
+                observation = desktop_once(capsule, "hello", durable=True, bound=True)
             except (LocalOutboxQuarantined, OutboxQuarantined):
                 return "unverified"
             if observation["profile"] == PROFILE and observation["status"] == 503:

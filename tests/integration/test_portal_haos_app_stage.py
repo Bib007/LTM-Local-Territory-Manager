@@ -73,7 +73,7 @@ class PrivatePortalAppTests(TestCase):
         with patch("scripts.ltm2_haos_peer_bridge.portal_once") as peer, patch(
                 "scripts.ltm2_haos_portal_app.run_trial") as browser:
             self.assertEqual(serve(options_path=self.options, peer_dir=self.trust), "peer_finished")
-            peer.assert_called_once_with(self.trust, idle_timeout=30)
+            peer.assert_called_once_with(self.trust, idle_timeout=30, bound=True)
             browser.assert_not_called()
 
     def test_provisioned_runtime_serves_loopback_at_exact_origin_and_clears_handoff(self):

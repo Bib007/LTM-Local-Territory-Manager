@@ -62,7 +62,7 @@ def serve(*, options_path=OPTIONS, trust_dir=TRUST, bundle_path=BUNDLE, handoff=
         return "disabled"
     if origin == PEER_PROFILE:
         from scripts.ltm2_haos_peer_bridge import portal_once
-        portal_once(peer_dir, idle_timeout=30)
+        portal_once(peer_dir, idle_timeout=30, bound=True)
         return "peer_finished"
     credentials = _credentials(trust_dir)
     for path in credentials.values():
