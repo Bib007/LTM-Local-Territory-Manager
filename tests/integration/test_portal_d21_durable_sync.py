@@ -2381,7 +2381,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def test_d66_paired_v2_passkey_and_card_synthetic_ib_loopback_tls(self):
         self._paired_v2_loopback_tls(synthetic_ib_display=True)
 
-    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False):
+    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False, delivered_source=None,
+                                desktop_write=nullcontext, portal_write=nullcontext):
         import time
 
         from cryptography.hazmat.primitives import serialization
@@ -2391,14 +2392,18 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         from scripts.ltm2_v2_loopback import prepare_listener, trial_server
         from test_portal_private_https_preflight import FixtureCA, issue
 
-        self.stage(self.digital,digital=True)
-        if synthetic_ib_display:
-            from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
+        if delivered_source is None:
+            self.stage(self.digital,digital=True)
+            if synthetic_ib_display:
+                from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
 
-            provision_trial_invitation(self.store, self.session().account_id)
-            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
-        source = self.witness()
-        self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
+                provision_trial_invitation(self.store, self.session().account_id)
+                self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
+            source = self.witness()
+            self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
+        else:
+            self.assertFalse(synthetic_ib_display)
+            source = delivered_source
         listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
         listener.bind(("127.0.0.1",0))
         listener.listen(64)
@@ -2423,8 +2428,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         launch = dict(env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(home/".local/share")},
                       args=[f"--host-resolver-rules=MAP {PRIVATE_FIXTURE_RP} 127.0.0.1","--no-proxy-server"])
 
-        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
-                                      origin=origin) as channel:
+        with portal_write(), _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                                      origin=origin) as channel:
             wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks,
                                             synthetic_ib_display=synthetic_ib_display)
             descriptor = wire.descriptor()
@@ -2452,8 +2457,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 server.run()
                 job.result(timeout=30)
 
-        receipt = adopt_portal_poll(*self.d23_poll(source))
+        with portal_write():
+            acknowledgment = self.d23_poll(source)
+        with desktop_write():
+            receipt = adopt_portal_poll(*acknowledgment)
         self.assert_portal_return_saved_in_desktop(receipt)
+        return receipt
 
     def test_d66_owned_writer_cohorts_ingress_replay_and_domain(self):
         # Rehearse the transaction boundary, not a browser or WebAuthn login.

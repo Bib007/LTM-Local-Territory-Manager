@@ -43,5 +43,6 @@ jobs:
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$B62_BROWSER_BUNDLE"
           export LTM_G41_PACKAGED_BUNDLE="$B62_BROWSER_BUNDLE"
           python -m playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends libnss3-tools
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/ltm-g41.XXXXXXXX")"
           python -m unittest discover -s tests/integration -p 'test_portal_g41_paired_marker.py' -v

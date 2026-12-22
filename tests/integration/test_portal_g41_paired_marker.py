@@ -333,12 +333,11 @@ class PairedMarkerTests(unittest.TestCase):
         # launched in the dedicated package process below.
         if portal_stage:
             if os.environ.get("B62_BROWSER_BUNDLE"):
-                receipt = self.f._paired_v2_browser(
+                self.f._paired_v2_loopback_tls(
                     desktop_write=self.mark_desktop, portal_write=self.mark_portal,
-                    delivered_source=source, frontend=Path(portal_stage) / "portal/frontend")
-                self.f.assert_portal_return_saved_in_desktop(receipt)
+                    delivered_source=source)
                 self.assertEqual(self.ask("verify", self.guards()), 200)
-                print("Staged Portal Chromium return verified in Desktop")
+                print("Staged Portal HTTPS Chromium return verified in Desktop")
             else:
                 self.assert_return_reaches_desktop(source)
 
@@ -372,5 +371,5 @@ class PairedMarkerTests(unittest.TestCase):
         self.assertIn("test_packaged_desktop_writer_sends_a_committed_card_to_portal", result.stderr)
         self.assertIn("... ok", result.stderr)
         if os.environ.get("B62_BROWSER_BUNDLE"):
-            self.assertIn("Staged Portal Chromium return verified in Desktop", result.stdout)
-            print("Staged Portal Chromium return verified in Desktop", flush=True)
+            self.assertIn("Staged Portal HTTPS Chromium return verified in Desktop", result.stdout)
+            print("Staged Portal HTTPS Chromium return verified in Desktop", flush=True)
