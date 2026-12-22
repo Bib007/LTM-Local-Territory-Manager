@@ -42,14 +42,17 @@ from scripts.ltm2_v2_fictional_pair import pair_trial
 
 PORTAL = "local-ltm-portal-fixture-beta1"
 DESKTOP = "local-ltm-desktop-fixture-beta1"
+CHANNEL_PORTAL = "a688c396-ltm-portal-fixture-preview"
+CHANNEL_DESKTOP = "9e5a50d1-distrikt-beta"
 PORT = 9243
 NETWORK = ip_network("172.30.32.0/23")
 PROFILE = "ltm-2.0-fictional-haos-peer-1"
+CHANNEL_PROFILE = "ltm-2.0-fictional-existing-channel-peer-1"
 _RESERVED = ("172.30.32.1", "172.30.32.2", "172.30.32.3")
 
 
 def _address(host, lookup=socket.getaddrinfo):
-    require(host in (PORTAL, DESKTOP))
+    require(host in (PORTAL, DESKTOP, CHANNEL_PORTAL, CHANNEL_DESKTOP))
     values = {row[4][0] for row in lookup(host, PORT, socket.AF_INET, socket.SOCK_STREAM)}
     require(len(values) == 1)
     addr = ip_address(values.pop())
@@ -65,12 +68,12 @@ def _paths(folder):
     return folder
 
 
-def _metadata(folder):
+def _metadata(folder, *, channel=False):
     folder = _paths(folder)
     path = folder / "peer.json"
     _private(path)
     data = json.loads(path.read_bytes())
-    require(set(data) == {"profile", "binding", "credential"} and data["profile"] == PROFILE)
+    require(set(data) == {"profile", "binding", "credential"} and data["profile"] == (CHANNEL_PROFILE if channel else PROFILE))
     return Binding(**data["binding"]).checked(), data["credential"]
 
 
@@ -80,7 +83,7 @@ def _write(path, raw):
         file.write(raw)
 
 
-def prepare(portal, desktop):
+def prepare(portal, desktop, *, channel=False):
     """Provision exclusively fictional offline CI artifacts, one key per app."""
     portal, desktop = _paths(portal), _paths(desktop)
     require(portal != desktop and not any(portal.iterdir()) and not any(desktop.iterdir()))
@@ -88,9 +91,10 @@ def prepare(portal, desktop):
         folder = Path(work)
         now = datetime.now(timezone.utc)
         ca, signer, bundle = _authority(folder, "haos-peer", now)
-        dcert, dkey = _leaf(folder, "desktop", ca, signer, now, x509.DNSName(DESKTOP),
+        portal_alias, desktop_alias = (CHANNEL_PORTAL, CHANNEL_DESKTOP) if channel else (PORTAL, DESKTOP)
+        dcert, dkey = _leaf(folder, "desktop", ca, signer, now, x509.DNSName(desktop_alias),
                              ExtendedKeyUsageOID.CLIENT_AUTH)
-        pcert, pkey = _leaf(folder, "portal", ca, signer, now, (x509.DNSName(PORTAL), x509.IPAddress(ip_address("127.0.0.1"))),
+        pcert, pkey = _leaf(folder, "portal", ca, signer, now, (x509.DNSName(portal_alias), x509.IPAddress(ip_address("127.0.0.1"))),
                              ExtendedKeyUsageOID.SERVER_AUTH)
         with pair_trial(desktop_cert=dcert, desktop_key=dkey, portal_cert=pcert, portal_key=pkey) as (
                 store, registry, binding, credential):
@@ -101,7 +105,7 @@ def prepare(portal, desktop):
             for target, cert, private in ((portal, pcert, pkey), (desktop, dcert, dkey)):
                 for name, origin in (("app.pem", cert), ("app.key", private), ("ca.pem", bundle)):
                     _write(target / name, origin.read_bytes())
-                _write(target / "peer.json", _pack(dict(profile=PROFILE, binding=vars(binding),
+                _write(target / "peer.json", _pack(dict(profile=CHANNEL_PROFILE if channel else PROFILE, binding=vars(binding),
                                                         credential=credential)))
 
 
@@ -143,11 +147,11 @@ def _relay(listener, local, remote, deadline):
 
 
 @contextmanager
-def desktop_app_tls(folder):
+def desktop_app_tls(folder, *, channel=False):
     """Use Desktop's existing TLS authorization over the fixed HAOS app link."""
     folder = _paths(folder)
-    binding, credential = _metadata(folder)
-    local, remote = _address(DESKTOP), _address(PORTAL)
+    binding, credential = _metadata(folder, channel=channel)
+    local, remote = _address(CHANNEL_DESKTOP if channel else DESKTOP), _address(CHANNEL_PORTAL if channel else PORTAL)
     require(local != remote)
     for name in ("app.key", "app.pem", "ca.pem"):
         _private(folder / name)
@@ -178,11 +182,11 @@ def desktop_app_tls(folder):
 
 
 @contextmanager
-def portal_app_tls(folder, *, on_ready=None, idle_timeout=8):
+def portal_app_tls(folder, *, on_ready=None, idle_timeout=8, channel=False):
     """Portal's bound TLS accepts only its paired peer on its internal app IP."""
     folder = _paths(folder)
-    binding, credential = _metadata(folder)
-    local, remote = _address(PORTAL), _address(DESKTOP)
+    binding, credential = _metadata(folder, channel=channel)
+    local, remote = _address(CHANNEL_PORTAL if channel else PORTAL), _address(CHANNEL_DESKTOP if channel else DESKTOP)
     require(local != remote)
     for name in ("app.key", "app.pem", "ca.pem"):
         _private(folder / name)
@@ -321,12 +325,11 @@ def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt
             return adopt_portal_poll(poll, response, read_receipt())
 
 
-def portal_once(folder, *, idle_timeout=12, bound=False):
+def portal_once(folder, *, idle_timeout=12, bound=False, channel=False):
     """Listen only on the resolved local app address, never wildcard/Ingress."""
     folder = _paths(folder)
-    binding, credential = _metadata(folder)
-    local, remote = _address(PORTAL), _address(DESKTOP)
-    require(local != remote)
+    require(not channel or bound)
+    binding, credential = _metadata(folder, channel=channel)
     # This is intentionally a disposable copy, not a persistent HAOS data
     # adapter. The shipped Portal runtime cannot adopt it as an active slot.
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="ltm-portal-b08-") as work, ExitStack() as stack:
@@ -338,7 +341,7 @@ def portal_once(folder, *, idle_timeout=12, bound=False):
         _paired_registry(registry, binding, credential)
         if bound:
             tls, link, peer_binding, peer_credential = stack.enter_context(portal_app_tls(folder,
-                on_ready=lambda: print("peer_listening", flush=True), idle_timeout=idle_timeout))
+                on_ready=lambda: print("peer_listening", flush=True), idle_timeout=idle_timeout, channel=channel))
             require((peer_binding, peer_credential) == (binding, credential))
             def authorized():
                 return registry.transport_binding(link,
@@ -346,6 +349,8 @@ def portal_once(folder, *, idle_timeout=12, bound=False):
                                             registry_now=registry.clock()), binding=binding) == credential
             require(authorized())
         else:
+            local, remote = _address(PORTAL), _address(DESKTOP)
+            require(local != remote)
             listener = stack.enter_context(socket.socket())
             listener.bind((local, PORT))
             listener.listen(2)
@@ -380,7 +385,7 @@ def portal_once(folder, *, idle_timeout=12, bound=False):
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             require(not any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
                             for table in ("d21_state", "assignments", "d21_inbox", "events")))
-        return dict(profile=PROFILE, status=status, digest=checksum, exporter=exporter,
+        return dict(profile=CHANNEL_PROFILE if channel else PROFILE, status=status, digest=checksum, exporter=exporter,
                     portal_domain_writes=False)
 
 
@@ -398,10 +403,10 @@ def _seed_desktop_journal(root, binding):
                                                    paper_removed=True, auth_revision=None)
 
 
-def prepare_journal(folder):
+def prepare_journal(folder, *, channel=False):
     """Prepare a fresh durable Desktop journal offline; never repair or adopt data."""
     folder = _paths(folder)
-    binding, _ = _metadata(folder)
+    binding, _ = _metadata(folder, channel=channel)
     root = folder / "journal"
     require(not root.exists() and not root.is_symlink())
     _seed_desktop_journal(root, binding)
@@ -425,25 +430,24 @@ def _journal_request(root, binding, mode):
             return message
 
 
-def durable_hello(folder):
+def durable_hello(folder, *, channel=False):
     """Build a HELLO from the same sealed app journal across process restarts."""
     folder = _paths(folder)
-    binding, _ = _metadata(folder)
+    binding, _ = _metadata(folder, channel=channel)
     root = folder / "journal"
     _private(root, directory=True)
     return _journal_request(root, binding, "hello")
 
 
-def desktop_once(folder, mode, *, scratch_parent=None, durable=False, bound=False):
+def desktop_once(folder, mode, *, scratch_parent=None, durable=False, bound=False, channel=False):
     folder = _paths(folder)
-    binding, _ = _metadata(folder)
-    local, remote = _address(DESKTOP), _address(PORTAL)
-    require(local != remote)
+    require(not channel or bound)
+    binding, _ = _metadata(folder, channel=channel)
     endpoint = HELLO if mode == "hello" else "/v1/sync/exchange"
     require(not bound or (durable and mode == "hello"))
     if durable:
         require(mode == "hello")
-        message = durable_hello(folder)
+        message = durable_hello(folder, channel=channel)
     else:
         # Legacy, disposable protocol probe only; the HAOS app uses the sealed journal.
         with tempfile.TemporaryDirectory(dir=scratch_parent) as work:
@@ -455,9 +459,11 @@ def desktop_once(folder, mode, *, scratch_parent=None, durable=False, bound=Fals
     deadline = monotonic() + 8
     with ExitStack() as stack:
         if bound:
-            desktop, link, credential = stack.enter_context(desktop_app_tls(folder))
+            desktop, link, credential = stack.enter_context(desktop_app_tls(folder, channel=channel))
             desktop.authorize_transport(link, credential)
         else:
+            local, remote = _address(DESKTOP), _address(PORTAL)
+            require(local != remote)
             raw = socket.create_connection((remote, PORT), timeout=8, source_address=(local, 0))
             link = stack.enter_context(_tls(raw, False, folder, binding, local, remote, deadline))
         http = h11.Connection(h11.CLIENT)
@@ -475,8 +481,19 @@ def desktop_once(folder, mode, *, scratch_parent=None, durable=False, bound=Fals
             require(response.status_code == 404 and not payload)
         if bound:
             desktop.authorize_transport(link, credential)
-        return dict(profile=PROFILE, status=response.status_code, digest=sha256(request).hexdigest(),
+        return dict(profile=CHANNEL_PROFILE if channel else PROFILE, status=response.status_code, digest=sha256(request).hexdigest(),
                     exporter=None if bound else sha256(link.binding).hexdigest())
+
+
+def channel_probe(capsule):
+    """F31 can distinguish its authenticated peer from mere reachability."""
+    try:
+        observation = desktop_once(capsule, "hello", durable=True, bound=True, channel=True)
+        if observation.get("profile") == CHANNEL_PROFILE and observation.get("status") == 503:
+            return "fixture_quarantined"
+    except (OSError, ValueError, ImportError, KeyError, TypeError):
+        pass
+    return "unverified"
 
 
 def check(a, b, status):
@@ -488,17 +505,19 @@ def check(a, b, status):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--private-fictional", action="store_true", required=True)
+    parser.add_argument("--existing-channel", action="store_true")
     parser.add_argument("role", choices=("prepare", "prepare-journal", "portal", "desktop", "check"))
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--mode", choices=("hello", "write"), default="hello")
     args = parser.parse_args()
     if args.role == "prepare":
-        prepare(*args.paths)
+        prepare(*args.paths, channel=args.existing_channel)
     elif args.role == "prepare-journal":
-        prepare_journal(*args.paths)
+        prepare_journal(*args.paths, channel=args.existing_channel)
     elif args.role == "check":
         check(*(json.loads(path.read_text().splitlines()[-1]) for path in args.paths),
               status=503 if args.mode == "hello" else 404)
     else:
-        print(json.dumps(portal_once(*args.paths) if args.role == "portal" else
-                         desktop_once(*args.paths, mode=args.mode), sort_keys=True))
+        print(json.dumps(portal_once(*args.paths, bound=args.existing_channel, channel=args.existing_channel) if args.role == "portal" else
+                         desktop_once(*args.paths, mode=args.mode, durable=args.existing_channel,
+                                      bound=args.existing_channel, channel=args.existing_channel), sort_keys=True))

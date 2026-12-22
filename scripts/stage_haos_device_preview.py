@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 
 from scripts import stage_haos_preview as preview
-from scripts.stage_ltm2_candidate import members
+from scripts.stage_ltm2_candidate import V2_EXTRA, members
 
 VERSION = "0.1.2"
 SLUG = "ltm_portal_fixture_preview"
@@ -38,7 +38,7 @@ LAUNCHER_FILES = (
 )
 
 
-def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=None, public_tunnel=False):
+def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=None, public_tunnel=False, paired_connection=False):
     revision = preview.git("rev-parse", "HEAD").decode("ascii").strip()
     if revision != expected_revision:
         raise ValueError("The source checkout must match the pinned commit")
@@ -47,8 +47,11 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
     if not 1 <= len(payload) <= BUNDLE_LIMIT or sha256(payload).hexdigest() != expected_bundle_sha256:
         raise ValueError("Provide the matching browser bundle from the exact source")
     version = PUBLIC_VERSION if public_tunnel else VERSION
-    paths = [path for path in members(revision, top=LAUNCHER_FILES + (PUBLIC_FILES if public_tunnel else ()))
-             if path.startswith(("portal/", "scripts/", "shared/contracts/"))]
+    if paired_connection and not public_tunnel:
+        raise ValueError("The paired connection candidate requires the existing beta Portal identity")
+    top = LAUNCHER_FILES + (PUBLIC_FILES if public_tunnel else ()) + (V2_EXTRA if paired_connection else ())
+    prefixes = ("portal/", "scripts/", "shared/contracts/") + (("distrikt/app/",) if paired_connection else ())
+    paths = [path for path in members(revision, top=top) if path.startswith(prefixes)]
     with tempfile.TemporaryDirectory(prefix="ltm-haos-device-work-", dir=output_parent) as work:
         app = preview.stage(output_parent=work)
         manifest = json.loads((app / "config.json").read_text())
@@ -77,11 +80,15 @@ COPY scripts/ scripts/
 COPY shared/ shared/
 COPY content.mjs /opt/ltm/content.mjs
 ENV LTM_PRIVATE_DEVICE_PREVIEW=1
-""" + (CLOUDFLARED_DOCKER if public_tunnel else ""))
+""" + (CLOUDFLARED_DOCKER if public_tunnel else "") + ("""
+COPY distrikt/app/ distrikt/app/
+ENV PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
+""" if paired_connection else ""))
         (app / "stage.json").write_text(json.dumps({
             "source_revision": revision, "browser_bundle_sha256": expected_bundle_sha256,
             "app_slug": SLUG, "version": version, "fictional_only": True, "publishable": False,
             "private_login_default": False, "host_port_default": None,
+            **({"paired_probe_only": True, "paired_writes_default": False} if paired_connection else {}),
             **({"public_tunnel_default": False, "connector_version": "2026.12.2"} if public_tunnel else {}),
         }, indent=2) + "\n")
         parent = Path(tempfile.mkdtemp(prefix="ltm-haos-device-preview-", dir=output_parent))
@@ -96,6 +103,8 @@ if __name__ == "__main__":
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--public-tunnel", action="store_true",
                         help="Stage the disabled-by-default fictional public tunnel option")
+    parser.add_argument("--paired-connection", action="store_true",
+                        help="Stage the local, provisioned, read-only peer check; never publish")
     parser.add_argument("--expected-revision", required=True)
     parser.add_argument("--expected-bundle-sha256", required=True)
     args = vars(parser.parse_args())

@@ -10,6 +10,11 @@ import shutil
 import subprocess
 import tarfile
 
+if __package__:
+    from .stage_ltm2_candidate import V2_EXTRA, members
+else:
+    from stage_ltm2_candidate import V2_EXTRA, members
+
 ROOT = Path(__file__).resolve().parents[1]
 FROZEN = "188bc0d6fe06d0f57c3c76773da1f2433ae828c5"
 VERSION = "2.0.0-beta.1"
@@ -23,7 +28,7 @@ def git(*args):
     return subprocess.check_output(("git", *args), cwd=ROOT, timeout=40)
 
 
-def stage(commit, output):
+def stage(commit, output, *, paired_connection=False):
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or git("rev-parse", commit).decode().strip() != commit:
         raise ValueError("Use exact 40-character candidate commit")
     old = git("show", FROZEN + ":distrikt/config.yaml").decode()
@@ -37,7 +42,9 @@ def stage(commit, output):
         app.mkdir(mode=0o700)
         files = [f"distrikt/{name}" for name in (*PARTS, *FILES[1:])]
         files += [f"{CANDIDATE_DIR}/{name}" for name in ("run.sh", "upgrade_entry.py")]
-        archive = git("archive", "--format=tar", commit, *files)
+        extras = {path for path in members(commit, top=V2_EXTRA + ("portal/requirements.txt",))
+                  if path.startswith(("portal/", "scripts/", "shared/contracts/"))} if paired_connection else set()
+        archive = git("archive", "--format=tar", commit, *files, *sorted(extras))
         with tarfile.open(fileobj=io.BytesIO(archive)) as entries:
             for item in entries:
                 member = Path(item.name)
@@ -51,6 +58,8 @@ def stage(commit, output):
                     dest = output / member
                 elif member.parent.as_posix() == CANDIDATE_DIR:
                     dest = app / member.name
+                elif member.as_posix() in extras:
+                    dest = app / member
                 else:
                     raise ValueError("Unexpected upgrade source")
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -77,6 +86,14 @@ COPY app ./app
 COPY templates ./templates
 COPY run.sh upgrade_entry.py source-commit.txt ./
 RUN chmod 0555 run.sh
+""" + ("""
+COPY scripts ./scripts
+COPY portal ./portal
+COPY shared ./shared
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt && python -m pip check
+COPY app ./distrikt/app
+ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
+""" if paired_connection else "") + """
 USER 10002:10002
 CMD ["/opt/distrikt/run.sh"]
 """)
@@ -88,6 +105,7 @@ CMD ["/opt/distrikt/run.sh"]
         manifest = {"fictional_only": True, "publishable": False, "source_revision": commit,
                     "legacy_revision": FROZEN, "data_path": "/data/distrikt-beta",
                     "slug": "distrikt_beta", "version": VERSION,
+                    **({"paired_probe_only": True, "paired_writes_default": False} if paired_connection else {}),
                     "files": {p.relative_to(output).as_posix(): sha256(p.read_bytes()).hexdigest()
                               for p in sorted(output.rglob("*")) if p.is_file()}}
         (output / "offline-stage.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -102,5 +120,7 @@ if __name__ == "__main__":
     cli.add_argument("--private-fictional", action="store_true", required=True)
     cli.add_argument("--commit", required=True)
     cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--paired-connection", action="store_true",
+                     help="Stage the local, provisioned, read-only peer check; never publish")
     opts = cli.parse_args()
-    print(stage(opts.commit, opts.output))
+    print(stage(opts.commit, opts.output, paired_connection=opts.paired_connection))

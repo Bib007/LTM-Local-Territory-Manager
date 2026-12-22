@@ -157,7 +157,8 @@ def _stop_device_login(process):
             process.wait()
 
 
-def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False):
+def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
+                       paired_connection=False):
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -167,7 +168,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
-            process = None
+            process = peer_process = None
             try:
                 child = None
                 if not rehearsal:
@@ -179,11 +180,17 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
+                if (not rehearsal and paired_connection
+                        and (Path("/config/fictional-peer") / "peer.json").is_file()):
+                    peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
+                        "--private-fictional", "--existing-channel", "portal", "/config/fictional-peer"],
+                        stdin=subprocess.DEVNULL)
                 yield
             finally:
                 app.state.path = None
-                if process is not None:
-                    _stop_device_login(process)
+                for child_process in (peer_process, process):
+                    if child_process is not None:
+                        _stop_device_login(child_process)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   debug=False, redirect_slashes=False)
@@ -280,7 +287,9 @@ if __name__ == "__main__":
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(
-        create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta), host="0.0.0.0", port=PORT, workers=1, reload=False,
+        create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
+            paired_connection=os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"),
+        host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
     ))

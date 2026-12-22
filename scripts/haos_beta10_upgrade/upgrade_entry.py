@@ -72,7 +72,12 @@ def launch(volume, *, port=8788):
     with closing(lock), closing(Store(root)) as store, Server(("127.0.0.1", port), store,
                                                             access_host="127.0.0.1") as server:
         server.update_checker.fetcher = lambda: []
-        # No HA API, scheduled fetching or sharing worker, and no F31 adapter.
+        # No HA API, scheduled fetching or sharing worker. The opt-in F31
+        # fixture uses its own journal, never this restored Beta profile.
+        if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1":
+            capsule = volume / "ltm-desktop-peer-fictional-beta1"
+            from scripts.ltm2_haos_peer_bridge import channel_probe
+            server.portal_transport_probe = lambda: channel_probe(capsule)
         def stop(*_):
             threading.Thread(target=server.shutdown, daemon=True).start()
 

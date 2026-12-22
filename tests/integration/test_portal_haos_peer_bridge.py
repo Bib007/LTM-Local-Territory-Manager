@@ -72,6 +72,32 @@ class PrivateBridgeTests(TestCase):
                 client = bridge.desktop_once(desktop, mode, durable=(mode == "hello"))
                 bridge.check(server.result(5), client, status)
 
+    def test_existing_channel_capsules_only_report_authenticated_quarantine(self):
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+        from scripts import ltm2_haos_peer_bridge as bridge
+
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        portal = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare(portal, desktop, channel=True)
+        bridge.prepare_journal(desktop, channel=True)
+        with self.assertRaises(AccessDenied):
+            _metadata(portal)
+        self.assertEqual(_metadata(portal, channel=True), _metadata(desktop, channel=True))
+        hosts = {bridge.CHANNEL_PORTAL: "127.0.0.2", bridge.CHANNEL_DESKTOP: "127.0.0.3"}
+        with socket.socket() as test_socket:
+            test_socket.bind((hosts[bridge.CHANNEL_PORTAL], 0))
+            port = test_socket.getsockname()[1]
+        ready = Event()
+        with patch.object(bridge, "_address", hosts.__getitem__), patch.object(bridge, "PORT", port), \
+                patch.object(bridge, "print", lambda *_a, **_kw: ready.set(), create=True), ThreadPoolExecutor(1) as pool:
+            receiver = pool.submit(bridge.portal_once, portal, bound=True, channel=True)
+            self.assertTrue(ready.wait(5))
+            self.assertEqual(bridge.channel_probe(desktop), "fixture_quarantined")
+            self.assertFalse(receiver.result(timeout=5)["portal_domain_writes"])
+
     def test_paired_application_link_preserves_desktop_and_portal_socket_evidence(self):
         import socket
         from concurrent.futures import ThreadPoolExecutor
