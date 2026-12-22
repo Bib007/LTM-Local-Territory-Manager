@@ -7,12 +7,14 @@ from hashlib import sha256
 from ipaddress import ip_address, ip_network
 import json
 import hmac
+import os
 import secrets
 from select import select
 from pathlib import Path
 import socket
 import sqlite3
 import tempfile
+from threading import Event
 from time import monotonic
 from uuid import uuid4
 
@@ -182,7 +184,17 @@ def desktop_app_tls(folder, *, channel=False):
 
 
 @contextmanager
-def portal_app_tls(folder, *, on_ready=None, idle_timeout=8, channel=False):
+def _portal_listener(local, idle_timeout):
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((local, PORT))
+        listener.listen(1)
+        listener.settimeout(idle_timeout)
+        yield listener
+
+
+@contextmanager
+def portal_app_tls(folder, *, on_ready=None, idle_timeout=8, channel=False, _listener=None):
     """Portal's bound TLS accepts only its paired peer on its internal app IP."""
     folder = _paths(folder)
     binding, credential = _metadata(folder, channel=channel)
@@ -192,11 +204,13 @@ def portal_app_tls(folder, *, on_ready=None, idle_timeout=8, channel=False):
         _private(folder / name)
     tls = BoundPortalTLS(ca_file=folder / "ca.pem", cert_file=folder / "app.pem",
                          key_file=folder / "app.key")
-    with socket.socket() as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((local, PORT))
-        listener.listen(1)
-        listener.settimeout(idle_timeout)
+    with ExitStack() as stack:
+        if _listener is None:
+            listener = stack.enter_context(_portal_listener(local, idle_timeout))
+        else:
+            require(channel and type(_listener) is socket.socket and _listener.getsockname() == (local, PORT)
+                    and _listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1)
+            listener = _listener
         if on_ready is not None:
             on_ready()
         raw, address = listener.accept()
@@ -325,10 +339,10 @@ def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt
             return adopt_portal_poll(poll, response, read_receipt())
 
 
-def portal_once(folder, *, idle_timeout=12, bound=False, channel=False):
+def portal_once(folder, *, idle_timeout=12, bound=False, channel=False, on_ready=None, _listener=None):
     """Listen only on the resolved local app address, never wildcard/Ingress."""
     folder = _paths(folder)
-    require(not channel or bound)
+    require((not channel or bound) and (_listener is None or channel))
     binding, credential = _metadata(folder, channel=channel)
     # This is intentionally a disposable copy, not a persistent HAOS data
     # adapter. The shipped Portal runtime cannot adopt it as an active slot.
@@ -341,7 +355,8 @@ def portal_once(folder, *, idle_timeout=12, bound=False, channel=False):
         _paired_registry(registry, binding, credential)
         if bound:
             tls, link, peer_binding, peer_credential = stack.enter_context(portal_app_tls(folder,
-                on_ready=lambda: print("peer_listening", flush=True), idle_timeout=idle_timeout, channel=channel))
+                on_ready=on_ready if on_ready is not None else lambda: print("peer_listening", flush=True),
+                idle_timeout=idle_timeout, channel=channel, _listener=_listener))
             require((peer_binding, peer_credential) == (binding, credential))
             def authorized():
                 return registry.transport_binding(link,
@@ -387,6 +402,33 @@ def portal_once(folder, *, idle_timeout=12, bound=False, channel=False):
                             for table in ("d21_state", "assignments", "d21_inbox", "events")))
         return dict(profile=CHANNEL_PROFILE if channel else PROFILE, status=status, digest=checksum, exporter=exporter,
                     portal_domain_writes=False)
+
+
+def serve_existing_channel(folder, *, stop=None, on_ready=None):
+    """Keep the existing private HAOS peer contact available across restarts.
+
+    Each accepted connection reopens the existing isolated certificate/capsule
+    and performs a new bound HELLO. This does not open a write path or latch
+    a successful contact as authorization.
+    """
+    require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1")
+    folder = _paths(folder)
+    _metadata(folder, channel=True)
+    for name in ("app.key", "app.pem", "ca.pem", "admin.pub", "portal.sqlite3"):
+        _private(folder / name)
+    stop = Event() if stop is None else stop
+    ready = on_ready if on_ready is not None else lambda: None
+    local, remote = _address(CHANNEL_PORTAL), _address(CHANNEL_DESKTOP)
+    require(local != remote)
+    with _portal_listener(local, 2) as listener:
+        while not stop.is_set():
+            try:
+                portal_once(folder, bound=True, channel=True, on_ready=ready, _listener=listener)
+            except (OSError, ValueError, h11.ProtocolError):
+                # An idle or interrupted connection is not authority.
+                # Preserve the listener, but rebuild the session every time.
+                if stop.wait(.25):
+                    break
 
 
 def _seed_desktop_journal(root, binding):
@@ -506,7 +548,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--private-fictional", action="store_true", required=True)
     parser.add_argument("--existing-channel", action="store_true")
-    parser.add_argument("role", choices=("prepare", "prepare-journal", "portal", "desktop", "check"))
+    parser.add_argument("role", choices=("prepare", "prepare-journal", "portal", "portal-service", "desktop", "check"))
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--mode", choices=("hello", "write"), default="hello")
     args = parser.parse_args()
@@ -514,6 +556,9 @@ if __name__ == "__main__":
         prepare(*args.paths, channel=args.existing_channel)
     elif args.role == "prepare-journal":
         prepare_journal(*args.paths, channel=args.existing_channel)
+    elif args.role == "portal-service":
+        require(args.existing_channel and len(args.paths) == 1 and args.mode == "hello")
+        serve_existing_channel(args.paths[0])
     elif args.role == "check":
         check(*(json.loads(path.read_text().splitlines()[-1]) for path in args.paths),
               status=503 if args.mode == "hello" else 404)

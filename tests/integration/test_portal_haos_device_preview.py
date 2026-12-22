@@ -62,4 +62,4 @@ class DevicePreviewTests(unittest.TestCase):
             self.assertEqual(popen.call_count, 2)
             self.assertEqual(popen.call_args_list[0].args[0][-1], "portal.container.haos_public_beta_tunnel")
             self.assertEqual(popen.call_args_list[1].args[0][-4:],
-                             ["--private-fictional", "--existing-channel", "portal", "/config/fictional-peer"])
+                             ["--private-fictional", "--existing-channel", "portal-service", "/config/fictional-peer"])

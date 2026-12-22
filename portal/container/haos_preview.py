@@ -225,7 +225,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 if (not rehearsal and paired_connection
                         and (Path("/config/fictional-peer") / "peer.json").is_file()):
                     peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
-                        "--private-fictional", "--existing-channel", "portal", "/config/fictional-peer"],
+                        "--private-fictional", "--existing-channel", "portal-service", "/config/fictional-peer"],
                         stdin=subprocess.DEVNULL)
                 yield
             finally:

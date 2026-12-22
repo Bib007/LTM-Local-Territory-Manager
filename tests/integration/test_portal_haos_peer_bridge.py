@@ -98,6 +98,43 @@ class PrivateBridgeTests(TestCase):
             self.assertEqual(bridge.channel_probe(desktop), "fixture_quarantined")
             self.assertFalse(receiver.result(timeout=5)["portal_domain_writes"])
 
+    def test_existing_channel_service_accepts_a_restart_and_rechecks_ownership(self):
+        import os
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from queue import Queue
+        from threading import Event
+        from unittest.mock import patch
+        from scripts import ltm2_haos_peer_bridge as bridge
+
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        portal = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare(portal, desktop, channel=True)
+        bridge.prepare_journal(desktop, channel=True)
+        hosts = {bridge.CHANNEL_PORTAL: "127.0.0.2", bridge.CHANNEL_DESKTOP: "127.0.0.3"}
+        with socket.socket() as test_socket:
+            test_socket.bind((hosts[bridge.CHANNEL_PORTAL], 0))
+            port = test_socket.getsockname()[1]
+        listening, stopped = Queue(), Event()
+        with patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="0"), self.assertRaises(AccessDenied):
+            bridge.serve_existing_channel(portal, stop=stopped)
+        with (patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1"),
+              patch.object(bridge, "_address", hosts.__getitem__), patch.object(bridge, "PORT", port),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            service = pool.submit(bridge.serve_existing_channel, portal, stop=stopped,
+                                  on_ready=lambda: listening.put(True))
+            try:
+                listening.get(timeout=5)
+                for _ in range(2):
+                    self.assertEqual(bridge.channel_probe(desktop), "fixture_quarantined")
+                    listening.get(timeout=5)
+                # The service is still running, not a successful one-shot
+                # that stops listening when Desktop next starts.
+                self.assertFalse(service.done())
+            finally:
+                stopped.set()
+            service.result(timeout=5)
+
     def test_paired_application_link_preserves_desktop_and_portal_socket_evidence(self):
         import socket
         from concurrent.futures import ThreadPoolExecutor
