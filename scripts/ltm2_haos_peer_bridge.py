@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import ExtendedKeyUsageOID
 import h11
 
-from distrikt.app.desktop_outbox import journal_batch
+from distrikt.app.desktop_outbox import delivery_config, journal_batch
 from portal.access_policy import require
 from portal.card_assignments import _pack
 from portal.contract_version import V2
@@ -107,7 +107,7 @@ def _tls(raw, server, folder, binding, local, remote, deadline):
                     _fixture_addresses=(local, remote, PORTAL))
 
 
-def portal_once(folder):
+def portal_once(folder, *, idle_timeout=12):
     """Listen only on the resolved local app address, never wildcard/Ingress."""
     folder = _paths(folder)
     binding, credential = _metadata(folder)
@@ -124,7 +124,7 @@ def portal_once(folder):
         _paired_registry(registry, binding, credential)
         listener.bind((local, PORT))
         listener.listen(2)
-        listener.settimeout(12)
+        listener.settimeout(idle_timeout)
         print("peer_listening", flush=True)
         raw, _ = listener.accept()
         start = registry.clock()
@@ -157,36 +157,71 @@ def portal_once(folder):
                     portal_domain_writes=False)
 
 
-def desktop_once(folder, mode, *, scratch_parent=None):
+def _seed_desktop_journal(root, binding):
+    """Cold provision once, from the explicit fictional pairing capsule."""
+    stream, portal_stream = str(uuid4()), str(uuid4())
+    with closing(Store(root)) as unguarded:
+        card = unguarded.mutate("card.save", {"number": "TEST-BRIDGE", "kind": "By",
+            "name": "TEST-D21-HAOS-BRIDGE", "temporary": True})["id"]
+        provision(unguarded, [(card, "desktop")], identity=(*binding.identity()[:3], stream),
+                  delivery=(portal_stream, sha256(uuid4().bytes).hexdigest()), contract_version=V2)
+    with closing(open_fixture(root, contract_version=V2)) as store:
+        with store.transaction():
+            store._desktop_outbox.stage_assignment(card, expected_revision=1,
+                                                   paper_removed=True, auth_revision=None)
+
+
+def prepare_journal(folder):
+    """Prepare a fresh durable Desktop journal offline; never repair or adopt data."""
+    folder = _paths(folder)
+    binding, _ = _metadata(folder)
+    root = folder / "journal"
+    require(not root.exists() and not root.is_symlink())
+    _seed_desktop_journal(root, binding)
+
+
+def _journal_request(root, binding, mode):
+    with closing(open_fixture(root, contract_version=V2)) as store:
+        outbox = store._desktop_outbox
+        with outbox.lock:
+            state = outbox.verify()
+            require(state["stream_sequence"] == 3 and
+                    (state["installation_id"], state["peer_id"], state["security_epoch_id"]) ==
+                    binding.identity()[:3])
+            portal_stream, _ = delivery_config(outbox.db)
+            message = _message(binding, {"state": state, "inbound": ()}, portal_stream)
+            if mode == "write":
+                body = {"receive_after": {"stream_id": portal_stream, "sequence": 0},
+                        "max_events": 1, "batch": journal_batch(outbox.db, state, 1, 3)}
+                message = dict(message, endpoint="/v1/sync/exchange", body=body,
+                               payload_sha256=sha256(_pack(body)).hexdigest())
+            return message
+
+
+def durable_hello(folder):
+    """Build a HELLO from the same sealed app journal across process restarts."""
+    folder = _paths(folder)
+    binding, _ = _metadata(folder)
+    root = folder / "journal"
+    _private(root, directory=True)
+    return _journal_request(root, binding, "hello")
+
+
+def desktop_once(folder, mode, *, scratch_parent=None, durable=False):
     folder = _paths(folder)
     binding, _ = _metadata(folder)
     local, remote = _address(DESKTOP), _address(PORTAL)
     require(local != remote)
     endpoint = HELLO if mode == "hello" else "/v1/sync/exchange"
-    # Derive the hello and rejected write from the real guarded D20 outbox,
-    # not a hand-authored intact flag or stand-in success payload.
-    with tempfile.TemporaryDirectory(dir=scratch_parent) as work:
-        root = Path(work) / "data"
-        stream, portal_stream = str(uuid4()), str(uuid4())
-        with closing(Store(root)) as unguarded:
-            card = unguarded.mutate("card.save", {"number": "TEST-BRIDGE", "kind": "By",
-                "name": "TEST-D21-HAOS-BRIDGE", "temporary": True})["id"]
-            provision(unguarded, [(card, "desktop")], identity=(*binding.identity()[:3], stream),
-                      delivery=(portal_stream, sha256(uuid4().bytes).hexdigest()), contract_version=V2)
-        with closing(open_fixture(root, contract_version=V2)) as store:
-            with store.transaction():
-                store._desktop_outbox.stage_assignment(card, expected_revision=1,
-                                                       paper_removed=True, auth_revision=None)
-            outbox = store._desktop_outbox
-            with outbox.lock:
-                state = outbox.verify()
-                require(state["stream_sequence"] == 3)
-                message = _message(binding, {"state": state, "inbound": ()}, portal_stream)
-                if mode == "write":
-                    body = {"receive_after": {"stream_id": portal_stream, "sequence": 0},
-                            "max_events": 1, "batch": journal_batch(outbox.db, state, 1, 3)}
-                    message = dict(message, endpoint=endpoint, body=body,
-                                   payload_sha256=sha256(_pack(body)).hexdigest())
+    if durable:
+        require(mode == "hello")
+        message = durable_hello(folder)
+    else:
+        # Legacy, disposable protocol probe only; the HAOS app uses the sealed journal.
+        with tempfile.TemporaryDirectory(dir=scratch_parent) as work:
+            root = Path(work) / "data"
+            _seed_desktop_journal(root, binding)
+            message = _journal_request(root, binding, mode)
     request = _pack(message)
     _check_envelope(request)
     deadline = monotonic() + 8
@@ -218,12 +253,14 @@ def check(a, b, status):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--private-fictional", action="store_true", required=True)
-    parser.add_argument("role", choices=("prepare", "portal", "desktop", "check"))
+    parser.add_argument("role", choices=("prepare", "prepare-journal", "portal", "desktop", "check"))
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--mode", choices=("hello", "write"), default="hello")
     args = parser.parse_args()
     if args.role == "prepare":
         prepare(*args.paths)
+    elif args.role == "prepare-journal":
+        prepare_journal(*args.paths)
     elif args.role == "check":
         check(*(json.loads(path.read_text().splitlines()[-1]) for path in args.paths),
               status=503 if args.mode == "hello" else 404)

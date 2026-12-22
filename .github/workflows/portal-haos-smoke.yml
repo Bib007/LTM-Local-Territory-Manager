@@ -34,6 +34,7 @@ on:
       - 'scripts/ltm2_fictional_tls_exporter.py'
       - 'scripts/ltm2_fictional_exporter_hello.py'
       - 'tests/integration/haos_peer_bridge.sh'
+      - 'tests/integration/haos_installed_pair_contact.sh'
       - 'scripts/ltm2_v2_fictional_certificates.py'
       - 'tests/integration/test_portal_v2_peer_process_probe.py'
       - 'tests/integration/test_portal_haos_private_runtime_probe.py'
@@ -692,3 +693,9 @@ jobs:
           test "$(docker inspect --format '{{.State.Running}}' "$app-desktop")" = true
           test "$(docker inspect --format '{{.State.Running}}' "$app")" = true
           echo "Both exact app services ran side by side on an internal network; their persistent volumes were separate. No Supervisor installation or paired sync."
+          # Drop the previous isolated subnet before the same two images start
+          # with their explicit private peer profiles.
+          docker rm -f "$app" "$app-desktop" >/dev/null
+          docker network rm "$proof_network" >/dev/null
+          proof_network=
+          bash tests/integration/haos_installed_pair_contact.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci

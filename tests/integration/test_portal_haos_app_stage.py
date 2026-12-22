@@ -12,7 +12,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from portal.config import PRIVATE_FIXTURE_RP
-from scripts.ltm2_haos_portal_app import PROFILE, serve, strict_options
+from scripts.ltm2_haos_portal_app import PEER_PROFILE, PROFILE, serve, strict_options
 from scripts.ltm2_haos_private_browser_login import _credentials, provision
 from scripts.ltm2_haos_private_runtime_probe import _get
 from scripts.stage_haos_portal_app import stage
@@ -64,6 +64,17 @@ class PrivatePortalAppTests(TestCase):
             with self.assertRaises(FileNotFoundError):
                 serve(options_path=self.options, trust_dir=self.trust)
             trial.assert_not_called()
+
+    def test_peer_profile_is_explicit_and_never_opens_browser_trial(self):
+        self.options_at(PEER_PROFILE, "https://ltm-portal-fixture.test:9444")
+        with self.assertRaises(ValueError):
+            serve(options_path=self.options, peer_dir=self.trust)
+        self.options_at(PEER_PROFILE, "")
+        with patch("scripts.ltm2_haos_peer_bridge.portal_once") as peer, patch(
+                "scripts.ltm2_haos_portal_app.run_trial") as browser:
+            self.assertEqual(serve(options_path=self.options, peer_dir=self.trust), "peer_finished")
+            peer.assert_called_once_with(self.trust, idle_timeout=30)
+            browser.assert_not_called()
 
     def test_provisioned_runtime_serves_loopback_at_exact_origin_and_clears_handoff(self):
         self.trust.mkdir(mode=0o700)

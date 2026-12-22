@@ -29,6 +29,22 @@ class PrivateBridgeTests(TestCase):
         with self.assertRaises(AccessDenied):
             prepare(portal, desktop)
 
+    def test_durable_journal_can_be_reopened_but_not_silently_reprovisioned(self):
+        from scripts.ltm2_haos_peer_bridge import durable_hello, prepare_journal
+
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        portal = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare(portal, desktop)
+        with self.assertRaises(FileNotFoundError):
+            durable_hello(desktop)
+        prepare_journal(desktop)
+        first, second = [durable_hello(desktop) for _ in range(2)]
+        self.assertEqual(first["body"], second["body"])
+        self.assertNotEqual(first["request_id"], second["request_id"])
+        self.assertEqual(first["body"]["state"]["outbound"]["sequence"], 3)
+        with self.assertRaises(AccessDenied):
+            prepare_journal(desktop)
+
     def test_paired_application_ports_exchange_actual_a05_and_deny_mutation(self):
         # Exercise the exact socket entry points on loopback aliases when no
         # Docker exists. H44 uses a real internal bridge and Supervisor names.
@@ -40,6 +56,7 @@ class PrivateBridgeTests(TestCase):
         desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
         portal = Path(self.enterContext(tempfile.TemporaryDirectory()))
         prepare(portal, desktop)
+        bridge.prepare_journal(desktop)
         addresses = {PORTAL: "127.0.0.2", DESKTOP: "127.0.0.3"}
         for mode, status in (("hello", 503), ("write", 404)):
             with socket.socket() as test_socket:
@@ -51,5 +68,5 @@ class PrivateBridgeTests(TestCase):
                     patch.object(bridge, "print", lambda *_a, **_kw: ready.set(), create=True), ThreadPoolExecutor(1) as pool:
                 server = pool.submit(bridge.portal_once, portal)
                 self.assertTrue(ready.wait(5))
-                client = bridge.desktop_once(desktop, mode)
+                client = bridge.desktop_once(desktop, mode, durable=(mode == "hello"))
                 bridge.check(server.result(5), client, status)
