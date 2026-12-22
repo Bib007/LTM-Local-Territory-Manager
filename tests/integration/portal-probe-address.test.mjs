@@ -14,7 +14,9 @@ test('changing the Portal address removes the old result without probing',()=>{
   const output={textContent:'Earlier test verified the saved address.',dataset:{}};
   const context={document:{addEventListener(name,fn){assert.equal(name,'input');input=fn;}},
     I18n:{text:x=>x},PortalProbeDisplay:{cancel:x=>cancelled.push(x)}};
-  runInNewContext(source.slice(start,end),context);
+  const handle=source.split('\n').find(line=>line.startsWith("document.addEventListener('input',e=>{"));
+  assert.ok(handle);
+  runInNewContext(source.slice(start,end)+'\n'+handle,context);
   const target={id:'portalBrowserOrigin',defaultValue:'https://old.example.test',
     value:'https://new.example.test',closest:()=>({querySelector:()=>output})};
   input({target});
