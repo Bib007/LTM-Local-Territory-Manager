@@ -92,6 +92,11 @@ require_portal_home() {
     echo 'The expected Portal app did not create its private data directory.' >&2
     for candidate in "app_$app" "addon_$app"; do
       docker exec "$name" docker inspect --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}}' "$candidate" 2>/dev/null || true
+      # This devcontainer has only fictional default options. Limit public
+      # CI output to startup exceptions; never dump options, environment or credentials.
+      docker exec "$name" docker logs --tail 35 "$candidate" 2>&1 |
+        grep -E 'Traceback|[.]py", line |[[:alpha:]]+Error:|Application startup' |
+        grep -Eiv 'key=|authorization|cookie|secret|password|token' >&2 || true
     done
     return 1
   fi
