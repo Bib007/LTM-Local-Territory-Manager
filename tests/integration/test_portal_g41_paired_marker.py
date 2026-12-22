@@ -298,6 +298,87 @@ class PairedMarkerTests(unittest.TestCase):
         with self.f.inbox._db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM assignments").fetchone()[0], 0)
 
+    def test_committed_beta_claim_and_return_reauthorize_without_v2_forgery(self):
+        from datetime import datetime, timezone
+        from dataclasses import replace
+        from hashlib import sha256
+        from uuid import uuid4
+
+        from portal.access_policy import AccessDenied
+        from portal.card_assignments import _pack
+        from portal.content_transport import Binding, VerifiedEnvelope
+        from portal.fixture_login import _owned_fixture_login
+        from portal.paired_beta_intent import PairedBetaIntentAdmission
+        from portal.paired_beta_read import PairedBetaRead
+        from portal.public_beta_login import BETA_ORIGIN, BETA_HOST
+        from portal.session_security import Context, Request
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
+        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        account, publisher = self.f.accounts[0]
+        with self.mark_portal(), _owned_fixture_login("small", origin=BETA_ORIGIN, rp_id=BETA_HOST,
+                with_card=True, card_journey_only=True, beta_config=config, paired_read=readonly) as login:
+            transport = login.transport
+            db, b11 = transport._db, transport._b11
+            descriptor = transport.descriptor()
+            instance, epoch = b11._instance()
+            session_id, client_id = str(uuid4()), str(uuid4())
+            admission = PairedBetaIntentAdmission(readonly, db, login_instance=instance,
+                login_epoch=epoch, origin=BETA_ORIGIN, clock=lambda: datetime.now(timezone.utc))
+            admission._attach(transport)
+            # Seed the owned login fixture as already authenticated. Production
+            # issuance stays exclusively in its normal WebAuthn transport.
+            with b11._transaction(None, BETA_ORIGIN) as now:
+                context = Context(session_id, "authenticated", instance, epoch, account, publisher, 1, client_id)
+                session_secret = b11._issue(context, now, now+50)
+                transport._store(Binding(session_id, client_id, b"fixture", b"fixture",
+                                         descriptor["encryption_kid"], None, 1))
+            card = source.snapshot["events"][1]["payload"]
+            payload = _pack({**{k: card[k] for k in ("card_id", "card_revision", "projection_revision", "generation")},
+                             "idempotency_key": str(uuid4())})
+            wall = int(transport._checked_utc().timestamp())
+            original = VerifiedEnvelope(operation="cards.claim", body=payload, payload_sha256=sha256(payload).hexdigest(),
+                request_id=str(uuid4()), operation_id=str(uuid4()), client_id=client_id, signing_kid="fixture",
+                encryption_kid="fixture", installation_id=instance, epoch_id=epoch, session_id=session_id,
+                auth_revision=1, origin=BETA_ORIGIN, server_signing_kid=descriptor["signing_kid"],
+                server_encryption_kid=descriptor["encryption_kid"], nonce_id=str(uuid4()), issued_at=wall,
+                expires_at=wall+12, request_hash="fixture-only", contract_version="1.0.0")
+            request = Request(BETA_ORIGIN, session_secret.token, session_secret.csrf, original)
+            with self.assertRaises(AccessDenied):
+                admission.execute(request)
+            with b11._transaction(None, BETA_ORIGIN, session_secret.token):
+                _, actor, _ = b11._policy(context)
+                admission.stage(actor, original).final_check()
+                with self.assertRaises(AccessDenied):
+                    admission.execute(request)
+            with self.assertRaises(AccessDenied):
+                admission.execute(Request(BETA_ORIGIN, session_secret.token, "bad-csrf", original))
+            claim = admission.execute(request)
+            self.assertEqual(claim, admission.execute(request))
+            with self.f.inbox._db() as paired:
+                self.assertEqual(paired.execute("SELECT COUNT(*) FROM c64_loans WHERE active=1").fetchone()[0], 1)
+            returned = _pack({**{k: card[k] for k in ("card_id", "card_revision", "projection_revision", "generation")},
+                           **{k: claim[k] for k in ("loan_id", "loan_revision", "cycle_revision")},
+                           "auth_revision": 1, "idempotency_key": str(uuid4()), "complete": False})
+            return_intent = replace(original, operation="loans.return", body=returned,
+                payload_sha256=sha256(returned).hexdigest(), request_id=str(uuid4()), operation_id=str(uuid4()))
+            return_request = Request(BETA_ORIGIN, request.token, request.csrf, return_intent)
+            with b11._transaction(None, BETA_ORIGIN, session_secret.token):
+                admission.stage(actor, return_intent).final_check()
+            closure = admission.execute(return_request)
+            self.assertTrue(closure["closed"])
+            self.assertEqual(closure, admission.execute(return_request))
+            with self.f.inbox._db() as paired:
+                self.assertEqual(paired.execute("SELECT COUNT(*) FROM c64_loans WHERE active=0").fetchone()[0], 1)
+            with b11._transaction(None, BETA_ORIGIN, session_secret.token):
+                db.execute("DELETE FROM temp.b11_sessions")
+            with self.assertRaises(AccessDenied):
+                admission.execute(request)
+            self.assertEqual(original.contract_version, "1.0.0")
+            self.assertEqual(original.installation_id, instance)
+
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
     def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
         import socket

@@ -5,10 +5,11 @@ from datetime import datetime, timezone
 from . import content_profile as profile
 from .access_policy import Session, require, uuid
 from .card_delivery import ProtectedCardDelivery
-from .content_transport import ProtectedResult, VerifiedEnvelope
+from .content_transport import ContentTransport, ProtectedResult, VerifiedEnvelope
 from .contract_version import V1
 from .paired_beta_read import PairedBetaRead
 from .reservations import Reservations
+from .session_security import Request
 
 _TABLE = "temp.ltm_paired_beta_intent"
 _OPERATIONS = {"cards.claim": "available", "loans.return": "mine"}
@@ -26,6 +27,7 @@ class PairedBetaIntentAdmission:
         self._view, self._db = view, db
         self._login_instance, self._login_epoch = uuid(login_instance), uuid(login_epoch)
         self._origin, self._clock = origin, clock
+        self._transport = None
         db.execute(f"""CREATE TABLE {_TABLE} (
             operation_id TEXT PRIMARY KEY NOT NULL,
             request_id TEXT NOT NULL UNIQUE,
@@ -36,8 +38,15 @@ class PairedBetaIntentAdmission:
             body BLOB NOT NULL,
             digest TEXT NOT NULL,
             expires_at INTEGER NOT NULL,
-            eligible_until REAL NOT NULL
+            eligible_until REAL NOT NULL,
+            idle_cap REAL
         ) STRICT""")
+
+    def _attach(self, transport):
+        require(self._transport is None and type(transport) is ContentTransport
+                and transport._db is self._db and transport._origin == self._origin
+                and not self._db.in_transaction)
+        self._transport = transport
 
     def _candidate(self, session, evidence):
         require(self._db.in_transaction and type(evidence) is VerifiedEnvelope
@@ -84,13 +93,19 @@ class PairedBetaIntentAdmission:
         prior = self._db.execute(f"""SELECT * FROM {_TABLE}
             WHERE operation_id=? OR request_id=? OR idempotency_key=?""", values[:3]).fetchall()
         if prior:
-            require(len(prior) == 1 and prior[0][:-1] == values)
-            original = min(original, datetime.fromtimestamp(prior[0][-1], timezone.utc))
+            require(len(prior) == 1 and prior[0][:-2] == values)
+            original = min(original, datetime.fromtimestamp(prior[0][-2], timezone.utc))
             stored = prior[0]
         else:
             require(not retry and self._db.execute(f"SELECT count(*) FROM {_TABLE}").fetchone()[0] < 16)
-            stored = (*values, original.timestamp())
-            self._db.execute(f"INSERT INTO {_TABLE} VALUES (?,?,?,?,?,?,?,?,?,?)", stored)
+            idle_cap = None
+            if self._transport is not None:
+                rows = self._db.execute("""SELECT min(absolute_until,idle_until) FROM temp.b11_sessions
+                    WHERE session_id=? AND account_id=?""", (evidence.session_id, session.account_id)).fetchall()
+                require(len(rows) == 1 and self._transport._b11._now() < rows[0][0])
+                idle_cap = rows[0][0]
+            stored = (*values, original.timestamp(), idle_cap)
+            self._db.execute(f"INSERT INTO {_TABLE} VALUES (?,?,?,?,?,?,?,?,?,?,?)", stored)
 
         def final():
             require(self._db.in_transaction and self._db.execute(
@@ -101,3 +116,52 @@ class PairedBetaIntentAdmission:
             return cutoff
 
         return ProtectedResult({"status": "awaiting_verification", "operation_id": evidence.operation_id}, final)
+
+
+    def execute(self, request):
+        """Apply one committed intention with live authorization, not a V2 re-sign."""
+        from .paired_beta_local_action import PairedBetaLocalAction
+
+        transport = self._transport
+        require(type(transport) is ContentTransport and not self._db.in_transaction
+                and type(request) is Request and request.origin == self._origin)
+        evidence = request.evidence
+        require(type(evidence) is VerifiedEnvelope and evidence.operation in _OPERATIONS
+                and evidence.contract_version == V1)
+        b11 = transport._b11
+        with b11._transaction(None, request.origin, request.token) as now:
+            _, ctx, _ = b11._load(request, now, ("authenticated",))
+            _, actor, _ = b11._policy(ctx)
+            binding = transport._binding(ctx.session_id)
+            require(binding.confirmed == 1 and transport._verify_client(
+                ctx, evidence.operation, evidence.body, evidence))
+            stored = self._db.execute(f"SELECT * FROM {_TABLE} WHERE operation_id=?",
+                                      (evidence.operation_id,)).fetchone()
+            if evidence.operation == "cards.claim":
+                operation, data = "claim", Reservations._claim_body(evidence.body)
+            else:
+                operation = "return"
+                _, data, complete = ProtectedCardDelivery._return_body(evidence.body)
+                require(not complete)
+            idem = data["idempotency_key"]
+            require(stored is not None and stored[:-2] == (evidence.operation_id, evidence.request_id,
+                    idem, evidence.session_id, actor.account_id, evidence.operation, evidence.body,
+                    evidence.payload_sha256, evidence.expires_at) and stored[-1] is not None)
+            original = datetime.fromtimestamp(stored[-2], timezone.utc)
+            paired = self._view._paired_session(actor, login_instance=self._login_instance, login_epoch=self._login_epoch)
+            inbox = self._view._checked_inbox()
+            peer = (inbox.binding.desktop_id, inbox.binding.portal_id, inbox.binding.epoch_id)
+
+            def recheck():
+                _, _, fresh = b11._policy(ctx)
+                b11._recheck(request, ("authenticated",), ctx, deadlines=(fresh,), caps=(stored[-1],))
+                require(transport._binding(ctx.session_id) == binding)
+                limit = min(original, fresh, self._view.source.check())
+                require(self._clock() < limit)
+                return limit
+
+            cutoff = recheck()
+            action = PairedBetaLocalAction(evidence, paired, peer, inbox.portal_stream,
+                                           int(cutoff.timestamp()), recheck)
+            return inbox.domain(operation, connection=self._view.connection, source=self._view.source,
+                                session=paired, evidence=action)
