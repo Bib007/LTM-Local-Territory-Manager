@@ -3,9 +3,11 @@
 const labels = {
   da: {title:'Menighedens statistik', unavailable:'Menighedens statistik er ikke tilgængelig.',
     coveragePercent:'Dækning i tjenesteåret', visits:'Kendte besøgspunkter', completions:'Gennemgange i tjenesteåret', stock:'Kort hjemme',
+    partialVisits:n=>`Antal besøgspunkter mangler for ${n} kort. Tallet viser kun kendte besøgspunkter.`,
     outstanding:'Kort der mangler gennemgang i tjenesteåret', outstandingHome:'Heraf kort hjemme'},
   en: {title:'Congregation statistics', unavailable:'Congregation statistics are unavailable.',
     coveragePercent:'Service-year coverage', visits:'Known visit points', completions:'Service-year completions', stock:'Cards at home',
+    partialVisits:n=>`Visit-point counts are missing for ${n} ${n==='1'?'card':'cards'}. Only known visit points are included.`,
     outstanding:'Cards still due this service year', outstandingHome:'Of those, cards at home'},
 };
 const fields = ['coveragePercent','visits','completions','stock','outstanding','outstandingHome'];
@@ -37,6 +39,7 @@ export function readCongregationStats(result) {
   return {
     coveragePercent: service.territories ? Math.round(service.completed_territories/service.territories*100) : null,
     visits: result.territory_totals.visit_points,
+    unknownVisitCards: result.territory_totals.unknown_visit_cards,
     completions: service.completions,
     stock: service.home,
     outstanding: service.missing,
@@ -71,6 +74,7 @@ export function mountCongregationStats(root) {
     }
     const number = new Intl.NumberFormat(locale);
     const percent = new Intl.NumberFormat(locale,{style:'percent'});
+    if (summary.unknownVisitCards) status.textContent = copy.partialVisits(number.format(summary.unknownVisitCards));
     for (const key of fields) {
       if (summary[key] === null) continue;
       const item = make('div'), label = make('dt'), value = make('dd');

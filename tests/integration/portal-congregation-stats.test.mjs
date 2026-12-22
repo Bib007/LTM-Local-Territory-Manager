@@ -28,6 +28,9 @@ test('renders whole congregation figures without filters or drill-down in either
   for (const [locale,heading] of [['da','Menighedens statistik'],['en','Congregation statistics']]) {
     view.paint(fixture,locale);
     assert.equal(root.children[0].textContent,heading);
+    assert.equal(root.children[1].textContent,locale==='da'
+        ?'Antal besøgspunkter mangler for 3 kort. Tallet viser kun kendte besøgspunkter.'
+        :'Visit-point counts are missing for 3 cards. Only known visit points are included.');
     assert.deepEqual(walk(root).filter(x=>x.tag==='dd').map(x=>x.textContent),
         [new Intl.NumberFormat(locale,{style:'percent'}).format(.71),'126','7','0','2','0']);
     assert.deepEqual(walk(root).filter(x=>x.tag==='dt').slice(-2).map(x=>x.textContent),
@@ -35,6 +38,8 @@ test('renders whole congregation figures without filters or drill-down in either
                      :['Cards still due this service year','Of those, cards at home']);
     assert.ok(!walk(root).some(x=>['a','button','input','select','form'].includes(x.tag)));
   }
+  view.paint({...fixture,territory_totals:{...fixture.territory_totals,unknown_visit_cards:0}},'en');
+  assert.equal(root.children[1].textContent,'');
   view.clear();
   assert.ok(root.hidden);
   assert.equal(walk(root).filter(x=>x.tag==='dd').length,0);
@@ -56,6 +61,6 @@ test('absent denominator is not zero coverage and known visit points are not vis
   const empty = {...period,completions:0,territories:0,completed_territories:0,missing:0,
     assigned:0,missing_assigned:0};
   assert.deepEqual(readCongregationStats({...fixture,periods:{...fixture.periods,service:empty}}),
-    {coveragePercent:null,visits:126,completions:0,stock:0,outstanding:0,outstandingHome:0});
+    {coveragePercent:null,visits:126,unknownVisitCards:3,completions:0,stock:0,outstanding:0,outstandingHome:0});
   assert.equal(readCongregationStats({...fixture,projection_version:'1.0.0'}),null);
 });
