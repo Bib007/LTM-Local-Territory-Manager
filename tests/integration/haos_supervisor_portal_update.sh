@@ -11,7 +11,7 @@ image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09
 old=27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
 slug=ltm_portal_fixture_preview
 app=local_$slug
-nested_app=addon_$app
+nested_app=
 temp="$(mktemp -d)"
 name="ltm-supervisor-${GITHUB_RUN_ID:?}-$$"
 stage=
@@ -76,9 +76,27 @@ app_info() {
     else .data | {slug, version, version_latest, update_available, state} end'
 }
 portal_home_ready() {
-  timeout 8 docker exec "$name" docker exec --user 10001:10001 "$nested_app" test -d /data/ltm2-private-home
+  local candidate
+  # The upstream Supervisor uses app_<slug> and can migrate addon_<slug>
+  # from a previous installation. Neither name may point at host Docker.
+  for candidate in "app_$app" "addon_$app"; do
+    if timeout 8 docker exec "$name" docker exec --user 10001:10001 "$candidate" test -d /data/ltm2-private-home 2>/dev/null; then
+      nested_app=$candidate
+      return 0
+    fi
+  done
+  return 1
 }
-wait_for 25 portal_home_ready
+require_portal_home() {
+  if ! wait_for 25 portal_home_ready; then
+    echo 'The expected Portal app did not create its private data directory.' >&2
+    for candidate in "app_$app" "addon_$app"; do
+      docker exec "$name" docker inspect --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}}' "$candidate" 2>/dev/null || true
+    done
+    return 1
+  fi
+}
+require_portal_home
 cold="$(
   docker exec "$name" docker exec --user 10001:10001 "$nested_app" sh -ec '
     f=/data/ltm2-private-home/ci-supervisor-fixture
@@ -100,7 +118,7 @@ app_info | jq -e --arg app "$app" --arg version "$wanted" '
   .slug == $app and .version == "0.1.4" and .version_latest == $version and .update_available == true' >/dev/null
 ha apps update "$app"
 ha apps start "$app"
-wait_for 25 portal_home_ready
+require_portal_home
 app_info | jq -e --arg app "$app" --arg version "$wanted" '
   .slug == $app and .version == $version and .state == "started"' >/dev/null
 [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
