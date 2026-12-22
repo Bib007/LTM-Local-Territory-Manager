@@ -40,3 +40,11 @@ Desktop package. Its subprocess waits on the independent marker before
 starting SQLite and before reporting success. The Portal fixture then imports
 the committed Desktop prefix over its existing mTLS exchange. This uses
 disposable data and does not start a second installed app service.
+
+The two-package journey also runs the Portal writer in a subprocess that
+imports the staged Portal's code rather than the worktree. It takes the
+reservation produced by the staged Desktop writer, returns the territory,
+and verifies the Desktop journal. In CI it uses Chromium and the frontend
+from that same staged Portal; the browser requests are still intercepted
+by the fixture. The real application endpoints and Supervisor are not
+started by this test.

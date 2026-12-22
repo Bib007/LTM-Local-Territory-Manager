@@ -2301,17 +2301,21 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def test_d66_paired_v2_passkey_and_card_browser_journey(self):
         self._paired_v2_browser()
 
-    def _paired_v2_browser(self, *, desktop_write=nullcontext, portal_write=nullcontext):
+    def _paired_v2_browser(self, *, desktop_write=nullcontext, portal_write=nullcontext,
+                           delivered_source=None, frontend=None):
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         from portal.fixture_content_v2 import ENDPOINT
-        with desktop_write():
-            self.stage(self.digital,digital=True)
-        source = self.witness()
-        with portal_write():
-            self.deliver(source,self.exchange(source,1,3))
+        if delivered_source is None:
+            with desktop_write():
+                self.stage(self.digital,digital=True)
+            source = self.witness()
+            with portal_write():
+                self.deliver(source,self.exchange(source,1,3))
+        else:
+            source = delivered_source
         origin = "https://ltm-portal-fixture.test:18443"
-        frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
+        frontend = frontend if frontend is not None else Path(__file__).resolve().parents[2] / "portal/frontend"
         modules = {"/login.mjs": frontend/"portal-login.mjs",
                    "/passkey.mjs": frontend/"passkey.mjs",
                    "/portal.css": frontend/"portal.css",

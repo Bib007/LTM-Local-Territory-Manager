@@ -190,6 +190,9 @@ class PairedMarkerTests(unittest.TestCase):
     def test_claim_review_and_return_reach_the_guarded_desktop_journal(self):
         self.assertEqual(self.ask("provision", self.guards()), 201)
         source, _ = self.transfer_card()
+        self.assert_return_reaches_desktop(source)
+
+    def assert_return_reaches_desktop(self, source):
         digital = source.snapshot["events"][1]["payload"]
         with self.mark_portal():
             self.f.domain(source, "claim", evidence=self.f.claim_evidence(source, digital))
@@ -264,6 +267,11 @@ class PairedMarkerTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("LTM_G41_PACKAGED_BUNDLE"), "requires staged sources")
     def test_packaged_desktop_writer_sends_a_committed_card_to_portal(self):
         from scripts import stage_haos_desktop_beta
+
+        portal_stage = os.environ.get("LTM_G41_PORTAL_STAGE_ROOT")
+        if portal_stage:
+            # Prevent an accidentally passed test that imported the worktree.
+            self.assertTrue(Path(d21.__file__).resolve().is_relative_to(Path(portal_stage)))
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         stage_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-package-stage-")))
         package = stage_haos_desktop_beta.stage(revision, stage_root / "desktop")
@@ -319,3 +327,48 @@ class PairedMarkerTests(unittest.TestCase):
         with self.mark_portal():
             self.assertEqual(json.loads(self.f.deliver(source, message))["status"], "committed")
         self.assertEqual(self.ask("verify", self.guards()), 200)
+        # Exercise the actual staged Portal's claim and return when this test is
+        # launched in the dedicated package process below.
+        if portal_stage:
+            if os.environ.get("B62_BROWSER_BUNDLE"):
+                receipt = self.f._paired_v2_browser(
+                    desktop_write=self.mark_desktop, portal_write=self.mark_portal,
+                    delivered_source=source, frontend=Path(portal_stage) / "portal/frontend")
+                self.f.assert_portal_return_saved_in_desktop(receipt)
+                self.assertEqual(self.ask("verify", self.guards()), 200)
+                print("Staged Portal Chromium return verified in Desktop")
+            else:
+                self.assert_return_reaches_desktop(source)
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_PACKAGED_BUNDLE"), "requires both staged sources")
+    def test_staged_portal_process_returns_a_card_reserved_by_staged_desktop(self):
+        from scripts import stage_haos_portal_app
+
+        stage_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-portal-writer-")))
+        bundle = os.environ["LTM_G41_PACKAGED_BUNDLE"]
+        package = stage_haos_portal_app.stage(bundle, output_parent=stage_root)
+        manifest = json.loads((package / "stage.json").read_text())
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        self.assertEqual(manifest["source_revision"], revision)
+        self.assertFalse(manifest["publishable"])
+        extracted = stage_root / "app"
+        with tarfile.open(package / manifest["archive"]) as archive:
+            archive.extractall(extracted, filter="data")
+        portal_code = extracted / "ltm2-fictional-v2"
+        workspace = BRIDGE.parents[2]
+        paths = [str(portal_code), str(workspace), str(workspace / "distrikt/app")]
+        for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep):
+            if entry and Path(entry).is_absolute():
+                paths.append(entry)
+        env = dict(os.environ, LTM_G41_PORTAL_STAGE_ROOT=str(portal_code),
+                   PYTHONPATH=os.pathsep.join(paths))
+        result = subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
+                                 "-s", "tests/integration", "-p", Path(__file__).name,
+                                 "-k", "packaged_desktop_writer_sends", "-v"],
+                                cwd=workspace, env=env, capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("test_packaged_desktop_writer_sends_a_committed_card_to_portal", result.stderr)
+        self.assertIn("... ok", result.stderr)
+        if os.environ.get("B62_BROWSER_BUNDLE"):
+            self.assertIn("Staged Portal Chromium return verified in Desktop", result.stdout)
+            print("Staged Portal Chromium return verified in Desktop", flush=True)
