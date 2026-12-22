@@ -1,0 +1,28 @@
+name: G41 fictional rollback marker
+
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths:
+      - 'scripts/g41-fictional-marker/**'
+      - '.github/workflows/ltm2-g41-fictional-marker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  marker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: scripts/g41-fictional-marker
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
