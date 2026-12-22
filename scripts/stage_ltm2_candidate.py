@@ -24,7 +24,7 @@ V2_EXTRA = ("scripts/ltm2_fictional_desktop_store.py", "scripts/ltm2_fictional_s
             "scripts/ltm2_v2_fictional_seed.py", "scripts/ltm2_v2_fictional_workspace.py",
             "scripts/ltm2_v2_loopback.py", "scripts/preflight_ltm2_private_https.py",
             "scripts/ltm2_v2_fictional_certificates.py", "scripts/ltm2_v2_fictional_chromium.py",
-            "scripts/ltm2_fictional_pair_marker.py",
+            "scripts/ltm2_fictional_pair_marker.py", "scripts/ltm2_fictional_a05_exchange.py",
             "scripts/g41-fictional-marker/fixture-bridge.mjs", "scripts/g41-fictional-marker/marker.mjs",
             "scripts/g41-fictional-marker/worker.mjs", "scripts/g41-fictional-marker/package.json",
             "scripts/g41-fictional-marker/package-lock.json",

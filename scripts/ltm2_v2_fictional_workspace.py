@@ -101,6 +101,22 @@ def fictional_workspace(*, on_desktop_sync=None, marker_dir=None, **peer_materia
                               endpoint=endpoint, body=body, payload_sha256=sha256(_pack(body)).hexdigest()))
 
         def exchange(message):
+            if marker is not None:
+                from concurrent.futures import ThreadPoolExecutor
+                from scripts.ltm2_fictional_a05_exchange import receive_exchange, send_exchange
+
+                authority = b"ltm-portal-fixture.test"
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    worker = pool.submit(receive_exchange, server, inbox, source=source, authority=authority)
+                    try:
+                        result = send_exchange(client, message, authority=authority)
+                    except Exception:
+                        # If the Portal refused to publish, preserve its real failure.
+                        worker.result(timeout=7)
+                        raise
+                    worker.result(timeout=7)
+                    return result
+
             client.sendall(message)
             response = inbox.receive(_read_exact(server, len(message)), endpoint=endpoint,
                                      connection=server, source=source)
