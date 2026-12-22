@@ -29,10 +29,12 @@ jobs:
       - name: D66 focused synchronization regressions
         run: python -m unittest discover -s tests/integration -p test_portal_d21_durable_sync.py -k d66 -v
       - run: python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
-      - name: F33 guarded offline paper issue after restart
+      - name: F33 guarded offline paper and folder writes after restart
         run: |
-          python -m unittest discover -s distrikt/tests -p test_desktop_outbox.py -k test_f33_restart_keeps_reserved_card_out_of_offline_paper_issue -v 2>&1 | tee "$RUNNER_TEMP/f33.log"
-          grep -E '^test_f33_restart_keeps_reserved_card_out_of_offline_paper_issue .*[.][.][.] ok$' "$RUNNER_TEMP/f33.log"
+          python -m unittest discover -s distrikt/tests -p test_desktop_outbox.py -k test_f33 -v 2>&1 | tee "$RUNNER_TEMP/f33.log"
+          for test in test_f33_offline_folder_actions_keep_digital_ownership_unchanged test_f33_restart_keeps_reserved_card_out_of_offline_paper_issue test_f33_two_local_operators_can_issue_the_same_paper_card_only_once; do
+            grep -E "^${test} .*[.][.][.] ok$" "$RUNNER_TEMP/f33.log"
+          done
         shell: bash
       - name: Portal own-group presentation regressions
         run: node --test tests/integration/portal-group-roster.test.mjs
