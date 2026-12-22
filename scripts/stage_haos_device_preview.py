@@ -11,7 +11,7 @@ from scripts.stage_ltm2_candidate import members
 VERSION = "0.1.2"
 SLUG = "ltm_portal_fixture_preview"
 BUNDLE_LIMIT = 2_000_000
-PUBLIC_VERSION = "0.1.4"
+PUBLIC_VERSION = "0.1.5"
 PUBLIC_FILES = ("portal/container/haos_public_beta_tunnel.py", "scripts/ltm2_public_beta_login.py")
 # Upstream release asset checksums, not a mutable "latest" image:
 # https://github.com/cloudflare/cloudflared/releases/tag/2026.12.2

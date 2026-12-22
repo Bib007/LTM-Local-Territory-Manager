@@ -28,8 +28,17 @@ jobs:
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$RUNNER_TEMP/b62-content.js"
           python -m playwright install --with-deps chromium
           sudo apt-get install -y --no-install-recommends libnss3-tools
+      - name: Verify published fictional HAOS upgrade baseline
+        run: |
+          previous="$RUNNER_TEMP/ltm-portal-0.1.4"
+          mkdir -p "$previous"
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git archive FETCH_HEAD | tar -x -C "$previous"
+          cd "$previous"
+          echo 'bb487cce5c77b03890d1651bca1cfa58df59ad138f1a063da1435ceb8a7967c9  SHA256SUMS.txt' | sha256sum --strict -c
+          sha256sum --strict -c SHA256SUMS.txt
       - name: B10/B11/B62/B12 and portal smoke regression
-        run: PORTAL_SHELL_BROWSER=1 PORTAL_PRIVATE_DNS_LAUNCHER=1 PORTAL_PRIVATE_DNS_BROWSER=1 B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+        run: LTM_PORTAL_PREVIOUS_APP="$RUNNER_TEMP/ltm-portal-0.1.4/ltm_portal_fixture_preview" PORTAL_SHELL_BROWSER=1 PORTAL_PRIVATE_DNS_LAUNCHER=1 PORTAL_PRIVATE_DNS_BROWSER=1 B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
       - name: A05 exact regression
         run: |
           python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"

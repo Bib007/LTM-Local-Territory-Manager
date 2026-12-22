@@ -213,7 +213,6 @@ class PublicBetaLoginTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires B12 Chromium/WebAuthn CI")
     def test_public_beta_signed_in_user_can_open_one_fictional_map(self):
         from playwright.sync_api import sync_playwright
-        import shutil
         from scripts import stage_haos_device_preview as stage
 
         bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).resolve()
@@ -231,13 +230,16 @@ class PublicBetaLoginTests(unittest.TestCase):
                 return stage.stage(payload, expected_revision=revision, output_parent=base,
                     expected_bundle_sha256=sha256(payload.read_bytes()).hexdigest(), public_tunnel=True)
 
-            original = prepare(bundle)
+            previous = os.environ.get("LTM_PORTAL_PREVIOUS_APP")
+            if previous:
+                original = Path(previous).resolve(strict=True)
+            else:
+                # Local callers may rehearse with the same code in an older package.
+                with patch.object(stage, "PUBLIC_VERSION", "0.1.4"):
+                    original = prepare(bundle)
             installed = json.loads((original / "config.json").read_bytes())
-            replacement = base / "replacement.mjs"
-            next_bundle = bundle.read_bytes() + b"\n// package replacement rehearsal\n"
-            replacement.write_bytes(next_bundle)
-            with patch.object(stage, "PUBLIC_VERSION", "0.1.5"):
-                updated = prepare(replacement)
+            self.assertEqual(installed["version"], "0.1.4")
+            updated = prepare(bundle)
             next_config = json.loads((updated / "config.json").read_bytes())
             self.assertEqual(installed, {**next_config, "version": installed["version"]})
             self.assertNotEqual(installed["version"], next_config["version"])
@@ -271,9 +273,6 @@ class PublicBetaLoginTests(unittest.TestCase):
                 page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
                 page.get_by_role("button", name="Continue on this device").click()
                 shortcut = page.get_by_text("Save this Beta start link", exact=True)
-                shortcut.click()
-                self.assertEqual(page.locator("[data-beta-start-shortcut] a").get_attribute("href"), original_url)
-                shortcut.click()
                 page.get_by_role("button", name="Load available territories").click()
                 page.get_by_text("TEST-001", exact=False).wait_for()
                 page.get_by_role("button", name="Take territory · Territory TEST-001", exact=True).click()
@@ -291,15 +290,17 @@ class PublicBetaLoginTests(unittest.TestCase):
                 front.wait_for(state="detached")
                 self.assertFalse(page.get_by_text("Fiktiv adresse A", exact=True).is_visible())
                 lifetime.close()
-                shutil.rmtree(original.parent)
                 endpoint, handoff = lifetime.enter_context(_staged_beta(updated, config, "new", certificate, key, roots))
                 self.assertEqual(handoff.url, original_url)
                 self.assertIsNone(handoff.invitation)
-                self.assertEqual(_packaged_request(*endpoint, "GET", "/device-content.mjs")[2], next_bundle)
+                self.assertEqual(_packaged_request(*endpoint, "GET", "/device-content.mjs")[2], bundle.read_bytes())
                 page.reload()
                 self.assertFalse(shortcut.is_visible())
                 page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
                 page.get_by_role("button", name="Continue on this device", exact=True).click()
+                shortcut.click()
+                self.assertEqual(page.locator("[data-beta-start-shortcut] a").get_attribute("href"), original_url)
+                shortcut.click()
                 page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
                 page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
             finally:
