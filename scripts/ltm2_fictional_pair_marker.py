@@ -96,6 +96,7 @@ class PairMarker:
         self._lock = RLock()
         self._pair = None
         self._held = None
+        self._desktop_offer = None
         self._denied = False
         self._participants = {side: self._participant(side) for side in ("desktop", "portal")}
 
@@ -121,10 +122,18 @@ class PairMarker:
 
     @contextmanager
     def desktop_offer(self, state):
-        """Keep a verified Desktop pointer fixed while Portal adopts an offer."""
+        """Freeze Desktop writes, without trapping the Portal HTTP worker on our lock."""
         with self._lock:
+            require(self._desktop_offer is None)
             self.participant("desktop")("verify", None, state)
+            offer = self._pair["desktop"]
+            self._desktop_offer = offer
+        try:
             yield
+        finally:
+            with self._lock:
+                require(self._desktop_offer is offer and self._pair["desktop"] == offer)
+                self._desktop_offer = None
 
     def participant(self, side):
         require(side in self._participants)
@@ -134,6 +143,9 @@ class PairMarker:
         def call(op, commit_id, state):
             with self._lock:
                 require(self._pair is not None and not self._denied)
+                # The offer owns the Desktop generation until the browser /
+                # Portal worker is finished. Only that side's mutations are barred.
+                require(self._desktop_offer is None or side != "desktop" or op == "verify")
                 pointer = _pointer(side, state)
                 pair = {**self._pair, side: pointer}
                 if op == "verify":

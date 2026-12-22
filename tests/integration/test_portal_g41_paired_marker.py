@@ -645,6 +645,49 @@ class PairedMarkerTests(unittest.TestCase):
         with self.assertRaises(paired.AccessDenied):
             self.f.deliver(source, message)
 
+    def test_portal_worker_can_commit_while_desktop_offer_stays_frozen(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import deepcopy
+        from uuid import uuid4
+
+        from scripts.ltm2_fictional_pair_marker import open_pair_marker
+
+        inbox = self.f.inbox
+        desktop = self.f.store._desktop_outbox
+        original_desktop = desktop.verify()
+        original_portal = d21._read_guard(inbox.guard)
+        next_portal = deepcopy(original_portal)
+        next_portal["state"]["revision"] += 1
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-witness-")))
+        def open_marker():
+            return open_pair_marker(directory, independent_of=(self.f.root, inbox.path.parent))
+
+        def commit_portal(marker):
+            desktop_side, portal_side = (marker.participant(side) for side in ("desktop", "portal"))
+            with self.assertRaises(paired.AccessDenied):
+                desktop_side("prepare", str(uuid4()), original_desktop)
+            ticket = str(uuid4())
+            self.assertTrue(portal_side("prepare", ticket, original_portal))
+            self.assertTrue(portal_side("finish", ticket, next_portal))
+
+        # Put the pool outside the offer so a regression times out, unlocks
+        # and terminates rather than blocking teardown on the worker.
+        with open_marker() as marker, ThreadPoolExecutor(max_workers=1) as pool:
+            marker.provision(original_desktop, original_portal)
+            with marker.desktop_offer(original_desktop):
+                pool.submit(commit_portal, marker).result(timeout=6)
+                with self.assertRaises(paired.AccessDenied), marker.desktop_offer(original_desktop):
+                    self.fail("A concurrent offer must not replace the first")
+                self.assertTrue(marker.participant("desktop")("verify", None, original_desktop))
+        with open_marker() as marker:
+            marker.resume(original_desktop, next_portal)
+            with self.assertRaises(RuntimeError), marker.desktop_offer(original_desktop):
+                raise RuntimeError("The Portal worker failed")
+            next_desktop = dict(original_desktop, guard_revision=original_desktop["guard_revision"] + 1)
+            ticket = str(uuid4())
+            self.assertTrue(marker.participant("desktop")("prepare", ticket, original_desktop))
+            self.assertTrue(marker.participant("desktop")("finish", ticket, next_desktop))
+
     def test_reopened_marker_grants_receipt_only_for_latest_real_journals(self):
         from scripts.ltm2_fictional_pair_marker import open_pair_marker
 

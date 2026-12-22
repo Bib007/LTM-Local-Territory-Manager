@@ -242,7 +242,8 @@ class PrivateBridgeTests(TestCase):
 
         port = trial_port()
         ready = Event()
-        with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker:
+        with (open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker,
+              ThreadPoolExecutor(max_workers=1) as portal_worker):
             marker.provision(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
             with closing(bridge.open_fixture(root, contract_version=bridge.V2,
                          fixture_marker=marker.participant("desktop"))) as store:
@@ -289,7 +290,9 @@ class PrivateBridgeTests(TestCase):
                         app_args = (options, capsule)
                     if original is None:
                         return launch(*app_args, "offer", db_path=path, desktop_stream=streams[0],
-                                      portal_stream=streams[1], on_issued=return_card, **kwargs)
+                                      portal_stream=streams[1],
+                                      on_issued=lambda *parts: portal_worker.submit(return_card, *parts).result(timeout=6),
+                                      **kwargs)
                     return launch(*app_args, "return", original=original, **kwargs)
 
                 from contextlib import ExitStack
