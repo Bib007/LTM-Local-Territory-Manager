@@ -101,18 +101,20 @@ def capture_first_offer(store, peer_store, connection, credential_id):
     return raw
 
 
-def receive_exchange(connection, inbox, *, source=None, committed_offer=None, marker=None, authority):
+def receive_exchange(connection, inbox, *, source=None, committed_offer=None, marker=None,
+                     original_offer=None, offer_observer=None, authority):
     """Portal writes via its inbox, never trusting a proof in the HTTP request."""
     require(type(inbox) is SyntheticInbox and inbox.binding.contract_version == V2)
     require(inbox._fixture_marker is not None)
     if committed_offer is None:
-        require(type(source) is CommittedSource and marker is None)
+        require(type(source) is CommittedSource and marker is None
+                and original_offer is None and offer_observer is None)
     else:
         require(source is None and type(marker) is PairMarker
                 and inbox._fixture_marker is marker.participant("portal"))
         inbox._live_transport(connection)
     start = inbox.registry.clock()
-    window = inbox.registry.deadlines.capture(start, int(start) + WINDOW)
+    window = inbox.registry.deadlines.capture(start, int(start) + 60)
     http = h11.Connection(h11.SERVER, max_incomplete_event_size=MAX_HEADER)
     deadline = monotonic() + WINDOW
     header, request = _read(connection, http, h11.Request, deadline)
@@ -122,9 +124,16 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     if committed_offer is None:
         response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
     else:
-        offer = _first_offer(committed_offer, inbox, message, window)
+        if original_offer is None:
+            offer = _first_offer(committed_offer, inbox, message, window)
+        else:
+            require(offer_observer is None and "batch" not in message["body"]
+                    and "ack" not in message["body"])
+            offer = _reopen_offer(committed_offer, inbox, original_offer)
         with marker.desktop_offer(offer.snapshot["state"]):
             response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=offer)
+        if offer_observer is not None:
+            offer_observer(offer)
     # This is only the exact A05 response. The separate durable receipt is not a wire header.
     _send(connection, http, deadline, h11.Response(status_code=200, headers=_headers(len(response))),
           h11.Data(data=response), h11.EndOfMessage())
@@ -138,6 +147,27 @@ def _first_offer(raw, inbox, request, window):
     The independent pointer authenticates the state, whose journal hash binds
     the three events. Derive ownership, do not accept it from the caller.
     """
+    offer = _decode_offer(raw, inbox, window)
+    batch = request["body"].get("batch")
+    require(batch is not None and batch["from_sequence"] == 1 and batch["to_sequence"] == 3
+            and batch["events"] == offer.snapshot["events"])
+    return offer
+
+
+def _reopen_offer(raw, inbox, original):
+    """No Desktop state refresh extends the original Portal authorization."""
+    require(type(original) is CommittedSource and original._registry.path == inbox.registry.path
+            and original._registry.deadlines is inbox.registry.deadlines
+            and original.binding == inbox.binding and original.credential_id == inbox.credential_id
+            and original.desktop_stream == inbox.desktop_stream and original.portal_stream == inbox.portal_stream)
+    original.check()
+    offer = _decode_offer(raw, inbox, original.window)
+    require(offer.snapshot["events"] == original.snapshot["events"]
+            and offer.snapshot["state"]["guard_revision"] >= original.snapshot["state"]["guard_revision"])
+    return offer
+
+
+def _decode_offer(raw, inbox, window):
     require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY and not inbox._synthetic_ib_enabled)
     value = json.loads(raw)
     require(type(value) is dict and set(value) == {"state", "events"} and _pack(value) == raw)
@@ -145,9 +175,6 @@ def _first_offer(raw, inbox, request, window):
     require(type(state) is dict and type(events) is list and len(events) == 3)
     require([event["event_type"] for event in events] ==
             ["reservation.freeze", "card.projection.upsert", "reservation.grant"])
-    batch = request["body"].get("batch")
-    require(batch is not None and batch["from_sequence"] == 1 and batch["to_sequence"] == 3
-            and batch["events"] == events)
     _, projection, _ = (event["payload"] for event in events)
     material = projection["card"]
     base = material["base"]

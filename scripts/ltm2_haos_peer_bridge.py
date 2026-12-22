@@ -203,7 +203,7 @@ def portal_app_tls(folder, *, on_ready=None, idle_timeout=8):
 
 
 def portal_first_offer(folder, db_path, *, marker, desktop_stream, portal_stream,
-                       receipt_key, read_offer, give_receipt, on_ready=None):
+                       receipt_key, read_offer, give_receipt, on_ready=None, on_issued=None):
     """Adopt one reserved fictional card in the isolated app-owned D21 slot.
 
     The caller owns an independent marker and private handoff. Neither can
@@ -225,9 +225,34 @@ def portal_first_offer(folder, db_path, *, marker, desktop_stream, portal_stream
         inbox = SyntheticInbox(path, registry, binding, credential, desktop_stream, portal_stream,
                                witness_key=receipt_key, tls=tls, fixture_marker=marker.participant("portal"))
         inbox._live_transport(link)
+        offers = []
         request, response = receive_exchange(link, inbox, committed_offer=read_offer(),
-                                            marker=marker, authority=PORTAL.encode())
+                                            marker=marker, offer_observer=offers.append, authority=PORTAL.encode())
+        if on_issued is not None:
+            with marker.desktop_offer(offers[0].snapshot["state"]):
+                on_issued(inbox, link, offers[0])
         give_receipt(inbox.committed_receipt(request, response, connection=link))
+        return offers[0]
+
+
+def portal_return_poll(folder, *, original, marker, receipt_key, read_offer, give_receipt, on_ready=None):
+    """Serve the return poll without extending the original card proof lifetime."""
+    from portal.assignment_inbox import SyntheticInbox
+    from scripts.ltm2_fictional_a05_exchange import receive_exchange
+    from scripts.ltm2_fictional_pair_marker import PairMarker
+    from scripts.ltm2_fictional_sync_witness import CommittedSource
+
+    require(type(original) is CommittedSource and type(marker) is PairMarker)
+    original.check()
+    with portal_app_tls(folder, on_ready=on_ready) as (tls, link, binding, credential):
+        require((binding, credential) == (original.binding, original.credential_id))
+        inbox = SyntheticInbox(original._registry.path, original._registry, binding, credential,
+            original.desktop_stream, original.portal_stream, witness_key=receipt_key, tls=tls,
+            fixture_marker=marker.participant("portal"))
+        inbox._live_transport(link)
+        request, response = receive_exchange(link, inbox, committed_offer=read_offer(),
+            original_offer=original, marker=marker, authority=PORTAL.encode())
+        give_receipt(inbox.committed_poll_receipt(request, response, connection=link))
 
 
 def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt):
@@ -263,6 +288,36 @@ def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt
             response = send_exchange(link, request, authority=PORTAL.encode())
             accept_synthetic_ack(attempt, response, read_receipt())
             return json.loads(response)["result"]["ack"]["commit_id"]
+
+
+def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt):
+    """Adopt Portal's witnessed return in the isolated Desktop journal."""
+    from distrikt.app.desktop_inbox import adopt_portal_poll, prepare_portal_poll
+    from scripts.ltm2_fictional_a05_exchange import capture_first_offer, send_exchange
+    from scripts.ltm2_fictional_pair_marker import DesktopPipeMarker, PairMarker
+
+    folder = _paths(folder)
+    require(type(marker) in (PairMarker, DesktopPipeMarker))
+    binding, expected = _metadata(folder)
+    root = folder / "journal"
+    _private(root, directory=True)
+    with closing(open_fixture(root, contract_version=V2, fixture_marker=marker.participant("desktop"))) as store:
+        with desktop_app_tls(folder) as (desktop, link, credential):
+            require(credential == expected)
+            raw = capture_first_offer(store, desktop, link, credential)
+            state = json.loads(raw)["state"]
+            outbox = store._desktop_outbox
+            with outbox.lock:
+                require(outbox.verify() == state)
+                portal_stream, _ = delivery_config(outbox.db)
+            message = _message(binding, {"state": state, "inbound": ()}, portal_stream)
+            body = {"receive_after": {"stream_id": portal_stream, "sequence": 0}, "max_events": 3}
+            request = _pack(dict(message, endpoint="/v1/sync/exchange", body=body,
+                                 payload_sha256=sha256(_pack(body)).hexdigest()))
+            poll = prepare_portal_poll(store, desktop, link, credential, request, witness_key=receipt_key)
+            give_offer(raw)
+            response = send_exchange(link, request, authority=PORTAL.encode())
+            return adopt_portal_poll(poll, response, read_receipt())
 
 
 def portal_once(folder, *, idle_timeout=12, bound=False):

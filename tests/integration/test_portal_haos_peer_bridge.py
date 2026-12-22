@@ -121,6 +121,10 @@ class PrivateBridgeTests(TestCase):
 
         from distrikt.app.desktop_outbox import delivery_high, guard_path, read_guard
         from portal.assignment_inbox import SyntheticInbox, _read_guard
+        from portal.access_policy import Session
+        from portal.card_assignments import _pack
+        from portal.content_transport import VerifiedEnvelope
+        from portal.account_administration import AccountAdministration, AccountCommand
         from scripts import ltm2_haos_peer_bridge as bridge
         from scripts.ltm2_fictional_pair_marker import open_pair_marker
 
@@ -147,13 +151,49 @@ class PrivateBridgeTests(TestCase):
         streams = tuple(str(uuid4()) for _ in range(2))
         receipt_key = secrets.token_bytes(32)
         inbox = SyntheticInbox(path, registry, binding, credential, *streams, witness_key=receipt_key, tls=tls)
+        with inbox._db() as db:
+            publisher, group = db.execute("SELECT publisher_id,group_id FROM publishers ORDER BY publisher_id LIMIT 1").fetchone()
+            account = str(uuid4())
+            db.execute("BEGIN IMMEDIATE")
+            admin = AccountAdministration(db, verify_desktop=lambda c, i, e:
+                (c.account_id, c.publisher_id, i, e) == (account, publisher, binding.portal_id, binding.epoch_id))
+            admin.apply(AccountCommand("create", account, publisher, 0, 1))
+            admin.apply(AccountCommand("snapshot", account, publisher, 1, 1, role="publisher", group_id=group,
+                                       enabled=True))
+            db.commit()
         inbox.provision()
         root = desktop / "journal"
         with closing(bridge.Store(root)) as store:
             card = store.mutate("card.save", {"number": "TEST-BRIDGE", "kind": "By",
                 "name": "TEST-D21-HAOS-BRIDGE", "temporary": True})["id"]
+            local_publisher = store.mutate("publisher.save", {"name": "TEST-D21-PUBLISHER"})["id"]
             bridge.provision(store, [(card, "desktop")], identity=(*binding.identity()[:3], streams[0]),
+                account_mappings={local_publisher: (publisher, account)}, inbound=True, reconciliation=True,
                 delivery=(streams[1], sha256(receipt_key).hexdigest()), contract_version=bridge.V2)
+
+        def return_card(inbox, link, original):
+            from scripts.ltm2_fictional_sync_witness import CommittedSource
+            proof = CommittedSource(original.snapshot, original.window, registry=original._registry, binding=binding,
+                credential_id=credential, desktop_stream=streams[0], portal_stream=streams[1],
+                accounts=[(account, publisher)], ib_enabled=False)
+            card = proof.snapshot["events"][1]["payload"]
+            session = Session(account, publisher, binding.portal_id, binding.epoch_id, 1, "authenticated")
+            def evidence(operation, **fields):
+                body = _pack({**{k: card[k] for k in ("card_id","generation","card_revision","projection_revision")},
+                              "idempotency_key": str(uuid4()), **fields})
+                now = int(registry.clock())
+                return VerifiedEnvelope(operation=operation, body=body, payload_sha256=sha256(body).hexdigest(),
+                    request_id=str(uuid4()), operation_id=str(uuid4()), client_id=str(uuid4()),
+                    signing_kid="test", encryption_kid="test", installation_id=binding.portal_id,
+                    epoch_id=binding.epoch_id, session_id=str(uuid4()), auth_revision=1,
+                    origin="https://test.invalid", server_signing_kid="test", server_encryption_kid="test",
+                    nonce_id=str(uuid4()), issued_at=now, expires_at=now+15, request_hash="test",
+                    contract_version=binding.contract_version)
+            loan = inbox.domain("claim", connection=link, source=proof, session=session, evidence=evidence("cards.claim"))
+            closed = inbox.domain("return", connection=link, source=proof, session=session,
+                evidence=evidence("loans.return", loan_id=loan["loan_id"], loan_revision=1, cycle_revision=1,
+                                  auth_revision=1, complete=False))
+            self.assertTrue(closed["closed"])
 
         addresses = {PORTAL: "127.0.0.2", DESKTOP: "127.0.0.3"}
         with socket.socket() as test_socket:
@@ -169,10 +209,8 @@ class PrivateBridgeTests(TestCase):
                         paper_removed=True, auth_revision=None)
             from multiprocessing.connection import wait
             spawn = get_context()
-            boss, worker = spawn.Pipe()
-            portal_handoff, desktop_handoff = spawn.Pipe()
             from scripts import stage_haos_desktop_beta
-            from portal.card_assignments import _pack
+            from time import monotonic
             source_root = Path(__file__).resolve().parents[2]
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
             package_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-app-stage-")))
@@ -181,48 +219,64 @@ class PrivateBridgeTests(TestCase):
                          if p and Path(p).is_absolute()]
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [
                 package, package / "distrikt/app", *inherited])))
-            from time import monotonic
 
-            def read_offer():
-                self.assertTrue(portal_handoff.poll(5), "Desktop offer was absent")
-                return portal_handoff.recv_bytes(128 * 1024)
+            def exchange(operation, original=None):
+                boss, worker = spawn.Pipe()
+                portal_handoff, desktop_handoff = spawn.Pipe()
 
-            with boss, portal_handoff, patch.object(bridge, "_address", addresses.__getitem__), \
-                    patch.object(bridge, "PORT", port), ThreadPoolExecutor(max_workers=1) as pool:
-                receiver = pool.submit(bridge.portal_first_offer, capsule, path, marker=marker,
-                    desktop_stream=streams[0], portal_stream=streams[1], receipt_key=receipt_key,
-                    read_offer=read_offer, give_receipt=lambda data: portal_handoff.send_bytes(_pack(data)),
-                    on_ready=ready.set)
-                self.assertTrue(ready.wait(8))
-                process = subprocess.Popen([sys.executable, "-P",
-                    str(source_root / "tests/integration/haos_staged_desktop_first_offer.py"),
-                    str(package), str(desktop), str(port), str(worker.fileno()), str(desktop_handoff.fileno())],
-                    pass_fds=(worker.fileno(), desktop_handoff.fileno()),
-                    cwd=package, env=env)
-                worker.close()
-                desktop_handoff.close()
-                try:
-                    portal_handoff.send_bytes(_pack({"addresses": addresses, "receipt_key": receipt_key.hex()}))
-                    deadline = monotonic() + 16
-                    participant = marker.participant("desktop")
-                    while True:
-                        channels = wait([boss], timeout=max(0, deadline - monotonic()))
-                        self.assertTrue(boss in channels, "Desktop marker call timed out")
-                        try:
-                            call = json.loads(boss.recv_bytes(8192))
-                        except EOFError:
-                            break
-                        self.assertEqual(call.keys(), {"op", "commit_id", "state"})
-                        self.assertTrue(participant(**call))
-                        boss.send_bytes(b"ok")
-                    receiver.result(timeout=8)
-                    self.assertEqual(process.wait(timeout=3), 0)
-                    self.assertTrue(portal_handoff.poll(1))
-                    commit = json.loads(portal_handoff.recv_bytes(128))["commit"]
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-                        process.wait(timeout=3)
+                def read_offer():
+                    self.assertTrue(portal_handoff.poll(5), "Desktop offer was absent")
+                    return portal_handoff.recv_bytes(128 * 1024)
+
+                def serve():
+                    kwargs = dict(marker=marker, receipt_key=receipt_key, read_offer=read_offer,
+                        give_receipt=lambda data: portal_handoff.send_bytes(_pack(data)), on_ready=ready.set)
+                    if original is None:
+                        return bridge.portal_first_offer(capsule, path, desktop_stream=streams[0],
+                            portal_stream=streams[1], on_issued=return_card, **kwargs)
+                    return bridge.portal_return_poll(capsule, original=original, **kwargs)
+
+                ready.clear()
+                with boss, portal_handoff, patch.object(bridge, "_address", addresses.__getitem__), \
+                        patch.object(bridge, "PORT", port), ThreadPoolExecutor(max_workers=1) as pool:
+                    receiver = pool.submit(serve)
+                    self.assertTrue(ready.wait(8))
+                    process = subprocess.Popen([sys.executable, "-P",
+                        str(source_root / "tests/integration/haos_staged_desktop_first_offer.py"),
+                        str(package), str(desktop), str(port), str(worker.fileno()), str(desktop_handoff.fileno())],
+                        pass_fds=(worker.fileno(), desktop_handoff.fileno()), cwd=package, env=env)
+                    worker.close()
+                    desktop_handoff.close()
+                    try:
+                        portal_handoff.send_bytes(_pack({"addresses": addresses, "receipt_key": receipt_key.hex(),
+                                                         "operation": operation}))
+                        deadline = monotonic() + 16
+                        participant = marker.participant("desktop")
+                        while True:
+                            channels = wait([boss], timeout=max(0, deadline - monotonic()))
+                            self.assertTrue(boss in channels, "Desktop marker call timed out")
+                            try:
+                                call = json.loads(boss.recv_bytes(8192))
+                            except EOFError:
+                                break
+                            self.assertEqual(call.keys(), {"op", "commit_id", "state"})
+                            self.assertTrue(participant(**call))
+                            boss.send_bytes(b"ok")
+                        result = receiver.result(timeout=8)
+                        self.assertEqual(process.wait(timeout=3), 0)
+                        self.assertTrue(portal_handoff.poll(1))
+                        return json.loads(portal_handoff.recv_bytes(8192))["result"], result
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait(timeout=3)
+
+            commit, original = exchange("offer")
+            with socket.socket() as test_socket:
+                test_socket.bind((addresses[PORTAL], 0))
+                port = test_socket.getsockname()[1]
+            returned, _ = exchange("return", original=original)
+            self.assertEqual(returned["contiguous_sequence"], 2)
 
         with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as reopened:
             reopened.resume(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
@@ -230,6 +284,8 @@ class PrivateBridgeTests(TestCase):
                          fixture_marker=reopened.participant("desktop"))) as restarted:
                 outbox = restarted._desktop_outbox
                 self.assertEqual(delivery_high(outbox.db), 3)
+                row = outbox.db.execute("SELECT commit_id,json_extract(envelope,'$.event_type') FROM d23_inbox WHERE sequence=2").fetchone()
+                self.assertEqual(tuple(row), (returned["commit_id"], "digital.return"))
                 with inbox._db() as db:
                     self.assertEqual(db.execute("SELECT commit_id FROM d21_batches").fetchone(), (commit,))
 

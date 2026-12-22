@@ -27,10 +27,11 @@ def main():
         if addresses != {bridge.PORTAL: "127.0.0.2", bridge.DESKTOP: "127.0.0.3"}:
             raise ValueError("An isolated loopback fixture is required")
         with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", int(port)):
-            commit = bridge.desktop_first_offer(Path(capsule), marker=DesktopPipeMarker(marker_pipe),
+            operation = {"offer": bridge.desktop_first_offer, "return": bridge.desktop_return_poll}[config["operation"]]
+            result = operation(Path(capsule), marker=DesktopPipeMarker(marker_pipe),
                 receipt_key=bytes.fromhex(config["receipt_key"]), give_offer=handoff.send_bytes,
                 read_receipt=lambda: read(5))
-            handoff.send_bytes(_pack({"commit": commit}))
+            handoff.send_bytes(_pack({"result": result}))
 
 
 if __name__ == "__main__":
