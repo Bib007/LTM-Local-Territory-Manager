@@ -28,7 +28,12 @@ class PairedBetaIntentAdmission:
         self._login_instance, self._login_epoch = uuid(login_instance), uuid(login_epoch)
         self._origin, self._clock = origin, clock
         self._transport = None
-        db.execute(f"""CREATE TABLE {_TABLE} (
+
+    def _prepare(self):
+        # Passkey setup configures SQLite TEMP storage and can clear earlier
+        # TEMP objects. Create the intent table only after that setup.
+        require(not self._db.in_transaction and self._db.execute("PRAGMA temp_store").fetchone()[0] == 2)
+        self._db.execute(f"""CREATE TABLE {_TABLE} (
             operation_id TEXT PRIMARY KEY NOT NULL,
             request_id TEXT NOT NULL UNIQUE,
             idempotency_key TEXT NOT NULL UNIQUE,
@@ -46,6 +51,7 @@ class PairedBetaIntentAdmission:
         require(self._transport is None and type(transport) is ContentTransport
                 and transport._db is self._db and transport._origin == self._origin
                 and not self._db.in_transaction)
+        self._prepare()
         self._transport = transport
 
     def routes(self):

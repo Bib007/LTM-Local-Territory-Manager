@@ -270,8 +270,10 @@ class PairedMarkerTests(unittest.TestCase):
             request_hash="fixture-only", contract_version="1.0.0")
 
         with self.mark_portal(), closing(sqlite3.connect(":memory:", isolation_level=None)) as login:
+            login.execute("PRAGMA temp_store=MEMORY")
             admission = PairedBetaIntentAdmission(readonly, login, login_instance=instance,
                 login_epoch=epoch, origin=BETA_ORIGIN, clock=lambda: current[0])
+            admission._prepare()
             with self.assertRaises(AccessDenied):
                 admission.stage(actor, request)
             login.execute("BEGIN")
@@ -379,6 +381,49 @@ class PairedMarkerTests(unittest.TestCase):
             self.assertEqual(original.contract_version, "1.0.0")
             self.assertEqual(original.installation_id, instance)
 
+    def test_paired_beta_wire_confirms_claim_then_refreshes_own_territory(self):
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        from portal import content_profile as profile
+        from portal.content_transport import Binding
+        from portal.fixture_login import _owned_fixture_login
+        from portal.paired_beta_read import PairedBetaRead
+        from portal.public_beta_login import BETA_ORIGIN, BETA_HOST
+        from portal.session_security import Context
+        from test_portal_content_encryption import Client
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
+        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        account, publisher = self.f.accounts[0]
+        with self.mark_portal(), _owned_fixture_login("small", origin=BETA_ORIGIN, rp_id=BETA_HOST,
+                with_card=True, card_journey_only=True, beta_config=config,
+                paired_read=readonly, paired_actions=True) as login:
+            transport = login.transport
+            b11 = transport._b11
+            client = Client(SimpleNamespace(transport=transport, clock=transport._checked_utc))
+            instance, epoch = b11._instance()
+            with b11._transaction(None, BETA_ORIGIN) as now:
+                client.session, client.rev = str(uuid4()), 1
+                ctx = Context(client.session, "authenticated", instance, epoch, account, publisher, 1, client.id)
+                secret = b11._issue(ctx, now, now+50)
+                client.token, client.csrf = secret.token, secret.csrf
+                transport._store(Binding(client.session, client.id, profile.canonical(client.sign),
+                    profile.canonical(client.enc), client.d["encryption_kid"], None, 1))
+            card, = client.send("cards.available", {})["cards"]
+            binding = {key: card[key] for key in ("card_id", "card_revision", "projection_revision", "generation")}
+            claim = client.send("cards.claim", dict(binding, idempotency_key=str(uuid4())))
+            self.assertIsInstance(claim, dict)
+            self.assertEqual(set(claim), {"loan_id", "card_id", "generation", "loan_revision", "cycle_revision"})
+            own, = client.send("cards.mine", {})["assignments"]
+            self.assertEqual(own["loan_id"], claim["loan_id"])
+            self.assertEqual(own["number"], "D21-D")
+            return_binding = {key: own[key] for key in (*binding, "loan_id", "loan_revision", "cycle_revision", "auth_revision")}
+            self.assertTrue(client.send("loans.return", dict(return_binding, idempotency_key=str(uuid4()), complete=False))["closed"])
+            self.assertEqual(client.send("cards.mine", {}), {"assignments": []})
+
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
     def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
         import socket
@@ -484,6 +529,8 @@ class PairedMarkerTests(unittest.TestCase):
                     page.get_by_role("button", name="Load available territories").click()
                     page.get_by_role("button", name="Take territory · Territory D21-D", exact=True).click()
                     page.get_by_role("button", name="Confirm assignment", exact=True).click()
+                    page.get_by_text("The territory is saved in Portal. Desktop syncs separately.",
+                                     exact=True).wait_for()
                     page.get_by_role("button", name="Return territory · Territory D21-D", exact=True).click()
                     self.assertFalse(page.get_by_text("Mark as completed", exact=True).is_visible())
                     page.get_by_role("button", name="Confirm return", exact=True).click()
