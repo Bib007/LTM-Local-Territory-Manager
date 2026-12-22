@@ -137,11 +137,13 @@ class PrivateBridgeTests(TestCase):
             # The independent fixture runner remains outside both app archives.
             runner = Path(__file__).resolve().parents[2] / "scripts/g41-fictional-marker/fixture-bridge.mjs"
             self.enterContext(patch(open_pair_marker.__module__ + ".BRIDGE", runner))
-        desktop = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ltm-desktop-peer-fictional-beta1"
+        container = os.environ.get("LTM_HAOS_PEER_CONTAINER") == "1"
+        desktop_parent = Path("/pair-data") if container else Path(self.enterContext(tempfile.TemporaryDirectory()))
+        desktop = desktop_parent / "ltm-desktop-peer-fictional-beta1"
         desktop.mkdir(mode=0o700)
         capsule = Path(self.enterContext(tempfile.TemporaryDirectory()))
         slot = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir="/tmp")))
-        witness = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        witness = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/pair-witness" if container else None)))
         prepare(capsule, desktop)
         options = slot / "options.json"
         bridge._write(options, b'{"profile":"fictional_peer_only","origin":""}')
@@ -200,9 +202,15 @@ class PrivateBridgeTests(TestCase):
             self.assertTrue(closed["closed"])
 
         addresses = {PORTAL: "127.0.0.2", DESKTOP: "127.0.0.3"}
-        with socket.socket() as test_socket:
-            test_socket.bind((addresses[PORTAL], 0))
-            port = test_socket.getsockname()[1]
+
+        def trial_port():
+            if container:
+                return bridge.PORT
+            with socket.socket() as test_socket:
+                test_socket.bind((addresses[PORTAL], 0))
+                return test_socket.getsockname()[1]
+
+        port = trial_port()
         ready = Event()
         with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker:
             marker.provision(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
@@ -213,21 +221,19 @@ class PrivateBridgeTests(TestCase):
                         paper_removed=True, auth_revision=None)
             from multiprocessing.connection import wait
             spawn = get_context()
-            from scripts import stage_haos_desktop_beta
             from time import monotonic
             source_root = Path(__file__).resolve().parents[2]
-            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
-            package_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-app-stage-")))
-            package = stage_haos_desktop_beta.stage(revision, package_root / "app")
-            inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-                         if p and Path(p).is_absolute()]
-            env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [
-                package, package / "distrikt/app", *inherited])))
+            if not container:
+                from scripts import stage_haos_desktop_beta
+                revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
+                package_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-app-stage-")))
+                package = stage_haos_desktop_beta.stage(revision, package_root / "app")
+                inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                             if p and Path(p).is_absolute()]
+                env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [
+                    package, package / "distrikt/app", *inherited])))
 
             def exchange(operation, original=None):
-                boss, worker = spawn.Pipe()
-                portal_handoff, desktop_handoff = spawn.Pipe()
-
                 def read_offer():
                     self.assertTrue(portal_handoff.poll(5), "Desktop offer was absent")
                     return portal_handoff.recv_bytes(128 * 1024)
@@ -240,17 +246,42 @@ class PrivateBridgeTests(TestCase):
                             desktop_stream=streams[0], portal_stream=streams[1], on_issued=return_card, **kwargs)
                     return portal_app.serve_peer_fixture(options, capsule, "return", original=original, **kwargs)
 
+                from contextlib import ExitStack
+                from multiprocessing.connection import Connection
                 ready.clear()
-                with boss, portal_handoff, patch.object(bridge, "_address", addresses.__getitem__), \
-                        patch.object(bridge, "PORT", port), ThreadPoolExecutor(max_workers=1) as pool:
+                with ExitStack() as stack:
+                    if container:
+                        listeners = []
+                        for role in ("marker", "handoff"):
+                            endpoint = Path(f"/pair-control/{role}-{operation}.sock")
+                            listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+                            listener.bind(str(endpoint))
+                            endpoint.chmod(0o600)
+                            listener.listen(1)
+                            listener.settimeout(8)
+                            stack.callback(endpoint.unlink, missing_ok=True)
+                            listeners.append(listener)
+                    else:
+                        boss, worker = spawn.Pipe()
+                        portal_handoff, desktop_handoff = spawn.Pipe()
+                        stack.enter_context(boss)
+                        stack.enter_context(portal_handoff)
+                        stack.enter_context(patch.object(bridge, "_address", addresses.__getitem__))
+                        stack.enter_context(patch.object(bridge, "PORT", port))
+                    pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+                    if container:
+                        boss, portal_handoff = [
+                            stack.enter_context(Connection(listener.accept()[0].detach())) for listener in listeners]
                     receiver = pool.submit(serve)
                     self.assertTrue(ready.wait(8))
-                    process = subprocess.Popen([sys.executable, "-P",
-                        str(source_root / "tests/integration/haos_staged_desktop_first_offer.py"),
-                        str(package), str(desktop), str(port), str(worker.fileno()), str(desktop_handoff.fileno())],
-                        pass_fds=(worker.fileno(), desktop_handoff.fileno()), cwd=package, env=env)
-                    worker.close()
-                    desktop_handoff.close()
+                    process = None
+                    if not container:
+                        process = subprocess.Popen([sys.executable, "-P",
+                            str(source_root / "tests/integration/haos_staged_desktop_first_offer.py"),
+                            str(package), str(desktop), str(port), str(worker.fileno()), str(desktop_handoff.fileno())],
+                            pass_fds=(worker.fileno(), desktop_handoff.fileno()), cwd=package, env=env)
+                        worker.close()
+                        desktop_handoff.close()
                     try:
                         portal_handoff.send_bytes(_pack({"addresses": addresses, "receipt_key": receipt_key.hex(),
                                                          "operation": operation}))
@@ -267,18 +298,17 @@ class PrivateBridgeTests(TestCase):
                             self.assertTrue(participant(**call))
                             boss.send_bytes(b"ok")
                         result = receiver.result(timeout=8)
-                        self.assertEqual(process.wait(timeout=3), 0)
+                        if process is not None:
+                            self.assertEqual(process.wait(timeout=3), 0)
                         self.assertTrue(portal_handoff.poll(1))
                         return json.loads(portal_handoff.recv_bytes(8192))["result"], result
                     finally:
-                        if process.poll() is None:
+                        if process is not None and process.poll() is None:
                             process.kill()
                             process.wait(timeout=3)
 
             commit, original = exchange("offer")
-            with socket.socket() as test_socket:
-                test_socket.bind((addresses[PORTAL], 0))
-                port = test_socket.getsockname()[1]
+            port = trial_port()
             returned, _ = exchange("return", original=original)
             self.assertEqual(returned["contiguous_sequence"], 2)
 

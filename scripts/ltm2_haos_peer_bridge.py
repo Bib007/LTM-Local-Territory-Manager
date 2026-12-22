@@ -189,6 +189,7 @@ def portal_app_tls(folder, *, on_ready=None, idle_timeout=8):
     tls = BoundPortalTLS(ca_file=folder / "ca.pem", cert_file=folder / "app.pem",
                          key_file=folder / "app.key")
     with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((local, PORT))
         listener.listen(1)
         listener.settimeout(idle_timeout)

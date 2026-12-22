@@ -35,6 +35,12 @@ on:
       - 'scripts/ltm2_fictional_exporter_hello.py'
       - 'tests/integration/haos_peer_bridge.sh'
       - 'tests/integration/haos_installed_pair_contact.sh'
+      - 'tests/integration/haos_installed_pair_roundtrip.sh'
+      - 'tests/integration/test_portal_haos_peer_bridge.py'
+      - 'tests/integration/haos_staged_desktop_first_offer.py'
+      - 'scripts/ltm2_fictional_pair_marker.py'
+      - 'scripts/ltm2_fictional_a05_exchange.py'
+      - 'scripts/g41-fictional-marker/**'
       - 'scripts/ltm2_v2_fictional_certificates.py'
       - 'tests/integration/test_portal_v2_peer_process_probe.py'
       - 'tests/integration/test_portal_haos_private_runtime_probe.py'
@@ -699,3 +705,8 @@ jobs:
           docker network rm "$proof_network" >/dev/null
           proof_network=
           bash tests/integration/haos_installed_pair_contact.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci
+      - name: Verify the full fictional card round trip inside the exact two HAOS images
+        shell: bash
+        run: |
+          npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
+          bash tests/integration/haos_installed_pair_roundtrip.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci
