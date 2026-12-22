@@ -61,7 +61,12 @@ class PairedMarkerTests(unittest.TestCase):
 
     def setUp(self):
         self.ask = self.enterContext(_marker())
-        self.f = self.fixture_type("test_d24_r1_three_returns_shared_ack_lost_reply_and_restart")
+        # The browser journey uses the D66 fictional material projection.
+        # The D24-only fixture has no card payload the browser can open.
+        seed = ("test_d66_paired_v2_passkey_and_card_browser_journey"
+                if self._testMethodName == "test_passkey_browser_return_reaches_the_guarded_desktop_journal"
+                else "test_d24_r1_three_returns_shared_ack_lost_reply_and_restart")
+        self.f = self.fixture_type(seed)
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
 
