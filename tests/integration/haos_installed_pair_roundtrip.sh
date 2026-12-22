@@ -3,6 +3,24 @@
 set -euo pipefail
 portal_image=${1:?Portal app image}
 desktop_image=${2:?Desktop app image}
+mode=${3:-private}
+case "$mode" in
+  private)
+    existing=0
+    portal_alias=local-ltm-portal-fixture-beta1
+    desktop_alias=local-ltm-desktop-fixture-beta1
+    portal_root=/opt/ltm/ltm2-fictional-v2
+    desktop_root=/opt/ltm
+    ;;
+  existing-channel)
+    existing=1
+    portal_alias=a688c396-ltm-portal-fixture-preview
+    desktop_alias=9e5a50d1-distrikt-beta
+    portal_root=/opt/ltm
+    desktop_root=/opt/distrikt
+    ;;
+  *) exit 2 ;;
+esac
 tag="ltm-app-roundtrip-${GITHUB_RUN_ID:-local}-$$"
 work="$(mktemp -d)"
 network=
@@ -27,10 +45,11 @@ common=(--network "$network" --read-only --cap-drop ALL --security-opt no-new-pr
   --mount "type=bind,source=$work/control,target=/pair-control"
   --mount "type=bind,source=$work/data,target=/pair-data"
   --mount "type=bind,source=$source_root/tests/integration,target=/proof/tests/integration,readonly")
-docker run -d --name "$tag-d" "${common[@]}" --ip 172.30.32.11   --network-alias local-ltm-desktop-fixture-beta1 --env PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app   --entrypoint python "$desktop_image" -P /proof/tests/integration/haos_staged_desktop_first_offer.py --internal-container >/dev/null
+docker run -d --name "$tag-d" "${common[@]}" --ip 172.30.32.11   --network-alias "$desktop_alias" --env LTM_HAOS_PEER_EXISTING="$existing" \
+  --env "PYTHONPATH=$desktop_root:$desktop_root/distrikt/app"   --entrypoint python "$desktop_image" -P /proof/tests/integration/haos_staged_desktop_first_offer.py --internal-container >/dev/null
 test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$tag-d")" = 0
 
-docker run --name "$tag-p" "${common[@]}" --ip 172.30.32.12   --network-alias local-ltm-portal-fixture-beta1   --mount "type=bind,source=$work/witness,target=/pair-witness"   --mount "type=bind,source=$source_root/scripts/g41-fictional-marker,target=/proof/scripts/g41-fictional-marker,readonly"   --mount "type=bind,source=$node,target=/usr/local/bin/node,readonly"   --env LTM_G41_WORKERD=1 --env LTM_HAOS_PEER_CONTAINER=1   --env LTM_HAOS_PEER_PORTAL_STAGE=/opt/ltm/ltm2-fictional-v2   --entrypoint python "$portal_image" -P -m unittest discover   -s /proof/tests/integration -p test_portal_haos_peer_bridge.py -k witnessed_offer -v
+docker run --name "$tag-p" "${common[@]}" --ip 172.30.32.12   --network-alias local-ltm-portal-fixture-beta1   --mount "type=bind,source=$work/witness,target=/pair-witness"   --mount "type=bind,source=$source_root/scripts/g41-fictional-marker,target=/proof/scripts/g41-fictional-marker,readonly"   --mount "type=bind,source=$node,target=/usr/local/bin/node,readonly"   --env LTM_G41_WORKERD=1 --env LTM_HAOS_PEER_CONTAINER=1   --env LTM_HAOS_PEER_PORTAL_STAGE="$portal_root"   --entrypoint python "$portal_image" -P -m unittest discover   -s /proof/tests/integration -p test_portal_haos_peer_bridge.py -k witnessed_offer -v
 test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$tag-p")" = 0
 test "$(timeout 10 docker wait "$tag-d")" = 0
 echo 'Both exact HAOS container images issued and returned one fictional card and the Desktop return remained after reopening.'

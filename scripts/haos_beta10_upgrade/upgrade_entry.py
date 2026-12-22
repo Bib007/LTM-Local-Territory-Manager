@@ -56,6 +56,19 @@ def approved_profile(volume, revision):
     return root
 
 
+def run_existing_channel_fixture(capsule, action, **data):
+    """Use only the separate fictional peer journal, never the upgraded profile."""
+    if (os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1"
+            or Path(capsule).name != "ltm-desktop-peer-fictional-beta1"):
+        raise ValueError("An explicit existing-channel fixture build and capsule are required")
+    inspect(Path(capsule), folder=True)
+    from scripts.ltm2_haos_peer_bridge import desktop_first_offer, desktop_return_poll
+    operations = {"offer": desktop_first_offer, "return": desktop_return_poll}
+    if action not in operations:
+        raise ValueError("Unknown private Desktop action")
+    return operations[action](capsule, channel=True, **data)
+
+
 def launch(volume, *, port=8788):
     revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
     root = approved_profile(volume, revision)

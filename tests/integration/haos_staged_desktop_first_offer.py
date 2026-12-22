@@ -7,11 +7,10 @@ from unittest.mock import patch
 
 from portal.card_assignments import _pack
 from scripts import ltm2_haos_peer_bridge as bridge
-import runner
 from scripts.ltm2_fictional_pair_marker import DesktopPipeMarker
 
 
-def _exercise(capsule, marker_pipe, handoff, *, expected, addresses=None, port=None):
+def _exercise(capsule, marker_pipe, handoff, *, expected, launch, addresses=None, port=None):
     from contextlib import ExitStack
 
     def read(timeout):
@@ -26,13 +25,13 @@ def _exercise(capsule, marker_pipe, handoff, *, expected, addresses=None, port=N
         if addresses is not None:
             stack.enter_context(patch.object(bridge, "_address", addresses.__getitem__))
             stack.enter_context(patch.object(bridge, "PORT", port))
-        result = runner.run_peer_fixture(capsule, config["operation"], marker=DesktopPipeMarker(marker_pipe),
+        result = launch(capsule, config["operation"], marker=DesktopPipeMarker(marker_pipe),
             receipt_key=bytes.fromhex(config["receipt_key"]), give_offer=handoff.send_bytes,
             read_receipt=lambda: read(5))
         handoff.send_bytes(_pack({"result": result}))
 
 
-def _container_rounds():
+def _container_rounds(launch):
     import socket
     from time import monotonic, sleep
 
@@ -52,23 +51,31 @@ def _container_rounds():
         marker_pipe = connect(f"/pair-control/marker-{action}.sock", deadline)
         with marker_pipe:
             handoff = connect(f"/pair-control/handoff-{action}.sock", deadline)
-            _exercise(Path("/pair-data/ltm-desktop-peer-fictional-beta1"), marker_pipe, handoff, expected=(action,))
+            _exercise(Path("/pair-data/ltm-desktop-peer-fictional-beta1"), marker_pipe, handoff, expected=(action,), launch=launch)
 
 
 def main():
-    if sys.argv[1:] == ["--internal-container"]:
-        Path(runner.__file__).resolve().relative_to("/opt/ltm")
-        Path(bridge.__file__).resolve().relative_to("/opt/ltm")
-        _container_rounds()
-        return
-    package_arg, capsule, port, marker_fd, handoff_fd = sys.argv[1:]
-    package = Path(package_arg).resolve(strict=True)
-    Path(runner.__file__).resolve().relative_to(package)
-    Path(bridge.__file__).resolve().relative_to(package)
-    Path(sys.modules[DesktopPipeMarker.__module__].__file__).resolve().relative_to(package)
-    addresses = {bridge.PORTAL: "127.0.0.2", bridge.DESKTOP: "127.0.0.3"}
-    _exercise(Path(capsule), Connection(int(marker_fd)), Connection(int(handoff_fd)),
-              expected=("offer", "return"), addresses=addresses, port=int(port))
+    from os import environ
+    existing = environ.get("LTM_HAOS_PEER_EXISTING") == "1"
+    if existing:
+        import upgrade_entry as app
+        launch = app.run_existing_channel_fixture
+        addresses = {bridge.CHANNEL_PORTAL: "127.0.0.2", bridge.CHANNEL_DESKTOP: "127.0.0.3"}
+    else:
+        import runner as app
+        launch = app.run_peer_fixture
+        addresses = {bridge.PORTAL: "127.0.0.2", bridge.DESKTOP: "127.0.0.3"}
+    container = sys.argv[1:] == ["--internal-container"]
+    package = Path("/opt/distrikt" if existing else "/opt/ltm") if container else Path(sys.argv[1])
+    package = package.resolve(strict=True)
+    for module in (app, bridge, sys.modules[DesktopPipeMarker.__module__]):
+        Path(module.__file__).resolve().relative_to(package)
+    if container:
+        _container_rounds(launch)
+    else:
+        _, capsule, port, marker_fd, handoff_fd = sys.argv[1:]
+        _exercise(Path(capsule), Connection(int(marker_fd)), Connection(int(handoff_fd)),
+                  expected=("offer", "return"), launch=launch, addresses=addresses, port=int(port))
 
 
 if __name__ == "__main__":

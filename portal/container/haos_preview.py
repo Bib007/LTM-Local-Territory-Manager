@@ -157,6 +157,17 @@ def _stop_device_login(process):
             process.wait()
 
 
+def run_existing_channel_fixture(peer_dir, action, **data):
+    """Private Supervisor rehearsal only: never starts from an HTTP route."""
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        raise ValueError("An explicit existing-channel fixture build is required")
+    from scripts.ltm2_haos_peer_bridge import portal_first_offer, portal_return_poll
+    operations = {"offer": portal_first_offer, "return": portal_return_poll}
+    if action not in operations:
+        raise ValueError("Unknown private Portal action")
+    return operations[action](peer_dir, channel=True, **data)
+
+
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
                        paired_connection=False):
     check = haos_v2_storage_ready if rehearsal else database_ready

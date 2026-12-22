@@ -97,6 +97,8 @@ ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
 USER 10002:10002
 CMD ["/opt/distrikt/run.sh"]
 """)
+        dockerfile = app / "Dockerfile"
+        dockerfile.write_text(dockerfile.read_text() + f'LABEL org.opencontainers.image.revision="{commit}"\n')
         (output / "README.md").write_text(
             "# Offline LTM Beta 10 update rehearsal only\n\n"
             "Not an Add-on Store repository to add or publish. No real upgrade, public ports, or automatic start.\n"

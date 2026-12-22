@@ -720,3 +720,21 @@ jobs:
         run: |
           npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
           bash tests/integration/haos_installed_pair_roundtrip.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci
+      - name: Verify the full card round trip under the existing HAOS beta app identities
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          revision="$(git rev-parse HEAD)"
+          bundle="$RUNNER_TEMP/ltm-haos-runtime-content.mjs"
+          portal="$(python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
+            --bundle "$bundle" --expected-revision "$revision" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
+          trap 'rm -rf -- "$temp" "$(dirname "$portal")"' EXIT
+          python3 scripts/stage_private_haos_beta10_upgrade.py --private-fictional --paired-connection \
+            --commit "$revision" --output "$temp/desktop"
+          test "$(basename "$portal")" = ltm_portal_fixture_preview
+          docker build -t ltm-existing-portal:ci "$portal"
+          docker build -t ltm-existing-desktop:ci "$temp/desktop/distrikt"
+          bash tests/integration/haos_installed_pair_roundtrip.sh ltm-existing-portal:ci ltm-existing-desktop:ci existing-channel

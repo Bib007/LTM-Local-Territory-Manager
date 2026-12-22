@@ -156,6 +156,9 @@ class PrivateBridgeTests(TestCase):
 
         if os.environ.get("LTM_G41_WORKERD") != "1":
             self.skipTest("requires isolated independent workerd marker")
+        existing = os.environ.get("LTM_HAOS_PEER_EXISTING") == "1"
+        if existing:
+            from portal.container import haos_preview as portal_app
         if staged := os.environ.get("LTM_HAOS_PEER_PORTAL_STAGE"):
             self.assertTrue(Path(portal_app.__file__).resolve().is_relative_to(Path(staged)))
             self.assertTrue(Path(bridge.__file__).resolve().is_relative_to(Path(staged)))
@@ -170,10 +173,10 @@ class PrivateBridgeTests(TestCase):
         capsule = Path(self.enterContext(tempfile.TemporaryDirectory()))
         slot = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir="/tmp")))
         witness = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/pair-witness" if container else None)))
-        prepare(capsule, desktop)
+        prepare(capsule, desktop, channel=existing)
         options = slot / "options.json"
         bridge._write(options, b'{"profile":"fictional_peer_only","origin":""}')
-        binding, credential = _metadata(capsule)
+        binding, credential = _metadata(capsule, channel=existing)
         path = slot / "portal.sqlite3"
         bridge._write(path, (capsule / path.name).read_bytes())
         key = bridge.Ed25519PublicKey.from_public_bytes((capsule / "admin.pub").read_bytes())
@@ -227,13 +230,14 @@ class PrivateBridgeTests(TestCase):
                                   auth_revision=1, complete=False))
             self.assertTrue(closed["closed"])
 
-        addresses = {PORTAL: "127.0.0.2", DESKTOP: "127.0.0.3"}
+        portal_alias, desktop_alias = (bridge.CHANNEL_PORTAL, bridge.CHANNEL_DESKTOP) if existing else (PORTAL, DESKTOP)
+        addresses = {portal_alias: "127.0.0.2", desktop_alias: "127.0.0.3"}
 
         def trial_port():
             if container:
                 return bridge.PORT
             with socket.socket() as test_socket:
-                test_socket.bind((addresses[PORTAL], 0))
+                test_socket.bind((addresses[portal_alias], 0))
                 return test_socket.getsockname()[1]
 
         port = trial_port()
@@ -253,11 +257,21 @@ class PrivateBridgeTests(TestCase):
                 from scripts import stage_haos_desktop_beta
                 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
                 package_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-app-stage-")))
-                package = stage_haos_desktop_beta.stage(revision, package_root / "app")
+                if existing:
+                    from scripts import stage_private_haos_beta10_upgrade as upgrade
+                    package = upgrade.stage(revision, package_root / "app", paired_connection=True) / "distrikt"
+                    # The exact staged tree retains the same app directory; the
+                    # Dockerfile copies it to /opt/distrikt/distrikt/app.
+                    (package / "distrikt").mkdir()
+                    (package / "distrikt" / "app").symlink_to(package / "app", target_is_directory=True)
+                else:
+                    package = stage_haos_desktop_beta.stage(revision, package_root / "app")
                 inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
                              if p and Path(p).is_absolute()]
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [
                     package, package / "distrikt/app", *inherited])))
+                if existing:
+                    env["LTM_PRIVATE_PAIR_CANDIDATE"] = "1"
 
             def exchange(operation, original=None):
                 def read_offer():
@@ -267,10 +281,16 @@ class PrivateBridgeTests(TestCase):
                 def serve():
                     kwargs = dict(marker=marker, receipt_key=receipt_key, read_offer=read_offer,
                         give_receipt=lambda data: portal_handoff.send_bytes(_pack(data)), on_ready=ready.set)
+                    if existing:
+                        launch = portal_app.run_existing_channel_fixture
+                        app_args = (capsule,)
+                    else:
+                        launch = portal_app.serve_peer_fixture
+                        app_args = (options, capsule)
                     if original is None:
-                        return portal_app.serve_peer_fixture(options, capsule, "offer", db_path=path,
-                            desktop_stream=streams[0], portal_stream=streams[1], on_issued=return_card, **kwargs)
-                    return portal_app.serve_peer_fixture(options, capsule, "return", original=original, **kwargs)
+                        return launch(*app_args, "offer", db_path=path, desktop_stream=streams[0],
+                                      portal_stream=streams[1], on_issued=return_card, **kwargs)
+                    return launch(*app_args, "return", original=original, **kwargs)
 
                 from contextlib import ExitStack
                 from multiprocessing.connection import Connection
