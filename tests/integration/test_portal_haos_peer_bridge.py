@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 from unittest import TestCase
@@ -5,6 +6,112 @@ from unittest import TestCase
 from portal.access_policy import AccessDenied
 from scripts.ltm2_haos_peer_bridge import _address, _metadata, prepare, DESKTOP, PORTAL
 
+
+
+@contextmanager
+def _packaged_beta_browser(app, bundle):
+    """Keep one private virtual passkey while the installed peer transports start."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    import json
+    import os
+    import ssl
+    from time import monotonic, sleep
+    from urllib.parse import urlsplit
+
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    from playwright.sync_api import sync_playwright
+
+    from portal.public_beta_login import BETA_HOST, BETA_ORIGIN
+    from scripts.ltm2_public_beta_login import _owned_origin, SOCKET_NAME
+    from scripts.ltm2_v2_fictional_certificates import _authority, _leaf
+    from test_portal_public_beta_login import _packaged_request
+
+    @contextmanager
+    def origin(mode, **lease):
+        runtime = config / ("run-" + mode)
+        runtime.mkdir(mode=0o700)
+        handoff = runtime / "portal-device-login.json"
+        settings = dict(bundle=bundle, certificate=certificate, key=key, ca_bundle=roots,
+                        runtime_directory=runtime, beta_config=config)
+        context = (app.existing_channel_paired_origin(**settings, **lease) if lease else
+                   _owned_origin(enabled=True, **settings))
+        with context as (server, listener), ThreadPoolExecutor(max_workers=1) as http_worker:
+            running = http_worker.submit(server.run, sockets=[listener])
+            deadline = monotonic() + 5
+            try:
+                while not handoff.exists() or not (raw := handoff.read_bytes()).endswith(b"\n"):
+                    if running.done():
+                        running.result()
+                        raise RuntimeError("The installed beta origin exited early")
+                    if monotonic() >= deadline:
+                        raise TimeoutError("The installed beta origin did not start")
+                    sleep(.015)
+                yield (runtime / SOCKET_NAME, tls), json.loads(raw)
+            finally:
+                server.should_exit = True
+                running.result(timeout=6)
+
+    with (tempfile.TemporaryDirectory(prefix="ltm-app-browser-", dir="/tmp") as work,
+          tempfile.TemporaryDirectory() as trust, sync_playwright() as pw):
+        config = Path(work)
+        now = datetime.now(timezone.utc)
+        ca, signer, roots = _authority(Path(trust), "haos-existing-browser", now)
+        certificate, key = _leaf(Path(trust), "haos-existing-origin", ca, signer, now, x509.DNSName(BETA_HOST),
+                                 ExtendedKeyUsageOID.SERVER_AUTH)
+        tls = ssl.create_default_context(cafile=str(roots))
+        browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
+        try:
+            page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
+            page.set_default_timeout(4500)
+            cdp = page.context.new_cdp_session(page)
+            cdp.send("WebAuthn.enable")
+            cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+                "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+                "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
+            }})
+            endpoint = None
+
+            def fulfill(route):
+                req = route.request
+                headers = [(k.encode(), v.encode()) for k, v in req.all_headers().items()]
+                status, fields, body = _packaged_request(*endpoint, req.method, urlsplit(req.url).path,
+                                                         headers, req.post_data_buffer or b"")
+                route.fulfill(status=status, headers=fields, body=body)
+
+            page.route(BETA_ORIGIN + "/**", fulfill)
+            # No other network origin is needed. A fixture bug must not send
+            # any browser data to the real Beta site or an outside origin.
+            page.route(lambda url: not url.startswith(BETA_ORIGIN + "/"), lambda route: route.abort())
+            with origin("enroll") as (endpoint, handoff):
+                url = handoff["url"]
+                page.goto(url)
+                page.get_by_role("button", name="I have an invitation").click()
+                page.get_by_label("Invitation code").fill(handoff["invitation"])
+                page.get_by_role("button", name="Verify invitation").click()
+                page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
+                page.get_by_role("button", name="Continue on this device").click()
+                page.get_by_role("button", name="Load available territories").wait_for()
+
+            def run_offer(inbox, link, source):
+                nonlocal endpoint
+                with origin("paired", inbox=inbox, connection=link, source=source) as (endpoint, handoff):
+                    assert handoff["url"] == url and handoff["invitation"] is None
+                    page.reload()
+                    page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_role("button", name="Load available territories").click()
+                    page.get_by_role("button", name="Take territory · Territory TEST-BRIDGE", exact=True).click()
+                    page.get_by_role("button", name="Confirm assignment", exact=True).click()
+                    page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
+                    page.get_by_role("button", name="Return territory · Territory TEST-BRIDGE", exact=True).click()
+                    page.get_by_role("button", name="Confirm return", exact=True).click()
+                    page.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
+
+            yield run_offer
+        finally:
+            browser.close()
 
 
 class PrivateBridgeTests(TestCase):
@@ -215,7 +322,7 @@ class PrivateBridgeTests(TestCase):
         import subprocess
         import sys
         from concurrent.futures import ThreadPoolExecutor
-        from contextlib import closing
+        from contextlib import closing, ExitStack
         from hashlib import sha256
         from multiprocessing import get_context
         import json
@@ -236,8 +343,11 @@ class PrivateBridgeTests(TestCase):
         if os.environ.get("LTM_G41_WORKERD") != "1":
             self.skipTest("requires isolated independent workerd marker")
         existing = os.environ.get("LTM_HAOS_PEER_EXISTING") == "1"
+        with_browser = os.environ.get("LTM_HAOS_PEER_EXISTING_BROWSER") == "1"
         if existing:
             from portal.container import haos_preview as portal_app
+        if with_browser:
+            self.assertTrue(existing and os.environ.get("LTM_HAOS_PEER_PORTAL_STAGE"))
         if staged := os.environ.get("LTM_HAOS_PEER_PORTAL_STAGE"):
             self.assertTrue(Path(portal_app.__file__).resolve().is_relative_to(Path(staged)))
             self.assertTrue(Path(bridge.__file__).resolve().is_relative_to(Path(staged)))
@@ -331,7 +441,13 @@ class PrivateBridgeTests(TestCase):
         port = trial_port()
         ready = Event()
         with (open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker,
-              ThreadPoolExecutor(max_workers=1) as portal_worker):
+              ThreadPoolExecutor(max_workers=1) as portal_worker, ExitStack() as lifetime):
+            browser_offer = None
+            if with_browser:
+                bundle = (Path(staged) / "content.mjs").read_bytes()
+                browser = _packaged_beta_browser(portal_app, bundle)
+                browser_offer = portal_worker.submit(browser.__enter__).result(timeout=18)
+                lifetime.callback(lambda: portal_worker.submit(browser.__exit__, None, None, None).result(timeout=8))
             marker.provision(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
             with closing(bridge.open_fixture(root, contract_version=bridge.V2,
                          fixture_marker=marker.participant("desktop"))) as store:
@@ -382,7 +498,7 @@ class PrivateBridgeTests(TestCase):
                     if original is None:
                         return launch(*app_args, "offer", db_path=path, desktop_stream=streams[0],
                                       portal_stream=streams[1],
-                                      on_issued=lambda *parts: portal_worker.submit(return_card, *parts).result(timeout=6),
+                                      on_issued=lambda *parts: portal_worker.submit(browser_offer or return_card, *parts).result(timeout=7),
                                       **kwargs)
                     return launch(*app_args, "return", original=original, **kwargs)
 
@@ -513,3 +629,41 @@ class PrivateBridgeTests(TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("test_witnessed_offer_from_desktop_remains_acknowledged_after_reopen", result.stderr)
         self.assertIn("... ok", result.stderr)
+
+
+    def test_existing_beta_two_staged_apps_share_a_single_browser_offer(self):
+        import hashlib
+        import os
+        import socket
+        import subprocess
+        import sys
+        from scripts import stage_haos_device_preview
+
+        bundle = os.environ.get("B62_BROWSER_BUNDLE")
+        if not bundle or os.environ.get("LTM_G41_WORKERD") != "1":
+            self.skipTest("requires isolated Chromium, browser bundle, and workerd")
+        try:
+            with socket.socket(socket.AF_UNIX):
+                pass
+        except PermissionError:
+            self.skipTest("Runner disallows private Unix sockets")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-existing-browser-stage-")))
+        source = Path(__file__).resolve().parents[2]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+        stage = stage_haos_device_preview.stage(bundle, expected_revision=revision, output_parent=root,
+            expected_bundle_sha256=hashlib.sha256(Path(bundle).read_bytes()).hexdigest(),
+            public_tunnel=True, paired_connection=True)
+        self.assertEqual(stage.name, "ltm_portal_fixture_preview")
+        inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                     if p and Path(p).is_absolute()]
+        env = dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1", LTM_HAOS_PEER_EXISTING="1",
+                   LTM_HAOS_PEER_EXISTING_BROWSER="1", LTM_HAOS_PEER_PORTAL_STAGE=str(stage),
+                   PYTHONPATH=os.pathsep.join(map(str, [stage, source, source / "distrikt/app", *inherited])))
+        result = subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
+            "-s", "tests/integration", "-p", Path(__file__).name, "-k", "witnessed_offer", "-v"],
+            cwd=source, env=env, capture_output=True, text=True, timeout=50)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("test_witnessed_offer_from_desktop_remains_acknowledged_after_reopen", result.stderr)
+        self.assertIn("Ran 1 test", result.stderr)
+        self.assertNotIn("skipped", result.stderr)
+        self.assertIn("\nOK", result.stderr)
