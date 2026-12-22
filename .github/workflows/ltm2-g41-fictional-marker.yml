@@ -37,6 +37,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - name: Fetch the exact existing HAOS Desktop beta source
+        working-directory: .
+        run: |
+          git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          git show 188bc0d6fe06d0f57c3c76773da1f2433ae828c5:distrikt/config.yaml >/dev/null
       - name: Check both application journals with workerd
         working-directory: .
         env:
