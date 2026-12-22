@@ -65,7 +65,7 @@ def split_fingerprint(card, limit):
 
 
 class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,FollowupStore):
-    def __init__(self, root, *, _d20_test_contracts=None):
+    def __init__(self, root, *, _d20_test_contracts=None, _d20_fixture_marker=None):
         self.geo_generation=0
         self.workflow_init()
         self._geo_card_before=None
@@ -75,8 +75,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         self._d20_instance = None
         self._d20_failed = False
         if _d20_test_contracts is not None:
-            self._open_d20_fixture(_d20_test_contracts)
+            self._open_d20_fixture(_d20_test_contracts, _d20_fixture_marker)
             return
+        if _d20_fixture_marker is not None:
+            raise OutboxQuarantined("The external marker requires an explicit fictional Desktop store")
         # No production activation until the complete D20/G41 path is reviewed.
         guard = guard_path(self.root)
         if guard.exists() or guard.is_symlink():
@@ -146,7 +148,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     'history_years': DEFAULT_HISTORY_YEARS, 'schema': 1})
         self.purge_expired()
 
-    def _open_d20_fixture(self, contracts):
+    def _open_d20_fixture(self, contracts, marker):
         """Explicit test-only opening of an existing, independently provisioned fixture.
 
         No schema creation, migrations, purge or repair before verification.
@@ -176,8 +178,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 self.db.execute('PRAGMA '+alias+'.secure_delete=ON')
             self.db.execute("SELECT json_extract('{}', '$.id')").fetchone()
             self._sqlite_json = True
-            self._desktop_outbox = DesktopOutbox(self, contracts)
-            self._desktop_outbox.verify()
+            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker)
+            current = self._desktop_outbox.verify()
+            if marker is not None:
+                require(marker("verify", None, dict(current)) is True)
         except BaseException:
             self.close()
             raise

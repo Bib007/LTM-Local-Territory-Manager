@@ -129,30 +129,17 @@ class PairedMarkerTests(unittest.TestCase):
     def mark_portal(self):
         before = self.guards()
         inbox = self.f.inbox
-        real_write, real_publish = d21._write_guard, inbox._publish_check
-        commit = None
+        def marker(op, commit, mark):
+            nonlocal before
+            guards = {**before, "portal": _pointer("portal", mark)}
+            fields = {"side": "portal", "ticket": UUID(commit).hex} if commit else {}
+            self.assertEqual(self.ask(op, guards, **fields), 200)
+            if op == "finish":
+                before = guards
+            return True
 
-        def write(path, value):
-            nonlocal commit
-            if path == inbox.pending:
-                self.assertIsNone(commit)
-                commit = value["next_commit_id"]
-                self.transition(200, "prepare", "portal", commit, before, d21._read_guard(inbox.guard))
-            return real_write(path, value)
-
-        def publish(db, mark, *args, **kwargs):
-            nonlocal before, commit
-            real_publish(db, mark, *args, **kwargs)
-            if commit is not None:
-                self.assertEqual(mark, d21._mark(db))
-                self.transition(200, "finish", "portal", commit, before, mark)
-                before = {**before, "portal": _pointer("portal", mark)}
-                commit = None
-
-        with patch.object(d21, "_write_guard", side_effect=write), patch.object(
-                inbox, "_publish_check", side_effect=publish):
+        with patch.object(inbox, "_fixture_marker", marker):
             yield
-        self.assertIsNone(commit)
 
     def transfer_card(self):
         with self.mark_desktop():
@@ -164,6 +151,36 @@ class PairedMarkerTests(unittest.TestCase):
         with self.mark_portal():
             self.assertEqual(json.loads(self.f.deliver(source, message))["status"], "committed")
         return source, sent
+
+    def test_marker_failure_after_portal_commit_returns_no_ack(self):
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        with self.mark_desktop():
+            self.f.stage(self.f.digital, digital=True)
+        before = self.guards()
+        source = self.f.witness()
+        message = self.f.exchange(source, 1, 3)
+        stages = []
+
+        def marker(op, commit, mark):
+            stages.append(op)
+            guards = {**before, "portal": _pointer("portal", mark)}
+            if op == "finish":
+                self.assertEqual(guards["portal"]["revision"], before["portal"]["revision"] + 1)
+                # The write is durable locally but the external mark was not confirmed.
+                return False
+            fields = {"side": "portal", "ticket": UUID(commit).hex} if commit else {}
+            return self.ask(op, guards, **fields) == 200
+
+        with patch.object(self.f.inbox, "_fixture_marker", marker):
+            with self.assertRaises(paired.AccessDenied):
+                self.f.deliver(source, message)
+        self.assertEqual(stages, ["verify", "prepare", "finish"])
+        self.assertTrue(self.f.inbox.pending.is_file())
+        self.assertEqual(self.ask("verify", self.guards()), 409)
+        # Reopening the inbox cannot turn the ambiguous commit into a receipt.
+        self.f.inbox = self.f.new_inbox()
+        with self.assertRaises(paired.AccessDenied):
+            self.f.deliver(source, message)
 
     def test_exact_journals_and_their_older_copies(self):
         before_desktop = self.desktop_snapshot()
@@ -306,12 +323,12 @@ class PairedMarkerTests(unittest.TestCase):
                 return json.loads(line)
 
             try:
-                for step in ("prepare", "finish"):
+                for step in ("verify", "prepare", "finish"):
                     evidence = read()
                     self.assertEqual(evidence.keys(), {"op", "ticket", "marker"})
                     self.assertEqual(evidence["op"], step)
-                    self.assertEqual(self.ask(step, {**initial, "desktop": evidence["marker"]},
-                                              side="desktop", ticket=evidence["ticket"]), 200)
+                    fields = {"side": "desktop", "ticket": evidence["ticket"]} if step != "verify" else {}
+                    self.assertEqual(self.ask(step, {**initial, "desktop": evidence["marker"]}, **fields), 200)
                     child.stdin.write("ok\n")
                     child.stdin.flush()
                 self.assertEqual(read(), {"state": "committed"})

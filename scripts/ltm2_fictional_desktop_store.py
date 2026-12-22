@@ -86,8 +86,9 @@ def provision(store, cards, projected=(), *, identity=None, account_mappings=Non
     durable_replace(guard_path(store.root), {"status": "committed", "state": first})
 
 
-def open_fixture(root, *, contract_version='1.0.0'):
+def open_fixture(root, *, contract_version='1.0.0', fixture_marker=None):
     assert contract_version in ('1.0.0','2.0.0')
-    return Store(root, _d20_test_contracts=CONTRACTS if contract_version == '1.0.0' else CONTRACTS.with_name('v2'))
+    return Store(root, _d20_test_contracts=CONTRACTS if contract_version == '1.0.0' else CONTRACTS.with_name('v2'),
+                 _d20_fixture_marker=fixture_marker)
 
 

@@ -479,8 +479,10 @@ class DesktopOutbox:
     No send/read-for-send function is provided. D19 remains unconditionally
     quarantined. No ownership transition or recovery operation is provided.
     """
-    def __init__(self, store, contracts):
+    def __init__(self, store, contracts, *, fixture_marker=None):
         self.contracts = Contracts(contracts)
+        require(fixture_marker is None or (self.contracts.version == "2.0.0" and callable(fixture_marker)))
+        self._fixture_marker = fixture_marker
         self.db = store.db
         self.lock = store.lock
         self.root = Path(store.root)
@@ -619,6 +621,8 @@ class DesktopOutbox:
                 try:
                     previous = self.verify()
                     ticket = _Ticket(self, previous)
+                    if self._fixture_marker is not None:
+                        require(self._fixture_marker("prepare", ticket.commit_id, dict(previous)) is True)
                     durable_replace(self.path, {"status": "pending", "state": previous,
                                                 "next_commit_id": ticket.commit_id})
                 except BaseException:
@@ -1218,5 +1222,8 @@ class _Ticket:
         durable_replace(self.owner.path, {"status": "committed", "state": self.next})
         require(external_snapshot(self.db) == self.owner.external)
         self.owner.last_verified = self.next
+        if self.owner._fixture_marker is not None:
+            require(self.owner.verify() == self.next)
+            require(self.owner._fixture_marker("finish", self.commit_id, dict(self.next)) is True)
         self.finished = True
         self.phase = "finished"

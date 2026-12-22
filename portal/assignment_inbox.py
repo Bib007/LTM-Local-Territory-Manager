@@ -197,7 +197,7 @@ class SyntheticInbox:
     original proof window. No source or proof is deserialized from a request.
     """
     def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls,
-                 synthetic_ib_enabled=False):
+                 synthetic_ib_enabled=False, fixture_marker=None):
         self.path = Path(path)
         # persistent_store and any normal product profile cannot opt in.
         require(os.name == "posix" and self.path.name == DB_NAME
@@ -212,6 +212,8 @@ class SyntheticInbox:
         require(type(witness_key) is bytes and len(witness_key) == 32)
         require(type(tls) is BoundPortalTLS)
         require(type(synthetic_ib_enabled) is bool and (not synthetic_ib_enabled or binding.contract_version == V2))
+        require(fixture_marker is None or (binding.contract_version == V2 and callable(fixture_marker)))
+        self._fixture_marker = fixture_marker
         self._synthetic_ib_enabled = synthetic_ib_enabled
         self._tls = tls
         self._witness_key = witness_key
@@ -386,6 +388,11 @@ class SyntheticInbox:
         self.registry.deadlines.check(window,self.registry.clock())
         require(self.clock() < deadline)
 
+    def _independent_fixture_marker(self, op, commit_id, mark):
+        if self._fixture_marker is not None:
+            # Give the fixture transport a copy, never access to the DB/writer.
+            require(self._fixture_marker(op, commit_id, json.loads(_pack(mark))) is True)
+
     def _publish_check(self, db, mark, connection, source, window, deadline, *, domain=False):
         # Revalidate committed guard and live credential at the response
         # linearization point under the same writer lock. No domain callback
@@ -413,6 +420,7 @@ class SyntheticInbox:
                 require(not os.path.lexists(self.pending))
                 old = _read_guard(self.guard)
                 require(old.get("status") == "committed" and old == _mark(db))
+                self._independent_fixture_marker("verify", None, old)
                 state = old["state"]
                 portal_high = self._identity(db,state)
                 message = parse_request(raw,endpoint=endpoint,binding=self.binding,
@@ -451,6 +459,7 @@ class SyntheticInbox:
                     WHERE operation_id=? OR idempotency_key=?""",
                     (message["operation_id"],message["idempotency_key"])).fetchone() is None)
                 commit_id = str(uuid4())
+                self._independent_fixture_marker("prepare", commit_id, old)
                 # A separate fsynced pending fence survives even if replacing
                 # the committed guard succeeds but its directory fsync fails.
                 _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
@@ -534,6 +543,7 @@ class SyntheticInbox:
                 # A failed/uncertain guard commit leaves no usable ACK.
                 _write_guard(self.guard,mark)
                 require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                self._independent_fixture_marker("finish", commit_id, mark)
                 _clear_pending(self.pending)
                 self._publish_check(db,mark,connection,source,window,deadline)
                 if local_ready:
@@ -659,8 +669,11 @@ class SyntheticInbox:
                 self._identity(db,old["state"],domain=True)
                 commit_id = str(uuid4()) if write else None
                 if write:
+                    self._independent_fixture_marker("prepare", commit_id, old)
                     _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
                     _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})
+                else:
+                    self._independent_fixture_marker("verify", None, old)
                 attempted = False
                 try:
                     db.execute("BEGIN IMMEDIATE")
@@ -697,6 +710,7 @@ class SyntheticInbox:
                 if write:
                     _write_guard(self.guard,mark)
                     require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                    self._independent_fixture_marker("finish", commit_id, mark)
                     _clear_pending(self.pending)
                 if owner is not None:
                     self._check_owned_writer(owner)
