@@ -304,6 +304,34 @@ class DesktopOutboxTests(unittest.TestCase):
         self.assertIsNone(self.store.active_loan(reserved))
         self.assertIsNone(self.store.active_loan(unresolved))
 
+    def test_f33_offline_folder_actions_keep_digital_ownership_unchanged(self):
+        paper, reserved, unresolved = self.cards
+        self.fixture(ownership=("desktop", "reserved", "unresolved"))
+        self.store.close()
+        self.store = open_fixture(self.root)
+        before = {card: self.store.require("cards", card) for card in self.cards}
+        events = self.events()
+        revision = self.store.revision
+
+        for blocked in (reserved, unresolved):
+            for action, options in (("folder.set", {}),
+                                    ("folder.set_many", {"expected_in_folder": False})):
+                with self.subTest(blocked=blocked, action=action):
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        self.store.mutate(action, {"ids": [paper, blocked],
+                                                   "in_folder": True, **options})
+                    self.assertEqual(self.store.revision, revision)
+                    self.assertEqual(self.events(), events)
+                    for card in self.cards:
+                        self.assertEqual(self.store.require("cards", card), before[card])
+
+        result = self.store.mutate("folder.set_many", {"ids": [paper], "in_folder": True,
+                                                        "expected_in_folder": False})
+        self.assertEqual(result["updated"], [paper])
+        self.assertTrue(self.store.require("cards", paper)["in_folder"])
+        self.assertEqual(self.store.require("cards", reserved), before[reserved])
+        self.assertEqual(self.store.require("cards", unresolved), before[unresolved])
+
     def test_f33_two_local_operators_can_issue_the_same_paper_card_only_once(self):
         paper, reserved, unresolved = self.cards
         other = self.store.mutate("publisher.save", {"name": "Fiktiv anden modtager"})["id"]
