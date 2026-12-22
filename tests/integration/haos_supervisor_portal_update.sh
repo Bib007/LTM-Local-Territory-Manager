@@ -98,17 +98,22 @@ portal_home_ready() {
   done
   return 1
 }
+report_app_startup() {
+  local candidate
+  app_info >&2 || true
+  for candidate in "app_$app" "addon_$app"; do
+    docker exec "$name" docker inspect --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}}' "$candidate" 2>/dev/null || true
+    # Keep logs restricted to bounded startup exceptions in the synthetic
+    # app. Do not dump environment, configuration, or credentials.
+    docker exec "$name" docker logs --tail 35 "$candidate" 2>&1 |
+      grep -Ei 'Traceback|[.]py", line |[[:alpha:]]+Error:|Application startup|[[:space:]](not found|permission denied)|no such file|exec format error|Private Beta 10 rehearsal refused' |
+      grep -Eiv 'key=|authorization|cookie|secret|password|token' >&2 || true
+  done
+}
 require_portal_home() {
   if ! wait_for 25 portal_home_ready; then
     echo 'The expected Portal app did not create its private data directory.' >&2
-    for candidate in "app_$app" "addon_$app"; do
-      docker exec "$name" docker inspect --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}}' "$candidate" 2>/dev/null || true
-      # This devcontainer has only fictional default options. Limit public
-      # CI output to startup exceptions; never dump options, environment or credentials.
-      docker exec "$name" docker logs --tail 35 "$candidate" 2>&1 |
-        grep -E 'Traceback|[.]py", line |[[:alpha:]]+Error:|Application startup' |
-        grep -Eiv 'key=|authorization|cookie|secret|password|token' >&2 || true
-    done
+    report_app_startup
     return 1
   fi
 }
@@ -210,7 +215,11 @@ desktop_running() {
   done
   return 1
 }
-wait_for 35 desktop_running
+if ! wait_for 35 desktop_running; then
+  echo 'The installed historical Desktop did not create its private data directory.' >&2
+  report_app_startup
+  exit 1
+fi
 require_app_state 1.16.0-beta.10
 ha apps stop "$app"
 desktop_digest() {
@@ -247,6 +256,10 @@ desktop_blocked() {
   done
   return 1
 }
-wait_for 25 desktop_blocked
+if ! wait_for 25 desktop_blocked; then
+  echo 'Did not observe the explicit Desktop upgrade gate refusal.' >&2
+  report_app_startup
+  exit 1
+fi
 [[ $(desktop_digest) == "$desktop_before" ]]
 echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
