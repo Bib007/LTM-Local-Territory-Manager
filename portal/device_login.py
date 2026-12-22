@@ -35,12 +35,12 @@ def private_device_login(plan, *, enabled=False, bundle):
 
 
 @contextmanager
-def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_config=None):
+def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_config=None, paired_read=None):
     """The device shell; each transport must install its own boundary."""
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise PlanError("An exact staged browser bundle is required")
     with _owned_fixture_login("small", origin=origin, rp_id=rp_id, with_card=fictional_cards,
-                              card_journey_only=fictional_cards, beta_config=beta_config) as auth:
+                              card_journey_only=fictional_cards, beta_config=beta_config, paired_read=paired_read) as auth:
         app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)
 
         @app.middleware("http")
@@ -60,7 +60,8 @@ def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_
         @app.get("/device-sign-in")
         async def descriptor():
             return JSONResponse({"account_id": auth.account_id, "descriptor": auth.transport.descriptor(),
-                                 **({"fictional_cards": True} if fictional_cards else {})})
+                                 **({"fictional_cards": True} if fictional_cards else {}),
+                                 **({"paired_fictional_read_only": True} if paired_read is not None else {})})
 
         @app.get("/device-content.mjs")
         async def content_bundle():

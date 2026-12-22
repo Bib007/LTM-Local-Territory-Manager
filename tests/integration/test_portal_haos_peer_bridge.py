@@ -319,7 +319,10 @@ class PrivateBridgeTests(TestCase):
                         boss, portal_handoff = [
                             stack.enter_context(Connection(listener.accept()[0].detach())) for listener in listeners]
                     receiver = pool.submit(serve)
-                    self.assertTrue(ready.wait(8))
+                    if not ready.wait(8):
+                        if receiver.done():
+                            receiver.result()
+                        self.fail("Scoped Portal peer never opened its internal listener")
                     process = None
                     if not container:
                         process = subprocess.Popen([sys.executable, "-P",

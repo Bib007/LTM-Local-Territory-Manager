@@ -44,14 +44,15 @@ def _tunnel_socket_only(app):
 
 
 @contextmanager
-def public_beta_login(*, enabled=False, bundle, beta_config=None):
+def public_beta_login(*, enabled=False, bundle, beta_config=None, paired_read=None):
     """Mount only on the owned, private TLS Unix socket with proxy handling off.
 
     Cloudflare can deliver browser code; this mode is restricted to disposable
-    fictional data. No paired V2, real accounts, real maps, or IB.
+    fictional data. Only an explicitly composed guarded read view may replace
+    the old local card. It cannot authorize browser writes, real data or IB.
     """
     if enabled is not True:
         raise PlanError("Public fictional beta sign-in requires explicit opt-in")
     with _device_fixture_login(BETA_ORIGIN, BETA_HOST, bundle, fictional_cards=True,
-                               beta_config=beta_config) as (app, handoff):
+                               beta_config=beta_config, paired_read=paired_read) as (app, handoff):
         yield _tunnel_socket_only(app), handoff

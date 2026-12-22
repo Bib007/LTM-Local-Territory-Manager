@@ -199,6 +199,108 @@ class PairedMarkerTests(unittest.TestCase):
             self.assertEqual(json.loads(reply)["status"], "committed")
             self.assertEqual(self.ask("verify", self.guards()), 200)
 
+    def test_existing_beta_login_reads_only_the_guarded_desktop_card(self):
+        from portal.access_policy import AccessDenied, Session
+        from portal.fixture_login import _owned_fixture_login
+        from portal.paired_beta_read import PairedBetaRead
+        from portal.public_beta_login import BETA_ORIGIN, BETA_HOST
+        from uuid import uuid4
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
+        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        login = {"origin": BETA_ORIGIN, "rp_id": BETA_HOST, "with_card": True,
+                 "card_journey_only": True, "beta_config": config}
+        with _owned_fixture_login("small", **login) as active:
+            descriptor = active.transport.descriptor()
+        with self.mark_portal(), _owned_fixture_login("small", paired_read=readonly, **login) as active:
+            self.assertEqual(active.transport.descriptor(), descriptor)
+            routes = active.transport._routes
+            self.assertIn("cards.available", routes)
+            self.assertNotIn("cards.claim", routes)
+            self.assertNotIn("loans.return", routes)
+            route = routes["cards.available"]
+            self.assertTrue(route.validate(b"{}"))
+            self.assertFalse(route.validate(b'{"card_id":"untrusted"}'))
+            login_instance, login_epoch = active.transport._b11._instance()
+            account, publisher = self.f.accounts[0]
+            actor = Session(account, publisher, login_instance, login_epoch, 1, "authenticated")
+            result = route.handler(None, actor, None)
+            self.assertEqual([card["number"] for card in result.result["cards"]], ["D21-D"])
+            self.assertEqual(result.final_check(), source.check())
+            wrong = Session(account, publisher, str(uuid4()), login_epoch, 1, "authenticated")
+            with self.assertRaises(AccessDenied):
+                route.handler(None, wrong, None)
+        with _owned_fixture_login("small", **login) as reopened:
+            self.assertEqual(reopened.transport.descriptor(), descriptor)
+            self.assertIn("cards.claim", reopened.transport._routes)
+
+    @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
+    def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
+        import asyncio
+        from urllib.parse import urlsplit
+        from playwright.sync_api import sync_playwright
+        from portal.paired_beta_read import PairedBetaRead
+        from portal.public_beta_login import BETA_ORIGIN, public_beta_login
+        from test_portal_haos_smoke import request
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
+        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes()
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
+            try:
+                page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
+                cdp = page.context.new_cdp_session(page)
+                cdp.send("WebAuthn.enable")
+                cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+                    "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+                    "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
+                }})
+                app = None
+
+                async def local(scope, receive, send):
+                    return await app({**scope, "client": None}, receive, send)
+
+                def fulfill(route):
+                    req = route.request
+                    headers = [(b"host", urlsplit(req.url).netloc.encode())]
+                    headers += [(k.encode(), v.encode()) for k, v in req.all_headers().items()
+                                if k.lower() not in ("host", "content-length", "transfer-encoding")]
+                    status, headers, body = asyncio.run(request(local, None, urlsplit(req.url).path,
+                        method=req.method, headers=headers, body=req.post_data_buffer or b"", scheme="https"))
+                    route.fulfill(status=status, headers={k.decode(): v.decode() for k,v in headers.items()
+                        if k not in (b"content-length", b"transfer-encoding")}, body=body)
+
+                page.route(BETA_ORIGIN + "/**", fulfill)
+                with public_beta_login(enabled=True, bundle=bundle, beta_config=config) as (app, handoff):
+                    url = handoff.url
+                    page.goto(url)
+                    page.get_by_role("button", name="I have an invitation").click()
+                    page.get_by_label("Invitation code").fill(handoff.invitation)
+                    page.get_by_role("button", name="Verify invitation").click()
+                    page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_role("button", name="Load available territories").wait_for()
+
+                with self.mark_portal(), public_beta_login(enabled=True, bundle=bundle, beta_config=config,
+                                                           paired_read=readonly) as (app, handoff):
+                    self.assertEqual(handoff.url, url)
+                    self.assertIsNone(handoff.invitation)
+                    page.reload()
+                    page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_role("button", name="Load available territories").click()
+                    page.get_by_text("TEST-D21-DIGITAL", exact=False).wait_for()
+                    self.assertEqual(page.locator("[data-claim-index]").count(), 0)
+                    self.assertFalse(page.get_by_text("TEST-001", exact=False).is_visible())
+            finally:
+                browser.close()
+
     def test_marker_failure_after_portal_commit_returns_no_ack(self):
         self.assertEqual(self.ask("provision", self.guards()), 201)
         with self.mark_desktop():

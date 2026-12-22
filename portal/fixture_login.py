@@ -57,13 +57,17 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
 @contextmanager
 def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
                          with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False,
-                         card_journey_only=False, beta_config=None):
+                         card_journey_only=False, beta_config=None, paired_read=None):
     # Private to explicitly validated fictional compositions; never paired.
     if card_journey_only and (not with_card or with_ib or with_proposals or with_statistics):
         raise ValueError("The fictional map journey must be isolated from other data features")
     role = "group_assistant" if with_proposals else "publisher"
     if beta_config is not None and (not card_journey_only or with_audit or profile != "small"):
         raise ValueError("Persistent login requires the isolated fictional Beta")
+    if paired_read is not None:
+        from .paired_beta_read import PairedBetaRead
+        if type(paired_read) is not PairedBetaRead or beta_config is None:
+            raise ValueError("A guarded paired read requires the owned beta login")
     with ExitStack() as stack:
         if beta_config is None:
             path = stack.enter_context(development_store(profile))
@@ -136,7 +140,9 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             if proposal_receipt is not None:
                 from .fixture_proposal_delivery import STATUS_OPERATION, receipt_route
                 routes[STATUS_OPERATION] = receipt_route(db, proposal_receipt, valid_until)
-        if with_card:
+        if paired_read is not None:
+            routes = paired_read.routes(login_instance=installation, login_epoch=epoch)
+        elif with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
                                         started=started, valid_until=valid_until, with_ib=with_ib,
