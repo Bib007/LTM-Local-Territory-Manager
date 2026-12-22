@@ -6,6 +6,7 @@ from portal.access_policy import AccessDenied
 from scripts.ltm2_haos_peer_bridge import _address, _metadata, prepare, DESKTOP, PORTAL
 
 
+
 class PrivateBridgeTests(TestCase):
     def test_exact_supervisor_alias_cannot_resolve_to_lan_wildcard_or_mixed_answer(self):
         def lookup(*answers):
@@ -107,10 +108,13 @@ class PrivateBridgeTests(TestCase):
         import os
         import secrets
         import socket
+        import subprocess
+        import sys
         from concurrent.futures import ThreadPoolExecutor
         from contextlib import closing
         from hashlib import sha256
-        from queue import Queue
+        from multiprocessing import get_context
+        import json
         from threading import Event
         from unittest.mock import patch
         from uuid import uuid4
@@ -122,6 +126,12 @@ class PrivateBridgeTests(TestCase):
 
         if os.environ.get("LTM_G41_WORKERD") != "1":
             self.skipTest("requires isolated independent workerd marker")
+        if staged := os.environ.get("LTM_HAOS_PEER_PORTAL_STAGE"):
+            self.assertTrue(Path(bridge.__file__).resolve().is_relative_to(Path(staged)))
+            self.assertTrue(Path(sys.modules[SyntheticInbox.__module__].__file__).resolve().is_relative_to(Path(staged)))
+            # The independent fixture runner remains outside both app archives.
+            runner = Path(__file__).resolve().parents[2] / "scripts/g41-fictional-marker/fixture-bridge.mjs"
+            self.enterContext(patch(open_pair_marker.__module__ + ".BRIDGE", runner))
         desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
         capsule = Path(self.enterContext(tempfile.TemporaryDirectory()))
         slot = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir="/tmp")))
@@ -149,7 +159,6 @@ class PrivateBridgeTests(TestCase):
         with socket.socket() as test_socket:
             test_socket.bind((addresses[PORTAL], 0))
             port = test_socket.getsockname()[1]
-        offer, receipt = Queue(maxsize=1), Queue(maxsize=1)
         ready = Event()
         with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker:
             marker.provision(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
@@ -158,19 +167,62 @@ class PrivateBridgeTests(TestCase):
                 with store.transaction():
                     store._desktop_outbox.stage_assignment(card, expected_revision=1,
                         paper_removed=True, auth_revision=None)
-            with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", port), \
-                    ThreadPoolExecutor(max_workers=1) as pool:
+            from multiprocessing.connection import wait
+            spawn = get_context()
+            boss, worker = spawn.Pipe()
+            portal_handoff, desktop_handoff = spawn.Pipe()
+            from scripts import stage_haos_desktop_beta
+            from portal.card_assignments import _pack
+            source_root = Path(__file__).resolve().parents[2]
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
+            package_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-app-stage-")))
+            package = stage_haos_desktop_beta.stage(revision, package_root / "app")
+            inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                         if p and Path(p).is_absolute()]
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, [
+                package, package / "distrikt/app", *inherited])))
+            from time import monotonic
+
+            def read_offer():
+                self.assertTrue(portal_handoff.poll(5), "Desktop offer was absent")
+                return portal_handoff.recv_bytes(128 * 1024)
+
+            with boss, portal_handoff, patch.object(bridge, "_address", addresses.__getitem__), \
+                    patch.object(bridge, "PORT", port), ThreadPoolExecutor(max_workers=1) as pool:
                 receiver = pool.submit(bridge.portal_first_offer, capsule, path, marker=marker,
                     desktop_stream=streams[0], portal_stream=streams[1], receipt_key=receipt_key,
-                    read_offer=lambda: offer.get(timeout=5), give_receipt=receipt.put_nowait, on_ready=ready.set)
+                    read_offer=read_offer, give_receipt=lambda data: portal_handoff.send_bytes(_pack(data)),
+                    on_ready=ready.set)
                 self.assertTrue(ready.wait(8))
+                process = subprocess.Popen([sys.executable, "-P",
+                    str(source_root / "tests/integration/haos_staged_desktop_first_offer.py"),
+                    str(package), str(desktop), str(port), str(worker.fileno()), str(desktop_handoff.fileno())],
+                    pass_fds=(worker.fileno(), desktop_handoff.fileno()),
+                    cwd=package, env=env)
+                worker.close()
+                desktop_handoff.close()
                 try:
-                    commit = bridge.desktop_first_offer(desktop, marker=marker, receipt_key=receipt_key,
-                        give_offer=offer.put_nowait, read_receipt=lambda: receipt.get(timeout=5))
-                except Exception:
+                    portal_handoff.send_bytes(_pack({"addresses": addresses, "receipt_key": receipt_key.hex()}))
+                    deadline = monotonic() + 16
+                    participant = marker.participant("desktop")
+                    while True:
+                        channels = wait([boss], timeout=max(0, deadline - monotonic()))
+                        self.assertTrue(boss in channels, "Desktop marker call timed out")
+                        try:
+                            call = json.loads(boss.recv_bytes(8192))
+                        except EOFError:
+                            break
+                        self.assertEqual(call.keys(), {"op", "commit_id", "state"})
+                        self.assertTrue(participant(**call))
+                        boss.send_bytes(b"ok")
                     receiver.result(timeout=8)
-                    raise
-                receiver.result(timeout=8)
+                    self.assertEqual(process.wait(timeout=3), 0)
+                    self.assertTrue(portal_handoff.poll(1))
+                    commit = json.loads(portal_handoff.recv_bytes(128))["commit"]
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=3)
 
         with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as reopened:
             reopened.resume(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
@@ -180,3 +232,37 @@ class PrivateBridgeTests(TestCase):
                 self.assertEqual(delivery_high(outbox.db), 3)
                 with inbox._db() as db:
                     self.assertEqual(db.execute("SELECT commit_id FROM d21_batches").fetchone(), (commit,))
+
+
+    def test_exact_packaged_portal_reads_the_staged_desktop_offer(self):
+        import json
+        import os
+        import subprocess
+        import sys
+        import tarfile
+        from scripts import stage_haos_portal_app
+
+        bundle = os.environ.get("LTM_G41_PACKAGED_BUNDLE")
+        if not bundle or os.environ.get("LTM_G41_WORKERD") != "1":
+            self.skipTest("requires both HAOS staged sources and independent workerd")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-haos-portal-stage-")))
+        package = stage_haos_portal_app.stage(bundle, output_parent=root)
+        stage = json.loads((package / "stage.json").read_text())
+        source_root = Path(__file__).resolve().parents[2]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source_root, text=True).strip()
+        self.assertEqual(stage["source_revision"], revision)
+        self.assertFalse(stage["publishable"])
+        extracted = root / "ltm2-fictional-v2"
+        with tarfile.open(package / stage["archive"]) as archive:
+            archive.extractall(root, filter="data")
+        inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                     if p and Path(p).is_absolute()]
+        env = dict(os.environ, LTM_HAOS_PEER_PORTAL_STAGE=str(extracted),
+                   PYTHONPATH=os.pathsep.join(map(str, [extracted, source_root,
+                       source_root / "distrikt/app", *inherited])))
+        result = subprocess.run([sys.executable, "-P", "-m", "unittest", "discover",
+            "-s", "tests/integration", "-p", Path(__file__).name, "-k", "witnessed_offer", "-v"],
+            cwd=source_root, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("test_witnessed_offer_from_desktop_remains_acknowledged_after_reopen", result.stderr)
+        self.assertIn("... ok", result.stderr)

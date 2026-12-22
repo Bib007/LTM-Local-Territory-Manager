@@ -234,10 +234,10 @@ def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt
     """Send and durably acknowledge the first card in the opted-in journal."""
     from distrikt.app.assignment_sync import accept_synthetic_ack, prepare_synthetic_exchange
     from scripts.ltm2_fictional_a05_exchange import capture_first_offer, send_exchange
-    from scripts.ltm2_fictional_pair_marker import PairMarker
+    from scripts.ltm2_fictional_pair_marker import DesktopPipeMarker, PairMarker
 
     folder = _paths(folder)
-    require(type(marker) is PairMarker)
+    require(type(marker) in (PairMarker, DesktopPipeMarker))
     binding, expected = _metadata(folder)
     root = folder / "journal"
     _private(root, directory=True)

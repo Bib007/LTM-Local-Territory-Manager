@@ -70,6 +70,26 @@ def open_pair_marker(directory, *, independent_of):
         os.close(lock)
 
 
+class DesktopPipeMarker:
+    """Desktop-only participant using an inherited fictional supervisor pipe."""
+    def __init__(self, channel):
+        from multiprocessing.connection import Connection
+        require(type(channel) is Connection and channel.readable and channel.writable)
+        self._channel = channel
+
+    def participant(self, side):
+        require(side == "desktop")
+        def call(op, commit_id, state):
+            require(op in ("verify", "prepare", "finish"))
+            raw = _pack({"op": op, "commit_id": commit_id, "state": state})
+            require(len(raw) <= 8192)
+            self._channel.send_bytes(raw)
+            require(self._channel.poll(5) and self._channel.recv_bytes(2) == b"ok")
+            return True
+
+        return call
+
+
 class PairMarker:
     def __init__(self, send):
         self._send = send
