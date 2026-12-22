@@ -545,8 +545,10 @@ jobs:
           export_container=
           capsule=
           browser_scratch=
+          desktop_pair_volume=
           cleanup() {
-            docker rm -f "$app" >/dev/null 2>&1 || true
+            docker rm -f "$app" "$app-desktop" >/dev/null 2>&1 || true
+            if [ -n "$desktop_pair_volume" ]; then docker volume rm "$desktop_pair_volume" >/dev/null 2>&1 || true; fi
             if [ -n "$export_container" ]; then docker rm -f "$export_container" >/dev/null 2>&1 || true; fi
             if [ -n "$capsule" ]; then rm -rf -- "$capsule"; fi
             if [ -n "$proof_network" ]; then docker network rm "$proof_network" >/dev/null 2>&1 || true; fi
@@ -631,6 +633,34 @@ jobs:
             --mount "type=bind,source=$temp/enabled.json,target=/data/options.json,readonly" \
             --mount "$mounted,readonly" --mount "$helper" --mount "$client_trust" ltm-haos-portal-app:ci >/dev/null
           test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app")" = 0
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-desktop-haos-fixture:ci)" = "$(git rev-parse HEAD)"
+          desktop_pair_volume="$(docker volume create)"
+          test "$desktop_pair_volume" != "$identity"
+          docker run -d --name "$app-desktop" "${restrictions[@]}" --ip 172.30.32.3 \
+            --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+            --mount "type=volume,source=$desktop_pair_volume,target=/data" ltm-desktop-haos-fixture:ci >/dev/null
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app-desktop")" = 0
+          docker run --rm -i "${restrictions[@]}" --ip 172.30.32.2 --user 10002:10002 \
+            --entrypoint python ltm-desktop-haos-fixture:ci - <<'PY'
+          import json, time
+          from http.client import HTTPConnection
+
+          deadline = time.monotonic() + 20
+          while time.monotonic() < deadline:
+              conn = HTTPConnection("172.30.32.3", 8099, timeout=2)
+              try:
+                  conn.request("GET", "/api/bootstrap", headers={
+                      "X-Forwarded-Prefix": "/api/hassio_ingress/desktop-fictional-smoke-123"})
+                  reply = conn.getresponse()
+                  assert reply.status == 200 and not json.loads(reply.read())["signed_in"]
+                  break
+              except OSError:
+                  time.sleep(.2)
+              finally:
+                  conn.close()
+          else:
+              raise RuntimeError("Independent Desktop frontend did not start")
+          PY
           direct="$(docker exec "$app" python -c 'import json,sys,time; sys.path.insert(0,"/proof"); from hop import inspect
           deadline=time.monotonic()+12
           while time.monotonic()<deadline:
@@ -659,3 +689,6 @@ jobs:
               --mount "$browser_volatile" --mount "type=bind,source=$PWD/tests/integration/portal_private_rp_hop.py,target=/proof/portal_private_rp_hop.py,readonly" \
               --mount "$client_trust" --mount "$browser_proof" --entrypoint python \
               ltm-haos-browser-proof:ci /proof/browser.py --private-fictional
+          test "$(docker inspect --format '{{.State.Running}}' "$app-desktop")" = true
+          test "$(docker inspect --format '{{.State.Running}}' "$app")" = true
+          echo "Both exact app services ran side by side on an internal network; their persistent volumes were separate. No Supervisor installation or paired sync."
