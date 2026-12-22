@@ -34,3 +34,9 @@ The separate package readback starts two Python processes using only their
 respective staged app source. It reads disposable copies after the fixture's
 commit and checks their full guards against the independent marker. This does
 not start the two installed services or prove cross-app commit authority.
+
+The separate Desktop writer test runs one seeded reservation from the staged
+Desktop package. Its subprocess waits on the independent marker before
+starting SQLite and before reporting success. The Portal fixture then imports
+the committed Desktop prefix over its existing mTLS exchange. This uses
+disposable data and does not start a second installed app service.

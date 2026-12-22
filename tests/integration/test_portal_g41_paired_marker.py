@@ -260,3 +260,62 @@ class PairedMarkerTests(unittest.TestCase):
             readbacks[side] = json.loads(result.stdout)
         self.assertEqual(readbacks, expected)
         self.assertEqual(self.ask("verify", readbacks), 200)
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_PACKAGED_BUNDLE"), "requires staged sources")
+    def test_packaged_desktop_writer_sends_a_committed_card_to_portal(self):
+        from scripts import stage_haos_desktop_beta
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        stage_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-package-stage-")))
+        package = stage_haos_desktop_beta.stage(revision, stage_root / "desktop")
+        self.assertEqual((package / "source-commit.txt").read_text().strip(), revision)
+        copy_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-package-write-")))
+        copied = copy_root / "desktop"
+        copied.mkdir(mode=0o700)
+
+        initial = self.guards()
+        self.assertEqual(self.ask("provision", initial), 201)
+        copies = {}
+        for original, content in self.desktop_snapshot().items():
+            target = guard_path(copied) if original.parent != self.f.root else copied / original.name
+            target.write_bytes(content)
+            target.chmod(0o600)
+            copies[original] = target
+
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        with subprocess.Popen([sys.executable, "-P", str(BRIDGE.with_name("write-packaged-desktop.py")),
+                               str(package), str(copied)], cwd=package, env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child, (
+                selectors.DefaultSelector()) as selector:
+            selector.register(child.stdout, selectors.EVENT_READ)
+
+            def read():
+                if not selector.select(10):
+                    raise TimeoutError("The staged Desktop fixture did not respond")
+                line = child.stdout.readline(1025)
+                self.assertTrue(line.endswith("\n"), "The staged Desktop response was absent or truncated")
+                return json.loads(line)
+
+            try:
+                for step in ("prepare", "finish"):
+                    evidence = read()
+                    self.assertEqual(evidence.keys(), {"op", "ticket", "marker"})
+                    self.assertEqual(evidence["op"], step)
+                    self.assertEqual(self.ask(step, {**initial, "desktop": evidence["marker"]},
+                                              side="desktop", ticket=evidence["ticket"]), 200)
+                    child.stdin.write("ok\n")
+                    child.stdin.flush()
+                self.assertEqual(read(), {"state": "committed"})
+                self.assertEqual(child.wait(timeout=5), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+        self.desktop_snapshot({original: target.read_bytes() for original, target in copies.items()})
+        self.assertEqual(self.ask("verify", self.guards()), 200)
+
+        # The Portal fixture imports the real committed prefix produced by the separate Desktop process.
+        source = self.f.witness()
+        message = self.f.exchange(source, 1, 3)
+        with self.mark_portal():
+            self.assertEqual(json.loads(self.f.deliver(source, message))["status"], "committed")
+        self.assertEqual(self.ask("verify", self.guards()), 200)
