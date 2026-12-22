@@ -22,10 +22,22 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$temp/old"
-git archive "$old" -- "$slug" | tar -xf - -C "$temp/old"
-stage="$(python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
-  --expected-revision "$(git rev-parse HEAD)" --bundle "$bundle" \
-  --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
+# Only image source files need conventional modes. The surrounding temporary
+# directories remain 0700, and later app-data fixtures inherit umask 077.
+(umask 022; git archive "$old" -- "$slug" | tar -xf - -C "$temp/old")
+stage="$(
+  umask 022
+  python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
+    --expected-revision "$(git rev-parse HEAD)" --bundle "$bundle" \
+    --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)"
+)"
+# Supervisor builds both images as root; Portal reads migrations after
+# permanently dropping to UID 10001. Reject unusable contexts before CI boot.
+for source in "$temp/old/$slug" "$stage"; do
+  [[ -r "$source/portal/migrations/001_initial.sql" ]]
+  [[ -z $(find "$source" -mindepth 1 -type d ! -perm -001 -print -quit) ]]
+  [[ -z $(find "$source" -mindepth 1 -type f ! -perm -004 -print -quit) ]]
+done
 wanted="$(jq -er .version "$stage/config.json")"
 [[ $wanted == 0.1.6 && $(basename "$stage") == "$slug" ]]
 outer_id="$(docker info --format '{{.ID}}')"
