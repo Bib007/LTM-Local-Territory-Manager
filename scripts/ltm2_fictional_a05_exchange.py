@@ -1,15 +1,19 @@
 """Private, one-request A05 exchange over an already bound fictional peer socket."""
 from base64 import b64encode
+from hashlib import sha256
+import hmac
 import json
 from time import monotonic
 
 import h11
 
 from distrikt.app.assignment_sync import capture_synthetic_snapshot
+from distrikt.app.desktop_outbox import delivery_config
 from portal.access_policy import require
 from portal.assignment_inbox import SyntheticInbox
 from portal.card_assignments import _pack
 from portal.contract_version import V2
+from portal.fixtures import fixture_id
 from portal.peer_listener import _validator
 from scripts.ltm2_fictional_pair_marker import PairMarker
 from scripts.ltm2_fictional_sync_witness import CommittedSource
@@ -18,6 +22,7 @@ ENDPOINT = b"/v1/sync/exchange"
 MAX_HEADER = 4096
 MAX_BODY = 128 * 1024
 WINDOW = 6
+BETA_ACTOR = (fixture_id("account", 1), fixture_id("publisher", 1))
 
 
 def _send(sock, http, deadline, *events):
@@ -91,20 +96,38 @@ def send_exchange(connection, raw, *, authority):
     return result
 
 
-def capture_first_offer(store, peer_store, connection, credential_id):
+def _beta_actor_tag(key, value):
+    require(type(key) is bytes and len(key) == 32)
+    return hmac.digest(key, _pack(["ltm-fictional-existing-channel-actor-1", BETA_ACTOR, value]), "sha256").hex()
+
+
+def capture_first_offer(store, peer_store, connection, credential_id, *, beta_receipt_key=None):
     """Provide Desktop's committed prefix to the private off-wire handoff."""
     snapshot = capture_synthetic_snapshot(store, peer_store, connection, credential_id)
     require(not any(snapshot[key] for key in ("inbound", "ib_decisions", "ib_updates", "directory_admin")))
     require(snapshot["state"]["stream_sequence"] == 3)
-    raw = _pack({key: snapshot[key] for key in ("state", "events")})
+    offer = {key: snapshot[key] for key in ("state", "events")}
+    if beta_receipt_key is not None:
+        outbox = store._desktop_outbox
+        with outbox.lock:
+            require(outbox.active is None and not outbox.db.in_transaction and outbox.verify() == snapshot["state"])
+            _, key_hash = delivery_config(outbox.db)
+            require(type(beta_receipt_key) is bytes and len(beta_receipt_key) == 32
+                    and hmac.compare_digest(sha256(beta_receipt_key).hexdigest(), key_hash))
+            mappings = [tuple(row) for row in outbox.db.execute(
+                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 2")]
+            require(mappings == [BETA_ACTOR])
+            offer["beta_actor_tag"] = _beta_actor_tag(beta_receipt_key, offer)
+        peer_store.authorize_transport(connection, credential_id)
+    raw = _pack(offer)
     require(len(raw) <= MAX_BODY)
     return raw
 
 
 def receive_exchange(connection, inbox, *, source=None, committed_offer=None, marker=None,
-                     original_offer=None, offer_observer=None, authority):
+                     original_offer=None, offer_observer=None, authority, allow_beta_actor=False):
     """Portal writes via its inbox, never trusting a proof in the HTTP request."""
-    require(type(inbox) is SyntheticInbox and inbox.binding.contract_version == V2)
+    require(type(allow_beta_actor) is bool and type(inbox) is SyntheticInbox and inbox.binding.contract_version == V2)
     require(inbox._fixture_marker is not None)
     if committed_offer is None:
         require(type(source) is CommittedSource and marker is None
@@ -125,11 +148,11 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
         response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
     else:
         if original_offer is None:
-            offer = _first_offer(committed_offer, inbox, message, window)
+            offer = _first_offer(committed_offer, inbox, message, window, allow_beta_actor=allow_beta_actor)
         else:
             require(offer_observer is None and "batch" not in message["body"]
                     and "ack" not in message["body"])
-            offer = _reopen_offer(committed_offer, inbox, original_offer)
+            offer = _reopen_offer(committed_offer, inbox, original_offer, allow_beta_actor=allow_beta_actor)
         with marker.desktop_offer(offer.snapshot["state"]):
             response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=offer)
         if offer_observer is not None:
@@ -140,37 +163,46 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     return request, response
 
 
-def _first_offer(raw, inbox, request, window):
+def _first_offer(raw, inbox, request, window, *, allow_beta_actor=False):
     """Reconstruct only the first fictional offer from off-wire committed evidence.
 
     The caller must supply bytes from the Desktop journal, not an HTTP field.
     The independent pointer authenticates the state, whose journal hash binds
     the three events. Derive ownership, do not accept it from the caller.
     """
-    offer = _decode_offer(raw, inbox, window)
+    offer = _decode_offer(raw, inbox, window, allow_beta_actor=allow_beta_actor)
     batch = request["body"].get("batch")
     require(batch is not None and batch["from_sequence"] == 1 and batch["to_sequence"] == 3
             and batch["events"] == offer.snapshot["events"])
     return offer
 
 
-def _reopen_offer(raw, inbox, original):
+def _reopen_offer(raw, inbox, original, *, allow_beta_actor=False):
     """No Desktop state refresh extends the original Portal authorization."""
     require(type(original) is CommittedSource and original._registry.path == inbox.registry.path
             and original._registry.deadlines is inbox.registry.deadlines
             and original.binding == inbox.binding and original.credential_id == inbox.credential_id
             and original.desktop_stream == inbox.desktop_stream and original.portal_stream == inbox.portal_stream)
     original.check()
-    offer = _decode_offer(raw, inbox, original.window)
-    require(offer.snapshot["events"] == original.snapshot["events"]
+    offer = _decode_offer(raw, inbox, original.window, allow_beta_actor=allow_beta_actor)
+    require(offer._accounts == original._accounts and offer.snapshot["events"] == original.snapshot["events"]
             and offer.snapshot["state"]["guard_revision"] >= original.snapshot["state"]["guard_revision"])
     return offer
 
 
-def _decode_offer(raw, inbox, window):
+def _decode_offer(raw, inbox, window, *, allow_beta_actor=False):
     require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY and not inbox._synthetic_ib_enabled)
     value = json.loads(raw)
-    require(type(value) is dict and set(value) == {"state", "events"} and _pack(value) == raw)
+    require(type(value) is dict and _pack(value) == raw)
+    accounts = ()
+    if allow_beta_actor:
+        require(set(value) == {"state", "events", "beta_actor_tag"})
+        tag = value.pop("beta_actor_tag")
+        require(type(tag) is str and len(tag) == 64 and all(c in "0123456789abcdef" for c in tag) and
+                hmac.compare_digest(tag, _beta_actor_tag(inbox._witness_key, value)))
+        accounts = (BETA_ACTOR,)
+    else:
+        require(set(value) == {"state", "events"})
     state, events = value["state"], value["events"]
     require(type(state) is dict and type(events) is list and len(events) == 3)
     require([event["event_type"] for event in events] ==
@@ -190,4 +222,4 @@ def _decode_offer(raw, inbox, window):
         portal_pin=inbox.binding.portal_pin)
     return CommittedSource(snapshot, window, registry=inbox.registry, binding=inbox.binding,
         credential_id=inbox.credential_id, desktop_stream=inbox.desktop_stream,
-        portal_stream=inbox.portal_stream, accounts=(), ib_enabled=False)
+        portal_stream=inbox.portal_stream, accounts=accounts, ib_enabled=False)

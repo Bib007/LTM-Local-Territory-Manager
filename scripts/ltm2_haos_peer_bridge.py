@@ -246,7 +246,8 @@ def portal_first_offer(folder, db_path, *, marker, desktop_stream, portal_stream
         inbox._live_transport(link)
         offers = []
         request, response = receive_exchange(link, inbox, committed_offer=read_offer(),
-                                            marker=marker, offer_observer=offers.append, authority=(CHANNEL_PORTAL if channel else PORTAL).encode())
+                                            marker=marker, offer_observer=offers.append, authority=(CHANNEL_PORTAL if channel else PORTAL).encode(),
+                                            allow_beta_actor=channel)
         if on_issued is not None:
             with marker.desktop_offer(offers[0].snapshot["state"]):
                 on_issued(inbox, link, offers[0])
@@ -270,7 +271,8 @@ def portal_return_poll(folder, *, original, marker, receipt_key, read_offer, giv
             fixture_marker=marker.participant("portal"))
         inbox._live_transport(link)
         request, response = receive_exchange(link, inbox, committed_offer=read_offer(),
-            original_offer=original, marker=marker, authority=(CHANNEL_PORTAL if channel else PORTAL).encode())
+            original_offer=original, marker=marker, authority=(CHANNEL_PORTAL if channel else PORTAL).encode(),
+            allow_beta_actor=channel)
         give_receipt(inbox.committed_poll_receipt(request, response, connection=link))
 
 
@@ -288,7 +290,8 @@ def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt
     with closing(open_fixture(root, contract_version=V2, fixture_marker=marker.participant("desktop"))) as store:
         with desktop_app_tls(folder, channel=channel) as (desktop, link, credential):
             require(credential == expected)
-            raw = capture_first_offer(store, desktop, link, credential)
+            raw = capture_first_offer(store, desktop, link, credential,
+                                      beta_receipt_key=receipt_key if channel else None)
             offer = json.loads(raw)
             state = offer["state"]
             outbox = store._desktop_outbox
@@ -323,7 +326,8 @@ def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt
     with closing(open_fixture(root, contract_version=V2, fixture_marker=marker.participant("desktop"))) as store:
         with desktop_app_tls(folder, channel=channel) as (desktop, link, credential):
             require(credential == expected)
-            raw = capture_first_offer(store, desktop, link, credential)
+            raw = capture_first_offer(store, desktop, link, credential,
+                                      beta_receipt_key=receipt_key if channel else None)
             state = json.loads(raw)["state"]
             outbox = store._desktop_outbox
             with outbox.lock:

@@ -228,6 +228,7 @@ class PrivateBridgeTests(TestCase):
         from portal.access_policy import Session
         from portal.card_assignments import _pack
         from portal.content_transport import VerifiedEnvelope
+        from portal.fixtures import fixture_id
         from portal.account_administration import AccountAdministration, AccountCommand
         from scripts import ltm2_haos_peer_bridge as bridge, ltm2_haos_portal_app as portal_app
         from scripts.ltm2_fictional_pair_marker import open_pair_marker
@@ -265,8 +266,13 @@ class PrivateBridgeTests(TestCase):
         receipt_key = secrets.token_bytes(32)
         inbox = SyntheticInbox(path, registry, binding, credential, *streams, witness_key=receipt_key, tls=tls)
         with inbox._db() as db:
-            publisher, group = db.execute("SELECT publisher_id,group_id FROM publishers ORDER BY publisher_id LIMIT 1").fetchone()
-            account = str(uuid4())
+            if existing:
+                publisher, group = db.execute("SELECT publisher_id,group_id FROM publishers WHERE publisher_id=?",
+                                              (fixture_id("publisher", 1),)).fetchone()
+                account = fixture_id("account", 1)
+            else:
+                publisher, group = db.execute("SELECT publisher_id,group_id FROM publishers ORDER BY publisher_id LIMIT 1").fetchone()
+                account = str(uuid4())
             db.execute("BEGIN IMMEDIATE")
             admin = AccountAdministration(db, verify_desktop=lambda c, i, e:
                 (c.account_id, c.publisher_id, i, e) == (account, publisher, binding.portal_id, binding.epoch_id))
@@ -286,9 +292,13 @@ class PrivateBridgeTests(TestCase):
 
         def return_card(inbox, link, original):
             from scripts.ltm2_fictional_sync_witness import CommittedSource
-            proof = CommittedSource(original.snapshot, original.window, registry=original._registry, binding=binding,
-                credential_id=credential, desktop_stream=streams[0], portal_stream=streams[1],
-                accounts=[(account, publisher)], ib_enabled=False)
+            if existing:
+                self.assertEqual(original._accounts, {(account, publisher)})
+                proof = original
+            else:
+                proof = CommittedSource(original.snapshot, original.window, registry=original._registry, binding=binding,
+                    credential_id=credential, desktop_stream=streams[0], portal_stream=streams[1],
+                    accounts=[(account, publisher)], ib_enabled=False)
             card = proof.snapshot["events"][1]["payload"]
             session = Session(account, publisher, binding.portal_id, binding.epoch_id, 1, "authenticated")
             def evidence(operation, **fields):
@@ -352,10 +362,13 @@ class PrivateBridgeTests(TestCase):
                 if existing:
                     env["LTM_PRIVATE_PAIR_CANDIDATE"] = "1"
 
+            captured = []
             def exchange(operation, original=None):
                 def read_offer():
                     self.assertTrue(portal_handoff.poll(5), "Desktop offer was absent")
-                    return portal_handoff.recv_bytes(128 * 1024)
+                    raw = portal_handoff.recv_bytes(128 * 1024)
+                    captured.append(raw)
+                    return raw
 
                 def serve():
                     kwargs = dict(marker=marker, receipt_key=receipt_key, read_offer=read_offer,
@@ -438,6 +451,20 @@ class PrivateBridgeTests(TestCase):
                             process.wait(timeout=3)
 
             commit, original = exchange("offer")
+            if existing:
+                from scripts.ltm2_fictional_a05_exchange import _decode_offer
+
+                raw = captured[0]
+                with self.assertRaises(AccessDenied):
+                    _decode_offer(raw, inbox, original.window)
+                for field in ("beta_actor_tag", "state"):
+                    changed = json.loads(raw)
+                    if field == "state":
+                        changed[field]["guard_revision"] += 1
+                    else:
+                        changed.pop(field)
+                    with self.assertRaises(AccessDenied):
+                        _decode_offer(_pack(changed), inbox, original.window, allow_beta_actor=True)
             port = trial_port()
             returned, _ = exchange("return", original=original)
             self.assertEqual(returned["contiguous_sequence"], 2)
