@@ -131,11 +131,12 @@ class PairedMarkerTests(unittest.TestCase):
             return real_write(path, value)
 
         def publish(db, mark, *args, **kwargs):
-            nonlocal commit
+            nonlocal before, commit
             real_publish(db, mark, *args, **kwargs)
             if commit is not None:
                 self.assertEqual(mark, d21._mark(db))
                 self.transition(200, "finish", "portal", commit, before, mark["state"])
+                before = {**before, "portal": _pointer("portal", mark["state"])}
                 commit = None
 
         with patch.object(d21, "_write_guard", side_effect=write), patch.object(
@@ -197,5 +198,13 @@ class PairedMarkerTests(unittest.TestCase):
             acknowledgment = self.f.d23_poll(source)
         with self.mark_desktop():
             receipt = paired.adopt_portal_poll(*acknowledgment)
+        self.f.assert_portal_return_saved_in_desktop(receipt)
+        self.assertEqual(self.ask("verify", self.guards()), 200)
+
+    @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
+    def test_passkey_browser_return_reaches_the_guarded_desktop_journal(self):
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        receipt = self.f._paired_v2_browser(desktop_write=self.mark_desktop,
+                                            portal_write=self.mark_portal)
         self.f.assert_portal_return_saved_in_desktop(receipt)
         self.assertEqual(self.ask("verify", self.guards()), 200)

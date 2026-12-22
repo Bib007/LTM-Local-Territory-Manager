@@ -6,6 +6,7 @@ on:
     paths:
       - 'scripts/g41-fictional-marker/**'
       - 'tests/integration/test_portal_g41_paired_marker.py'
+      - 'tests/integration/test_portal_d21_durable_sync.py'
       - '.github/workflows/ltm2-g41-fictional-marker.yml'
 
 permissions:
@@ -14,7 +15,7 @@ permissions:
 jobs:
   marker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: scripts/g41-fictional-marker
@@ -36,6 +37,10 @@ jobs:
           LTM_G41_WORKERD: '1'
           PYTHONPATH: .:distrikt/app
         run: |
-          python -m pip install --only-binary=:all: -r portal/requirements-test.txt
+          python -m pip install --only-binary=:all: -r portal/requirements-test.txt playwright==1.65.3 greenlet==3.5.6
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          export B62_BROWSER_BUNDLE="$RUNNER_TEMP/ltm-g41-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$B62_BROWSER_BUNDLE"
+          python -m playwright install --with-deps chromium
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/ltm-g41.XXXXXXXX")"
           python -m unittest discover -s tests/integration -p 'test_portal_g41_paired_marker.py' -v

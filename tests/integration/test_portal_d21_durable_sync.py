@@ -4,7 +4,7 @@ The out-of-band witness exists ONLY in tests. It cannot provide G41 proof
 or activate the shipped D19 listener. No real data or network inside a TX.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 import copy
 import json
@@ -2299,12 +2299,17 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
                          and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium fixture")
     def test_d66_paired_v2_passkey_and_card_browser_journey(self):
+        self._paired_v2_browser()
+
+    def _paired_v2_browser(self, *, desktop_write=nullcontext, portal_write=nullcontext):
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         from portal.fixture_content_v2 import ENDPOINT
-        self.stage(self.digital,digital=True)
+        with desktop_write():
+            self.stage(self.digital,digital=True)
         source = self.witness()
-        self.deliver(source,self.exchange(source,1,3))
+        with portal_write():
+            self.deliver(source,self.exchange(source,1,3))
         origin = "https://ltm-portal-fixture.test:18443"
         frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
         modules = {"/login.mjs": frontend/"portal-login.mjs",
@@ -2313,12 +2318,14 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                    "/crypto.mjs": Path(os.environ["B62_BROWSER_BUNDLE"])}
         steps = []
 
-        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
-                                      origin=origin) as channel:
-            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
-            descriptor = wire.descriptor()
-            account = self.session().account_id
-            invitation = wire._issue_fixture_invitation(account)
+        with ExitStack() as lifetime:
+            with portal_write():
+                channel = lifetime.enter_context(_open_fixture_v2_channel(
+                    self.inbox, connection=self.server, source=source, origin=origin))
+                wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+                descriptor = wire.descriptor()
+                account = self.session().account_id
+                invitation = wire._issue_fixture_invitation(account)
             def route(request_route):
                 request = request_route.request
                 if request.method == "GET" and request.url == origin + "/":
@@ -2338,8 +2345,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                            if part.partition("=")[0].strip() == FIXTURE_V2_COOKIE]
                 self.assertLessEqual(len(matches),1)
                 self.assertEqual(request.header_value("content-type"),"application/jose")
-                reply = wire.exchange(request.header_value("origin"),
-                                      matches[0] if matches else None,request.post_data)
+                with portal_write():
+                    reply = wire.exchange(request.header_value("origin"),
+                                          matches[0] if matches else None,request.post_data)
                 headers = {"content-type": "application/jose" if reply.encrypted else "text/plain",
                            "cache-control": "no-store"}
                 if reply.cookie:
@@ -2351,8 +2359,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self._v2_browser_journey(origin,descriptor,account,invitation,route=route)
             self.assertTrue(steps and all(status == 200 for status in steps))
 
-        receipt = adopt_portal_poll(*self.d23_poll(source))
+        with portal_write():
+            acknowledgment = self.d23_poll(source)
+        with desktop_write():
+            receipt = adopt_portal_poll(*acknowledgment)
         self.assertEqual(receipt["contiguous_sequence"],3)
+        return receipt
 
 
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
