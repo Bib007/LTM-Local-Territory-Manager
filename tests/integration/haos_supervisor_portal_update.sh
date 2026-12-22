@@ -192,6 +192,25 @@ printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Loca
 legacy=188bc0d6fe06d0f57c3c76773da1f2433ae828c5
 mkdir "$temp/desktop-old"
 (umask 022; git archive "$legacy" -- distrikt | tar -xf - -C "$temp/desktop-old")
+# The legacy app enforces at least 12 characters even on an empty profile,
+# but its shipped default is empty. Supply ordinary fictional first-run
+# options through the test Store manifest; keep the shipped executable exact.
+python3 - "$temp/desktop-old/distrikt/config.yaml" <<'PYCONFIG'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+replacements = (
+    ('  password: ""\n', '  password: "ci-fictional-beta10-only"\n'),
+    ('  drift_status: true\n', '  drift_status: false\n'),
+)
+for old, new in replacements:
+    if source.count(old) != 1:
+        raise SystemExit("Unexpected historical Desktop fixture defaults")
+    source = source.replace(old, new)
+path.write_text(source)
+PYCONFIG
 desktop_stage="$(
   umask 022
   python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection \
