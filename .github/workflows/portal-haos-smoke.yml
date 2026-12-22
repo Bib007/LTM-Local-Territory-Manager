@@ -6,6 +6,8 @@ on:
       - 'portal/**'
       - 'scripts/stage_haos_fixture.py'
       - 'scripts/stage_haos_preview.py'
+      - 'scripts/stage_haos_device_preview.py'
+      - 'tests/integration/test_portal_public_beta_login.py'
       - 'scripts/stage_haos_desktop_beta.py'
       - 'scripts/rehearse_haos_beta10_upgrade.py'
       - 'scripts/haos_desktop_beta/**'
