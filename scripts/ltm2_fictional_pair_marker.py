@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import selectors
 import subprocess
-from threading import Lock
+from threading import RLock
 from uuid import UUID
 
 from portal.access_policy import require
@@ -73,10 +73,11 @@ def open_pair_marker(directory, *, independent_of):
 class PairMarker:
     def __init__(self, send):
         self._send = send
-        self._lock = Lock()
+        self._lock = RLock()
         self._pair = None
         self._held = None
         self._denied = False
+        self._participants = {side: self._participant(side) for side in ("desktop", "portal")}
 
     def _checked(self, operation, pair, **fields):
         # A lost or ambiguous response closes this coordinator permanently.
@@ -98,9 +99,18 @@ class PairMarker:
         """Reopen only a witnessed exact pair. Never reset or recover a held write."""
         self._bind("verify", desktop, portal)
 
-    def participant(self, side):
-        require(side in ("desktop", "portal"))
+    @contextmanager
+    def desktop_offer(self, state):
+        """Keep a verified Desktop pointer fixed while Portal adopts an offer."""
+        with self._lock:
+            self.participant("desktop")("verify", None, state)
+            yield
 
+    def participant(self, side):
+        require(side in self._participants)
+        return self._participants[side]
+
+    def _participant(self, side):
         def call(op, commit_id, state):
             with self._lock:
                 require(self._pair is not None and not self._denied)

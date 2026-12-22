@@ -1,14 +1,18 @@
 """Private, one-request A05 exchange over an already bound fictional peer socket."""
+from base64 import b64encode
 import json
 from time import monotonic
 
 import h11
 
+from distrikt.app.assignment_sync import capture_synthetic_snapshot
 from portal.access_policy import require
 from portal.assignment_inbox import SyntheticInbox
 from portal.card_assignments import _pack
 from portal.contract_version import V2
 from portal.peer_listener import _validator
+from scripts.ltm2_fictional_pair_marker import PairMarker
+from scripts.ltm2_fictional_sync_witness import CommittedSource
 
 ENDPOINT = b"/v1/sync/exchange"
 MAX_HEADER = 4096
@@ -87,17 +91,75 @@ def send_exchange(connection, raw, *, authority):
     return result
 
 
-def receive_exchange(connection, inbox, *, source, authority):
-    """Portal writes via the real inbox; no source or witness is accepted over HTTP."""
+def capture_first_offer(store, peer_store, connection, credential_id):
+    """Provide Desktop's committed prefix to the private off-wire handoff."""
+    snapshot = capture_synthetic_snapshot(store, peer_store, connection, credential_id)
+    require(not any(snapshot[key] for key in ("inbound", "ib_decisions", "ib_updates", "directory_admin")))
+    require(snapshot["state"]["stream_sequence"] == 3)
+    raw = _pack({key: snapshot[key] for key in ("state", "events")})
+    require(len(raw) <= MAX_BODY)
+    return raw
+
+
+def receive_exchange(connection, inbox, *, source=None, committed_offer=None, marker=None, authority):
+    """Portal writes via its inbox, never trusting a proof in the HTTP request."""
     require(type(inbox) is SyntheticInbox and inbox.binding.contract_version == V2)
     require(inbox._fixture_marker is not None)
+    if committed_offer is None:
+        require(type(source) is CommittedSource and marker is None)
+    else:
+        require(source is None and type(marker) is PairMarker
+                and inbox._fixture_marker is marker.participant("portal"))
+        inbox._live_transport(connection)
+    start = inbox.registry.clock()
+    window = inbox.registry.deadlines.capture(start, int(start) + WINDOW)
     http = h11.Connection(h11.SERVER, max_incomplete_event_size=MAX_HEADER)
     deadline = monotonic() + WINDOW
     header, request = _read(connection, http, h11.Request, deadline)
     require((header.method, header.target, header.http_version) == (b"POST", ENDPOINT, b"1.1"))
     _validate_headers(header, request, authority)
-    _request(request)
-    response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
+    message = _request(request)
+    if committed_offer is None:
+        response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
+    else:
+        offer = _first_offer(committed_offer, inbox, message, window)
+        with marker.desktop_offer(offer.snapshot["state"]):
+            response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=offer)
     # This is only the exact A05 response. The separate durable receipt is not a wire header.
     _send(connection, http, deadline, h11.Response(status_code=200, headers=_headers(len(response))),
           h11.Data(data=response), h11.EndOfMessage())
+
+
+def _first_offer(raw, inbox, request, window):
+    """Reconstruct only the first fictional offer from off-wire committed evidence.
+
+    The caller must supply bytes from the Desktop journal, not an HTTP field.
+    The independent pointer authenticates the state, whose journal hash binds
+    the three events. Derive ownership, do not accept it from the caller.
+    """
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY and not inbox._synthetic_ib_enabled)
+    value = json.loads(raw)
+    require(type(value) is dict and set(value) == {"state", "events"} and _pack(value) == raw)
+    state, events = value["state"], value["events"]
+    require(type(state) is dict and type(events) is list and len(events) == 3)
+    require([event["event_type"] for event in events] ==
+            ["reservation.freeze", "card.projection.upsert", "reservation.grant"])
+    batch = request["body"].get("batch")
+    require(batch is not None and batch["from_sequence"] == 1 and batch["to_sequence"] == 3
+            and batch["events"] == events)
+    _, projection, _ = (event["payload"] for event in events)
+    material = projection["card"]
+    base = material["base"]
+    require(not ({"ib_entries", "ib_count"} & projection.keys())
+            and base["name"].startswith("TEST-D21-") and base["area"] == ""
+            and base["boundary_simplified"] == [[[0,0],[0,1],[1,1],[0,0]]]
+            and material["addresses"] == material["street_lines"] == []
+            and material["s12_front"]["content_b64"] == b64encode(b"%PDF-fixture").decode())
+    snapshot = dict(state=state, events=events,
+        cards=[[projection["card_id"], "reserved", projection["card_revision"],
+                projection["projection_revision"]]],
+        credential_id=inbox.credential_id, desktop_pin=inbox.binding.desktop_pin,
+        portal_pin=inbox.binding.portal_pin)
+    return CommittedSource(snapshot, window, registry=inbox.registry, binding=inbox.binding,
+        credential_id=inbox.credential_id, desktop_stream=inbox.desktop_stream,
+        portal_stream=inbox.portal_stream, accounts=(), ib_enabled=False)

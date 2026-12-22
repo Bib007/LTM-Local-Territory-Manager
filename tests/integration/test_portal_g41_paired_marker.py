@@ -152,6 +152,53 @@ class PairedMarkerTests(unittest.TestCase):
             self.assertEqual(json.loads(self.f.deliver(source, message))["status"], "committed")
         return source, sent
 
+    def test_first_offer_uses_the_witnessed_desktop_prefix_over_a05(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from portal.access_policy import AccessDenied
+        from portal.card_assignments import _pack
+        from scripts.ltm2_fictional_a05_exchange import (
+            _first_offer, capture_first_offer, receive_exchange, send_exchange)
+        from scripts.ltm2_fictional_pair_marker import PairMarker
+
+        inbox = self.f.inbox
+        def ask(request):
+            return self.ask(request["op"], request["pair"], **{
+                key: value for key, value in request.items() if key not in ("op", "pair")}) in (200, 201)
+
+        marker = PairMarker(ask)
+        outbox = self.f.store._desktop_outbox
+        marker.provision(outbox.verify(), d21._read_guard(inbox.guard))
+        old = outbox.verify()
+        with self.mark_desktop():
+            self.f.stage(self.f.digital, digital=True)
+        source = self.f.witness()
+        current = source.snapshot["state"]
+        marker = PairMarker(ask)
+        marker.resume(current, d21._read_guard(inbox.guard))
+        with self.assertRaises(AccessDenied):
+            with marker.desktop_offer(old):
+                self.fail("An older Desktop pointer was accepted")
+        evidence = capture_first_offer(self.f.store, self.f.desktop, self.f.client, self.f.credential)
+        message = self.f.exchange(source, 1, 3)
+        now = inbox.registry.clock()
+        window = inbox.registry.deadlines.capture(now, int(now) + 6)
+        with self.assertRaises(AccessDenied):
+            _first_offer(evidence, inbox, {**message, "body": {}}, window)
+
+        authority = b"ltm-portal-fixture.test"
+        with patch.object(inbox, "_fixture_marker", marker.participant("portal")):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                worker = pool.submit(receive_exchange, self.f.server, inbox,
+                    committed_offer=evidence, marker=marker, authority=authority)
+                try:
+                    reply = send_exchange(self.f.client, _pack(message), authority=authority)
+                except Exception:
+                    worker.result(timeout=7)
+                    raise
+                worker.result(timeout=7)
+            self.assertEqual(json.loads(reply)["status"], "committed")
+            self.assertEqual(self.ask("verify", self.guards()), 200)
+
     def test_marker_failure_after_portal_commit_returns_no_ack(self):
         self.assertEqual(self.ask("provision", self.guards()), 201)
         with self.mark_desktop():
