@@ -40,12 +40,13 @@ jobs:
         if: steps.requested.outputs.enabled == 'true'
         with:
           node-version: '24'
-      - name: Install and update Portal using a disposable Supervisor devcontainer
+      - name: Rehearse Portal and Desktop updates in a disposable Supervisor
         if: steps.requested.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
           npm --prefix portal install --ignore-scripts --no-audit --no-fund
           bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"

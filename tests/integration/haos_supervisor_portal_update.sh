@@ -126,7 +126,7 @@ require_app_state() {
   snapshot="$(app_info)"
   if ! jq -e --arg app "$app" --arg version "$revision" \
     '.slug == $app and .version == $version and .state == "started"' <<<"$snapshot" >/dev/null; then
-    printf 'Expected running Portal %s, observed: %s\n' "$revision" "$snapshot" >&2
+    printf 'Expected running app %s, observed: %s\n' "$revision" "$snapshot" >&2
     return 1
   fi
 }
@@ -134,38 +134,42 @@ require_app_state 0.1.4
 echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
 ha apps stop "$app"
 echo 'Stopped the installed app; preparing the replacement Store sources.'
-# Stage after Supervisor bootstrap in the same repository filesystem. Avoid
-# relying on /tmp surviving bootstrap or on a cross-mount rename.
-repo_dir=/mnt/supervisor/apps/local/ltm-test
-incoming="$repo_dir/.ltm-portal-ci-incoming"
-docker exec "$name" mkdir "$incoming"
-docker cp "$stage/." "$name:$incoming/"
-docker exec "$name" bash -ec '
-  current=$1/$2
-  incoming=$3
-  retired=$1/.ltm-portal-ci-retired
-  if [[ ! -f $current/config.json || ! -f $incoming/config.json || -e $retired ]]; then
-    echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
-    exit 1
+replace_store_source() {
+  # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
+  # relying on /tmp surviving bootstrap or on a cross-mount rename.
+  local source=$1 repo_dir incoming
+  repo_dir=/mnt/supervisor/apps/local/ltm-test
+  incoming="$repo_dir/.ltm-portal-ci-incoming"
+  docker exec "$name" mkdir "$incoming"
+  docker cp "$source/." "$name:$incoming/"
+  docker exec "$name" bash -ec '
+    current=$1/$2
+    incoming=$3
+    retired=$1/.ltm-portal-ci-retired
+    if [[ ! -f $current/config.json || ! -f $incoming/config.json || -e $retired ]]; then
+      echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
+      exit 1
+    fi
+    mv -T -- "$current" "$retired"
+    mv -T -- "$incoming" "$current"
+    touch -- "$current/config.json"
+    # Remove only disposable source files, never the installed app or its /data.
+    rm -r -- "$retired"
+  ' bash "$repo_dir" "$slug" "$incoming"
+  echo 'Replaced only the local Store sources; reloading the Store.'
+  if ! ha store reload; then
+    echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
+    app_info >&2 || true
+    return 1
   fi
-  mv -T -- "$current" "$retired"
-  mv -T -- "$incoming" "$current"
-  touch -- "$current/config.json"
-  # Remove only disposable source files, never the installed app or its /data.
-  rm -r -- "$retired"
-' bash "$repo_dir" "$slug" "$incoming"
-echo 'Replaced only the local Store sources; reloading the Store.'
-if ! ha store reload; then
-  echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
-  app_info >&2 || true
-  exit 1
-fi
-echo 'Supervisor accepted Store reload; checking the offered version.'
-update_visible() {
-  app_info | jq -e --arg app "$app" --arg version "$wanted" '
-    .slug == $app and .version == "0.1.4" and .version_latest == $version and .update_available == true' >/dev/null
+  echo 'Supervisor accepted Store reload; checking the offered version.'
 }
-if ! wait_for 45 update_visible; then
+replace_store_source "$stage"
+update_visible() {
+  app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
+    .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
+}
+if ! wait_for 45 update_visible 0.1.4; then
   echo 'The local Store did not offer the exact staged Portal update.' >&2
   app_info >&2 || true
   exit 1
@@ -177,3 +181,72 @@ require_portal_home
 require_app_state "$wanted"
 [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
 printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"
+
+# Continue in the same disposable Supervisor. Prove the exact Desktop package
+# update cannot open or change the legacy profile before approved rollback proof.
+legacy=188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+mkdir "$temp/desktop-old"
+(umask 022; git archive "$legacy" -- distrikt | tar -xf - -C "$temp/desktop-old")
+desktop_stage="$(
+  umask 022
+  python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection \
+    --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
+)/distrikt"
+[[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+slug=distrikt
+app=local_distrikt_beta
+wanted=2.0.0-beta.1
+docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
+ha store reload
+ha apps install "$app"
+ha apps start "$app"
+desktop_running() {
+  local candidate
+  for candidate in "app_$app" "addon_$app"; do
+    if timeout 8 docker exec "$name" docker exec "$candidate" test -d /data/distrikt-beta 2>/dev/null; then
+      nested_app=$candidate
+      return 0
+    fi
+  done
+  return 1
+}
+wait_for 35 desktop_running
+require_app_state 1.16.0-beta.10
+ha apps stop "$app"
+desktop_digest() {
+  docker exec "$name" bash -euo pipefail -c '
+    work=$(mktemp -d)
+    trap "rm -rf -- \"\$work\"" EXIT
+    docker cp "$1:/data/distrikt-beta/." "$work/"
+    cd "$work"
+    test -n "$(find . -type f -name "*.sqlite3" -print -quit)"
+    find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d " " -f 1
+  ' bash "$nested_app"
+}
+desktop_before="$(desktop_digest)"
+echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
+replace_store_source "$desktop_stage"
+if ! wait_for 45 update_visible 1.16.0-beta.10; then
+  echo 'The local Store did not offer the exact staged Desktop update.' >&2
+  app_info >&2 || true
+  exit 1
+fi
+ha apps update "$app"
+app_info | jq -e --arg version "$wanted" '.version == $version' >/dev/null
+# A refused start is required here; don't equate a failed start or any arbitrary
+# exit with the explicit application gate, and don't create a proof here.
+ha apps start "$app" || echo 'Supervisor reported that Desktop did not start.'
+desktop_blocked() {
+  local candidate
+  for candidate in "app_$app" "addon_$app"; do
+    if [[ $(docker exec "$name" docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$candidate" 2>/dev/null) == 'exited 1' ]] &&
+      docker exec "$name" docker logs "$candidate" 2>&1 | grep -Fx 'Private Beta 10 rehearsal refused; no live upgrade is enabled.' >/dev/null; then
+      nested_app=$candidate
+      return 0
+    fi
+  done
+  return 1
+}
+wait_for 25 desktop_blocked
+[[ $(desktop_digest) == "$desktop_before" ]]
+echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
