@@ -66,8 +66,10 @@ class PairedMarkerTests(unittest.TestCase):
         self.ask = self.enterContext(_marker())
         # The browser journey uses the D66 fictional material projection.
         # The D24-only fixture has no card payload the browser can open.
-        seed = ("test_d66_paired_v2_passkey_and_card_browser_journey"
-                if self._testMethodName == "test_passkey_browser_return_reaches_the_guarded_desktop_journal"
+        material_journey = (self._testMethodName == "test_passkey_browser_return_reaches_the_guarded_desktop_journal"
+                            or (self._testMethodName == "test_packaged_desktop_writer_sends_a_committed_card_to_portal"
+                                and bool(os.environ.get("LTM_G41_PORTAL_STAGE_ROOT"))))
+        seed = ("test_d66_paired_v2_passkey_and_card_browser_journey" if material_journey
                 else "test_d24_r1_three_returns_shared_ack_lost_reply_and_restart")
         self.f = self.fixture_type(seed)
         self.addCleanup(self.f.doCleanups)
