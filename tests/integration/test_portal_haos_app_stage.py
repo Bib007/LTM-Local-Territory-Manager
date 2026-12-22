@@ -76,6 +76,17 @@ class PrivatePortalAppTests(TestCase):
             peer.assert_called_once_with(self.trust, idle_timeout=30, bound=True)
             browser.assert_not_called()
 
+    def test_paired_trial_entry_needs_explicit_peer_profile(self):
+        from scripts.ltm2_haos_portal_app import serve_peer_fixture
+        with patch("scripts.ltm2_haos_peer_bridge.portal_first_offer") as receive:
+            self.options_at("disabled", "")
+            with self.assertRaises(ValueError):
+                serve_peer_fixture(self.options, self.trust, "offer")
+            self.options_at(PEER_PROFILE, "")
+            with self.assertRaises(ValueError):
+                serve_peer_fixture(self.options, self.trust, "unexpected")
+            receive.assert_not_called()
+
     def test_provisioned_runtime_serves_loopback_at_exact_origin_and_clears_handoff(self):
         self.trust.mkdir(mode=0o700)
         provision(self.trust)

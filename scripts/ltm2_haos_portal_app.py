@@ -54,6 +54,21 @@ def _write_handoff(folder, server, url, invitation):
         json.dump({"profile": PROFILE, "url": url, "invitation": invitation}, file)
 
 
+def serve_peer_fixture(options_path, peer_dir, action, **data):
+    """Run the paired test from Portal startup, never from Supervisor ingress.
+
+    This Python-only entry is for an isolated launcher carrying the marker
+    and handoff. Options by themselves never open a write path.
+    """
+    if strict_options(options_path) != PEER_PROFILE:
+        raise ValueError("An explicit isolated peer profile is required")
+    from scripts.ltm2_haos_peer_bridge import portal_first_offer, portal_return_poll
+    operations = {"offer": portal_first_offer, "return": portal_return_poll}
+    if action not in operations:
+        raise ValueError("Unsupported Portal fixture action")
+    return operations[action](peer_dir, **data)
+
+
 def serve(*, options_path=OPTIONS, trust_dir=TRUST, bundle_path=BUNDLE, handoff=HANDOFF_PARENT,
           on_ready=None, peer_dir=PEER_TRUST):
     """Boot the existing real sign-in flow without exposing the listener."""

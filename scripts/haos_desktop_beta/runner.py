@@ -275,6 +275,18 @@ def boot(base, *, bind="0.0.0.0", port=8099, supervisor_ip=SUPERVISOR_IP):
         server.VERSION = previous
 
 
+def run_peer_fixture(capsule, action, **data):
+    """Explicit local trial entry; no web/Ingress action can invoke it."""
+    if Path(capsule).name != PEER_FOLDER:
+        raise ValueError("A dedicated fictional Desktop peer capsule is required.")
+    _private(capsule, folder=True)
+    from scripts.ltm2_haos_peer_bridge import desktop_first_offer, desktop_return_poll
+    operations = {"offer": desktop_first_offer, "return": desktop_return_poll}
+    if action not in operations:
+        raise ValueError("Unsupported Desktop fixture action.")
+    return operations[action](capsule, **data)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         raise SystemExit("Den fiktive Desktop-app accepterer ingen sti- eller netværksoverstyring.")

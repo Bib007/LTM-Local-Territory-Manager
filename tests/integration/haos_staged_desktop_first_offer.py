@@ -7,12 +7,14 @@ from unittest.mock import patch
 
 from portal.card_assignments import _pack
 from scripts import ltm2_haos_peer_bridge as bridge
+import runner
 from scripts.ltm2_fictional_pair_marker import DesktopPipeMarker
 
 
 def main():
     package_arg, capsule, port, marker_fd, handoff_fd = sys.argv[1:]
     package = Path(package_arg).resolve(strict=True)
+    Path(runner.__file__).resolve().relative_to(package)
     Path(bridge.__file__).resolve().relative_to(package)
     Path(sys.modules[DesktopPipeMarker.__module__].__file__).resolve().relative_to(package)
 
@@ -27,8 +29,7 @@ def main():
         if addresses != {bridge.PORTAL: "127.0.0.2", bridge.DESKTOP: "127.0.0.3"}:
             raise ValueError("An isolated loopback fixture is required")
         with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", int(port)):
-            operation = {"offer": bridge.desktop_first_offer, "return": bridge.desktop_return_poll}[config["operation"]]
-            result = operation(Path(capsule), marker=DesktopPipeMarker(marker_pipe),
+            result = runner.run_peer_fixture(Path(capsule), config["operation"], marker=DesktopPipeMarker(marker_pipe),
                 receipt_key=bytes.fromhex(config["receipt_key"]), give_offer=handoff.send_bytes,
                 read_receipt=lambda: read(5))
             handoff.send_bytes(_pack({"result": result}))

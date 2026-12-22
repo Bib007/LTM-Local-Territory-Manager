@@ -125,22 +125,26 @@ class PrivateBridgeTests(TestCase):
         from portal.card_assignments import _pack
         from portal.content_transport import VerifiedEnvelope
         from portal.account_administration import AccountAdministration, AccountCommand
-        from scripts import ltm2_haos_peer_bridge as bridge
+        from scripts import ltm2_haos_peer_bridge as bridge, ltm2_haos_portal_app as portal_app
         from scripts.ltm2_fictional_pair_marker import open_pair_marker
 
         if os.environ.get("LTM_G41_WORKERD") != "1":
             self.skipTest("requires isolated independent workerd marker")
         if staged := os.environ.get("LTM_HAOS_PEER_PORTAL_STAGE"):
+            self.assertTrue(Path(portal_app.__file__).resolve().is_relative_to(Path(staged)))
             self.assertTrue(Path(bridge.__file__).resolve().is_relative_to(Path(staged)))
             self.assertTrue(Path(sys.modules[SyntheticInbox.__module__].__file__).resolve().is_relative_to(Path(staged)))
             # The independent fixture runner remains outside both app archives.
             runner = Path(__file__).resolve().parents[2] / "scripts/g41-fictional-marker/fixture-bridge.mjs"
             self.enterContext(patch(open_pair_marker.__module__ + ".BRIDGE", runner))
-        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ltm-desktop-peer-fictional-beta1"
+        desktop.mkdir(mode=0o700)
         capsule = Path(self.enterContext(tempfile.TemporaryDirectory()))
         slot = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir="/tmp")))
         witness = Path(self.enterContext(tempfile.TemporaryDirectory()))
         prepare(capsule, desktop)
+        options = slot / "options.json"
+        bridge._write(options, b'{"profile":"fictional_peer_only","origin":""}')
         binding, credential = _metadata(capsule)
         path = slot / "portal.sqlite3"
         bridge._write(path, (capsule / path.name).read_bytes())
@@ -232,9 +236,9 @@ class PrivateBridgeTests(TestCase):
                     kwargs = dict(marker=marker, receipt_key=receipt_key, read_offer=read_offer,
                         give_receipt=lambda data: portal_handoff.send_bytes(_pack(data)), on_ready=ready.set)
                     if original is None:
-                        return bridge.portal_first_offer(capsule, path, desktop_stream=streams[0],
-                            portal_stream=streams[1], on_issued=return_card, **kwargs)
-                    return bridge.portal_return_poll(capsule, original=original, **kwargs)
+                        return portal_app.serve_peer_fixture(options, capsule, "offer", db_path=path,
+                            desktop_stream=streams[0], portal_stream=streams[1], on_issued=return_card, **kwargs)
+                    return portal_app.serve_peer_fixture(options, capsule, "return", original=original, **kwargs)
 
                 ready.clear()
                 with boss, portal_handoff, patch.object(bridge, "_address", addresses.__getitem__), \
