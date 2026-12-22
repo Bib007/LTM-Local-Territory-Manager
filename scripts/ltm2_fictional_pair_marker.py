@@ -49,7 +49,7 @@ def open_pair_marker(directory, *, independent_of):
             def rpc(request):
                 process.stdin.write(json.dumps(request, separators=(",", ":")) + "\n")
                 process.stdin.flush()
-                if not selector.select(7 if request["op"] == "provision" else 2):
+                if not selector.select(7 if request["op"] in ("provision", "verify") else 2):
                     return False
                 reply = process.stdout.readline(256)
                 if not reply.endswith("\n"):
@@ -84,12 +84,19 @@ class PairMarker:
         require(self._send({"op": operation, "pair": pair, **fields}) is True)
         self._denied = False
 
-    def provision(self, desktop, portal):
+    def _bind(self, operation, desktop, portal):
         with self._lock:
             require(self._pair is None and not self._denied)
             pair = {"desktop": _pointer("desktop", desktop), "portal": _pointer("portal", portal)}
-            self._checked("provision", pair)
+            self._checked(operation, pair)
             self._pair = pair
+
+    def provision(self, desktop, portal):
+        self._bind("provision", desktop, portal)
+
+    def resume(self, desktop, portal):
+        """Reopen only a witnessed exact pair. Never reset or recover a held write."""
+        self._bind("verify", desktop, portal)
 
     def participant(self, side):
         require(side in ("desktop", "portal"))

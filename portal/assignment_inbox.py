@@ -810,6 +810,8 @@ class SyntheticInbox:
                         require(self._desktop_receipt(db,event["stream_sequence"])
                                 == (event["event_id"],_digest(event),ack["commit_id"]))
                     self._transport(db,connection)
+                    self._independent_fixture_marker("verify", None, mark)
+                    self._transport(db,connection)
                     witness = dict(desktop_id=self.binding.desktop_id,portal_id=self.binding.portal_id,
                         epoch_id=self.binding.epoch_id,contract_version=self.binding.contract_version,
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
@@ -883,6 +885,7 @@ class SyntheticInbox:
                 finally:
                     db.rollback()
                 require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark and _mark(db) == mark)
+                self._independent_fixture_marker("verify", None, mark)
                 self._live_transport(connection)
                 return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
 

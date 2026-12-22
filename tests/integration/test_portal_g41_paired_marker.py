@@ -182,6 +182,46 @@ class PairedMarkerTests(unittest.TestCase):
         with self.assertRaises(paired.AccessDenied):
             self.f.deliver(source, message)
 
+    def test_reopened_marker_grants_receipt_only_for_latest_real_journals(self):
+        from scripts.ltm2_fictional_pair_marker import open_pair_marker
+
+        inbox = self.f.inbox
+        desktop = self.f.store._desktop_outbox
+        old_desktop = desktop.verify()
+        old_portal = d21._read_guard(inbox.guard)
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-witness-")))
+        def open_marker():
+            return open_pair_marker(directory, independent_of=(self.f.root, inbox.path.parent))
+
+        with open_marker() as participant:
+            participant.provision(old_desktop, old_portal)
+            with patch.object(desktop, "_fixture_marker", participant.participant("desktop")):
+                self.f.stage(self.f.digital, digital=True)
+            source = self.f.witness()
+            message = self.f.exchange(source, 1, 3)
+            request = _pack(message)
+            with patch.object(inbox, "_fixture_marker", participant.participant("portal")):
+                response = self.f.deliver(source, message)
+        current_desktop = desktop.verify()
+        current_portal = d21._read_guard(inbox.guard)
+
+        for stale_desktop, stale_portal in (
+            (old_desktop, current_portal), (current_desktop, old_portal), (old_desktop, old_portal)
+        ):
+            with open_marker() as participant, self.assertRaises(paired.AccessDenied):
+                participant.resume(stale_desktop, stale_portal)
+
+        # A receipt is refused when the independent witness is not answering.
+        with patch.object(inbox, "_fixture_marker", return_value=False), self.assertRaises(paired.AccessDenied):
+            inbox.committed_receipt(request, response, connection=self.f.server)
+
+        with open_marker() as participant:
+            participant.resume(current_desktop, current_portal)
+            with patch.object(inbox, "_fixture_marker", participant.participant("portal")):
+                receipt = inbox.committed_receipt(request, response, connection=self.f.server)
+                self.assertEqual(receipt["proof"]["guard_revision"], current_portal["state"]["revision"])
+                self.assertEqual(receipt["proof"]["ack"]["contiguous_sequence"], 3)
+
     def test_exact_journals_and_their_older_copies(self):
         before_desktop = self.desktop_snapshot()
         before_portal = self.portal_snapshot()
