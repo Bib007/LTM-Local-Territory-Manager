@@ -70,7 +70,6 @@ ready() {
 wait_for 120 nested_isolated
 docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
 docker cp "$temp/old/$slug" "$name:/mnt/supervisor/apps/local/ltm-test/"
-docker cp "$stage" "$name:/tmp/ltm-portal-candidate"
 docker exec "$name" bash devcontainer_bootstrap
 docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
 if ! wait_for 360 ready; then
@@ -134,16 +133,34 @@ require_app_state() {
 require_app_state 0.1.4
 echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
 ha apps stop "$app"
+echo 'Stopped the installed app; preparing the replacement Store sources.'
+# Stage after Supervisor bootstrap in the same repository filesystem. Avoid
+# relying on /tmp surviving bootstrap or on a cross-mount rename.
+repo_dir=/mnt/supervisor/apps/local/ltm-test
+incoming="$repo_dir/.ltm-portal-ci-incoming"
+docker exec "$name" mkdir "$incoming"
+docker cp "$stage/." "$name:$incoming/"
 docker exec "$name" bash -ec '
-  current=/mnt/supervisor/apps/local/ltm-test/ltm_portal_fixture_preview
-  test -d "$current" && test -f /tmp/ltm-portal-candidate/config.json
-  mv "$current" /tmp/ltm-portal-old
-  mv /tmp/ltm-portal-candidate "$current"
-  # The local repository tracks newest on-disk modification time. The
-  # prebuilt candidate predates Supervisor startup; signal this edit now.
+  current=$1/$2
+  incoming=$3
+  retired=$1/.ltm-portal-ci-retired
+  if [[ ! -f $current/config.json || ! -f $incoming/config.json || -e $retired ]]; then
+    echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
+    exit 1
+  fi
+  mv -T -- "$current" "$retired"
+  mv -T -- "$incoming" "$current"
   touch -- "$current/config.json"
-'
-ha store reload
+  # Remove only disposable source files, never the installed app or its /data.
+  rm -r -- "$retired"
+' bash "$repo_dir" "$slug" "$incoming"
+echo 'Replaced only the local Store sources; reloading the Store.'
+if ! ha store reload; then
+  echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
+  app_info >&2 || true
+  exit 1
+fi
+echo 'Supervisor accepted Store reload; checking the offered version.'
 update_visible() {
   app_info | jq -e --arg app "$app" --arg version "$wanted" '
     .slug == $app and .version == "0.1.4" and .version_latest == $version and .update_available == true' >/dev/null
