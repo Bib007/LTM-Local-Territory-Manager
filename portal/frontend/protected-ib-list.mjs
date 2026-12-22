@@ -38,9 +38,11 @@ export function readIbDisplay(result,editable=false) {
   })};
 }
 
+let listSerial=0;
+
 export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) {
   if (!root?.ownerDocument || typeof read !== 'function') throw new TypeError('Trusted IB reader required');
-  const doc = root.ownerDocument;
+  const doc = root.ownerDocument, listId='portal-ib-address-'+(++listSerial);
   const title = doc.createElement('h3');
   const load = doc.createElement('button'), hide = doc.createElement('button');
   const status = doc.createElement('p'), list = doc.createElement('ul');
@@ -69,19 +71,23 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
     status.textContent = t[state] || '';
     list.setAttribute('aria-busy',String(state === 'loading'));
     list.hidden = state !== 'ready';
-    list.replaceChildren(...rows.map(entry => {
+    list.replaceChildren(...rows.map((entry,index) => {
       const row = doc.createElement('li'), date = doc.createElement('time');
       date.dateTime = entry.date;
       date.textContent = entry.date;
-      row.append(doc.createTextNode(entry.address + ' · '),date);
       if(edit) {
+        const address=doc.createElement('span');
+        address.textContent=entry.address;
+        row.append(address,doc.createTextNode(' · '),date);
         const input=doc.createElement('input'),change=doc.createElement('button'),remove=doc.createElement('button');
         const feedback=doc.createElement('p');
         feedback.setAttribute('role','status');
         input.type='date';input.autocomplete='off';input.setAttribute('aria-label',t.date);
         input.max=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Copenhagen'}).format(new Date());
-        input.value=entry.draft||entry.date;
+        input.value=entry.draft??entry.date;
         change.type=remove.type='button';change.textContent=t.change;remove.textContent=t.remove;
+        address.id=listId+'-'+index;
+        for(const control of [input,change,remove]) control.setAttribute('aria-describedby',address.id);
         const update=()=>{
           input.disabled=remove.disabled=blocked||!!entry.state;
           change.disabled=blocked||!!entry.state||!input.value||input.value===entry.date||!input.checkValidity();
@@ -107,6 +113,8 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
         change.addEventListener('click',()=>request(false));
         remove.addEventListener('click',()=>request(true));
         updateRows.push(update);row.append(input,change,remove,feedback);
+      } else {
+        row.append(doc.createTextNode(entry.address + ' · '),date);
       }
       return row;
     }));
