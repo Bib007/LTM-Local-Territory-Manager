@@ -1,5 +1,5 @@
 """Supervisor-only, persistent fictional preview; never serves Portal authentication."""
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 import json
 import os
 from pathlib import Path
@@ -166,6 +166,37 @@ def run_existing_channel_fixture(peer_dir, action, **data):
     if action not in operations:
         raise ValueError("Unknown private Portal action")
     return operations[action](peer_dir, channel=True, **data)
+
+
+@contextmanager
+def existing_channel_paired_origin(*, inbox, connection, source, beta_config, bundle,
+                                   certificate, key, ca_bundle, runtime_directory):
+    """Serve the existing Beta passkey state during one live witnessed peer lease.
+
+    The isolated HAOS runner owns this context and its open mTLS connection.
+    No Supervisor option, CLI, HTTP request or tunnel can select the paired
+    route, supply its proof, or extend the Desktop's lease.
+    """
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        raise ValueError("An explicit existing-channel fixture build is required")
+    from portal.access_policy import require
+    from portal.paired_beta_read import PairedBetaRead
+    from scripts.ltm2_fictional_sync_witness import CommittedSource
+    from scripts.ltm2_public_beta_login import _owned_origin
+
+    require(type(source) is CommittedSource and not source._ib_enabled)
+    view = PairedBetaRead(inbox, connection, source)
+    view._checked_inbox()
+    require(source.binding == inbox.binding and source.credential_id == inbox.credential_id
+            and source._registry.path == inbox.path
+            and (source.desktop_stream, source.portal_stream) == (inbox.desktop_stream, inbox.portal_stream))
+    source.check()
+    require(beta_config is not None)
+    with _owned_origin(enabled=True, bundle=bundle, certificate=certificate, key=key,
+                       ca_bundle=ca_bundle, runtime_directory=runtime_directory,
+                       beta_config=beta_config, paired_read=view, paired_actions=True) as owned:
+        source.check()
+        yield owned
 
 
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,

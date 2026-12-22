@@ -424,6 +424,58 @@ class PairedMarkerTests(unittest.TestCase):
             self.assertTrue(client.send("loans.return", dict(return_binding, idempotency_key=str(uuid4()), complete=False))["closed"])
             self.assertEqual(client.send("cards.mine", {}), {"assignments": []})
 
+    def test_existing_channel_browser_origin_needs_original_private_lease(self):
+        from portal.access_policy import AccessDenied
+        from portal.container.haos_preview import existing_channel_paired_origin
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        launch = dict(inbox=self.f.inbox, connection=self.f.server, source=source,
+                      beta_config=config, bundle=b"// fictional", certificate=None, key=None,
+                      ca_bundle=None, runtime_directory=config / "run-unused")
+        target = "scripts.ltm2_public_beta_login._owned_origin"
+        with patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="0"), patch(target) as origin:
+            with self.assertRaises(ValueError), existing_channel_paired_origin(**launch):
+                self.fail("An ordinary preview must not start a paired origin")
+            origin.assert_not_called()
+        with (self.mark_portal(), patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1"),
+              patch.object(source, "check", side_effect=AccessDenied), patch(target) as origin):
+            with self.assertRaises(AccessDenied), existing_channel_paired_origin(**launch):
+                self.fail("A lost Desktop lease must not start a paired origin")
+            origin.assert_not_called()
+        with (self.mark_portal(), patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1"),
+              patch(target) as origin):
+            with self.assertRaises(AccessDenied), existing_channel_paired_origin(**dict(launch, beta_config=None)):
+                self.fail("Do not start a different passkey profile")
+            origin.assert_not_called()
+            with existing_channel_paired_origin(**launch):
+                self.assertIs(origin.call_args.kwargs["beta_config"], config)
+                self.assertIs(origin.call_args.kwargs["paired_read"].source, source)
+                self.assertIs(origin.call_args.kwargs["paired_actions"], True)
+
+    def test_paired_beta_origin_cannot_create_login_or_issue_invitation(self):
+        from portal.paired_beta_read import PairedBetaRead
+        from portal.public_beta_login import public_beta_login
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
+        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with self.mark_portal():
+            def paired():
+                return public_beta_login(enabled=True, bundle=b"// fictional", beta_config=config,
+                                         paired_read=readonly, paired_actions=True)
+            with self.assertRaises((ValueError, FileNotFoundError)), paired():
+                self.fail("Paired startup unexpectedly created a new profile")
+            self.assertEqual(list(config.iterdir()), [])
+            with public_beta_login(enabled=True, bundle=b"// fictional", beta_config=config) as (_, beta):
+                self.assertIsNotNone(beta.invitation)
+            with self.assertRaisesRegex(ValueError, "enrolled fictional Beta passkey"), paired():
+                self.fail("Paired startup offered its own invitation")
+            with public_beta_login(enabled=True, bundle=b"// fictional", beta_config=config) as (_, same):
+                self.assertEqual(same.url, beta.url)
+
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
     def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
         import socket
@@ -435,6 +487,7 @@ class PairedMarkerTests(unittest.TestCase):
         from cryptography import x509
         from cryptography.x509.oid import ExtendedKeyUsageOID
         from playwright.sync_api import sync_playwright
+        from portal.container.haos_preview import existing_channel_paired_origin
         from portal.paired_beta_read import PairedBetaRead
         from portal.public_beta_login import BETA_HOST, BETA_ORIGIN
         from scripts.ltm2_public_beta_login import _owned_origin, SOCKET_NAME
@@ -463,8 +516,19 @@ class PairedMarkerTests(unittest.TestCase):
             runtime = config / ("run-" + name)
             runtime.mkdir(mode=0o700)
             launch = runtime / "portal-device-login.json"
-            with _owned_origin(enabled=True, bundle=bundle, certificate=certificate, key=key, ca_bundle=roots,
-                               runtime_directory=runtime, beta_config=config, paired_read=paired_read, paired_actions=paired_actions) as (server, listener):
+            settings = dict(bundle=bundle, certificate=certificate, key=key, ca_bundle=roots,
+                            runtime_directory=runtime, beta_config=config)
+            with (patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1") if paired_actions else
+                  patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="0")):
+                context = (existing_channel_paired_origin(inbox=paired_read.inbox, connection=paired_read.connection,
+                            source=paired_read.source, **settings) if paired_actions else
+                           _owned_origin(enabled=True, paired_read=paired_read, **settings))
+                with mounted(context, runtime, launch) as endpoint:
+                    yield endpoint
+
+        @contextmanager
+        def mounted(context, runtime, launch):
+            with context as (server, listener):
                 with ThreadPoolExecutor(max_workers=1) as worker:
                     running = worker.submit(server.run, sockets=[listener])
                     try:

@@ -35,12 +35,14 @@ def private_device_login(plan, *, enabled=False, bundle):
 
 
 @contextmanager
-def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_config=None, paired_read=None, paired_actions=False):
+def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_config=None, paired_read=None,
+                          paired_actions=False, existing_beta_login=False):
     """The device shell; each transport must install its own boundary."""
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise PlanError("An exact staged browser bundle is required")
     with _owned_fixture_login("small", origin=origin, rp_id=rp_id, with_card=fictional_cards,
-                              card_journey_only=fictional_cards, beta_config=beta_config, paired_read=paired_read, paired_actions=paired_actions) as auth:
+                              card_journey_only=fictional_cards, beta_config=beta_config, paired_read=paired_read,
+                              paired_actions=paired_actions, existing_beta_login=existing_beta_login) as auth:
         app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)
 
         @app.middleware("http")

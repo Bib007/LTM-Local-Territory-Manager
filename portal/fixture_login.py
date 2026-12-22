@@ -57,7 +57,8 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
 @contextmanager
 def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
                          with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False,
-                         card_journey_only=False, beta_config=None, paired_read=None, paired_actions=False):
+                         card_journey_only=False, beta_config=None, paired_read=None, paired_actions=False,
+                         existing_beta_login=False):
     # Private to explicitly validated fictional compositions; never paired.
     if card_journey_only and (not with_card or with_ib or with_proposals or with_statistics):
         raise ValueError("The fictional map journey must be isolated from other data features")
@@ -70,19 +71,26 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
         from .paired_beta_read import PairedBetaRead
         if type(paired_read) is not PairedBetaRead or beta_config is None:
             raise ValueError("A guarded paired read requires the owned beta login")
+    if existing_beta_login and (beta_config is None or not paired_actions):
+        raise ValueError("An existing login is only required by the paired Beta origin")
     with ExitStack() as stack:
         if beta_config is None:
             path = stack.enter_context(development_store(profile))
             keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
         else:
             from .public_beta_state import public_beta_state
-            path, keys = stack.enter_context(public_beta_state(beta_config))
+            path, keys = stack.enter_context(public_beta_state(beta_config, existing_only=existing_beta_login))
         db = stack.enter_context(closing(sqlite3.connect(
             path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
         )))
         db.execute("PRAGMA foreign_keys=ON")
         installation, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
         account, publisher, group = (fixture_id(k, 1) for k in ("account", "publisher", "group"))
+        if existing_beta_login and db.execute("""SELECT 1 FROM b12_credentials WHERE revoked=0
+                AND account_id=? AND publisher_id=? AND installation_id=? AND epoch_id=?
+                AND revision=1 AND origin=? AND rp_id=? LIMIT 1""",
+                (account, publisher, installation, epoch, origin, rp_id)).fetchone() is None:
+            raise ValueError("An enrolled fictional Beta passkey is required")
         create = AccountCommand("create", account, publisher, 0, 1)
         snapshot = AccountCommand("snapshot", account, publisher, 1, 1,
                                   role=role, group_id=group, enabled=True)
