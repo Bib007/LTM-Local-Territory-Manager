@@ -536,6 +536,7 @@ jobs:
           PYTHONPATH=tests/integration:. python3 -m unittest test_private_haos_desktop_transfer test_private_haos_vm_boot_gate -v
           python3 scripts/rehearse_haos_beta10_upgrade.py --private-fictional
           python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional --commit "$(git rev-parse HEAD)"
+          python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional --commit "$(git rev-parse HEAD)" --private-pc-route
 
       - name: Build private local Supervisor app and run provisioned login shell
         if: matrix.arch == 'amd64'

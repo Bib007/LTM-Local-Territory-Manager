@@ -1,8 +1,10 @@
 """One-shot private CI launcher; understands only the exact frozen fake input."""
 from contextlib import closing, contextmanager, ExitStack
 from hashlib import sha256
+from ipaddress import ip_address, ip_network
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import stat
@@ -105,8 +107,55 @@ def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
         thread.join(timeout=12)
 
 
+def _pc_bind():
+    # Resolve the app's own narrow Supervisor network identity, never a
+    # browser-supplied host, the public interface or a wildcard.
+    from scripts.ltm2_haos_peer_bridge import _address, CHANNEL_DESKTOP
+    return _address(CHANNEL_DESKTOP)
+
+
+def pc_listener(volume):
+    """Retain the old explicit LAN host, with its stored Beta credentials."""
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        return "127.0.0.1", "127.0.0.1"
+    try:
+        fd = os.open(volume / "options.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return "127.0.0.1", "127.0.0.1"
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o022:
+            raise ValueError("Invalid owned Supervisor options")
+        raw = file.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Invalid owned Supervisor options")
+    options = json.loads(raw)
+    if type(options) is not dict:
+        raise ValueError("Invalid owned Supervisor options")
+    enabled = options.get("private_pc_browser", False)
+    if type(enabled) is not bool:
+        raise ValueError("PC rehearsal requires a Supervisor boolean")
+    if not enabled:
+        return "127.0.0.1", "127.0.0.1"
+    host = options.get("access_host")
+    if type(host) is not str or len(host) > 253:
+        raise ValueError("An existing LAN host is required")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+local", host):
+            raise ValueError("Use the existing local HA host") from None
+    else:
+        if address.version != 4 or not any(address in ip_network(net) for net in
+                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            raise ValueError("Use the existing private HA IPv4 address")
+    bind = _pc_bind()
+    return bind, host.lower()
+
+
 def launch(volume, *, port=8788):
     revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
+    bind, host = pc_listener(volume)
     root = approved_profile(volume, revision)
     sys.path.insert(0, str(STAGE / "app"))
     os.environ["LTM_CHANNEL"] = "beta"
@@ -118,8 +167,7 @@ def launch(volume, *, port=8788):
     lock = acquire_lock(root / "app.lock")
     if lock is None:
         raise ValueError("Fictional profile already open")
-    with closing(lock), closing(Store(root)) as store, Server(("127.0.0.1", port), store,
-                                                            access_host="127.0.0.1") as server:
+    with closing(lock), closing(Store(root)) as store, Server((bind, port), store, access_host=host) as server:
         server.update_checker.fetcher = lambda: []
         # No HA API, scheduled fetching or sharing worker. The opt-in F31
         # fixture uses its own journal, never this restored Beta profile.

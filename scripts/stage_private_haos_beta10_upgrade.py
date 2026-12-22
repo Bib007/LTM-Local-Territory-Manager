@@ -68,7 +68,13 @@ def stage(commit, output, *, paired_connection=False):
         # this offline variant. The LAN bridge is not active or pre-authorized.
         config = old.replace('version: "1.16.0-beta.10"', f'version: "{VERSION}"').replace(
             "homeassistant_api: true", "homeassistant_api: false").replace("8788/tcp: 8788", "8788/tcp: null")
-        config = "\n".join(line for line in config.split("\n") if not line.startswith(("webui:", "watchdog:")))
+        config = "\n".join(line for line in config.split("\n")
+                           if not line.startswith(("watchdog:",) if paired_connection else ("webui:", "watchdog:")))
+        if paired_connection:
+            # Expose the familiar LAN route only after both an explicit
+            # application opt-in and a Supervisor port mapping.
+            config = config.replace("options:\n", "options:\n  private_pc_browser: false\n", 1).replace(
+                "schema:\n", "schema:\n  private_pc_browser: bool\n", 1)
         (app / "config.yaml").write_text(config)
         (output / "repository.yaml").write_bytes(git("show", FROZEN + ":repository.yaml"))
         server = app / "app/server.py"
