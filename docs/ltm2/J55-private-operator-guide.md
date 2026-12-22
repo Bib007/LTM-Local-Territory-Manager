@@ -3,8 +3,10 @@
 Guiden er til en testadministrator på en **separat, disponibel installation**
 med fiktive data. Den ændrer ikke din almindelige Home Assistant eller LTM
 1.16 Stable, og den er ikke en betaudgivelse. Der er endnu ikke en
-installationsvej, hvor de to HAOS-apps kan synkronisere og levere Portal-login
-til en telefon. Start med den del af prøven, du vil se:
+installationsvej, hvor de to HAOS-apps kan synkronisere til den samme
+brugerprøve. Den separate [fiktive Betaportal](public-beta-origin.md) er ikke
+den samlede kandidat. Brug [den samlede acceptplan](combined-beta-acceptance.md)
+til at planlægge én HAOS- og mobilprøve. Start med den del, du vil se:
 
 | Mål | Vælg denne vej | Det virker ikke her |
 | --- | --- | --- |
