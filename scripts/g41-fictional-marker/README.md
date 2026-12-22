@@ -21,9 +21,11 @@ The separate CI integration fixture connects the existing D20 and D21 commit
 guards to workerd through a private subprocess. It runs the actual fictional
 Desktop write and mTLS Portal delivery, closes and restores the SQLite
 databases and local guards individually and together, and checks that only
-the newest matching pair is accepted. The hooks exist in the fixture, not in
+the newest matching pair is accepted. A second test follows a fictional card
+through claim, review, return and a verified receipt in the Desktop journal.
+The hooks exist in the fixture, not in
 either installed application.
 
-Next: keep the exact browser-to-Desktop card journey under this guard through
-claim, return and acknowledgement, then exercise the two packaged processes.
+Next: use the actual browser and both packaged processes with the guard still
+in place. The tests here call Portal actions directly, not through its UI.
 An isolated end-to-end pass still does not authorize public or production sync.

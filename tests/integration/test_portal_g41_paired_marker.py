@@ -98,27 +98,26 @@ class PairedMarkerTests(unittest.TestCase):
         guards = {**peers, side: _pointer(side, state)}
         self.assertEqual(self.ask(op, guards, side=side, ticket=UUID(commit).hex), status)
 
-    def test_exact_journals_and_their_older_copies(self):
-        before_desktop = self.desktop_snapshot()
-        before_portal = self.portal_snapshot()
-        first = self.guards()
-        self.assertEqual(self.ask("provision", first), 201)
+    @contextmanager
+    def mark_desktop(self):
+        before = self.guards()
         desktop_begin, desktop_finish = _Ticket._begin, _Ticket.after_commit
 
         def begin(ticket):
-            self.transition(200, "prepare", "desktop", ticket.commit_id, first, ticket.previous)
+            self.transition(200, "prepare", "desktop", ticket.commit_id, before, ticket.previous)
             return desktop_begin(ticket)
 
         def finish(ticket):
             desktop_finish(ticket)
             self.assertEqual(ticket.next, ticket.owner.verify())
-            self.transition(200, "finish", "desktop", ticket.commit_id, first, ticket.next)
+            self.transition(200, "finish", "desktop", ticket.commit_id, before, ticket.next)
 
         with patch.object(_Ticket, "_begin", begin), patch.object(_Ticket, "after_commit", finish):
-            self.f.stage(self.f.digital, digital=True)
-        sent = self.guards()
-        self.assertEqual(self.ask("verify", sent), 200)
+            yield
 
+    @contextmanager
+    def mark_portal(self):
+        before = self.guards()
         inbox = self.f.inbox
         real_write, real_publish = d21._write_guard, inbox._publish_check
         commit = None
@@ -126,20 +125,41 @@ class PairedMarkerTests(unittest.TestCase):
         def write(path, value):
             nonlocal commit
             if path == inbox.pending:
+                self.assertIsNone(commit)
                 commit = value["next_commit_id"]
-                self.transition(200, "prepare", "portal", commit, sent, d21._read_guard(inbox.guard)["state"])
+                self.transition(200, "prepare", "portal", commit, before, d21._read_guard(inbox.guard)["state"])
             return real_write(path, value)
 
         def publish(db, mark, *args, **kwargs):
+            nonlocal commit
             real_publish(db, mark, *args, **kwargs)
-            self.assertEqual(mark, d21._mark(db))
-            self.transition(200, "finish", "portal", commit, sent, mark["state"])
+            if commit is not None:
+                self.assertEqual(mark, d21._mark(db))
+                self.transition(200, "finish", "portal", commit, before, mark["state"])
+                commit = None
 
-        source = self.f.witness()
-        message = self.f.exchange(source, 1, 3)
         with patch.object(d21, "_write_guard", side_effect=write), patch.object(
                 inbox, "_publish_check", side_effect=publish):
+            yield
+        self.assertIsNone(commit)
+
+    def transfer_card(self):
+        with self.mark_desktop():
+            self.f.stage(self.f.digital, digital=True)
+        sent = self.guards()
+        self.assertEqual(self.ask("verify", sent), 200)
+        source = self.f.witness()
+        message = self.f.exchange(source, 1, 3)
+        with self.mark_portal():
             self.assertEqual(json.loads(self.f.deliver(source, message))["status"], "committed")
+        return source, sent
+
+    def test_exact_journals_and_their_older_copies(self):
+        before_desktop = self.desktop_snapshot()
+        before_portal = self.portal_snapshot()
+        first = self.guards()
+        self.assertEqual(self.ask("provision", first), 201)
+        _, sent = self.transfer_card()
         synced = self.guards()
         self.assertEqual(self.ask("verify", synced), 200)
         after_desktop = self.desktop_snapshot()
@@ -156,4 +176,26 @@ class PairedMarkerTests(unittest.TestCase):
         self.assertEqual(self.ask("verify", self.guards()), 409)
         self.desktop_snapshot(after_desktop)
         self.assertEqual(self.guards(), synced)
+        self.assertEqual(self.ask("verify", self.guards()), 200)
+
+    def test_claim_review_and_return_reach_the_guarded_desktop_journal(self):
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        digital = source.snapshot["events"][1]["payload"]
+        with self.mark_portal():
+            self.f.domain(source, "claim", evidence=self.f.claim_evidence(source, digital))
+        with self.mark_portal():
+            result = self.f.domain(source, "retain", evidence=self.f.d22_action_evidence(
+                source, digital, "loans.retain", completion_date=self.f.d23_v2_day()))
+            self.assertTrue(result["retained"])
+        with self.mark_portal():
+            result = self.f.domain(source, "return", evidence=self.f.d22_action_evidence(
+                source, digital, "loans.return", complete=False, loan_revision=2, cycle_revision=2))
+            self.assertTrue(result["closed"])
+        # The poll is an actual mTLS exchange, then the Desktop independently commits the prefix.
+        with self.mark_portal():
+            acknowledgment = self.f.d23_poll(source)
+        with self.mark_desktop():
+            receipt = paired.adopt_portal_poll(*acknowledgment)
+        self.f.assert_portal_return_saved_in_desktop(receipt)
         self.assertEqual(self.ask("verify", self.guards()), 200)
