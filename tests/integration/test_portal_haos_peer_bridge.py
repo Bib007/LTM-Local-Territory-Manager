@@ -646,6 +646,7 @@ class PrivateBridgeTests(TestCase):
 
     def test_existing_beta_two_staged_apps_share_a_single_browser_offer(self):
         import hashlib
+        import json
         import os
         import socket
         import subprocess
@@ -667,6 +668,17 @@ class PrivateBridgeTests(TestCase):
             expected_bundle_sha256=hashlib.sha256(Path(bundle).read_bytes()).hexdigest(),
             public_tunnel=True, paired_connection=True)
         self.assertEqual(stage.name, "ltm_portal_fixture_preview")
+        previous = json.loads(stage_haos_device_preview.preview.git("show",
+            stage_haos_device_preview.PUBLIC_BASE + ":ltm_portal_fixture_preview/config.json"))
+        candidate = json.loads((stage / "config.json").read_text())
+        observed = json.loads((stage / "stage.json").read_text())
+        self.assertEqual(candidate, dict(previous, version=stage_haos_device_preview.PAIRED_VERSION))
+        self.assertGreater(tuple(map(int, candidate["version"].split("."))),
+                           tuple(map(int, previous["version"].split("."))))
+        self.assertEqual(observed["store_source"], stage_haos_device_preview.PUBLIC_SOURCE)
+        self.assertFalse(observed["supervisor_install_verified"])
+        self.assertEqual((stage.parent / "repository.yaml").read_bytes(),
+                         stage_haos_device_preview.preview.git("show", stage_haos_device_preview.PUBLIC_BASE + ":repository.yaml"))
         inherited = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
                      if p and Path(p).is_absolute()]
         env = dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1", LTM_HAOS_PEER_EXISTING="1",

@@ -8,6 +8,7 @@ on:
       - 'tests/integration/test_portal_g41_paired_marker.py'
       - 'tests/integration/test_portal_v2_fictional_runner.py'
       - 'scripts/ltm2_haos_peer_bridge.py'
+      - 'scripts/stage_haos_device_preview.py'
       - 'tests/integration/test_portal_haos_peer_bridge.py'
       - 'tests/integration/haos_staged_desktop_first_offer.py'
       - 'scripts/ltm2_fictional_pair_marker.py'
@@ -37,11 +38,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: Fetch the exact existing HAOS Desktop beta source
+      - name: Fetch the exact installed HAOS beta inputs
         working-directory: .
         run: |
           git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
           git show 188bc0d6fe06d0f57c3c76773da1f2433ae828c5:distrikt/config.yaml >/dev/null
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git show 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620:ltm_portal_fixture_preview/config.json >/dev/null
       - name: Check both application journals with workerd
         working-directory: .
         env:

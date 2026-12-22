@@ -12,6 +12,9 @@ VERSION = "0.1.2"
 SLUG = "ltm_portal_fixture_preview"
 BUNDLE_LIMIT = 2_000_000
 PUBLIC_VERSION = "0.1.4"
+PAIRED_VERSION = "0.1.6"
+PUBLIC_BASE = "27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620"
+PUBLIC_SOURCE = "https://github.com/Bib007/LTM-Local-Territory-Manager#portal-haos-preview"
 PUBLIC_FILES = ("portal/container/haos_public_beta_tunnel.py", "scripts/ltm2_public_beta_login.py")
 # Upstream release asset checksums, not a mutable "latest" image:
 # https://github.com/cloudflare/cloudflared/releases/tag/2026.12.2
@@ -46,7 +49,7 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
         payload = source.read(BUNDLE_LIMIT + 1)
     if not 1 <= len(payload) <= BUNDLE_LIMIT or sha256(payload).hexdigest() != expected_bundle_sha256:
         raise ValueError("Provide the matching browser bundle from the exact source")
-    version = PUBLIC_VERSION if public_tunnel else VERSION
+    version = PAIRED_VERSION if paired_connection else PUBLIC_VERSION if public_tunnel else VERSION
     if paired_connection and not public_tunnel:
         raise ValueError("The paired connection candidate requires the existing beta Portal identity")
     top = LAUNCHER_FILES + (PUBLIC_FILES if public_tunnel else ()) + (V2_EXTRA if paired_connection else ())
@@ -68,6 +71,13 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
             manifest["options"]["public_beta_login"] = False
             manifest["schema"]["public_beta_login"] = "bool"
             manifest["description"] = "Fiktiv Portal-prøve. Beta-login og tunnel er slået fra som standard."
+        if paired_connection:
+            # Compare the complete reviewed installed manifest, not just its
+            # name. A same-version image would never show as an update.
+            predecessor = json.loads(preview.git("show", f"{PUBLIC_BASE}:{SLUG}/config.json"))
+            if predecessor != dict(manifest, version=PUBLIC_VERSION):
+                raise ValueError("The published Portal app identity or Supervisor options changed")
+            repository = preview.git("show", f"{PUBLIC_BASE}:repository.yaml")
         for path in paths:
             target = app / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -88,12 +98,16 @@ ENV PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
             "source_revision": revision, "browser_bundle_sha256": expected_bundle_sha256,
             "app_slug": SLUG, "version": version, "fictional_only": True, "publishable": False,
             "private_login_default": False, "host_port_default": None,
-            **({"paired_probe_only": True, "paired_writes_default": False} if paired_connection else {}),
+            **({"paired_probe_only": True, "paired_writes_default": False,
+                "store_source": PUBLIC_SOURCE, "previous_revision": PUBLIC_BASE,
+                "previous_version": PUBLIC_VERSION, "supervisor_install_verified": False} if paired_connection else {}),
             **({"public_tunnel_default": False, "connector_version": "2026.12.2"} if public_tunnel else {}),
         }, indent=2) + "\n")
         parent = Path(tempfile.mkdtemp(prefix="ltm-haos-device-preview-", dir=output_parent))
         final = parent / SLUG
         app.rename(final)
+        if paired_connection:
+            (parent / "repository.yaml").write_bytes(repository)
         return final
 
 

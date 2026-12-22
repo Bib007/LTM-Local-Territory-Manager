@@ -729,6 +729,7 @@ jobs:
           trap 'rm -rf -- "$temp"' EXIT
           revision="$(git rev-parse HEAD)"
           bundle="$RUNNER_TEMP/ltm-haos-runtime-content.mjs"
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
           portal="$(python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
             --bundle "$bundle" --expected-revision "$revision" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
           trap 'rm -rf -- "$temp" "$(dirname "$portal")"' EXIT
