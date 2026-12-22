@@ -1,0 +1,120 @@
+"""Private, explicitly provisioned workerd marker for the guided V2 runtime."""
+from contextlib import contextmanager
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import selectors
+import subprocess
+from threading import Lock
+from uuid import UUID
+
+from portal.access_policy import require
+from portal.card_assignments import _pack
+from portal.storage import _private, _safe_ancestors
+
+BRIDGE = Path(__file__).with_name("g41-fictional-marker") / "fixture-bridge.mjs"
+OUTCOMES = {"provision": (201, "provisioned"), "verify": (200, "verified"),
+            "prepare": (200, "held"), "finish": (200, "committed")}
+
+
+def _pointer(side, state):
+    revision = state["guard_revision"] if side == "desktop" else state["state"]["revision"]
+    return {"revision": revision, "digest": sha256(_pack(state)).hexdigest()}
+
+
+@contextmanager
+def open_pair_marker(directory, *, independent_of):
+    """Start a local process against a separate, app-unmounted witness directory."""
+    directory = Path(directory).absolute()
+    _safe_ancestors(directory.parent)
+    _private(directory, directory=True)
+    require(not directory.is_symlink())
+    directory = directory.resolve(strict=True)
+    for path in independent_of:
+        path = Path(path).resolve()
+        require(not directory.is_relative_to(path) and not path.is_relative_to(directory))
+
+    lock = os.open(directory / ".ltm-marker.lock",
+                   os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        _private(directory / ".ltm-marker.lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with subprocess.Popen(["node", str(BRIDGE), "--persist", str(directory)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) as process, selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+
+            def rpc(request):
+                process.stdin.write(json.dumps(request, separators=(",", ":")) + "\n")
+                process.stdin.flush()
+                if not selector.select(7 if request["op"] == "provision" else 2):
+                    return False
+                reply = process.stdout.readline(256)
+                if not reply.endswith("\n"):
+                    return False
+                status, state = OUTCOMES[request["op"]]
+                return json.loads(reply) == {"status": status, "state": state}
+
+            try:
+                yield PairMarker(rpc)
+            finally:
+                process.stdin.close()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+    finally:
+        os.close(lock)
+
+
+class PairMarker:
+    def __init__(self, send):
+        self._send = send
+        self._lock = Lock()
+        self._pair = None
+        self._held = None
+        self._denied = False
+
+    def _checked(self, operation, pair, **fields):
+        # A lost or ambiguous response closes this coordinator permanently.
+        self._denied = True
+        require(self._send({"op": operation, "pair": pair, **fields}) is True)
+        self._denied = False
+
+    def provision(self, desktop, portal):
+        with self._lock:
+            require(self._pair is None and not self._denied)
+            pair = {"desktop": _pointer("desktop", desktop), "portal": _pointer("portal", portal)}
+            self._checked("provision", pair)
+            self._pair = pair
+
+    def participant(self, side):
+        require(side in ("desktop", "portal"))
+
+        def call(op, commit_id, state):
+            with self._lock:
+                require(self._pair is not None and not self._denied)
+                pointer = _pointer(side, state)
+                pair = {**self._pair, side: pointer}
+                if op == "verify":
+                    require(commit_id is None and self._held is None and pair == self._pair)
+                    self._checked(op, pair)
+                elif op == "prepare":
+                    require(self._held is None and pair == self._pair)
+                    ticket = UUID(commit_id).hex
+                    self._checked(op, pair, side=side, ticket=ticket)
+                    self._held = (side, ticket)
+                elif op == "finish":
+                    ticket = UUID(commit_id).hex
+                    require(self._held == (side, ticket))
+                    self._checked(op, pair, side=side, ticket=ticket)
+                    self._pair = pair
+                    self._held = None
+                else:
+                    require(False)
+                return True
+
+        return call

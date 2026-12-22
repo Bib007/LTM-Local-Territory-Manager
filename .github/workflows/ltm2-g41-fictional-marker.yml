@@ -6,6 +6,8 @@ on:
     paths:
       - 'scripts/g41-fictional-marker/**'
       - 'tests/integration/test_portal_g41_paired_marker.py'
+      - 'tests/integration/test_portal_v2_fictional_runner.py'
+      - 'scripts/ltm2_fictional_pair_marker.py'
       - 'tests/integration/test_portal_d21_durable_sync.py'
       - '.github/workflows/ltm2-g41-fictional-marker.yml'
 
@@ -35,6 +37,7 @@ jobs:
         working-directory: .
         env:
           LTM_G41_WORKERD: '1'
+          PORTAL_PRIVATE_DNS_BROWSER: '1'
           PYTHONPATH: .:distrikt/app
         run: |
           python -m pip install --only-binary=:all: -r portal/requirements-test.txt playwright==1.65.3 greenlet==3.5.6
@@ -46,3 +49,4 @@ jobs:
           sudo apt-get install -y --no-install-recommends libnss3-tools
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/ltm-g41.XXXXXXXX")"
           python -m unittest discover -s tests/integration -p 'test_portal_g41_paired_marker.py' -v
+          python -m unittest discover -s tests/integration -p 'test_portal_v2_fictional_runner.py' -v

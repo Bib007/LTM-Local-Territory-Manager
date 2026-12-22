@@ -1,4 +1,4 @@
-/** Test-only stdio bridge for Python fixtures. No application callback or public route. */
+/** Private stdio bridge for the fictional V2 runtime. No public route. */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,11 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
-const dir = await mkdtemp(join(tmpdir(), "ltm-g41-bridge-"));
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 2 || args[0] !== "--persist" || !args[1].startsWith("/"))) {
+  throw new Error("Provide an explicit private persistence directory");
+}
+const dir = args[1] ?? await mkdtemp(join(tmpdir(), "ltm-g41-bridge-"));
 const root = fileURLToPath(new URL(".", import.meta.url));
 let mf;
 try {
@@ -30,5 +34,5 @@ try {
   }
 } finally {
   await mf?.dispose();
-  await rm(dir, { recursive: true, force: true });
+  if (!args.length) await rm(dir, { recursive: true, force: true });
 }
