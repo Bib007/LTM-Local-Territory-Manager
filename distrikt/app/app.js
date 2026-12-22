@@ -778,6 +778,21 @@ function portalSetupSettings(cfg){
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}`}</section>${fictional}`;
 }
+function syncPortalConnectionAddress(address){
+ const output=address.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
+ if(!output)return;
+ if(address.value.trim()!==address.defaultValue.trim()){
+  PortalProbeDisplay.cancel(output);
+  output.dataset.unsavedPortalAddress='';
+  output.textContent=I18n.text('Gem Portaladressen, før du tester forbindelsen.');
+ }else if(Object.hasOwn(output.dataset,'unsavedPortalAddress')){
+  delete output.dataset.unsavedPortalAddress;
+  output.textContent='';
+ }
+}
+document.addEventListener('input',event=>{
+ if(event.target.id==='portalBrowserOrigin')syncPortalConnectionAddress(event.target);
+});
 async function testPortalConnection(button){
  const panel=button.closest('#settings-portal');
  const output=panel?.querySelector('[data-portal-connection-result]');
