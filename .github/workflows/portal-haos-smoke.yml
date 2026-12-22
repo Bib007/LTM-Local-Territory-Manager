@@ -705,6 +705,16 @@ jobs:
           docker network rm "$proof_network" >/dev/null
           proof_network=
           bash tests/integration/haos_installed_pair_contact.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci
+      - name: Build the ARM64 Portal app for the paired card test
+        if: matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(python3 -m scripts.stage_haos_portal_app --private-fictional --bundle "$RUNNER_TEMP/ltm-haos-runtime-content.mjs")"
+          trap 'rm -rf -- "$stage"' EXIT
+          docker build -t ltm-haos-portal-app:ci "$stage"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-portal-app:ci)" = "$(git rev-parse HEAD)"
+
       - name: Verify the full fictional card round trip inside the exact two HAOS images
         shell: bash
         run: |
