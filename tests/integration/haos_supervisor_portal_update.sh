@@ -122,21 +122,41 @@ cold="$(
     sha256sum "$f"
   '
 )"
-app_info | jq -e --arg app "$app" '.slug == $app and .version == "0.1.4" and .state == "started"' >/dev/null
+require_app_state() {
+  local revision=$1 snapshot
+  snapshot="$(app_info)"
+  if ! jq -e --arg app "$app" --arg version "$revision" \
+    '.slug == $app and .version == $version and .state == "started"' <<<"$snapshot" >/dev/null; then
+    printf 'Expected running Portal %s, observed: %s\n' "$revision" "$snapshot" >&2
+    return 1
+  fi
+}
+require_app_state 0.1.4
+echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
 ha apps stop "$app"
 docker exec "$name" bash -ec '
   current=/mnt/supervisor/apps/local/ltm-test/ltm_portal_fixture_preview
   test -d "$current" && test -f /tmp/ltm-portal-candidate/config.json
   mv "$current" /tmp/ltm-portal-old
   mv /tmp/ltm-portal-candidate "$current"
+  # The local repository tracks newest on-disk modification time. The
+  # prebuilt candidate predates Supervisor startup; signal this edit now.
+  touch -- "$current/config.json"
 '
 ha store reload
-app_info | jq -e --arg app "$app" --arg version "$wanted" '
-  .slug == $app and .version == "0.1.4" and .version_latest == $version and .update_available == true' >/dev/null
+update_visible() {
+  app_info | jq -e --arg app "$app" --arg version "$wanted" '
+    .slug == $app and .version == "0.1.4" and .version_latest == $version and .update_available == true' >/dev/null
+}
+if ! wait_for 45 update_visible; then
+  echo 'The local Store did not offer the exact staged Portal update.' >&2
+  app_info >&2 || true
+  exit 1
+fi
+printf 'Local Store offers %s as an in-place update.\n' "$wanted"
 ha apps update "$app"
 ha apps start "$app"
 require_portal_home
-app_info | jq -e --arg app "$app" --arg version "$wanted" '
-  .slug == $app and .version == $version and .state == "started"' >/dev/null
+require_app_state "$wanted"
 [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
 printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"
