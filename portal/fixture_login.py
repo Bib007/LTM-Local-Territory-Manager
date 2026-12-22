@@ -57,13 +57,15 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
 @contextmanager
 def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
                          with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False,
-                         card_journey_only=False, beta_config=None, paired_read=None):
+                         card_journey_only=False, beta_config=None, paired_read=None, paired_actions=False):
     # Private to explicitly validated fictional compositions; never paired.
     if card_journey_only and (not with_card or with_ib or with_proposals or with_statistics):
         raise ValueError("The fictional map journey must be isolated from other data features")
     role = "group_assistant" if with_proposals else "publisher"
     if beta_config is not None and (not card_journey_only or with_audit or profile != "small"):
         raise ValueError("Persistent login requires the isolated fictional Beta")
+    if type(paired_actions) is not bool or (paired_actions and paired_read is None):
+        raise ValueError("An explicit guarded fictional action view is required")
     if paired_read is not None:
         from .paired_beta_read import PairedBetaRead
         if type(paired_read) is not PairedBetaRead or beta_config is None:
@@ -129,6 +131,7 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
         content = authority
         routes = None
         proposals = None
+        intent = None
         if with_proposals:
             from .publisher_proposals import SyntheticPublisherProposalQueue
 
@@ -141,7 +144,12 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
                 from .fixture_proposal_delivery import STATUS_OPERATION, receipt_route
                 routes[STATUS_OPERATION] = receipt_route(db, proposal_receipt, valid_until)
         if paired_read is not None:
-            routes = paired_read.routes(login_instance=installation, login_epoch=epoch)
+            routes = paired_read.routes(login_instance=installation, login_epoch=epoch, include_mine=paired_actions)
+            if paired_actions:
+                from .paired_beta_intent import PairedBetaIntentAdmission
+                intent = PairedBetaIntentAdmission(paired_read, db, login_instance=installation,
+                    login_epoch=epoch, origin=origin, clock=lambda: datetime.now(timezone.utc))
+                routes.update(intent.routes())
         elif with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
@@ -175,6 +183,9 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
             fixture_audit=fixture_audit,
         )
+        if intent is not None:
+            intent._attach(transport)
+            transport._paired_beta_intent = intent
         enrolled = beta_config is not None and db.execute("SELECT 1 FROM b12_credentials LIMIT 1").fetchone()
         pending = previous and previous[2] is not None and issued < previous[1]
         invitation = None if enrolled or pending else invitations.issue(decision)

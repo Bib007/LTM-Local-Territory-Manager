@@ -33,7 +33,7 @@ def _origin_socket(directory):
 
 @contextmanager
 def _owned_origin(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory, beta_config=None,
-                  paired_read=None):
+                  paired_read=None, paired_actions=False):
     """App-owned socket factory; no CLI, option or HTTP field selects a paired view."""
     if enabled is not True:
         raise PlanError("Public fictional beta sign-in requires explicit opt-in")
@@ -49,7 +49,7 @@ def _owned_origin(*, enabled=False, bundle, certificate, key, ca_bundle, runtime
     tls = verified_server_context(BETA_ORIGIN, certificate, key, ca_bundle)
     with ExitStack() as stack:
         app, handoff = stack.enter_context(public_beta_login(enabled=True, bundle=bundle, beta_config=beta_config,
-                                                              paired_read=paired_read))
+                                                              paired_read=paired_read, paired_actions=paired_actions))
         listener = stack.enter_context(_origin_socket(runtime_directory))
         config = uvicorn.Config(
             app, uds=str(runtime_directory / SOCKET_NAME),

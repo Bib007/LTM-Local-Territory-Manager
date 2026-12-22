@@ -676,7 +676,36 @@ class ContentTransport:
                     if m["server_encryption_kid"] in self._retiring:
                         p.require(mono < self._retiring[m["server_encryption_kid"]][1])
                 self._hold_original_publication_deadline(m, bounds)
-                return response  # contextmanager commits BEFORE the caller receives it.
+                intent = getattr(self, "_paired_beta_intent", None)
+                act_after_commit = (intent is not None and evidence is not None
+                    and evidence.operation in ("cards.claim", "loans.return")
+                    and result.get("status") == "awaiting_verification")
+                if not act_after_commit:
+                    return response  # contextmanager commits BEFORE the caller receives it.
+            # Only the explicit fictional composition installs the dispatcher.
+            # Keep the original encrypted pending result if guarded execution
+            # or resealing cannot prove success; never claim a Desktop receipt.
+            from .paired_beta_intent import PairedBetaIntentAdmission
+            p.require(type(intent) is PairedBetaIntentAdmission)
+            try:
+                result = intent.execute(req)
+                with self._b11._transaction(None, origin, token):
+                    _, _, still_fresh = self._b11._policy(ctx)
+                    self._b11._recheck(req, ("authenticated",), ctx,
+                                       deadlines=(still_fresh,),
+                                       caps=tuple(b.monotonic_until for b in bounds if b.monotonic_until is not None))
+                    p.require(self._binding(ctx.session_id) == binding
+                              and self._check_message_deadline(m) is keys)
+                    confirmed = self._response(m, keys, encryption, result)
+                    self._b11._recheck(req, ("authenticated",), ctx, deadlines=(still_fresh,),
+                                       caps=tuple(b.monotonic_until for b in bounds if b.monotonic_until is not None))
+                    utc = self._checked_utc()
+                    p.require(self._check_message_deadline(m) is keys
+                              and all(b.utc_until is None or utc < b.utc_until for b in bounds))
+                    self._hold_original_publication_deadline(m, bounds)
+                    return confirmed
+            except (p.Denied, AccessDenied, RateLimited, OSError):
+                return response
         except (p.Denied, AccessDenied, RateLimited):
             # No recipient available on unverified/malformed input. If the
             # request was authenticated to a live B11 binding, encrypt even denial.

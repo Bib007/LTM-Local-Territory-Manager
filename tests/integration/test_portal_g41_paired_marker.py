@@ -414,12 +414,12 @@ class PairedMarkerTests(unittest.TestCase):
         tls = ssl.create_default_context(cafile=str(roots))
 
         @contextmanager
-        def start(name, paired_read=None):
+        def start(name, paired_read=None, paired_actions=False):
             runtime = config / ("run-" + name)
             runtime.mkdir(mode=0o700)
             launch = runtime / "portal-device-login.json"
             with _owned_origin(enabled=True, bundle=bundle, certificate=certificate, key=key, ca_bundle=roots,
-                               runtime_directory=runtime, beta_config=config, paired_read=paired_read) as (server, listener):
+                               runtime_directory=runtime, beta_config=config, paired_read=paired_read, paired_actions=paired_actions) as (server, listener):
                 with ThreadPoolExecutor(max_workers=1) as worker:
                     running = worker.submit(server.run, sockets=[listener])
                     try:
@@ -475,6 +475,32 @@ class PairedMarkerTests(unittest.TestCase):
                     page.get_by_text("TEST-D21-DIGITAL", exact=False).wait_for()
                     self.assertEqual(page.locator("[data-claim-index]").count(), 0)
                     self.assertFalse(page.get_by_text("TEST-001", exact=False).is_visible())
+                with self.mark_portal(), start("paired-actions", readonly, paired_actions=True) as (endpoint, handoff):
+                    self.assertEqual(handoff["url"], url)
+                    self.assertIsNone(handoff["invitation"])
+                    page.reload()
+                    page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_role("button", name="Load available territories").click()
+                    page.get_by_role("button", name="Take territory · Territory D21-D", exact=True).click()
+                    page.get_by_role("button", name="Confirm assignment", exact=True).click()
+                    page.get_by_role("button", name="Return territory · Territory D21-D", exact=True).click()
+                    self.assertFalse(page.get_by_text("Mark as completed", exact=True).is_visible())
+                    page.get_by_role("button", name="Confirm return", exact=True).click()
+                    page.get_by_text("The return is saved in Portal. Desktop sync happens separately.",
+                                     exact=True).wait_for()
+                with self.mark_portal():
+                    acknowledgment = self.f.d23_poll(source)
+                with self.mark_desktop():
+                    closed = paired.adopt_portal_poll(*acknowledgment)
+                self.assertEqual(closed["contiguous_sequence"], 2)
+                self.f.d24_r1_reopen()
+                rows = self.f.store.db.execute("SELECT json_extract(envelope,'$.event_type'),commit_id,local_loan_id "
+                    "FROM d23_inbox ORDER BY sequence").fetchall()
+                self.assertEqual([row[0] for row in rows], ["digital.claim", "digital.return"])
+                self.assertEqual(rows[-1][1], closed["commit_id"])
+                self.assertEqual(rows[0][2], rows[-1][2])
+                self.assertEqual(self.f.store.require("loans", rows[-1][2])["returned"], self.f.d23_v2_day())
             finally:
                 browser.close()
 

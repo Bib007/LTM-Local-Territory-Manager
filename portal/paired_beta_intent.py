@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from . import content_profile as profile
 from .access_policy import Session, require, uuid
 from .card_delivery import ProtectedCardDelivery
-from .content_transport import ContentTransport, ProtectedResult, VerifiedEnvelope
+from .content_transport import ContentTransport, ProtectedResult, Route, VerifiedEnvelope
 from .contract_version import V1
 from .paired_beta_read import PairedBetaRead
 from .reservations import Reservations
@@ -47,6 +47,24 @@ class PairedBetaIntentAdmission:
                 and transport._db is self._db and transport._origin == self._origin
                 and not self._db.in_transaction)
         self._transport = transport
+
+    def routes(self):
+        def validate_claim(raw):
+            Reservations._claim_body(raw)
+            return True
+
+        def validate_return(raw):
+            _, _, complete = ProtectedCardDelivery._return_body(raw)
+            return complete is False
+
+        def offer(_policy, session, evidence):
+            return self.stage(session, evidence)
+
+        def retry(_policy, session, evidence):
+            return self.stage(session, evidence, retry=True)
+
+        return {"cards.claim": Route(validate_claim, offer, retry),
+                "loans.return": Route(validate_return, offer, retry)}
 
     def _candidate(self, session, evidence):
         require(self._db.in_transaction and type(evidence) is VerifiedEnvelope

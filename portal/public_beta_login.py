@@ -44,7 +44,7 @@ def _tunnel_socket_only(app):
 
 
 @contextmanager
-def public_beta_login(*, enabled=False, bundle, beta_config=None, paired_read=None):
+def public_beta_login(*, enabled=False, bundle, beta_config=None, paired_read=None, paired_actions=False):
     """Mount only on the owned, private TLS Unix socket with proxy handling off.
 
     Cloudflare can deliver browser code; this mode is restricted to disposable
@@ -54,5 +54,5 @@ def public_beta_login(*, enabled=False, bundle, beta_config=None, paired_read=No
     if enabled is not True:
         raise PlanError("Public fictional beta sign-in requires explicit opt-in")
     with _device_fixture_login(BETA_ORIGIN, BETA_HOST, bundle, fictional_cards=True,
-                               beta_config=beta_config, paired_read=paired_read) as (app, handoff):
+                               beta_config=beta_config, paired_read=paired_read, paired_actions=paired_actions) as (app, handoff):
         yield _tunnel_socket_only(app), handoff

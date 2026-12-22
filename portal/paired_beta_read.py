@@ -29,29 +29,41 @@ class PairedBetaRead:
         return Session(account, publisher, self.inbox.binding.portal_id, self.inbox.binding.epoch_id,
                        1, "authenticated")
 
-    def routes(self, *, login_instance, login_epoch):
+    def routes(self, *, login_instance, login_epoch, include_mine=False):
         inbox, connection, source = self._checked_inbox(), self.connection, self.source
+        require(type(include_mine) is bool)
 
-        def view(_policy, session, _evidence):
-            # Existing beta passkey/session stays the authority for browser
-            # identity. A caller cannot select its paired fixture account.
-            paired = self._paired_session(session, login_instance=login_instance, login_epoch=login_epoch)
+        def route(operation):
+            def view(_policy, session, _evidence):
+                paired = self._paired_session(session, login_instance=login_instance, login_epoch=login_epoch)
 
-            def read():
-                value = inbox.domain("available", connection=connection, source=source, session=paired)
-                cards = value["cards"]
-                # This adapter only widens visibility for the explicitly
-                # labelled one-card fixture. No IB, account or write routes.
-                require(len(cards) <= 1 and all(row["name"].startswith("TEST-D21-") and row["area"] == ""
-                                                for row in cards))
-                return value
+                def read():
+                    value = inbox.domain(operation, connection=connection, source=source, session=paired)
+                    key = "cards" if operation == "available" else "assignments"
+                    cards = value[key]
+                    require(len(cards) <= 1 and all(row["name"].startswith("TEST-D21-") and row["area"] == ""
+                                                   for row in cards))
+                    if operation == "mine" and cards:
+                        row, = cards
+                        matches = [event["payload"] for event in source.snapshot["events"]
+                                   if event["event_type"] == "card.projection.upsert"
+                                   and all(event["payload"].get(k) == row[k] for k in
+                                           ("card_id", "card_revision", "projection_revision"))]
+                        require(len(matches) == 1 and row["loan_type"] == "digital")
+                        return {"assignments": [dict(row, generation=matches[0]["generation"],
+                                                      auth_revision=paired.auth_revision)]}
+                    return value
 
-            result = read()
+                result = read()
 
-            def final():
-                require(read() == result)
-                return source.check()
+                def final():
+                    require(read() == result)
+                    return source.check()
 
-            return ProtectedResult(result, final)
+                return ProtectedResult(result, final)
+            return Route(lambda raw: raw == b"{}", view, view)
 
-        return {"cards.available": Route(lambda raw: raw == b"{}", view, view)}
+        result = {"cards.available": route("available")}
+        if include_mine:
+            result["cards.mine"] = route("mine")
+        return result
