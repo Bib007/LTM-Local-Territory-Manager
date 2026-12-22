@@ -236,6 +236,68 @@ class PairedMarkerTests(unittest.TestCase):
             self.assertEqual(reopened.transport.descriptor(), descriptor)
             self.assertIn("cards.claim", reopened.transport._routes)
 
+    def test_beta_card_action_admission_is_rollback_safe_and_never_adopts_an_offer(self):
+        from contextlib import closing
+        from dataclasses import replace
+        from datetime import datetime, timezone
+        from hashlib import sha256
+        import sqlite3
+        from uuid import uuid4
+
+        from portal.access_policy import AccessDenied, Session
+        from portal.card_assignments import _pack
+        from portal.content_transport import VerifiedEnvelope
+        from portal.paired_beta_intent import PairedBetaIntentAdmission
+        from portal.paired_beta_read import PairedBetaRead
+        from portal.public_beta_login import BETA_ORIGIN
+
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        source, _ = self.transfer_card()
+        committed = self.guards()
+        readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
+        account, publisher = self.f.accounts[0]
+        instance, epoch = str(uuid4()), str(uuid4())
+        actor = Session(account, publisher, instance, epoch, 1, "authenticated")
+        current = [datetime.fromtimestamp(self.f.now, timezone.utc)]
+        card = source.snapshot["events"][1]["payload"]
+        body = _pack({**{k: card[k] for k in ("card_id", "card_revision", "projection_revision", "generation")},
+                      "idempotency_key": str(uuid4())})
+        request = VerifiedEnvelope(operation="cards.claim", body=body, payload_sha256=sha256(body).hexdigest(),
+            request_id=str(uuid4()), operation_id=str(uuid4()), client_id=str(uuid4()), signing_kid="test",
+            encryption_kid="test", installation_id=instance, epoch_id=epoch, session_id=str(uuid4()),
+            auth_revision=1, origin=BETA_ORIGIN, server_signing_kid="test", server_encryption_kid="test",
+            nonce_id=str(uuid4()), issued_at=self.f.now, expires_at=self.f.now+15,
+            request_hash="fixture-only", contract_version="1.0.0")
+
+        with self.mark_portal(), closing(sqlite3.connect(":memory:", isolation_level=None)) as login:
+            admission = PairedBetaIntentAdmission(readonly, login, login_instance=instance,
+                login_epoch=epoch, origin=BETA_ORIGIN, clock=lambda: current[0])
+            with self.assertRaises(AccessDenied):
+                admission.stage(actor, request)
+            login.execute("BEGIN")
+            outcome = admission.stage(actor, request)
+            self.assertEqual(outcome.result, {"status": "awaiting_verification", "operation_id": request.operation_id})
+            self.assertLessEqual(outcome.final_check(), source.check())
+            login.rollback()
+            self.assertEqual(login.execute("SELECT count(*) FROM temp.ltm_paired_beta_intent").fetchone()[0], 0)
+            login.execute("BEGIN")
+            admission.stage(actor, request)
+            login.commit()
+            login.execute("BEGIN")
+            self.assertEqual(admission.stage(actor, request, retry=True).result, outcome.result)
+            with self.assertRaises(AccessDenied):
+                admission.stage(actor, replace(request, operation_id=str(uuid4())))
+            with self.assertRaises(AccessDenied):
+                admission.stage(actor, replace(request, contract_version="2.0.0"))
+            current[0] = datetime.fromtimestamp(request.expires_at, timezone.utc)
+            with self.assertRaises(AccessDenied):
+                outcome.final_check()
+            login.rollback()
+            self.assertEqual(login.execute("SELECT count(*) FROM temp.ltm_paired_beta_intent").fetchone()[0], 1)
+        self.assertEqual(self.guards(), committed)
+        with self.f.inbox._db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM assignments").fetchone()[0], 0)
+
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
     def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
         import socket
