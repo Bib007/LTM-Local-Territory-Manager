@@ -238,21 +238,61 @@ class PairedMarkerTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
     def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
-        import asyncio
+        import socket
+        import ssl
+        from datetime import datetime, timezone
         from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic, sleep
         from urllib.parse import urlsplit
+        from cryptography import x509
+        from cryptography.x509.oid import ExtendedKeyUsageOID
         from playwright.sync_api import sync_playwright
         from portal.paired_beta_read import PairedBetaRead
-        from portal.public_beta_login import BETA_ORIGIN, public_beta_login
-        from test_portal_haos_smoke import request
+        from portal.public_beta_login import BETA_HOST, BETA_ORIGIN
+        from scripts.ltm2_public_beta_login import _owned_origin, SOCKET_NAME
+        from scripts.ltm2_v2_fictional_certificates import _authority, _leaf
+        from test_portal_public_beta_login import _packaged_request
 
         self.assertEqual(self.ask("provision", self.guards()), 201)
         source, _ = self.transfer_card()
         readonly = PairedBetaRead(self.f.inbox, self.f.server, source)
-        config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        try:
+            with socket.socket(socket.AF_UNIX):
+                pass
+        except PermissionError:
+            self.skipTest("Runner disallows private Unix sockets")
+        config = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-beta-", dir="/tmp")))
+        trust = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes()
+        now = datetime.now(timezone.utc)
+        ca, signer, roots = _authority(trust, "paired-browser-beta", now)
+        certificate, key = _leaf(trust, "paired-browser-origin", ca, signer, now, x509.DNSName(BETA_HOST),
+                                 ExtendedKeyUsageOID.SERVER_AUTH)
+        tls = ssl.create_default_context(cafile=str(roots))
 
-        with ThreadPoolExecutor(max_workers=1) as request_io, sync_playwright() as pw:
+        @contextmanager
+        def start(name, paired_read=None):
+            runtime = config / ("run-" + name)
+            runtime.mkdir(mode=0o700)
+            launch = runtime / "portal-device-login.json"
+            with _owned_origin(enabled=True, bundle=bundle, certificate=certificate, key=key, ca_bundle=roots,
+                               runtime_directory=runtime, beta_config=config, paired_read=paired_read) as (server, listener):
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    running = worker.submit(server.run, sockets=[listener])
+                    try:
+                        deadline = monotonic() + 8
+                        while not launch.exists() or not (raw := launch.read_bytes()).endswith(b"\n"):
+                            if running.done():
+                                running.result()
+                                self.fail("Isolated Beta origin exited before publishing its launch pin")
+                            self.assertLess(monotonic(), deadline)
+                            sleep(.025)
+                        yield (runtime / SOCKET_NAME, tls), json.loads(raw)
+                    finally:
+                        server.should_exit = True
+                        running.result(timeout=8)
+
+        with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
             try:
                 page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
@@ -262,37 +302,29 @@ class PairedMarkerTests(unittest.TestCase):
                     "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
                     "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
                 }})
-                app = None
-
-                async def local(scope, receive, send):
-                    return await app({**scope, "client": None}, receive, send)
+                endpoint = None
 
                 def fulfill(route):
                     req = route.request
-                    headers = [(b"host", urlsplit(req.url).netloc.encode())]
-                    headers += [(k.encode(), v.encode()) for k, v in req.all_headers().items()
-                                if k.lower() not in ("host", "content-length", "transfer-encoding")]
-                    work = request(local, None, urlsplit(req.url).path, method=req.method,
-                        headers=headers, body=req.post_data_buffer or b"", scheme="https")
-                    status, headers, body = request_io.submit(asyncio.run, work).result(timeout=8)
-                    route.fulfill(status=status, headers={k.decode(): v.decode() for k,v in headers.items()
-                        if k not in (b"content-length", b"transfer-encoding")}, body=body)
+                    headers = [(k.encode(), v.encode()) for k, v in req.all_headers().items()]
+                    status, headers, body = _packaged_request(*endpoint, req.method, urlsplit(req.url).path,
+                                                              headers, req.post_data_buffer or b"")
+                    route.fulfill(status=status, headers=headers, body=body)
 
                 page.route(BETA_ORIGIN + "/**", fulfill)
-                with public_beta_login(enabled=True, bundle=bundle, beta_config=config) as (app, handoff):
-                    url = handoff.url
+                with start("existing") as (endpoint, handoff):
+                    url = handoff["url"]
                     page.goto(url)
                     page.get_by_role("button", name="I have an invitation").click()
-                    page.get_by_label("Invitation code").fill(handoff.invitation)
+                    page.get_by_label("Invitation code").fill(handoff["invitation"])
                     page.get_by_role("button", name="Verify invitation").click()
                     page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
                     page.get_by_role("button", name="Continue on this device").click()
                     page.get_by_role("button", name="Load available territories").wait_for()
 
-                with self.mark_portal(), public_beta_login(enabled=True, bundle=bundle, beta_config=config,
-                                                           paired_read=readonly) as (app, handoff):
-                    self.assertEqual(handoff.url, url)
-                    self.assertIsNone(handoff.invitation)
+                with self.mark_portal(), start("paired", readonly) as (endpoint, handoff):
+                    self.assertEqual(handoff["url"], url)
+                    self.assertIsNone(handoff["invitation"])
                     page.reload()
                     page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
                     page.get_by_role("button", name="Continue on this device").click()
