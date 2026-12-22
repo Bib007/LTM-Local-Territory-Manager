@@ -7,6 +7,8 @@ on:
       - 'scripts/g41-fictional-marker/**'
       - 'tests/integration/test_portal_g41_paired_marker.py'
       - 'tests/integration/test_portal_v2_fictional_runner.py'
+      - 'scripts/ltm2_haos_peer_bridge.py'
+      - 'tests/integration/test_portal_haos_peer_bridge.py'
       - 'scripts/ltm2_fictional_pair_marker.py'
       - 'scripts/ltm2_fictional_a05_exchange.py'
       - 'tests/integration/test_portal_d21_durable_sync.py'
@@ -51,3 +53,4 @@ jobs:
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/ltm-g41.XXXXXXXX")"
           python -m unittest discover -s tests/integration -p 'test_portal_g41_paired_marker.py' -v
           python -m unittest discover -s tests/integration -p 'test_portal_v2_fictional_runner.py' -v
+          python -m unittest discover -s tests/integration -p 'test_portal_haos_peer_bridge.py' -v

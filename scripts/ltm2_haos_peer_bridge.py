@@ -202,6 +202,69 @@ def portal_app_tls(folder, *, on_ready=None, idle_timeout=8):
                 yield tls, link, binding, credential
 
 
+def portal_first_offer(folder, db_path, *, marker, desktop_stream, portal_stream,
+                       receipt_key, read_offer, give_receipt, on_ready=None):
+    """Adopt one reserved fictional card in the isolated app-owned D21 slot.
+
+    The caller owns an independent marker and private handoff. Neither can
+    be provided by the wire request or by the Supervisor's user options.
+    """
+    from portal.assignment_inbox import SyntheticInbox
+    from scripts.ltm2_fictional_a05_exchange import receive_exchange
+    from scripts.ltm2_fictional_pair_marker import PairMarker
+
+    folder = _paths(folder)
+    path = Path(db_path)
+    require(type(marker) is PairMarker and not path.is_relative_to(folder))
+    _safe_ancestors(path.parent)
+    _private(path)
+    _private(folder / "admin.pub")
+    key = Ed25519PublicKey.from_public_bytes((folder / "admin.pub").read_bytes())
+    registry = PairingRegistry(path, admin_public_key=key, deadlines=DeadlineBook())
+    with portal_app_tls(folder, on_ready=on_ready) as (tls, link, binding, credential):
+        inbox = SyntheticInbox(path, registry, binding, credential, desktop_stream, portal_stream,
+                               witness_key=receipt_key, tls=tls, fixture_marker=marker.participant("portal"))
+        inbox._live_transport(link)
+        request, response = receive_exchange(link, inbox, committed_offer=read_offer(),
+                                            marker=marker, authority=PORTAL.encode())
+        give_receipt(inbox.committed_receipt(request, response, connection=link))
+
+
+def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt):
+    """Send and durably acknowledge the first card in the opted-in journal."""
+    from distrikt.app.assignment_sync import accept_synthetic_ack, prepare_synthetic_exchange
+    from scripts.ltm2_fictional_a05_exchange import capture_first_offer, send_exchange
+    from scripts.ltm2_fictional_pair_marker import PairMarker
+
+    folder = _paths(folder)
+    require(type(marker) is PairMarker)
+    binding, expected = _metadata(folder)
+    root = folder / "journal"
+    _private(root, directory=True)
+    with closing(open_fixture(root, contract_version=V2, fixture_marker=marker.participant("desktop"))) as store:
+        with desktop_app_tls(folder) as (desktop, link, credential):
+            require(credential == expected)
+            raw = capture_first_offer(store, desktop, link, credential)
+            offer = json.loads(raw)
+            state = offer["state"]
+            outbox = store._desktop_outbox
+            with outbox.lock:
+                require(outbox.verify() == state)
+                portal_stream, _ = delivery_config(outbox.db)
+                batch = journal_batch(outbox.db, state, 1, 3)
+            message = _message(binding, {"state": state, "inbound": ()}, portal_stream)
+            body = {"receive_after": {"stream_id": portal_stream, "sequence": 0},
+                    "max_events": 3, "batch": batch}
+            request = _pack(dict(message, endpoint="/v1/sync/exchange", body=body,
+                                 payload_sha256=sha256(_pack(body)).hexdigest()))
+            attempt = prepare_synthetic_exchange(store, desktop, link, credential, request,
+                                                 witness_key=receipt_key)
+            give_offer(raw)
+            response = send_exchange(link, request, authority=PORTAL.encode())
+            accept_synthetic_ack(attempt, response, read_receipt())
+            return json.loads(response)["result"]["ack"]["commit_id"]
+
+
 def portal_once(folder, *, idle_timeout=12, bound=False):
     """Listen only on the resolved local app address, never wildcard/Ingress."""
     folder = _paths(folder)

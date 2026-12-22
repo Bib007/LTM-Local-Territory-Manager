@@ -102,3 +102,81 @@ class PrivateBridgeTests(TestCase):
                 link.sendall(b"test")
                 self.assertEqual(link.recv(4), b"okay")
             other.result(timeout=5)
+
+    def test_witnessed_offer_from_desktop_remains_acknowledged_after_reopen(self):
+        import os
+        import secrets
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+        from hashlib import sha256
+        from queue import Queue
+        from threading import Event
+        from unittest.mock import patch
+        from uuid import uuid4
+
+        from distrikt.app.desktop_outbox import delivery_high, guard_path, read_guard
+        from portal.assignment_inbox import SyntheticInbox, _read_guard
+        from scripts import ltm2_haos_peer_bridge as bridge
+        from scripts.ltm2_fictional_pair_marker import open_pair_marker
+
+        if os.environ.get("LTM_G41_WORKERD") != "1":
+            self.skipTest("requires isolated independent workerd marker")
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        capsule = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        slot = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-portal-b08-", dir="/tmp")))
+        witness = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare(capsule, desktop)
+        binding, credential = _metadata(capsule)
+        path = slot / "portal.sqlite3"
+        bridge._write(path, (capsule / path.name).read_bytes())
+        key = bridge.Ed25519PublicKey.from_public_bytes((capsule / "admin.pub").read_bytes())
+        registry = bridge.PairingRegistry(path, admin_public_key=key, deadlines=bridge.DeadlineBook())
+        tls = bridge.BoundPortalTLS(ca_file=capsule/"ca.pem", cert_file=capsule/"app.pem",
+                                    key_file=capsule/"app.key")
+        streams = tuple(str(uuid4()) for _ in range(2))
+        receipt_key = secrets.token_bytes(32)
+        inbox = SyntheticInbox(path, registry, binding, credential, *streams, witness_key=receipt_key, tls=tls)
+        inbox.provision()
+        root = desktop / "journal"
+        with closing(bridge.Store(root)) as store:
+            card = store.mutate("card.save", {"number": "TEST-BRIDGE", "kind": "By",
+                "name": "TEST-D21-HAOS-BRIDGE", "temporary": True})["id"]
+            bridge.provision(store, [(card, "desktop")], identity=(*binding.identity()[:3], streams[0]),
+                delivery=(streams[1], sha256(receipt_key).hexdigest()), contract_version=bridge.V2)
+
+        addresses = {PORTAL: "127.0.0.2", DESKTOP: "127.0.0.3"}
+        with socket.socket() as test_socket:
+            test_socket.bind((addresses[PORTAL], 0))
+            port = test_socket.getsockname()[1]
+        offer, receipt = Queue(maxsize=1), Queue(maxsize=1)
+        ready = Event()
+        with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker:
+            marker.provision(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
+            with closing(bridge.open_fixture(root, contract_version=bridge.V2,
+                         fixture_marker=marker.participant("desktop"))) as store:
+                with store.transaction():
+                    store._desktop_outbox.stage_assignment(card, expected_revision=1,
+                        paper_removed=True, auth_revision=None)
+            with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", port), \
+                    ThreadPoolExecutor(max_workers=1) as pool:
+                receiver = pool.submit(bridge.portal_first_offer, capsule, path, marker=marker,
+                    desktop_stream=streams[0], portal_stream=streams[1], receipt_key=receipt_key,
+                    read_offer=lambda: offer.get(timeout=5), give_receipt=receipt.put_nowait, on_ready=ready.set)
+                self.assertTrue(ready.wait(8))
+                try:
+                    commit = bridge.desktop_first_offer(desktop, marker=marker, receipt_key=receipt_key,
+                        give_offer=offer.put_nowait, read_receipt=lambda: receipt.get(timeout=5))
+                except Exception:
+                    receiver.result(timeout=8)
+                    raise
+                receiver.result(timeout=8)
+
+        with open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as reopened:
+            reopened.resume(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
+            with closing(bridge.open_fixture(root, contract_version=bridge.V2,
+                         fixture_marker=reopened.participant("desktop"))) as restarted:
+                outbox = restarted._desktop_outbox
+                self.assertEqual(delivery_high(outbox.db), 3)
+                with inbox._db() as db:
+                    self.assertEqual(db.execute("SELECT commit_id FROM d21_batches").fetchone(), (commit,))

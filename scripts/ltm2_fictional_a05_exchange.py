@@ -128,6 +128,7 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     # This is only the exact A05 response. The separate durable receipt is not a wire header.
     _send(connection, http, deadline, h11.Response(status_code=200, headers=_headers(len(response))),
           h11.Data(data=response), h11.EndOfMessage())
+    return request, response
 
 
 def _first_offer(raw, inbox, request, window):
