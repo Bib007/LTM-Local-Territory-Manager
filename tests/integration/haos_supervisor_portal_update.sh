@@ -240,16 +240,27 @@ if ! wait_for 35 desktop_running; then
   exit 1
 fi
 require_app_state 1.16.0-beta.10
+desktop_mount() {
+  docker exec "$name" docker inspect --format \
+    '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app"
+}
+# Supervisor may remove the container at stop. Identify its actual bind
+# while it is running; inspect only this app's data inside nested Docker.
+desktop_volume="$(desktop_mount)"
+case "$desktop_volume" in
+  "/mnt/supervisor/apps/data/$app"|"/mnt/supervisor/addons/data/$app") ;;
+  *) echo 'Unexpected Desktop data mount in the isolated Supervisor.' >&2; exit 1 ;;
+esac
 ha apps stop "$app"
 desktop_digest() {
   docker exec "$name" bash -euo pipefail -c '
-    work=$(mktemp -d)
-    trap "rm -rf -- \"\$work\"" EXIT
-    docker cp "$1:/data/distrikt-beta/." "$work/"
-    cd "$work"
+    path=$1/distrikt-beta
+    test -d "$path" && test ! -L "$path"
+    cd "$path"
+    test -z "$(find . -type l -print -quit)"
     test -n "$(find . -type f -name "*.sqlite3" -print -quit)"
     find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d " " -f 1
-  ' bash "$nested_app"
+  ' bash "$desktop_volume"
 }
 desktop_before="$(desktop_digest)"
 echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
@@ -280,5 +291,6 @@ if ! wait_for 25 desktop_blocked; then
   report_app_startup
   exit 1
 fi
+[[ $(desktop_mount) == "$desktop_volume" ]]
 [[ $(desktop_digest) == "$desktop_before" ]]
 echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
