@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 import selectors
 import subprocess
+import sys
+import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import UUID
 
-from desktop_outbox import _Ticket
+from desktop_outbox import _Ticket, guard_path
 from portal import assignment_inbox as d21
 from portal.card_assignments import _pack
 from portal.storage import _slot_lock
@@ -47,8 +50,8 @@ def _marker():
 
 
 def _pointer(side, state):
-    revision_key = {"desktop": "guard_revision", "portal": "revision"}[side]
-    return {"revision": state[revision_key], "digest": sha256(_pack(state)).hexdigest()}
+    revision = state["guard_revision"] if side == "desktop" else state["state"]["revision"]
+    return {"revision": revision, "digest": sha256(_pack(state)).hexdigest()}
 
 
 @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD") == "1", "requires the local workerd fixture")
@@ -77,7 +80,7 @@ class PairedMarkerTests(unittest.TestCase):
             actual = d21._mark(db)
             self.assertEqual(d21._read_guard(inbox.guard), actual)
             return {"desktop": _pointer("desktop", desktop.verify()),
-                    "portal": _pointer("portal", actual["state"])}
+                    "portal": _pointer("portal", actual)}
 
     def desktop_snapshot(self, snapshot=None):
         store = self.f.store
@@ -132,7 +135,7 @@ class PairedMarkerTests(unittest.TestCase):
             if path == inbox.pending:
                 self.assertIsNone(commit)
                 commit = value["next_commit_id"]
-                self.transition(200, "prepare", "portal", commit, before, d21._read_guard(inbox.guard)["state"])
+                self.transition(200, "prepare", "portal", commit, before, d21._read_guard(inbox.guard))
             return real_write(path, value)
 
         def publish(db, mark, *args, **kwargs):
@@ -140,8 +143,8 @@ class PairedMarkerTests(unittest.TestCase):
             real_publish(db, mark, *args, **kwargs)
             if commit is not None:
                 self.assertEqual(mark, d21._mark(db))
-                self.transition(200, "finish", "portal", commit, before, mark["state"])
-                before = {**before, "portal": _pointer("portal", mark["state"])}
+                self.transition(200, "finish", "portal", commit, before, mark)
+                before = {**before, "portal": _pointer("portal", mark)}
                 commit = None
 
         with patch.object(d21, "_write_guard", side_effect=write), patch.object(
@@ -213,3 +216,47 @@ class PairedMarkerTests(unittest.TestCase):
                                             portal_write=self.mark_portal)
         self.f.assert_portal_return_saved_in_desktop(receipt)
         self.assertEqual(self.ask("verify", self.guards()), 200)
+        if os.environ.get("LTM_G41_PACKAGED_BUNDLE"):
+            self.assert_packaged_readbacks()
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_PACKAGED_BUNDLE"), "requires both staged sources")
+    def test_separate_packaged_processes_confirm_the_same_guard_pair(self):
+        self.assertEqual(self.ask("provision", self.guards()), 201)
+        self.transfer_card()
+        self.assert_packaged_readbacks()
+
+    def assert_packaged_readbacks(self):
+        from scripts import stage_haos_desktop_beta, stage_haos_portal_app
+
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        stage_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-package-stage-")))
+        desktop = stage_haos_desktop_beta.stage(revision, stage_root / "desktop")
+        portal = stage_haos_portal_app.stage(os.environ["LTM_G41_PACKAGED_BUNDLE"], output_parent=stage_root)
+        manifest = json.loads((portal / "stage.json").read_text())
+        self.assertEqual((desktop / "source-commit.txt").read_text().strip(), revision)
+        self.assertEqual(manifest["source_revision"], revision)
+        self.assertFalse(manifest["publishable"])
+        extracted = stage_root / "extracted-portal"
+        with tarfile.open(portal / manifest["archive"]) as archive:
+            archive.extractall(extracted, filter="data")
+        portal_code = extracted / "ltm2-fictional-v2"
+
+        expected = self.guards()
+        snapshots = {"desktop": self.desktop_snapshot(), "portal": self.portal_snapshot()}
+        copies = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-g41-package-readback-")))
+        readbacks = {}
+        for side, package in (("desktop", desktop), ("portal", portal_code)):
+            copied = copies / side
+            copied.mkdir(mode=0o700)
+            for original, content in snapshots[side].items():
+                target = (guard_path(copied) if side == "desktop" and original.parent != self.f.root
+                          else copied / original.name)
+                target.write_bytes(content)
+                target.chmod(0o600)
+            result = subprocess.run([sys.executable, "-P", str(BRIDGE.with_name("read-packaged-guard.py")),
+                                     side, str(package), str(copied)], cwd=package,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            readbacks[side] = json.loads(result.stdout)
+        self.assertEqual(readbacks, expected)
+        self.assertEqual(self.ask("verify", readbacks), 200)

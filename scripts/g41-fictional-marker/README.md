@@ -29,3 +29,8 @@ either installed application.
 Next: use the actual browser and both packaged processes with the guard still
 in place. The tests here call Portal actions directly, not through its UI.
 An isolated end-to-end pass still does not authorize public or production sync.
+
+The separate package readback starts two Python processes using only their
+respective staged app source. It reads disposable copies after the fixture's
+commit and checks their full guards against the independent marker. This does
+not start the two installed services or prove cross-app commit authority.
