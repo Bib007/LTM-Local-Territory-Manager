@@ -239,6 +239,7 @@ class PairedMarkerTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("B62_BROWSER_BUNDLE"), "requires Chromium and the browser bundle")
     def test_beta_browser_reuses_passkey_to_view_guarded_desktop_card(self):
         import asyncio
+        from concurrent.futures import ThreadPoolExecutor
         from urllib.parse import urlsplit
         from playwright.sync_api import sync_playwright
         from portal.paired_beta_read import PairedBetaRead
@@ -251,7 +252,7 @@ class PairedMarkerTests(unittest.TestCase):
         config = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bundle = Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes()
 
-        with sync_playwright() as pw:
+        with ThreadPoolExecutor(max_workers=1) as request_io, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
             try:
                 page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 780})
@@ -271,8 +272,9 @@ class PairedMarkerTests(unittest.TestCase):
                     headers = [(b"host", urlsplit(req.url).netloc.encode())]
                     headers += [(k.encode(), v.encode()) for k, v in req.all_headers().items()
                                 if k.lower() not in ("host", "content-length", "transfer-encoding")]
-                    status, headers, body = asyncio.run(request(local, None, urlsplit(req.url).path,
-                        method=req.method, headers=headers, body=req.post_data_buffer or b"", scheme="https"))
+                    work = request(local, None, urlsplit(req.url).path, method=req.method,
+                        headers=headers, body=req.post_data_buffer or b"", scheme="https")
+                    status, headers, body = request_io.submit(asyncio.run, work).result(timeout=8)
                     route.fulfill(status=status, headers={k.decode(): v.decode() for k,v in headers.items()
                         if k not in (b"content-length", b"transfer-encoding")}, body=body)
 
