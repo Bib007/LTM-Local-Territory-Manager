@@ -5,6 +5,7 @@ on:
     branches: [develop-2.0.0]
     paths:
       - 'scripts/g41-fictional-marker/**'
+      - 'tests/integration/test_portal_g41_paired_marker.py'
       - '.github/workflows/ltm2-g41-fictional-marker.yml'
 
 permissions:
@@ -26,3 +27,15 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Check both application journals with workerd
+        working-directory: .
+        env:
+          LTM_G41_WORKERD: '1'
+          PYTHONPATH: .:distrikt/app
+        run: |
+          python -m pip install --only-binary=:all: -r portal/requirements-test.txt
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/ltm-g41.XXXXXXXX")"
+          python -m unittest discover -s tests/integration -p 'test_portal_g41_paired_marker.py' -v

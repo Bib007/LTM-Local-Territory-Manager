@@ -17,8 +17,13 @@ include a card number, address, opening key, account, invitation or IB data.
 Cloudflare's [SQLite storage transactions](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
 are the underlying mechanism, not authorization for the application.
 
-Next: bind the fixture marker to the exact D20 and D21 committed guards
-under the existing app locks, before showing success or allowing another
-writer. Exercise both applications, including an independently retained marker
-when Desktop, Portal or both are restored. An isolated end-to-end pass then
-still does not authorize public or production synchronization.
+The separate CI integration fixture connects the existing D20 and D21 commit
+guards to workerd through a private subprocess. It runs the actual fictional
+Desktop write and mTLS Portal delivery, closes and restores the SQLite
+databases and local guards individually and together, and checks that only
+the newest matching pair is accepted. The hooks exist in the fixture, not in
+either installed application.
+
+Next: keep the exact browser-to-Desktop card journey under this guard through
+claim, return and acknowledgement, then exercise the two packaged processes.
+An isolated end-to-end pass still does not authorize public or production sync.
