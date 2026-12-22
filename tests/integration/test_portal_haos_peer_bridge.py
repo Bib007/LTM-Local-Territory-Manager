@@ -135,6 +135,47 @@ class PrivateBridgeTests(TestCase):
                 stopped.set()
             service.result(timeout=5)
 
+    def test_existing_desktop_starts_contact_when_portal_becomes_ready_later(self):
+        import os
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event, Lock
+        from unittest.mock import patch
+        from scripts.haos_beta10_upgrade.upgrade_entry import start_peer_contact
+        from scripts import ltm2_haos_peer_bridge as bridge
+
+        desktop = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        portal = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare(portal, desktop, channel=True)
+        bridge.prepare_journal(desktop, channel=True)
+        hosts = {bridge.CHANNEL_PORTAL: "127.0.0.2", bridge.CHANNEL_DESKTOP: "127.0.0.3"}
+        with socket.socket() as test_socket:
+            test_socket.bind((hosts[bridge.CHANNEL_PORTAL], 0))
+            port = test_socket.getsockname()[1]
+        failed_before_portal_boot = Event()
+        started, stop, contacted = Event(), Event(), Event()
+
+        def probe():
+            observation = bridge.channel_probe(desktop)
+            if observation == "unverified":
+                failed_before_portal_boot.set()
+                if not started.wait(5):
+                    return "unverified"
+            return observation
+
+        with (patch.dict(os.environ, LTM_PRIVATE_PAIR_CANDIDATE="1"),
+              patch.object(bridge, "_address", hosts.__getitem__), patch.object(bridge, "PORT", port),
+              ThreadPoolExecutor(max_workers=1) as pool, start_peer_contact(probe, Lock(), delays=(0, .1, .2),
+                                                                          confirmed=contacted.set)):
+            try:
+                self.assertTrue(failed_before_portal_boot.wait(5))
+                worker = pool.submit(bridge.serve_existing_channel, portal, stop=stop, on_ready=started.set)
+                self.assertTrue(contacted.wait(5))
+                self.assertFalse(worker.done())
+            finally:
+                stop.set()
+                started.set()
+
     def test_paired_application_link_preserves_desktop_and_portal_socket_evidence(self):
         import socket
         from concurrent.futures import ThreadPoolExecutor

@@ -1,5 +1,5 @@
 """One-shot private CI launcher; understands only the exact frozen fake input."""
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from hashlib import sha256
 import json
 import os
@@ -69,6 +69,42 @@ def run_existing_channel_fixture(capsule, action, **data):
     return operations[action](capsule, channel=True, **data)
 
 
+@contextmanager
+def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
+    """Allow a provisioned Desktop to find a Portal that boots later.
+
+    The explicit authenticated HELLO remains a contact observation only.
+    No successful result is injected into an administrator session or used
+    as authority for journal writes.
+    """
+    stop = threading.Event()
+
+    def work():
+        for delay in delays:
+            if stop.wait(delay):
+                return
+            if not lock.acquire(blocking=False):
+                continue
+            try:
+                observation = probe()
+            except OSError:
+                continue
+            finally:
+                lock.release()
+            if observation == "fixture_quarantined":
+                if confirmed is not None and not stop.is_set():
+                    confirmed()
+                return
+
+    thread = threading.Thread(target=work, daemon=True, name="fictional-beta-peer-contact")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=12)
+
+
 def launch(volume, *, port=8788):
     revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
     root = approved_profile(volume, revision)
@@ -87,8 +123,8 @@ def launch(volume, *, port=8788):
         server.update_checker.fetcher = lambda: []
         # No HA API, scheduled fetching or sharing worker. The opt-in F31
         # fixture uses its own journal, never this restored Beta profile.
-        if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1":
-            capsule = volume / "ltm-desktop-peer-fictional-beta1"
+        capsule = volume / "ltm-desktop-peer-fictional-beta1"
+        if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
             from scripts.ltm2_haos_peer_bridge import channel_probe
             server.portal_transport_probe = lambda: channel_probe(capsule)
         def stop(*_):
@@ -97,7 +133,11 @@ def launch(volume, *, port=8788):
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
         print(f"fictional_beta10_upgrade_listening {server.server_port}", flush=True)
-        server.serve_forever(poll_interval=.1)
+        with ExitStack() as peers:
+            if callable(server.portal_transport_probe):
+                peers.enter_context(start_peer_contact(server.portal_transport_probe, server.portal_probe_lock,
+                    confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True)))
+            server.serve_forever(poll_interval=.1)
 
 
 if __name__ == "__main__":
