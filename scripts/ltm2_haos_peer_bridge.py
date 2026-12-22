@@ -276,6 +276,29 @@ def portal_return_poll(folder, *, original, marker, receipt_key, read_offer, giv
         give_receipt(inbox.committed_poll_receipt(request, response, connection=link))
 
 
+def portal_resume_pending_return(folder, *, db_path, marker, desktop_stream, portal_stream,
+                                 receipt_key, read_offer, give_receipt, on_ready=None, channel=False):
+    """Poll a previously committed fictional return after reopening the Portal app."""
+    from portal.assignment_inbox import SyntheticInbox
+    from scripts.ltm2_fictional_a05_exchange import receive_exchange
+    from scripts.ltm2_fictional_pair_marker import PairMarker
+
+    require(channel is True and type(marker) is PairMarker)
+    folder, path = _paths(folder), Path(db_path)
+    require(not path.is_relative_to(folder))
+    _safe_ancestors(path.parent)
+    _private(path)
+    _private(folder / "admin.pub")
+    key = Ed25519PublicKey.from_public_bytes((folder / "admin.pub").read_bytes())
+    registry = PairingRegistry(path, admin_public_key=key, deadlines=DeadlineBook())
+    with portal_app_tls(folder, on_ready=on_ready, channel=True) as (tls, link, binding, credential):
+        inbox = SyntheticInbox(path, registry, binding, credential, desktop_stream, portal_stream,
+                               witness_key=receipt_key, tls=tls, fixture_marker=marker.participant("portal"))
+        request, response = receive_exchange(link, inbox, committed_offer=read_offer(), marker=marker,
+            authority=CHANNEL_PORTAL.encode(), allow_beta_actor=True, resume_terminal_return=True)
+        give_receipt(inbox.committed_poll_receipt(request, response, connection=link))
+
+
 def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt, channel=False):
     """Send and durably acknowledge the first card in the opted-in journal."""
     from distrikt.app.assignment_sync import accept_synthetic_ack, prepare_synthetic_exchange

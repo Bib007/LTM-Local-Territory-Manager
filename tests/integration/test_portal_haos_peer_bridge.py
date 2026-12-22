@@ -440,8 +440,11 @@ class PrivateBridgeTests(TestCase):
 
         port = trial_port()
         ready = Event()
-        with (open_pair_marker(witness, independent_of=(desktop, slot, capsule)) as marker,
-              ThreadPoolExecutor(max_workers=1) as portal_worker, ExitStack() as lifetime):
+        def open_marker():
+            return open_pair_marker(witness, independent_of=(desktop, slot, capsule))
+
+        with ExitStack() as marker_lifetime, ThreadPoolExecutor(max_workers=1) as portal_worker, ExitStack() as lifetime:
+            marker = marker_lifetime.enter_context(open_marker())
             browser_offer = None
             if with_browser:
                 bundle = (Path(staged) / "content.mjs").read_bytes()
@@ -495,11 +498,14 @@ class PrivateBridgeTests(TestCase):
                     else:
                         launch = portal_app.serve_peer_fixture
                         app_args = (options, capsule)
-                    if original is None:
+                    if operation == "offer":
                         return launch(*app_args, "offer", db_path=path, desktop_stream=streams[0],
                                       portal_stream=streams[1],
                                       on_issued=lambda *parts: portal_worker.submit(browser_offer or return_card, *parts).result(timeout=7),
                                       **kwargs)
+                    if existing and original is None:
+                        return launch(*app_args, "resume-return", db_path=path, desktop_stream=streams[0],
+                                      portal_stream=streams[1], **kwargs)
                     return launch(*app_args, "return", original=original, **kwargs)
 
                 from contextlib import ExitStack
@@ -581,6 +587,13 @@ class PrivateBridgeTests(TestCase):
                         changed.pop(field)
                     with self.assertRaises(AccessDenied):
                         _decode_offer(_pack(changed), inbox, original.window, allow_beta_actor=True)
+                # Simulate the original app session ending before delivery:
+                # only persistent journal state and the independent witness
+                # survive. Reopen with a fresh pairing deadline book.
+                original = None
+                marker_lifetime.close()
+                marker = marker_lifetime.enter_context(open_marker())
+                marker.resume(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
             port = trial_port()
             returned, _ = exchange("return", original=original)
             self.assertEqual(returned["contiguous_sequence"], 2)

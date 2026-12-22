@@ -161,8 +161,8 @@ def run_existing_channel_fixture(peer_dir, action, **data):
     """Private Supervisor rehearsal only: never starts from an HTTP route."""
     if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
         raise ValueError("An explicit existing-channel fixture build is required")
-    from scripts.ltm2_haos_peer_bridge import portal_first_offer, portal_return_poll
-    operations = {"offer": portal_first_offer, "return": portal_return_poll}
+    from scripts.ltm2_haos_peer_bridge import portal_first_offer, portal_resume_pending_return, portal_return_poll
+    operations = {"offer": portal_first_offer, "return": portal_return_poll, "resume-return": portal_resume_pending_return}
     if action not in operations:
         raise ValueError("Unknown private Portal action")
     return operations[action](peer_dir, channel=True, **data)

@@ -3,6 +3,7 @@ from base64 import b64encode
 from hashlib import sha256
 import hmac
 import json
+import os
 from time import monotonic
 
 import h11
@@ -10,11 +11,12 @@ import h11
 from distrikt.app.assignment_sync import capture_synthetic_snapshot
 from distrikt.app.desktop_outbox import delivery_config
 from portal.access_policy import require
-from portal.assignment_inbox import SyntheticInbox
+from portal.assignment_inbox import SyntheticInbox, _mark, _read_guard
 from portal.card_assignments import _pack
 from portal.contract_version import V2
 from portal.fixtures import fixture_id
 from portal.peer_listener import _validator
+from portal.storage import _slot_lock
 from scripts.ltm2_fictional_pair_marker import PairMarker
 from scripts.ltm2_fictional_sync_witness import CommittedSource
 
@@ -125,10 +127,13 @@ def capture_first_offer(store, peer_store, connection, credential_id, *, beta_re
 
 
 def receive_exchange(connection, inbox, *, source=None, committed_offer=None, marker=None,
-                     original_offer=None, offer_observer=None, authority, allow_beta_actor=False):
+                     original_offer=None, offer_observer=None, authority, allow_beta_actor=False,
+                     resume_terminal_return=False):
     """Portal writes via its inbox, never trusting a proof in the HTTP request."""
     require(type(allow_beta_actor) is bool and type(inbox) is SyntheticInbox and inbox.binding.contract_version == V2)
-    require(inbox._fixture_marker is not None)
+    require(inbox._fixture_marker is not None and type(resume_terminal_return) is bool)
+    if resume_terminal_return:
+        require(allow_beta_actor and committed_offer is not None and original_offer is None and offer_observer is None)
     if committed_offer is None:
         require(type(source) is CommittedSource and marker is None
                 and original_offer is None and offer_observer is None)
@@ -147,20 +152,53 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     if committed_offer is None:
         response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
     else:
-        if original_offer is None:
+        if resume_terminal_return:
+            require(set(message["body"]) == {"receive_after", "max_events"}
+                    and message["body"]["receive_after"] == {"stream_id": inbox.portal_stream, "sequence": 0}
+                    and message["body"]["max_events"] >= 2)
+            offer = _decode_offer(committed_offer, inbox, window, allow_beta_actor=True)
+        elif original_offer is None:
             offer = _first_offer(committed_offer, inbox, message, window, allow_beta_actor=allow_beta_actor)
         else:
             require(offer_observer is None and "batch" not in message["body"]
                     and "ack" not in message["body"])
             offer = _reopen_offer(committed_offer, inbox, original_offer, allow_beta_actor=allow_beta_actor)
         with marker.desktop_offer(offer.snapshot["state"]):
+            if resume_terminal_return:
+                expected_return = _verify_terminal_return(inbox, offer)
             response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=offer)
+            if resume_terminal_return:
+                require(json.loads(response).get("result", {}).get("batch", {}).get("events") == expected_return)
         if offer_observer is not None:
             offer_observer(offer)
     # This is only the exact A05 response. The separate durable receipt is not a wire header.
     _send(connection, http, deadline, h11.Response(status_code=200, headers=_headers(len(response))),
           h11.Data(data=response), h11.EndOfMessage())
     return request, response
+
+
+def _verify_terminal_return(inbox, offer):
+    """Recover only the exact already durable D21 claim and return, not a browser lease."""
+    with _slot_lock(inbox.path.parent), inbox._db() as db:
+        require(not os.path.lexists(inbox.pending))
+        mark = _read_guard(inbox.guard)
+        require(mark == _mark(db) and mark["state"]["watermark"] == 3
+                and inbox._identity(db, mark["state"]) == 2)
+        inbox._independent_fixture_marker("verify", None, mark)
+        receipts = db.execute("SELECT event_id,envelope_sha256 FROM c16_receipts ORDER BY event_id").fetchall()
+        require(receipts == sorted((event["event_id"], sha256(_pack(event)).hexdigest())
+                                   for event in offer.snapshot["events"]))
+        rows = db.execute("SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id "
+                          "WHERE e.stream_id=? ORDER BY e.stream_sequence", (inbox.portal_stream,)).fetchall()
+        require(len(rows) == 2)
+        claim, returned = (json.loads(row[0]) for row in rows)
+        require((claim["event_type"], returned["event_type"]) == ("digital.claim", "digital.return"))
+        first, last = claim["payload"], returned["payload"]
+        card = offer.snapshot["events"][1]["payload"]
+        require(all(first[k] == last[k] == card[k] for k in ("card_id", "generation"))
+                and first["loan_id"] == last["loan_id"]
+                and (first["account_id"], first["publisher_id"]) == BETA_ACTOR)
+        return [claim, returned]
 
 
 def _first_offer(raw, inbox, request, window, *, allow_beta_actor=False):
