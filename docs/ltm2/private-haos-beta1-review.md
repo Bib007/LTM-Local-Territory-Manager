@@ -29,10 +29,14 @@ Betaportal, 1.16 Stable, DNS eller live-synkronisering.
   containere via særskilte testprocesser, og at Desktop beholdt
   afleveringen efter genåbning af testjournalen. De kørende apps'
   almindelige synkronisering var stadig lukket.
-- Det eksisterende Betaportal-genlogin er tidligere afprøvet. Denne
-  Supervisor-test verificerede en eksisterende Desktop-loginfil, ikke et
-  fysisk telefon-genlogin efter den nye Portal-opdatering. En brugertest
-  skal bruge den eksisterende beta-adresse og nøgle, ikke kræve en ny.
+- [Supervisor-prøven](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51250327382/job/158307881863)
+  på `034e3c5` opdaterede Portal fra 0.1.4 til 0.1.6. Chromium
+  brugte samme virtuelle adgangsnøgle og åbnede samme fiktive kort
+  efter opdateringen uden en ny invitation. Det var ikke en fysisk
+  telefonprøve eller en opdatering af ejerens HAOS.
+- [PDF- og Python-kontrollen](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51299555761)
+  på `2051148` bestod sikkerhedstjek og Python 3.10, 3.12 og 3.13.
+  Minimum Python 3.10 gælder 2.0.0, ikke 1.16 Stable.
 
 ## Før tilbagevendende brug på HAOS
 

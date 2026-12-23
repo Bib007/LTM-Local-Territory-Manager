@@ -778,3 +778,38 @@ wire.send("phase", b"done")
                 self.assertEqual(remote.state("desktop", frame("verify", None, current)), b"ok")
                 with self.assertRaises(ValueError):
                     remote.state("desktop", frame("prepare", str(uuid4()), current))
+
+    def test_outer_runner_reopens_only_the_current_pair_without_reset(self):
+        import json
+        from uuid import uuid4
+        from haos_pair_stdio import InstalledPairWitness
+        from scripts.ltm2_fictional_pair_marker import _open_pair_marker_rpc
+
+        if os.environ.get("LTM_G41_WORKERD") != "1":
+            self.skipTest("requires isolated independent workerd marker")
+        store = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        desktop = {"guard_revision": 1, "fixture": "desktop"}
+        portal = {"state": {"revision": 1}, "fixture": "portal"}
+        current = {**desktop, "guard_revision": 2}
+
+        def frame(op, commit_id, state):
+            return json.dumps({"op": op, "commit_id": commit_id, "state": state}).encode()
+
+        with _open_pair_marker_rpc(store, independent_of=()) as rpc:
+            with self.assertRaises(ValueError):
+                InstalledPairWitness.open_existing(rpc, desktop=desktop, portal=portal)
+            witness = InstalledPairWitness(rpc, desktop=desktop, portal=portal)
+            ticket = str(uuid4())
+            witness.state("desktop", frame("prepare", ticket, desktop))
+            witness.state("desktop", frame("finish", ticket, current))
+
+        with _open_pair_marker_rpc(store, independent_of=()) as rpc:
+            with self.assertRaises(ValueError):
+                InstalledPairWitness.open_existing(rpc, desktop=desktop, portal=portal)
+            witness = InstalledPairWitness.open_existing(rpc, desktop=current, portal=portal)
+            self.assertEqual(witness.state("portal", frame("verify", None, portal)), b"ok")
+            witness.state("desktop", frame("prepare", str(uuid4()), current))
+
+        with _open_pair_marker_rpc(store, independent_of=()) as rpc:
+            with self.assertRaises(ValueError):
+                InstalledPairWitness.open_existing(rpc, desktop=current, portal=portal)

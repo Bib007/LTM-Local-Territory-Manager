@@ -83,6 +83,18 @@ class InstalledPairWitness:
     """Outer-runner adapter; bind each request to the app that sent it."""
 
     def __init__(self, durable_request, *, desktop, portal):
+        self._init_pair(durable_request, desktop=desktop, portal=portal)
+        self._apply({"op": "provision", "pair": self._pair})
+
+    @classmethod
+    def open_existing(cls, durable_request, *, desktop, portal):
+        """Reopen only a verified pair; never create or change a durable marker."""
+        witness = cls.__new__(cls)
+        witness._init_pair(durable_request, desktop=desktop, portal=portal)
+        witness._apply({"op": "verify", "pair": witness._pair})
+        return witness
+
+    def _init_pair(self, durable_request, *, desktop, portal):
         from scripts.ltm2_fictional_pair_marker import _pointer
 
         self._request = durable_request
@@ -91,7 +103,6 @@ class InstalledPairWitness:
         self._held = None
         self._frozen = False
         self._failed = False
-        self._apply({"op": "provision", "pair": self._pair})
 
     def _apply(self, data):
         if self._failed:

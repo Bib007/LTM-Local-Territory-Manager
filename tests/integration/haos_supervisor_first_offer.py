@@ -263,7 +263,8 @@ def coordinate(name, desktop, portal):
                 raise RuntimeError(f"No initial witnessed state from {role}: {channel}")
             initial[role] = json.loads(payload)
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ltm-installed-offer-witness-")))
-        rpc = stack.enter_context(_open_pair_marker_rpc(folder, independent_of=()))
+        marker_service = stack.enter_context(ExitStack())
+        rpc = marker_service.enter_context(_open_pair_marker_rpc(folder, independent_of=()))
         witness = InstalledPairWitness(rpc, **initial)
         # Keep Portal parked until Desktop has committed the reservation.
         wires["desktop"].send("phase", _pack(initial["portal"]))
@@ -298,8 +299,17 @@ def coordinate(name, desktop, portal):
                     if len(commits) == 2:
                         if commits["desktop"]["offer"] != commits["portal"]["offer"]:
                             raise RuntimeError("The two installed apps did not acknowledge the same offer")
-                        # Freeze the committed Desktop generation for the separate
-                        # return poll until Portal supplies its witnessed receipt.
+                        # Keep the durable state outside both apps, but discard
+                        # the former process, adapter and in-memory pointers.
+                        marker_service.close()
+                        reopened_rpc = marker_service.enter_context(
+                            _open_pair_marker_rpc(folder, independent_of=()))
+                        witness = InstalledPairWitness.open_existing(reopened_rpc, **{
+                            role: report["state"] for role, report in commits.items()
+                        })
+                        print("The external witness restarted and verified both committed fictional app journals.",
+                              flush=True)
+                        # Freeze the verified Desktop generation until Portal supplies its receipt.
                         freeze.enter_context(witness.desktop_offer())
                         wires["portal"].send("phase", _pack(commits["desktop"]["state"]))
                 else:
