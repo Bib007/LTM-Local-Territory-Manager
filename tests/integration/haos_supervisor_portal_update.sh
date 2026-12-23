@@ -380,6 +380,47 @@ docker exec "$name" bash -ec '
   cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"
 ' bash "$desktop_volume"
 [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+desktop_container=$nested_app
 app=local_ltm_portal_fixture_preview
 require_app_state 0.1.6
-echo 'Both upgraded apps are running in the same Supervisor; Desktop consumed verified fictional rollback evidence and kept the existing access file. Paired sync was not attempted.'
+require_portal_home
+portal_container=$nested_app
+echo 'Both upgraded apps are running in the same Supervisor; Desktop consumed verified fictional rollback evidence and kept the existing access file.'
+
+# Establish the installed network boundary before provisioning any certificate
+# or witness. Read only the nested containers' built-in Supervisor network.
+# Do not install DNS overrides or expose a test port on the outer runner.
+for candidate in "$desktop_container" "$portal_container"; do
+  docker exec "$name" docker inspect --format '{{json .NetworkSettings.Ports}}' "$candidate" |
+    jq -e '((. // {}) | [.[] | select(. != null)] | length) == 0' >/dev/null
+done
+installed_identity() {
+  docker exec "$name" docker inspect --format '{{.Config.Hostname}} {{with index .NetworkSettings.Networks "hassio"}}{{.IPAddress}}{{end}}' "$1"
+}
+read -r desktop_name desktop_ip <<<"$(installed_identity "$desktop_container")"
+read -r portal_name portal_ip <<<"$(installed_identity "$portal_container")"
+[[ $desktop_ip != "$portal_ip" ]]
+verify_unprovisioned_peer() {
+  local container=$1 uid=$2 target=$3 expected=$4
+  timeout 12 docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" \
+    python3 - "$target" "$expected" <<'PYNET'
+import ipaddress
+import re
+import socket
+import sys
+
+name, expected = sys.argv[1:]
+assert re.fullmatch(r"local-[a-z0-9-]+", name), "Not a local Supervisor app alias"
+assert ipaddress.IPv4Address(expected) in ipaddress.IPv4Network("172.30.32.0/23")
+found = {row[4][0] for row in socket.getaddrinfo(name, 9243, socket.AF_INET, socket.SOCK_STREAM)}
+assert found == {expected}, "Supervisor did not resolve the exact installed peer"
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+    peer.settimeout(2)
+    result = peer.connect_ex((expected, 9243))
+assert result != 0, "A peer listener was accessible before controlled fictional provisioning"
+print(f"Verified the local Supervisor alias {name}; no peer listener is accessible.")
+PYNET
+}
+verify_unprovisioned_peer "$desktop_container" 10002 "$portal_name" "$portal_ip"
+verify_unprovisioned_peer "$portal_container" 10001 "$desktop_name" "$desktop_ip"
+echo 'Both installed apps resolve each other on the isolated Supervisor network without host ports. No trust was provisioned and no sync was attempted.'
