@@ -14,6 +14,7 @@ from .invitations import Decision, Invitations, PURPOSE
 class PublisherInvitation:
     origin: str
     code: str = field(repr=False)
+    account_id: str = field(repr=False)
 
 
 class HAOSPublisherInvitations:
@@ -47,7 +48,7 @@ class HAOSPublisherInvitations:
         token = self._issuer.issue(decision)
         # Keep the secret out of URLs (browser history, referrers and access logs).
         # The existing Portal invitation prompt accepts a separately entered code.
-        return PublisherInvitation(BETA_ORIGIN, token)
+        return PublisherInvitation(BETA_ORIGIN, token, decision.account_id)
 
     def verify_grant(self, context, evidence):
         return self._issuer.verify_grant(context, evidence)
@@ -94,4 +95,4 @@ def issue_guarded_publisher_invitation(store, gate, decision, *, read_desktop,
                                            deadline=deadline, preflight=before)
     from datetime import datetime, timezone
     require((clock or (lambda: datetime.now(timezone.utc)))() < cutoff)
-    return PublisherInvitation(BETA_ORIGIN, code)
+    return PublisherInvitation(BETA_ORIGIN, code, decision.account_id)

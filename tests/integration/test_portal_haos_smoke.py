@@ -27,7 +27,7 @@ async def request(app, peer, path, *, method="GET", headers=(), body=b"", scheme
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
         "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
         "root_path": "", "query_string": b"", "headers": list(headers),
-        "scheme": scheme, "client": (peer, 61234), "server": ("fixture", 8099),
+        "scheme": scheme, "client": (peer, 61234) if peer is not None else None, "server": ("fixture", 8099),
     }, receive, send)
     return sent[0]["status"], dict(sent[0]["headers"]), b"".join(x.get("body", b"") for x in sent[1:])
 

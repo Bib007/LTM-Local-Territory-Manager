@@ -11,6 +11,11 @@ def install_content_route(app, transport, *, direct_socket=False):
     if type(transport) is not ContentTransport:
         raise TypeError("Trusted transport required")
 
+    _install_checked_content_route(app, transport, direct_socket=direct_socket)
+
+
+def _install_checked_content_route(app, transport, *, direct_socket=False):
+    """Shared HTTP framing. Only call after checking the exact transport type."""
     def response(reply):
         headers = dict(SECURITY_HEADERS)
         if reply.cookie is not None:

@@ -126,7 +126,7 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
     code, cutoff = guarded_account_change(store, gate, read_desktop=read_desktop,
                                            action=action, deadline=deadline, preflight=preflight)
     require(now() < cutoff)
-    return PublisherInvitation(BETA_ORIGIN, code)
+    return PublisherInvitation(BETA_ORIGIN, code, d.account_id)
 
 
 def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None):

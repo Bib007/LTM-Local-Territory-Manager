@@ -480,11 +480,8 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             self.assertFalse(held)
             with open_haos_login(accounts, verify_desktop_decision=lambda d: (
                     d == exact.decision and verify_exact(exact)), freshness_for=received_freshness,
-                    clock=actual_clock) as (login, _):
-                client = Client(SimpleNamespace(transport=login, clock=actual_clock))
-                client.begin()
-                self.assertEqual(client.send("auth.invitation.verify", {"invitation_token":draft.code})["kind"],
-                                 "recovery_only")
+                    clock=actual_clock, gate=gate, read_desktop=journal.pointer) as (login, _):
+                self._exercise_haos_sign_in(login, draft, actual_clock)
 
         with patch.object(BetaDataVersion, "__call__", side_effect=[True, True, False]):
             with self.assertRaises(AccessDenied):
@@ -494,3 +491,58 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         # at the authority boundary and no caller receives a result.
         with accounts.open() as db:
             self.assertEqual(db.execute("SELECT label FROM groups").fetchone(), ("TEST ambiguous",))
+
+    def _exercise_haos_sign_in(self, login, invitation, clock):
+        import asyncio
+        import json
+        from test_portal_haos_smoke import request
+        from urllib.parse import parse_qs, urlsplit
+        from portal.content_profile import digest
+        from portal.content_transport import Reply
+        from portal.haos_browser_login import create_haos_browser_login, publisher_start_link
+        from portal.session_security import COOKIE
+
+        with self.assertRaises(TypeError):
+            create_haos_browser_login(SimpleNamespace(), bundle=b"export {};")
+        app = create_haos_browser_login(login, bundle=b"export {};")
+        account_id, code = invitation.account_id, invitation.code
+        start = publisher_start_link(login, invitation)
+        self.assertNotIn(code, start)
+        self.assertEqual(parse_qs(urlsplit(start).fragment),
+            {"account": [account_id], "device-key": [digest(login.descriptor())]})
+
+        def route(method, path, *, headers=None, raw=b"", peer=None, host=None):
+            headers = dict(headers or ())
+            headers["host"] = host or urlsplit(BETA_ORIGIN).netloc
+            return asyncio.run(request(app, peer, path, method=method, body=raw, scheme="https",
+                headers=[(key.lower().encode(), value.encode()) for key, value in headers.items()]))
+
+        self.assertEqual(route("GET", "/", peer="127.0.0.1")[0], 403)
+        self.assertEqual(route("GET", "/", headers={"X-Ingress-Path":"/test"})[0], 403)
+        self.assertEqual(route("GET", "/", host="portal.localterritorymanager.com")[0], 403)
+        self.assertEqual(route("GET", "/v1/sync/exchange")[0], 404)
+        self.assertEqual(route("GET", "/protected-ib-list.mjs")[0], 404)
+        status, headers, payload = route("GET", "/haos-sign-in")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[b"cache-control"], b"no-store")
+        self.assertEqual(json.loads(payload), {"descriptor":login.descriptor()})
+        self.assertNotIn(account_id.encode(), payload)
+        self.assertNotIn(code.encode(), payload)
+        self.assertIn(b"/haos-login.mjs", route("GET", "/")[2])
+
+        def exchange(origin, token, body):
+            headers = {"origin":origin, "content-type":"application/jose"}
+            if token:
+                headers["cookie"] = COOKIE + "=" + token
+            status, headers, output = route("POST", "/v1/content", headers=headers, raw=body.encode("ascii"))
+            cookie = headers.get(b"set-cookie")
+            return Reply(status, output.decode(), cookie.decode() if cookie else None,
+                         headers.get(b"content-type") == b"application/jose")
+
+        client = Client(SimpleNamespace(transport=SimpleNamespace(descriptor=login.descriptor, exchange=exchange),
+                                        clock=clock))
+        client.begin()
+        self.assertEqual(client.send("auth.invitation.verify", {"invitation_token":code})["kind"],
+                         "recovery_only")
+        self.assertEqual(client.send("auth.options", {"account_id":account_id})["publicKey"]["rp"]["id"],
+                         "betaportal.localterritorymanager.com")
