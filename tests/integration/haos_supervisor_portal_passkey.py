@@ -79,6 +79,19 @@ runtime = config / ("run-" + phase)
 try:
     from portal.container.haos_public_beta_tunnel import _ephemeral_origin_identity
     from scripts.ltm2_public_beta_login import run
+    if phase != "before" and config == Path("/config/public-beta"):
+        import scripts.ltm2_haos_paired_receiver as receiver
+        original_serve = receiver.serve
+        def diagnostic_serve(*args, **kwargs):
+            try:
+                return original_serve(*args, **kwargs)
+            except Exception as error:
+                frames = [(Path(frame.filename).name, frame.lineno)
+                          for frame in traceback.extract_tb(error.__traceback__)]
+                details = " ".join(f"{name}:{line}" for name, line in frames[-5:])
+                (config / ("ci-receiver-error-" + phase)).write_text(type(error).__name__ + " " + details)
+                raise
+        receiver.serve = diagnostic_serve
     runtime.mkdir(mode=0o700)
     cert, key, roots = _ephemeral_origin_identity(runtime)
     run(enabled=True, bundle=Path('/opt/ltm/content.mjs').read_bytes(), runtime_directory=runtime,
@@ -235,7 +248,7 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
             require(result.returncode == 0, "Desktop " + phase + " did not complete")
             return json.loads(result.stdout)
 
-        def wait_paired_listener(app_name):
+        def wait_paired_listener(app_name, phase):
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 # Read only socket state. A TCP readiness probe would take
@@ -248,6 +261,12 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
                 if ready.strip() == b"True":
                     return
                 time.sleep(.25)
+            try:
+                details = inner(app_name, "cat", config + "/ci-receiver-error-" + phase).decode()
+                if re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z0-9._<>-]{1,60}:[0-9]+){1,5}", details):
+                    print("Paired receiver startup failed: " + details, flush=True)
+            except subprocess.CalledProcessError:
+                print("Paired receiver exited without a captured exception.", flush=True)
             raise RuntimeError("paired listener unavailable")
 
         def open_ib():
@@ -266,7 +285,7 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
             runtime, updated = start(app, "after")
             require(updated["url"] == before["url"] and updated["invitation"] is None,
                     "same start link, no new invitation")
-            wait_paired_listener(app)
+            wait_paired_listener(app, "after")
             identifier = desktop(desktop_app, "offer")
             sign_in(updated)
             page.get_by_role("button", name="Load available territories", exact=True).click()
@@ -284,7 +303,7 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
             runtime, restarted = start(app, "restart")
             require(restarted["url"] == before["url"] and restarted["invitation"] is None,
                     "same start link after restart without invitation")
-            wait_paired_listener(app)
+            wait_paired_listener(app, "restart")
             sign_in(restarted)
             open_ib()
             page.get_by_role("button", name="Back to My territories", exact=True).click()
