@@ -676,7 +676,11 @@ class PrivateBridgeTests(TestCase):
             stage_haos_device_preview.PUBLIC_BASE + ":ltm_portal_fixture_preview/config.json"))
         candidate = json.loads((stage / "config.json").read_text())
         observed = json.loads((stage / "stage.json").read_text())
-        self.assertEqual(candidate, dict(previous, version=stage_haos_device_preview.PAIRED_VERSION))
+        expected = dict(previous, version=stage_haos_device_preview.PAIRED_VERSION,
+            options=dict(previous["options"], congregation_peer_transport=False),
+            schema=dict(previous["schema"], congregation_peer_transport="bool",
+                        peer_fingerprint="str?", version_origin="str?", version_token="password?"))
+        self.assertEqual(candidate, expected)
         self.assertGreater(tuple(map(int, candidate["version"].split("."))),
                            tuple(map(int, previous["version"].split("."))))
         self.assertEqual(observed["store_source"], stage_haos_device_preview.PUBLIC_SOURCE)

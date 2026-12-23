@@ -7,7 +7,7 @@ const app = fs.readFileSync(path.join(__dirname, '../app/app.js'), 'utf8');
 const renderer = app.slice(app.indexOf('const PortalProbeDisplay='), app.indexOf('async function testPortalConnection('));
 let now=1000, callTimer=0;
 const scheduled=new Map();
-const scope = {ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
+const scope = {state:{}, document:{addEventListener() {}}, ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     Date:{now:()=>now}, performance:{now:()=>now},
     setTimeout:(fn,delay)=>{ const id=++callTimer;scheduled.set(id,{fn,delay});return id; },
     clearTimeout:id=>scheduled.delete(id)};

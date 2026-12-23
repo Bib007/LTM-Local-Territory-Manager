@@ -13,7 +13,7 @@ const section=(start,end)=>{
 };
 const picker=section(' // Select existing cards only.','\nfunction deskReturns(){');
 const events=section("document.addEventListener('input',",'\nasync function loadMap()');
-const clickHandler=section("document.addEventListener('click',async event=>", "\ndocument.addEventListener('submit',");
+const clickHandler=section("document.addEventListener('click',async event=>{const map=", "\ndocument.addEventListener('submit',");
 const adminUI=admin.slice(0,admin.indexOf("document.addEventListener('change'"));
 assert(adminUI.endsWith('};\n'),'Missing standalone AdminUI');
 const nodes={
