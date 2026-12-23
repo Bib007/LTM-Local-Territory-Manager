@@ -547,3 +547,20 @@ verify_image_copy Desktop "$desktop_copy" "$desktop_image"
 printf 'Running the independently witnessed card round trip on the two verified local copies.\n'
 bash tests/integration/haos_installed_pair_roundtrip.sh "$portal_copy" "$desktop_copy" existing-channel
 echo 'The matching Supervisor-installed image contents passed the independently witnessed card round trip on a separate, internal network.'
+
+# A one-shot upgrade receipt is not a normal restart credential. Measure
+# today's product boundary instead of declaring the package restartable.
+app=local_distrikt_beta
+require_app_state 2.0.0-beta.1
+ha apps stop "$app"
+upgraded_before_restart="$(desktop_digest)"
+ha apps start "$app" || echo 'Supervisor reported that Desktop did not restart.'
+if ! wait_for 25 desktop_blocked; then
+  echo 'Expected Desktop to deny restart without separately verified resume evidence.' >&2
+  report_app_startup
+  exit 1
+fi
+[[ $(desktop_mount) == "$desktop_volume" ]]
+[[ $(desktop_digest) == "$upgraded_before_restart" ]]
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+echo 'Desktop refused a later restart without fresh proof; the upgraded fictional profile and preserved original were unchanged.'
