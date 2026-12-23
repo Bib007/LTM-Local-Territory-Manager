@@ -196,7 +196,30 @@ with transport.portal_transport_service():
         print("Both installed invitation stores and Portal service keys persisted after restart.", flush=True)
         check_transport()
         from haos_installed_invitation import run_invitation
-        run_invitation(command, UIDS, ROOTS, private_file, invitation_readiness())
+        def restart():
+            import json
+            for role in (PORT, DESK):
+                subprocess.run(["docker", "exec", outer, "ha", "apps", "restart", "local_" + SLUGS[role]],
+                               check=True, timeout=160, capture_output=True)
+            until = time.monotonic() + 45
+            for role, endpoint in ((PORT, "8099/health"), (DESK, "8788/api/ping")):
+                while run(command(role, UIDS[role], "python3", "-c",
+                        "import urllib.request; urllib.request.urlopen('http://127.0.0.1:" + endpoint +
+                        "', timeout=2).close()"), check=False).returncode:
+                    if time.monotonic() > until:
+                        raise ValueError("Installed app did not return after login restart.")
+                    time.sleep(2)
+            if registrations() != (state / "supervisor-pair-confirmation").read_bytes():
+                raise ValueError("Pairing changed after invitation.")
+            check_transport()
+            return json.loads(call(DESK, "python3", "-c", """
+import json
+from haos_publisher_approvals import DesktopPublisherApprovals
+from haos_peer_registry import DEPLOYMENT_ROOT
+print(json.dumps(DesktopPublisherApprovals(DEPLOYMENT_ROOT).pointer().request_value()))
+"""))
+
+        run_invitation(command, UIDS, ROOTS, private_file, invitation_readiness(), restart)
     else:
         raise ValueError("Unknown pairing test phase.")
 

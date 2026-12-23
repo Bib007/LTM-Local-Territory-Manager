@@ -107,7 +107,7 @@ def portal():
     accounts = HAOSAccountStore(HAOSPortalPeerRegistry.from_owned_admin_key())
     gate = HAOSVersionGate.load(DEPLOYMENT_ROOT, role="portal")
     completed = Event()
-    codes, attempts = [], []
+    codes, attempts, snapshots = [], [], []
 
     def clock():
         return datetime.now(timezone.utc)
@@ -131,6 +131,8 @@ def portal():
 
     def observe(enrollment, pointer, recheck, deadline):
         assert not attempts or enrollment == attempts[0]
+        assert not snapshots or pointer == snapshots[0]
+        snapshots.append(pointer)
         attempts.append(enrollment)
         try:
             return receive(enrollment, pointer, recheck, deadline)
@@ -151,7 +153,8 @@ def portal():
     send(issued=fingerprint(d, attempts[0].group_id))
     assert answer() == {"redeem": True}
     with open_haos_login(accounts, verify_desktop_decision=lambda candidate: candidate == d,
-                         freshness_for=fresh, clock=clock) as (login, _):
+                         freshness_for=fresh, clock=clock, gate=gate,
+                         read_desktop=lambda: snapshots[0]) as (login, _):
         fixture = SimpleNamespace(transport=login, clock=clock)
         client = Client(fixture)
         client.begin()
@@ -172,6 +175,48 @@ def portal():
             send(options=options)
             assert client.send("auth.complete", answer())["kind"] == "authenticated"
             assert client.send("session.logout", {}) == {"closed":True}
+        send(logged_out=True)
+
+
+def after_restart():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from portal.access_policy import Freshness
+    from portal.haos_account_store import HAOSAccountStore
+    from portal.haos_account_version import portal_account_pointer
+    from portal.haos_login import open_haos_login
+    from portal.haos_peer_registry import DEPLOYMENT_ROOT, HAOSPortalPeerRegistry
+    from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+
+    store = HAOSAccountStore(HAOSPortalPeerRegistry.from_owned_admin_key())
+    with store.open() as db:
+        [(account, publisher, group)] = db.execute(
+            "SELECT a.account_id,a.publisher_id,p.group_id FROM accounts a "
+            "JOIN publishers p ON p.publisher_id=a.publisher_id").fetchall()
+        assert db.execute("SELECT COUNT(*) FROM b12_credentials WHERE revoked=0").fetchone() == (1,)
+        assert db.execute("SELECT COUNT(*) FROM c13_invitations WHERE token_hash IS NULL "
+                          "AND redemption_hash IS NOT NULL").fetchone() == (1,)
+    identity = store.peers.installation_identity()
+    send(reopened=portal_account_pointer(store).request_value())
+    peer = VersionPointer("desktop", **answer()["pointer"])
+    now = datetime.now(timezone.utc)
+
+    def fresh(state, installation, epoch):
+        if (state.account_id, state.publisher_id, state.group_id) == (account, publisher, group) and (
+                installation, epoch) == identity:
+            return Freshness(*identity, now, now + timedelta(seconds=30), True)
+
+    with open_haos_login(store, verify_desktop_decision=lambda _: False,
+                         freshness_for=fresh, clock=lambda: datetime.now(timezone.utc),
+                         gate=HAOSVersionGate.load(DEPLOYMENT_ROOT, role="portal"),
+                         read_desktop=lambda: peer) as (login, _):
+        client = Client(SimpleNamespace(transport=login, clock=lambda:datetime.now(timezone.utc)))
+        client.begin()
+        options = client.send("auth.options", {"account_id":account})
+        assert options["kind"] == "authentication"
+        send(options=options)
+        assert client.send("auth.complete", answer())["kind"] == "authenticated"
+        assert client.send("session.logout", {}) == {"closed":True}
         send(logged_out=True)
 
 
@@ -231,7 +276,7 @@ def read_event(stream, deadline):
     return frame
 
 
-def run_invitation(command, uids, roots, private_file, readiness):
+def run_invitation(command, uids, roots, private_file, readiness, restart):
     first, second = map(json.loads, readiness.splitlines())
     witness = Witness(first, second[0])
     for role, root in roots.items():
@@ -294,19 +339,43 @@ def run_invitation(command, uids, roots, private_file, readiness):
         assert sender.wait(timeout=5) == 0 and approval and approval == issued
         assert not witness.held and all(p["revision"] == 2 for p in witness.pair.values())
         print("Exact installed approval matched one account and one code after replay.", flush=True)
+        def next_event():
+            while True:
+                event = read_event(receiver.stdout, deadline)
+                if "marker" not in event:
+                    return event
+                reply(receiver, accepted=witness.accept("portal", event["marker"]))
+
         reply(receiver, redeem=True)
         for event in ("redeemed", "single_use"):
-            assert read_event(receiver.stdout, deadline) == {event:True}
+            assert next_event() == {event:True}
+            assert not witness.held and witness.pair['portal']['revision'] == 3
             print("Installed Portal:", event, flush=True)
         for kind in ("registration", "authentication"):
-            options = read_event(receiver.stdout, deadline)["options"]
+            options = next_event()["options"]
             assert options["kind"] == kind
             raw = page.evaluate("async o=>pk.collectPasskey(o)", options)
             if credential is None:
                 credential = raw["id"]
             assert credential == raw["id"]
             reply(receiver, credential=raw)
-        assert read_event(receiver.stdout, deadline) == {"logged_out":True}
+        assert next_event() == {"logged_out":True}
+        assert not witness.held and witness.pair['portal']['revision'] >= 4
         assert receiver.wait(timeout=5) == 0
         print("Installed B12 passed virtual Chromium registration, logout and same-key login. "
               "Isolated fixture authority and intercepted origin only.", flush=True)
+        pointer = restart()
+        assert pointer == witness.pair["desktop"]
+        receiver = start("portal", after_restart)
+        deadline = time.time() + 30
+        assert next_event() == {"reopened":witness.pair["portal"]}
+        reply(receiver, pointer=pointer)
+        options = next_event()["options"]
+        assert options["kind"] == "authentication"
+        raw = page.evaluate("async o=>pk.collectPasskey(o)", options)
+        assert raw["id"] == credential
+        reply(receiver, credential=raw)
+        assert next_event() == {"logged_out":True}
+        assert receiver.wait(timeout=5) == 0 and not witness.held
+        print("Same pairing, witnessed journals, redeemed invitation and virtual passkey "
+              "survived Supervisor restart of both apps.", flush=True)
