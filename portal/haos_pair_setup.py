@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from .access_policy import require
+from .beta_data_version import BetaDataVersion, _pointer, _TOKEN
 from .haos_deployment import HAOSDeployment, BETA_ORIGIN, FILE, _unique
 from .haos_pair_cli import desktop_module, finish_desktop, pair_portal, prove_desktop
 from .haos_peer_transport import _addresses, _read
@@ -95,7 +96,38 @@ def _receive(sock, deadline):
     return bytes(_read(sock, size, deadline))
 
 
-def _connect(raw, role, folder, own, expected, version):
+def _install_marker(root, config, token):
+    if not token:
+        return
+    marker = BetaDataVersion(config.data_version_origin, config.role, token)
+    existing = BetaDataVersion.from_haos_file(root, role=config.role)
+    if existing is None:
+        _save(root / "beta-data-version.json", json.dumps({
+            "role":config.role, "origin":marker.origin, "token":token}).encode())
+    else:
+        require(existing == marker)
+
+
+def _provision_once(config, setup_key, desktop, portal):
+    """First pairing only. No overwrite, recovery, release or retry."""
+    from http.client import HTTPSConnection
+    require(config.role == "desktop" and config.data_version_origin == "https://betaversion.localterritorymanager.com"
+            and _TOKEN.fullmatch(setup_key) and all(_pointer(p) and p["revision"] == 1 for p in (desktop, portal)))
+    connection = HTTPSConnection("betaversion.localterritorymanager.com", timeout=5,
+                                 context=ssl.create_default_context())
+    try:
+        body = json.dumps({"op":"provision", "pair":{"desktop":desktop, "portal":portal}},
+                          separators=(",", ":")).encode()
+        connection.request("POST", "/v1/marker", body=body, headers={
+            "Content-Type":"application/json", "Authorization":"Bearer " + setup_key})
+        with connection.getresponse() as result:
+            require(result.status == 201 and result.getheader("Content-Type") == "application/json"
+                    and json.loads(result.read(129)) == {"state":"provisioned"})
+    finally:
+        connection.close()
+
+
+def _connect(raw, role, folder, own, expected, version, *, token=None, setup_key=None):
     # Only public certificates precede TLS. Trust is the exact SHA-256 pin
     # entered locally in Supervisor, never a value learned from this link.
     server = role == "portal"
@@ -112,10 +144,10 @@ def _connect(raw, role, folder, own, expected, version):
     with ctx.wrap_socket(raw, server_side=server, server_hostname=None if server else "127.0.0.1") as link:
         require(link.getpeercert(binary_form=True) == peer)
         link.settimeout(10)
-        _ceremony(link, role, folder, trust, sha256(own).hexdigest(), expected, version)
+        _ceremony(link, role, folder, trust, sha256(own).hexdigest(), expected, version, token, setup_key)
 
 
-def _ceremony(link, role, folder, trust, local_pin, peer_pin, version):
+def _ceremony(link, role, folder, trust, local_pin, peer_pin, version, token, setup_key):
     root = folder.parent
     server = role == "portal"
     pins = dict(desktop_pin=peer_pin if server else local_pin, portal_pin=local_pin if server else peer_pin)
@@ -136,6 +168,7 @@ def _ceremony(link, role, folder, trust, local_pin, peer_pin, version):
         send(vars(config))
         config.require_match(HAOSDeployment(**read()))
     config.write_new(root)
+    _install_marker(root, config, token)
     dest = root / (role + "-peer")
     if server:
         dest.mkdir(mode=0o700)
@@ -163,17 +196,27 @@ def _ceremony(link, role, folder, trust, local_pin, peer_pin, version):
 
         receipt = pair_portal(registry=registry, approval_key=key, desktop_certificate=dest / "ca.pem",
                               exchange=exchange, **pins)
-        prepare_first_login(HAOSAccountStore(registry))
+        from .haos_account_version import portal_account_pointer
+        accounts = HAOSAccountStore(registry)
+        prepare_first_login(accounts)
         send(receipt)
         require(read() == {"stored":receipt["credential"]})
+        send({"configured":bool(token), "portal":portal_account_pointer(accounts).request_value()})
     else:
         challenge = read()
         send(prove_desktop(challenge, **pins))
         receipt = read()
         require(receipt["binding"] == challenge["binding"])
         finish_desktop(receipt, port=19443, **pins)
-        desktop_module("haos_publisher_approvals").DesktopPublisherApprovals(root).initialize()
+        journal = desktop_module("haos_publisher_approvals").DesktopPublisherApprovals(root)
+        journal.initialize()
         send({"stored":receipt["credential"]})
+        remote = read()
+        require(remote.keys() == {"configured", "portal"} and _pointer(remote["portal"]))
+        if setup_key:
+            require(token and remote["configured"] is True)
+            _provision_once(config, setup_key, journal.pointer().request_value(), remote["portal"])
+            print("Første dataversion er gemt. Fjern version_setup_key fra HAOS-indstillingerne.", flush=True)
 
 
 def pair_from_options(role, options, *, listening=lambda: None):
@@ -181,6 +224,13 @@ def pair_from_options(role, options, *, listening=lambda: None):
     root = DESKTOP if role == "desktop" else PORTAL
     version = options.get("version_origin", "")
     peer = options.get("peer_fingerprint", "")
+    token, setup_key = options.get("version_token"), options.get("version_setup_key")
+    if token or setup_key:
+        require(version == "https://betaversion.localterritorymanager.com"
+                and type(token) is str and _TOKEN.fullmatch(token))
+        if setup_key:
+            require(role == "desktop" and type(setup_key) is str and _TOKEN.fullmatch(setup_key)
+                    and setup_key != token)
     if os.path.lexists(root / FILE):
         current = HAOSDeployment.load(root, role=role)
         require(current is not None and (not version or current.data_version_origin == version))
@@ -189,6 +239,7 @@ def pair_from_options(role, options, *, listening=lambda: None):
             _private(trusted)
             require(x509.load_pem_x509_certificate(trusted.read_bytes()).fingerprint(
                 hashes.SHA256()).hex() == pin(peer))
+        _install_marker(root, current, token)
         return "existing"
     folder, own = _identity(root, role)
     print("LTM " + role + " · offentligt fingeraftryk: " + sha256(own).hexdigest(), flush=True)
@@ -210,11 +261,11 @@ def pair_from_options(role, options, *, listening=lambda: None):
             raw, address = sock.accept()
             with raw:
                 require(address[0] == desktop)
-                _connect(raw, role, folder, own, peer, version)
+                _connect(raw, role, folder, own, peer, version, token=token)
         else:
             sock.bind((desktop, 0))
             sock.connect((portal, SETUP_PORT))
-            _connect(sock, role, folder, own, peer, version)
+            _connect(sock, role, folder, own, peer, version, token=token, setup_key=setup_key)
     return "paired"
 
 @contextmanager

@@ -85,8 +85,7 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
             repository = preview.git("show", f"{PUBLIC_BASE}:repository.yaml")
             manifest["options"]["congregation_peer_transport"] = False
             manifest["schema"]["congregation_peer_transport"] = "bool"
-            manifest["options"].update(peer_fingerprint="", version_origin="")
-            manifest["schema"].update(peer_fingerprint="str", version_origin="str")
+            manifest["schema"].update(peer_fingerprint="str?", version_origin="str?", version_token="password?")
         for path in paths:
             target = app / path
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -198,9 +198,9 @@ else:
     wait_for 45 store_offers "$id" "$version"
     ha apps install "$id"
     if [[ $fresh_profile == --candidate-pair ]]; then
-      opts='{"options":{"congregation_peer_transport":true}}'
+      opts='{"options":{"congregation_peer_transport":true,"private_device_login":false,"public_beta_login":false}}'
       if [[ $id == "$desktop_id" ]]; then
-        opts='{"options":{"congregation_peer_transport":true,"password":"ci-fictional-candidate-only"}}'
+        opts='{"options":{"congregation_peer_transport":true,"password":"ci-fictional-candidate-only","access_host":"homeassistant.local","drift_status":false,"private_pc_browser":false}}'
       fi
       timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
         test -n "$SUPERVISOR_TOKEN"
@@ -209,6 +209,7 @@ else:
           "http://supervisor/addons/$2/options"
       ' sh "$opts" "$id" | jq -e '.result == "ok"' >/dev/null
     fi
+    echo "Starting installed $id with the selected Supervisor settings."
     ha apps start "$id"
   done
   wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal
