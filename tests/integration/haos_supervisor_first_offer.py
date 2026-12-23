@@ -67,9 +67,9 @@ def worker(role):
         if role == "desktop":
             root = capsule / "journal"
             with closing(bridge.Store(root)) as store:
-                card = store.mutate("card.save", {"number": "TEST-INSTALLED", "kind": "By",
-                    "name": "Fiktivt Supervisor-kort", "temporary": True})["id"]
-                person = store.mutate("publisher.save", {"name": "Fiktiv prøveperson"})["id"]
+                card = store.mutate("card.save", {"number": "TEST-BRIDGE", "kind": "By",
+                    "name": "TEST-D21-HAOS-BRIDGE", "temporary": True})["id"]
+                person = store.mutate("publisher.save", {"name": "TEST-D21-PUBLISHER"})["id"]
                 bridge.provision(store, [(card, "desktop")], identity=(*binding.identity()[:3], streams[0]),
                     account_mappings={person: (publisher, account)}, inbound=True, reconciliation=True,
                     delivery=(streams[1], sha256(receipt_key).hexdigest()), contract_version=bridge.V2)
