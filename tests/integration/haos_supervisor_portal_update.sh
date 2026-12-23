@@ -586,15 +586,22 @@ docker exec "$name" bash -euo pipefail -c '
 for fixture in haos_cold_restart_proof.py haos_supervisor_desktop_rollback.py; do
   docker cp "tests/integration/$fixture" "$name:$restart_work/tools/$fixture"
 done
-docker exec "$name" docker run --rm --network none --read-only --cap-drop ALL --user 10002:10002 \
-  --security-opt no-new-privileges --entrypoint python3 \
-  --mount "type=bind,src=$restart_work/tools,dst=/fixture-tools,readonly" \
-  --mount "type=bind,src=$restart_work/current,dst=/fixture-profile,readonly" "$candidate_image" \
-  -B -c 'import json, sys; from pathlib import Path
+read_restart_inventory() {
+  local snapshot=$1
+  [[ $snapshot == current || $snapshot == prior ]]
+  docker exec "$name" docker run --rm --network none --read-only --cap-drop ALL --user 10002:10002 \
+    --security-opt no-new-privileges --entrypoint python3 \
+    --mount "type=bind,src=$restart_work/tools,dst=/fixture-tools,readonly" \
+    --mount "type=bind,src=$restart_work/$snapshot,dst=/fixture-profile,readonly" "$candidate_image" \
+    -B -c 'import json, sys; from pathlib import Path
 sys.path.insert(0, "/fixture-tools")
 from haos_supervisor_desktop_rollback import inventory
-print(json.dumps(inventory(Path("/fixture-profile"))))' >"$temp/restart-inventory.json"
+print(json.dumps(inventory(Path("/fixture-profile"))))' >"$temp/restart-inventory-$snapshot.json"
+}
+read_restart_inventory prior
+read_restart_inventory current
 PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_cold_restart.py \
-  "$name" "$restart_work" "$candidate_image" "$revision" "ci-$GITHUB_RUN_ID" "$temp/restart-inventory.json"
+  "$name" "$restart_work" "$candidate_image" "$revision" "ci-$GITHUB_RUN_ID" \
+  "$temp/restart-inventory-current.json" "$temp/restart-inventory-prior.json"
 [[ $(desktop_digest) == "$upgraded_before_restart" ]]
 [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from haos_cold_restart_proof import BootChallenge, exercise_worker
@@ -13,7 +14,7 @@ from scripts.ltm2_fictional_pair_marker import open_pair_marker
 
 
 def main():
-    name, scratch, image, revision, run, inventory_file = sys.argv[1:]
+    name, scratch, image, revision, run, inventory_file, prior_file = sys.argv[1:]
     if (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT"),
             os.environ.get("GITHUB_HEAD_REF")) != ("true", "github-hosted", "feature/ltm2-g41-fictional-pair-marker"):
         return 64
@@ -23,6 +24,9 @@ def main():
         return 64
     files = json.loads(Path(inventory_file).read_text())
     current = {"guard_revision": 2, "profile": "fictional-cold-restart", "files": files}
+    prior = {**current, "guard_revision": 1, "files": json.loads(Path(prior_file).read_text())}
+    if prior["files"] == current["files"]:
+        raise RuntimeError("The prior and current fictional snapshots must differ.")
     portal = {"state": {"revision": 1}, "profile": "fictional-cold-restart"}
     key = Ed25519PrivateKey.generate()
     with tempfile.TemporaryDirectory(prefix="ltm-ci-restart-witness-") as directory:
@@ -34,7 +38,11 @@ def main():
                 yield marker
 
         with witness() as marker:
-            marker.provision(current, portal)
+            marker.provision(prior, portal)
+            checkpoint = marker.participant("desktop")
+            ticket = str(uuid4())
+            checkpoint("prepare", ticket, prior)
+            checkpoint("finish", ticket, current)
 
         for snapshot, available, expected in (("current", True, (0, "verified stopped fictional profile\n")),
                                               ("current", False, (2, "")),
