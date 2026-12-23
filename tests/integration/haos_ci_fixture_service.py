@@ -63,7 +63,7 @@ def _relay(uid):
         sources = [sys.stdin.fileno(), channel]
         end = monotonic() + 55
         while monotonic() < end:
-            ready, _, _ = select.select(sources, [], max(0, end - monotonic()))
+            ready, _, _ = select.select(sources, [], [], max(0, end - monotonic()))
             if channel in ready:
                 chunk = channel.recv(8192)
                 if not chunk:

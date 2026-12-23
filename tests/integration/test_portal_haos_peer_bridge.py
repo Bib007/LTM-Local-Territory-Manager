@@ -696,6 +696,37 @@ class PrivateBridgeTests(TestCase):
 
 
 class InstalledPairControlFrameTests(TestCase):
+    def test_supervisor_relay_selects_the_local_socket_and_pipes(self):
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import patch, MagicMock
+
+        import haos_ci_fixture_service as service
+
+        socket_context = MagicMock()
+        channel = socket_context.__enter__.return_value
+        channel.recv.side_effect = [b"fixture frame", b""]
+        reads = iter([[19], [channel], [channel]])
+
+        def select_ready(readable, writable, exceptional, timeout):
+            self.assertEqual(readable, [19, channel])
+            self.assertEqual((writable, exceptional), ([], []))
+            self.assertTrue(0 < timeout <= 55)
+            return next(reads), [], []
+
+        stdout = io.BytesIO()
+        with (patch.object(service, "sys", SimpleNamespace(stdin=SimpleNamespace(fileno=lambda: 19),
+                                                           stdout=SimpleNamespace(buffer=stdout))),
+              patch.object(service.socket, "socket", return_value=socket_context),
+              patch.object(service, "_peer_uid") as peer,
+              patch.object(service.select, "select", side_effect=select_ready),
+              patch.object(service.os, "read", return_value=b"fixture input")):
+            service._relay(10002)
+        channel.connect.assert_called_once_with(str(service.CONTROL))
+        peer.assert_called_once_with(channel, 10002)
+        channel.sendall.assert_called_once_with(b"fixture input")
+        self.assertEqual(stdout.getvalue(), b"fixture frame")
+
     def test_isolated_witness_and_offer_channels_cross_a_real_process_boundary(self):
         import subprocess
         import sys
