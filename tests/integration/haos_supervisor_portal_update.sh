@@ -379,11 +379,23 @@ if [[ -n $fresh_profile ]]; then
   wait_for 45 update_visible 1.16.0-beta.10
   ha apps update "$app"
   ha apps start "$app"
+  desktop_fresh_ready() {
+    desktop_running && docker exec "$name" docker exec --user 10002:10002 "$nested_app" \
+      test -f /data/ltm-2.0-beta-fictional/profile.json
+  }
   for phase in upgraded restarted; do
-    wait_for 45 desktop_running || { report_app_startup; exit 1; }
+    echo "Waiting for initialized Desktop 2.0 fictional profile: $phase"
+    if ! wait_for 45 desktop_fresh_ready; then
+      echo "Supervisor Desktop did not create its new profile: $phase" >&2
+      report_app_startup
+      exit 1
+    fi
     require_app_state 2.0.0-beta.1
-    [[ $(desktop_mount) == "$desktop_volume" && $(desktop_digest) == "$desktop_before" ]]
-    docker exec "$name" docker exec --user 10002:10002 "$nested_app" test -f /data/ltm-2.0-beta-fictional/profile.json
+    if [[ $(desktop_mount) != "$desktop_volume" || $(desktop_digest) != "$desktop_before" ]]; then
+      echo "Desktop data mount or historical Beta10 digest differed: $phase" >&2
+      exit 1
+    fi
+    echo "Starting authenticated Chromium Desktop check: $phase"
     python3 tests/integration/haos_supervisor_desktop_browser.py "$name" "$nested_app" "$phase" "$temp"
     if [[ $phase == upgraded ]]; then ha apps restart "$app"; fi
   done

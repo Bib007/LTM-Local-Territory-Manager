@@ -19,7 +19,7 @@ from http.client import HTTPConnection
 method, path, headers, raw = json.load(sys.stdin)
 assert method in ('GET', 'POST') and path.startswith('/') and '\r' not in path and '\n' not in path
 body = base64.b64decode(raw, validate=True)
-allowed = {'content-type', 'origin', 'referer', 'cookie', 'sec-fetch-site'}
+allowed = {'content-type', 'origin', 'referer', 'cookie', 'sec-fetch-site', 'x-distrikt-token'}
 request_headers = {name: value for name, value in headers if name.lower() in allowed}
 conn = HTTPConnection('127.0.0.1', 8788, timeout=5)
 try:
