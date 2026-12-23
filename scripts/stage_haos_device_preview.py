@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from scripts import stage_haos_preview as preview
-from scripts.stage_ltm2_candidate import V2_EXTRA, members
+from scripts.stage_ltm2_candidate import CI_FIXTURE_FILES, V2_EXTRA, members
 
 VERSION = "0.1.2"
 SLUG = "ltm_portal_fixture_preview"
@@ -98,9 +98,11 @@ ENV LTM_PRIVATE_DEVICE_PREVIEW=1
 """ + (CLOUDFLARED_DOCKER if public_tunnel else "") + ("""
 COPY distrikt/app/ distrikt/app/
 ENV PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
-""" if paired_connection else "") + ("COPY ci-local-peer ./ci-local-peer\n" if ci_local_peer else ""))
+""" if paired_connection else "") + ("COPY ci-local-peer " + " ".join(CI_FIXTURE_FILES) + " ./\n" if ci_local_peer else ""))
         if ci_local_peer:
             (app / "ci-local-peer").write_text("private CI identities only\n", encoding="ascii")
+            for file in CI_FIXTURE_FILES:
+                (app / file).write_bytes(preview.git("show", f"{revision}:tests/integration/{file}"))
         (app / "stage.json").write_text(json.dumps({
             "source_revision": revision, "browser_bundle_sha256": expected_bundle_sha256,
             "app_slug": SLUG, "version": version, "fictional_only": True, "publishable": False,

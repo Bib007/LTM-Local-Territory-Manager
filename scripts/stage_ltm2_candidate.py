@@ -13,6 +13,7 @@ TOP = ("LICENSE", "scripts/start_ltm2_fixture.py", "docs/ltm2/first-fixture.md",
        "docs/ltm2/E67-mobile-check.md", "docs/ltm2/E69-local-proposal.md",
        "docs/ltm2/E69-local-statistics.md", "docs/ltm2/publisher-local-candidate.md",
        "portal/requirements.txt", "portal/package.json")
+CI_FIXTURE_FILES = ("haos_ci_fixture_service.py", "haos_pair_stdio.py", "haos_supervisor_first_offer.py")
 V2_EXTRA = ("scripts/ltm2_fictional_desktop_store.py", "scripts/ltm2_fictional_sync_witness.py",
             "scripts/ltm2_fictional_desktop_receipt.py", "scripts/ltm2_haos_private_runtime_probe.py",
             "scripts/ltm2_haos_private_browser_login.py",

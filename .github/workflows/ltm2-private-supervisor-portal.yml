@@ -10,6 +10,7 @@ on:
       - 'tests/integration/haos_supervisor_desktop_rollback.py'
       - 'tests/integration/haos_supervisor_cold_restart.py'
       - 'tests/integration/haos_supervisor_first_offer.py'
+      - 'tests/integration/haos_ci_fixture_service.py'
       - 'tests/integration/haos_cold_restart_proof.py'
 
 permissions:

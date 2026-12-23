@@ -765,22 +765,23 @@ fi
   sha256sum /data/ltm2-private-home/ci-fictional-peer/portal.sqlite3) == "$portal_registry_before" ]]
 echo 'Normal Supervisor app lifecycles established authenticated fictional contact; Portal registry unchanged and no live synchronization enabled.'
 
-# Run the installed application handlers as their service users in the two
-# still-running containers, with a separate witness owned by the outer runner.
+# Both normal app lifecycles own their already-started worker; docker exec
+# below only verifies readiness and relays the worker's bounded private frames.
 for role in desktop portal; do
   if [[ $role == desktop ]]; then container=$nested_app; uid=10002; else container=$portal_container; uid=10001; fi
-  # Portal's /tmp may be a private tmpfs that docker cp cannot see.
-  # Create and extract from inside that same mount as the service UID.
-  tar -C tests/integration -cf - haos_supervisor_first_offer.py haos_pair_stdio.py |
-    docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" sh -ec '
-      umask 077
-      mkdir -m 700 /tmp/ltm-offer-tools
-      tar --no-same-owner -xf - -C /tmp/ltm-offer-tools
-      test -f /tmp/ltm-offer-tools/haos_supervisor_first_offer.py
-      test -f /tmp/ltm-offer-tools/haos_pair_stdio.py
-    '
+  if ! wait_for 20 docker exec "$name" docker exec --user "$uid:$uid" "$container" \
+      test -S /tmp/ltm-ci-offer/control.sock; then
+    echo "The Supervisor-owned fictional worker did not come up for $role." >&2
+    exit 1
+  fi
 done
 PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_first_offer.py \
   coordinate "$name" "$nested_app" "$portal_container"
+worker_finished() {
+  docker exec "$name" docker logs "$1" 2>&1 | grep -Fx "Supervisor-owned fictional worker finished: $2" >/dev/null
+}
+wait_for 15 worker_finished "$nested_app" desktop
+wait_for 15 worker_finished "$portal_container" portal
+echo 'Both normal Supervisor app lifecycles owned their fictional synchronization workers.'
 desktop_ping
 require_app_state 2.0.0-beta.1

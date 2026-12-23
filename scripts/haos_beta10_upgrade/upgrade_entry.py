@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import signal
 import stat
+import subprocess
 import sys
 import threading
 
@@ -217,6 +218,19 @@ def launch(volume, *, port=8788):
         signal.signal(signal.SIGINT, stop)
         print(f"fictional_beta10_upgrade_listening {server.server_port}", flush=True)
         with ExitStack() as peers:
+            service = STAGE / "haos_ci_fixture_service.py"
+            if is_ci_restart and (STAGE / "ci-local-peer").is_file() and service.is_file():
+                process = subprocess.Popen([sys.executable, "-B", str(service), "desktop", "serve"],
+                                           stdin=subprocess.DEVNULL)
+                def stop_ci_worker():
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                peers.callback(stop_ci_worker)
             if callable(server.portal_transport_probe):
                 peers.enter_context(start_peer_contact(server.portal_transport_probe, server.portal_probe_lock,
                     confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True)))

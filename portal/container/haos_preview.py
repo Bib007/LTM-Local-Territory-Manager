@@ -210,7 +210,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
-            process = peer_process = None
+            process = peer_process = ci_worker = None
             try:
                 child = None
                 if not rehearsal:
@@ -222,9 +222,13 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
-                capsule = (Path("/data/ltm2-private-home/ci-fictional-peer")
-                           if paired_connection and (Path(__file__).resolve().parents[2] / "ci-local-peer").is_file()
+                root = Path(__file__).resolve().parents[2]
+                ci_image = paired_connection and (root / "ci-local-peer").is_file()
+                capsule = (Path("/data/ltm2-private-home/ci-fictional-peer") if ci_image
                            else Path("/config/fictional-peer"))
+                if not rehearsal and ci_image and (root / "haos_ci_fixture_service.py").is_file():
+                    ci_worker = subprocess.Popen([sys.executable, "-B", str(root / "haos_ci_fixture_service.py"),
+                        "portal", "serve"], stdin=subprocess.DEVNULL)
                 if not rehearsal and paired_connection and (capsule / "peer.json").is_file():
                     peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
                         "--private-fictional", "--existing-channel", "portal-service", str(capsule)],
@@ -232,7 +236,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 yield
             finally:
                 app.state.path = None
-                for child_process in (peer_process, process):
+                for child_process in (ci_worker, peer_process, process):
                     if child_process is not None:
                         _stop_device_login(child_process)
 

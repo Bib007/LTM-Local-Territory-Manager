@@ -12,9 +12,9 @@ import subprocess
 import tarfile
 
 if __package__:
-    from .stage_ltm2_candidate import V2_EXTRA, members
+    from .stage_ltm2_candidate import CI_FIXTURE_FILES, V2_EXTRA, members
 else:
-    from stage_ltm2_candidate import V2_EXTRA, members
+    from stage_ltm2_candidate import CI_FIXTURE_FILES, V2_EXTRA, members
 
 ROOT = Path(__file__).resolve().parents[1]
 FROZEN = "188bc0d6fe06d0f57c3c76773da1f2433ae828c5"
@@ -94,8 +94,8 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
             config += "\nstdin: true\n"
             (app / "ci-local-peer").write_text("private CI identities only\n", encoding="ascii")
             (app / "ci-restart.json").write_text(json.dumps({"run": run, "public_key": public_key}), encoding="ascii")
-            (app / "haos_cold_restart_proof.py").write_bytes(
-                git("show", commit + ":tests/integration/haos_cold_restart_proof.py"))
+            for file in ("haos_cold_restart_proof.py", *CI_FIXTURE_FILES):
+                (app / file).write_bytes(git("show", f"{commit}:tests/integration/{file}"))
         (app / "config.yaml").write_text(config)
         (output / "repository.yaml").write_bytes(git("show", FROZEN + ":repository.yaml"))
         server = app / "app/server.py"
@@ -122,7 +122,7 @@ COPY app ./distrikt/app
 ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
 """ if paired_connection else "") + (
             "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + (
-            "COPY ci-restart.json haos_cold_restart_proof.py ci-local-peer ./\n" if ci_restart is not None else "") + """
+            "COPY ci-restart.json haos_cold_restart_proof.py ci-local-peer " + " ".join(CI_FIXTURE_FILES) + " ./\n" if ci_restart is not None else "") + """
 USER 10002:10002
 CMD ["/opt/distrikt/run.sh"]
 """)

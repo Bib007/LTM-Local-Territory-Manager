@@ -50,7 +50,7 @@ def claim_and_return(inbox, link, proof, *, account, publisher, binding, clock):
     if returned["closed"] is not True:
         raise ValueError("The fictional card did not close")
 
-def worker(role):
+def worker(role, wire=None):
     from portal.assignment_inbox import SyntheticInbox, _read_guard
     from portal.account_administration import AccountAdministration, AccountCommand
     from portal.fixtures import fixture_id
@@ -64,7 +64,7 @@ def worker(role):
         raise ValueError("This worker needs an installed isolated app")
     # Keep the normal read-only HELLO listener unchanged on 9243.
     bridge.PORT = 9244
-    wire = FixtureFrames(sys.stdin.buffer, sys.stdout.buffer)
+    wire = FixtureFrames(sys.stdin.buffer, sys.stdout.buffer) if wire is None else wire
     channel, payload = wire.read(timeout=12)
     if channel != "phase":
         raise ValueError("Missing fixture setup")
@@ -233,10 +233,8 @@ def coordinate(name, desktop, portal):
         packets = Queue()
         for role, container, uid in (("desktop", desktop, 10002), ("portal", portal, 10001)):
             root = "/opt/distrikt" if role == "desktop" else "/opt/ltm"
-            search = f"{root}:{root}/distrikt/app:/tmp/ltm-offer-tools"
             command = ["docker", "exec", "-i", name, "docker", "exec", "-i", "--user", f"{uid}:{uid}",
-                "--env", f"PYTHONPATH={search}", container, "python3", "-P", "-B", "-m",
-                "haos_supervisor_first_offer", "worker", role]
+                container, "python3", "-B", root + "/haos_ci_fixture_service.py", role, "relay"]
             wires[role], workers[role] = stack.enter_context(process(command))
 
         def receive(role):
