@@ -51,15 +51,25 @@ class DevicePreviewTests(unittest.TestCase):
             async with app.router.lifespan_context(app):
                 pass
 
-        with (patch.object(haos_preview, "database_ready", return_value=True),
-              patch.object(haos_preview.Path, "is_file", return_value=True),
-              patch.object(haos_preview.subprocess, "Popen") as popen):
-            asyncio.run(exercise(False))
-            self.assertEqual(popen.call_count, 1)
-            self.assertEqual(popen.call_args.args[0][-2:], ["-m", "portal.container.haos_public_beta_tunnel"])
-            popen.reset_mock()
-            asyncio.run(exercise(True))
-            self.assertEqual(popen.call_count, 2)
-            self.assertEqual(popen.call_args_list[0].args[0][-1], "portal.container.haos_public_beta_tunnel")
-            self.assertEqual(popen.call_args_list[1].args[0][-4:],
-                             ["--private-fictional", "--existing-channel", "portal-service", "/config/fictional-peer"])
+        for is_ci, peer_home in (
+            (False, Path("/config/fictional-peer")),
+            (True, Path("/data/ltm2-private-home/ci-fictional-peer")),
+        ):
+            with self.subTest(is_ci=is_ci):
+                def capsule_exists(path):
+                    if path.name == "ci-local-peer":
+                        return is_ci
+                    return path == peer_home / "peer.json"
+
+                with (patch.object(haos_preview, "database_ready", return_value=True),
+                      patch.object(haos_preview.Path, "is_file", autospec=True, side_effect=capsule_exists),
+                      patch.object(haos_preview.subprocess, "Popen") as popen):
+                    asyncio.run(exercise(False))
+                    self.assertEqual(popen.call_count, 1)
+                    self.assertEqual(popen.call_args.args[0][-2:], ["-m", "portal.container.haos_public_beta_tunnel"])
+                    popen.reset_mock()
+                    asyncio.run(exercise(True))
+                    self.assertEqual(popen.call_count, 2)
+                    self.assertEqual(popen.call_args_list[0].args[0][-1], "portal.container.haos_public_beta_tunnel")
+                    self.assertEqual(popen.call_args_list[1].args[0][-4:],
+                                     ["--private-fictional", "--existing-channel", "portal-service", str(peer_home)])
