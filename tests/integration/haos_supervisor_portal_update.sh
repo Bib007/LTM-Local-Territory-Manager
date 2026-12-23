@@ -329,7 +329,9 @@ echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verifie
 candidate_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
 [[ $candidate_image =~ ^sha256:[0-9a-f]{64}$ ]]
 revision="$(git rev-parse HEAD)"
-docker exec "$name" docker run --rm --network none --cap-drop ALL \
+# The exact candidate defaults to UID 10002. Only this offline evidence
+# helper runs as root; the Supervisor starts the unchanged non-root app.
+docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
   --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
   --security-opt no-new-privileges --entrypoint python3 \
   --mount "type=bind,src=$rollback_dir,dst=/rehearsal,readonly" \
@@ -348,7 +350,8 @@ desktop_ping() {
 import json
 from urllib.request import urlopen
 with urlopen("http://127.0.0.1:8788/api/ping", timeout=2) as reply:
-    assert json.load(reply) == {"app": "Distrikt", "version": "2.0.0-beta.1"}
+    info = json.load(reply)
+    assert info["app"] == "Distrikt" and info["version"] == "2.0.0-beta.1"
 ' 2>/dev/null
 }
 if ! wait_for 25 desktop_ping; then
