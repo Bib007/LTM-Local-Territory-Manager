@@ -65,13 +65,13 @@ class Server(ThreadingHTTPServer):
         # delay local startup on macOS/offline networks. Keep the bound address.
         TCPServer.server_bind(self)
         self.server_name,self.server_port=self.socket.getsockname()[:2]
-    def __init__(self, address, store, access_host=None, password=None, *, portal_transport_probe=None):
+    def __init__(self, address, store, access_host=None, password=None, *, portal_transport_probe=None, fictional_haos_sync=None):
         super().__init__(address,Handler)
         self.store=store
         self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
         self.portal_probe_lock=threading.Lock()
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
-        self.fictional_haos_sync=None  # Installed only by an explicitly provisioned HAOS beta.
+        self.fictional_haos_sync=fictional_haos_sync  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()
@@ -111,7 +111,9 @@ class Server(ThreadingHTTPServer):
             self.hosts.add('%s:%s'%(host,self.server_port))
             self.public_url='http://%s:%s'%(host,self.server_port)
         self.restores=Restores(store,VERSION)
-        self.sharing=Publications(store)
+        # Publications runs a normal write transaction at startup. The
+        # paired fixture must not start that feature or touch its journal.
+        self.sharing=None if fictional_haos_sync is not None else Publications(store)
         self.address_schedule=AddressSchedule(store,self.downloads,available=os.environ.get('DISTRIKT_HOME_ASSISTANT')=='1')
         self.runtime_probe_key=secrets.token_urlsafe(32)
         self.runtime_status=RuntimeStatus(self.address_schedule,VERSION,self.beta,
@@ -129,7 +131,7 @@ class Server(ThreadingHTTPServer):
         """The same local overview for page reads and confirmed write responses."""
         with self.accounts.lock,self.store.lock:
             result=self.store.state()
-            result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links(),address_task=self.address_schedule.status())
+            result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links() if self.sharing is not None else [],address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
             if self.fictional_haos_sync is not None:
                 result['fictional_haos_sync']=self.fictional_haos_sync.public_status()
@@ -324,7 +326,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     image=read_image(self.server.store,task_id,q.get('id',[''])[0]) if task_visible(note,(self.profile_user or {}).get('id')) else None
                 if image is None:return self.send({'error':'Opgavebilledet findes ikke.'},status=404)
                 return self.send(image,'image/png',headers={'Cross-Origin-Resource-Policy':'same-origin'})
-            if path=='/card-qr.svg':return self.send(self.server.sharing.qr(q.get('card_id',[''])[0],require_current=True),'image/svg+xml')
+            if path=='/card-qr.svg':
+                if self.server.sharing is None:
+                    return self.send({'error':'Handlingen er ikke tilgængelig i den fiktive prøve.'},status=403)
+                return self.send(self.server.sharing.qr(q.get('card_id',[''])[0],require_current=True),'image/svg+xml')
             if path.startswith('/api/') and not self.allowed(token=True):return
             if path=='/api/setup/history-template.xlsx':
                 from history_xlsx import template_xlsx

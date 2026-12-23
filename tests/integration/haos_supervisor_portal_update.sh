@@ -195,7 +195,7 @@ report_app_startup() {
     # Keep logs restricted to bounded startup exceptions in the synthetic
     # app. Do not dump environment, configuration, or credentials.
     docker exec "$name" docker logs --tail 35 "$candidate" 2>&1 |
-      grep -Ei 'Traceback|[.]py", line |[[:alpha:]]+Error:|Application startup|[[:space:]](not found|permission denied)|no such file|exec format error|Private Beta 10 rehearsal refused' |
+      grep -Ei 'Traceback|[.]py", line |[[:alpha:]]+Error:|Application startup|[[:space:]](not found|permission denied)|no such file|exec format error|Private Beta 10 rehearsal refused|Fictional Desktop startup error' |
       grep -Eiv 'key=|authorization|cookie|secret|password|token' >&2 || true
   done
 }
@@ -446,7 +446,13 @@ if [[ -n $fresh_profile ]]; then
       mv -- "$temp/start-$phase.tmp" "$temp/start-$phase"
     }
     signal_pair after
-    wait_for 120 test -f "$temp/pair-claimed"
+    claimed_or_browser_stopped() {
+      [[ -f $temp/pair-claimed ]] || ! kill -0 "$passkey_browser" 2>/dev/null
+    }
+    if ! wait_for 120 claimed_or_browser_stopped || [[ ! -f $temp/pair-claimed ]]; then
+      report_app_startup
+      exit 1
+    fi
     ha apps restart "$app"
     wait_for 45 desktop_fresh_ready || { report_app_startup; exit 1; }
     require_app_state "$wanted"
