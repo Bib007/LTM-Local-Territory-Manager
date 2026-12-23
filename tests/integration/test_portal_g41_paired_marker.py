@@ -1008,3 +1008,30 @@ class SupervisorColdRestartWitnessTests(unittest.TestCase):
         for state in (previous, current):
             with self.marker() as marker, self.assertRaises(AccessDenied):
                 marker.resume(state, self.portal_state)
+
+    def test_signed_cold_restart_is_bound_to_boot_version_and_inventory(self):
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from haos_cold_restart_proof import BootChallenge, witness_boot
+        from portal.access_policy import AccessDenied
+
+        # The signing side and its persisted G41 witness stay outside app data.
+        key = Ed25519PrivateKey.generate()
+        old, current = self.checkpoint()
+        boot = BootChallenge("1" * 40, "isolated-run-42", current)
+        with self.marker() as marker:
+            signature = witness_boot(boot, marker=marker, signer=key,
+                                     desktop_state=current, portal_state=self.portal_state)
+        boot.authorize(key.public_key(), signature, current_state=current)
+        with self.assertRaises(AccessDenied):
+            boot.authorize(key.public_key(), signature, current_state=current)
+        new_boot = BootChallenge("1" * 40, "isolated-run-42", current)
+        with self.assertRaises(InvalidSignature):
+            new_boot.authorize(key.public_key(), signature, current_state=current)
+        with self.marker() as marker, self.assertRaises(AccessDenied):
+            witness_boot(BootChallenge("1" * 40, "isolated-run-42", old),
+                         marker=marker, signer=key, desktop_state=old,
+                         portal_state=self.portal_state)
+        migration = BootChallenge("2" * 40, "isolated-run-42", current)
+        with self.assertRaises(InvalidSignature):
+            migration.authorize(key.public_key(), signature, current_state=current)
