@@ -4,7 +4,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app/vendor_py/pypdf-6.21.4.zip'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app/vendor_py/pypdf-7.4.2.zip'))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
