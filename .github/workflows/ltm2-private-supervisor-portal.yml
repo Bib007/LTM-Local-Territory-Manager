@@ -7,6 +7,8 @@ on:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
       - 'tests/integration/haos_supervisor_desktop_rollback.py'
+      - 'tests/integration/haos_supervisor_cold_restart.py'
+      - 'tests/integration/haos_cold_restart_proof.py'
 
 permissions:
   contents: read
@@ -41,6 +43,10 @@ jobs:
         if: steps.requested.outputs.enabled == 'true'
         with:
           node-version: '24'
+      - uses: actions/setup-python@v7
+        if: steps.requested.outputs.enabled == 'true'
+        with:
+          python-version: '3.13'
       - name: Rehearse Portal and Desktop updates in a disposable Supervisor
         if: steps.requested.outputs.enabled == 'true'
         shell: bash
@@ -52,4 +58,5 @@ jobs:
           bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
           npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
+          python3 -m pip install --only-binary=:all: -r portal/requirements.txt
           bash tests/integration/haos_supervisor_portal_update.sh --private-fictional "$bundle"

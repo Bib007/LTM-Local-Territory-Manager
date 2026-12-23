@@ -83,5 +83,37 @@ def cold_restart_worker():
     return 0
 
 
+def exercise_worker(command, *, expected, key, marker_open, portal_state, available=True, **process):
+    """Drive local or container stdio; never sign a worker-supplied inventory."""
+    import json
+    import selectors
+    import subprocess
+
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          **process) as worker, selectors.DefaultSelector() as selector:
+        try:
+            selector.register(worker.stdout, selectors.EVENT_READ)
+            if not selector.select(12):
+                raise TimeoutError("No challenge from the cold restart worker")
+            line = worker.stdout.readline(2048)
+            if not line.endswith("\n"):
+                raise RuntimeError("The cold restart worker exited or did not return a bounded challenge")
+            raw = bytes.fromhex(line)
+            require(raw.startswith(DOMAIN))
+            message = json.loads(raw[len(DOMAIN):])
+            expected.nonce = message["nonce"]
+            reply = ""
+            if available and raw == expected.message():
+                with marker_open() as marker:
+                    marker.resume(expected.state, portal_state)
+                    reply = key.sign(expected.message()).hex() + "\n"
+            out, _ = worker.communicate(input=reply, timeout=8)
+            return worker.returncode, out
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=5)
+
+
 if __name__ == "__main__":
     raise SystemExit(cold_restart_worker())
