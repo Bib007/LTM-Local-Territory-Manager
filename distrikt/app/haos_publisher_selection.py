@@ -58,11 +58,24 @@ def select_publisher(store, accounts, token, settings, request):
 class SelectionConfirmation:
     """One-use preview bound to the same current local administrator session."""
 
-    def __init__(self, *, approve=None, monotonic=time.monotonic):
+    def __init__(self, *, approve=None, deliver=None, monotonic=time.monotonic):
+        if deliver is not None and not callable(approve):
+            raise ValueError("Delivery requires an approval provider")
         self._approve = approve
+        self._deliver = deliver
         self._tick = monotonic
         self._lock = RLock()
         self._pending = {}
+
+    @classmethod
+    def for_peer(cls, journal, store, accounts):
+        """Compose the Desktop confirmation with its guarded peer adapter."""
+        return cls(
+            approve=lambda token, selected: journal.approve_peer(
+                store, accounts, token, expected=selected),
+            deliver=lambda token, selected, approval: journal.deliver_peer(
+                store, accounts, token, expected=selected, approval=approval),
+        )
 
     def prepare(self, session, selection):
         result = selection.preview()
@@ -75,7 +88,7 @@ class SelectionConfirmation:
                 raise ValueError("For mange åbne forhåndsvisninger. Prøv igen.")
             permit = secrets.token_urlsafe(24)
             self._pending[permit] = (session, selection, now+60)
-        return dict(result, confirmation=permit)
+        return dict(result, confirmation=permit, delivery=True) if self._deliver else dict(result, confirmation=permit)
 
     def commit(self, session, request):
         if (self._approve is None or type(request) is not dict or set(request) != {"confirmation"}
@@ -87,5 +100,13 @@ class SelectionConfirmation:
             if item is None or item[0] != session or item[2] <= self._tick():
                 raise PermissionError()
             self._pending.pop(permit)
-        self._approve(session, item[1])
-        return {"status":"saved_locally"}
+        approval = self._approve(session, item[1])
+        if self._deliver is None:
+            return {"status":"saved_locally"}
+        from portal.haos_peer_transport import EnrollmentDelivery
+
+        # No retry: a lost response may follow a committed Portal write.
+        outcome = self._deliver(session, item[1], approval)
+        if type(outcome) is not EnrollmentDelivery:
+            outcome = EnrollmentDelivery.RECEIPT_UNKNOWN
+        return {"status": outcome.value}

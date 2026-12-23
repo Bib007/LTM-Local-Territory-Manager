@@ -784,6 +784,7 @@ document.addEventListener('submit',async event=>{
    output.textContent=`${result.name} · ${result.group}. ${I18n.text('Ingen invitation er sendt.')}`;
    if(typeof result.confirmation==='string'){
     confirm.dataset.permit=result.confirmation;
+    confirm.textContent=I18n.text(result.delivery===true?'Godkend og overfør til Portal':'Gem valget lokalt');
     confirm.hidden=false;
    }
   }
@@ -809,8 +810,14 @@ document.addEventListener('click',async event=>{
  button.disabled=true;
  try{
   const result=await(await api('/api/portal/publisher-confirm',{confirmation})).json();
-  if(result.status==='saved_locally'&&select.value===chosen)
-   output.textContent=I18n.text('Valget er gemt i Desktop. Ingen invitation er sendt.');
+  const statusText={
+   saved_locally:'Valget er gemt i Desktop. Ingen invitation er sendt.',
+   received:'Portal har kvitteret for godkendelsen. Det er ikke en bekræftelse på, at en invitation er sendt.',
+   not_sent:'Godkendelsen blev ikke sendt til Portal.',
+   receipt_unknown:'Portalens kvittering mangler. Kontrollér status i Portal, før du prøver igen.',
+  };
+  if(select.value===chosen&&Object.hasOwn(statusText,result.status))
+   output.textContent=I18n.text(statusText[result.status]);
  }catch(error){
   if(select.value===chosen)output.textContent=error.message;
  }finally{button.disabled=false;button.hidden=true;}

@@ -127,6 +127,28 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         self.assertEqual([request["op"] for request in operations], ["verify","prepare","finish","verify"])
         self.assertEqual(operations[-1]["pair"]["desktop"]["revision"], 2)
         self.assertNotIn("TEST", str(operations))
+        # The same HTTP handler can hand the exact reviewed selection to the
+        # guarded peer adapter. Only the transport boundaries are stubbed here.
+        from portal.haos_peer_transport import EnrollmentDelivery
+
+        confirm = SelectionConfirmation.for_peer(journal, store, server.accounts)
+        server.haos_publisher_confirm = confirm.commit
+        for outcome in (*EnrollmentDelivery, object()):
+            status = (outcome.value if type(outcome) is EnrollmentDelivery
+                      else EnrollmentDelivery.RECEIPT_UNKNOWN.value)
+            with (patch.object(journal, "approve_peer", return_value=confirmed) as approve,
+                  patch.object(journal, "deliver_peer", return_value=outcome) as deliver):
+                with post(route, {"publisher_id":selected}) as response:
+                    selection = json.load(response)
+                self.assertIs(selection["delivery"], True)
+                permit = selection["confirmation"]
+                with post("/api/portal/publisher-confirm", {"confirmation":permit}) as response:
+                    self.assertEqual(json.load(response), {"status":status})
+                with self.assertRaises(HTTPError):
+                    post("/api/portal/publisher-confirm", {"confirmation":permit})
+                approve.assert_called_once_with(store, server.accounts, token, expected=preview)
+                deliver.assert_called_once_with(store, server.accounts, token, expected=preview,
+                                                approval=confirmed)
         after = journal.pointer()
 
         ticks[0] += 60
