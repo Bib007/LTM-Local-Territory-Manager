@@ -15,8 +15,15 @@ paired_witness_prepare() {
   context="$proof/image-context"
   mkdir -m 755 "$context"
   fixture="$root/ltm-haos-fictional-inputs"
-  PYTHONPATH="$PWD:$PWD/distrikt/app${PYTHONPATH:+:$PYTHONPATH}" python3 -m scripts.prepare_haos_paired_fictional \
-    --private-fictional-haos --output "$fixture" --marker-origin https://ltm-beta-version.test >/dev/null
+  # The disposable local Store gives both apps local-* DNS identities. Create
+  # fixture certificates for those exact names, without altering product names.
+  PYTHONPATH="$PWD:$PWD/distrikt/app${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+import runpy
+from scripts import ltm2_haos_peer_bridge as bridge
+bridge.CHANNEL_PORTAL = "local-ltm-portal-fixture-preview"
+bridge.CHANNEL_DESKTOP = "local-distrikt-beta"
+runpy.run_module("scripts.prepare_haos_paired_fictional", run_name="__main__")
+' --private-fictional-haos --output "$fixture" --marker-origin https://ltm-beta-version.test >/dev/null
   test -f "$fixture/READY-TO-STAGE.txt"
 
   # These credentials never reach the product app. Only the ephemeral
@@ -41,9 +48,12 @@ paired_witness_prepare() {
     [[ -d $target && ! -L $target && -f $target/Dockerfile && ! -L $target/Dockerfile &&
        ! -e $target/isolated-haos-witness.crt ]]
     install -m 644 "$proof/ca.crt" "$target/isolated-haos-witness.crt"
+    printf '%s\n' 'private CI identities only' > "$target/ci-local-peer"
+    chmod 644 "$target/ci-local-peer"
     cat >> "$target/Dockerfile" <<'DOCKER'
 # CI-only trust root for a disposable internal hostname. Never publish this build.
 USER 0:0
+COPY ci-local-peer ./ci-local-peer
 COPY isolated-haos-witness.crt /usr/local/share/ca-certificates/isolated-haos-witness.crt
 RUN update-ca-certificates
 LABEL org.localterritorymanager.fixture-trust="isolated-supervisor-only"
