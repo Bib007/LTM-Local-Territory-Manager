@@ -424,3 +424,75 @@ PYNET
 verify_unprovisioned_peer "$desktop_container" 10002 "$portal_name" "$portal_ip"
 verify_unprovisioned_peer "$portal_container" 10001 "$desktop_name" "$desktop_ip"
 echo 'Both installed apps resolve each other on the isolated Supervisor network without host ports. No trust was provisioned and no sync was attempted.'
+
+# Use the installed package's actual mutual TLS implementation and the fixed
+# developer Store identities established above. Scope the alias selection to
+# these disposable test processes: no app launch, DNS or live settings change.
+# Capsules use container /tmp, not either installed app's existing data.
+[[ $portal_name == local-ltm-portal-fixture-preview && $desktop_name == local-distrikt-beta ]]
+peer_script=$(cat <<'PYPEER'
+import json
+from pathlib import Path
+import sys
+from scripts import ltm2_haos_peer_bridge as bridge
+
+bridge.CHANNEL_PORTAL = "local-ltm-portal-fixture-preview"
+bridge.CHANNEL_DESKTOP = "local-distrikt-beta"
+role = sys.argv[1]
+if role == "prepare":
+    root = Path("/fixture")
+    portal, desktop = root / "portal", root / "desktop"
+    portal.mkdir(mode=0o700)
+    desktop.mkdir(mode=0o700)
+    bridge.prepare(portal, desktop, channel=True)
+    bridge.prepare_journal(desktop, channel=True)
+else:
+    capsule = Path("/tmp/ltm-supervisor-peer")
+    if role == "portal":
+        result = bridge.portal_once(capsule, bound=True, channel=True,
+                                    on_ready=lambda: print("peer_listening", flush=True))
+        assert result["portal_domain_writes"] is False
+    elif role == "desktop":
+        result = bridge.desktop_once(capsule, "hello", durable=True, bound=True, channel=True)
+    else:
+        raise SystemExit(64)
+    assert result["profile"] == bridge.CHANNEL_PROFILE and result["status"] == 503
+    print(json.dumps({"digest": result["digest"], "status": result["status"]}), flush=True)
+PYPEER
+)
+peer_root="$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-peer-ci.XXXXXXXX)"
+[[ $peer_root =~ ^/mnt/supervisor/ltm-peer-ci[.][a-zA-Z0-9]{8}$ ]]
+docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint python3 \
+  --mount "type=bind,src=$peer_root,dst=/fixture" "$candidate_image" -B -c "$peer_script" prepare
+copy_peer_capsule() {
+  local role=$1 container=$2 uid=$3
+  docker exec "$name" tar -C "$peer_root/$role" -cf - . |
+    docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" sh -ec '
+      umask 077
+      mkdir -m 700 /tmp/ltm-supervisor-peer
+      tar --no-same-owner -xf - -C /tmp/ltm-supervisor-peer
+    '
+}
+copy_peer_capsule portal "$portal_container" 10001
+copy_peer_capsule desktop "$desktop_container" 10002
+
+peer_listening() { grep -Fxq 'peer_listening' "$temp/portal-peer.log"; }
+timeout 30 docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
+  python3 -B -c "$peer_script" portal >"$temp/portal-peer.log" 2>&1 &
+peer_pid=$!
+if ! wait_for 10 peer_listening; then
+  echo 'The installed Portal did not open the isolated authenticated contact listener.' >&2
+  wait "$peer_pid" || true
+  grep -Ei 'Traceback|[.]py", line |[[:alpha:]]+Error:' "$temp/portal-peer.log" >&2 || true
+  exit 1
+fi
+timeout 15 docker exec "$name" docker exec --user 10002:10002 "$desktop_container" \
+  python3 -B -c "$peer_script" desktop >"$temp/desktop-peer.log"
+wait "$peer_pid"
+portal_contact="$(tail -n1 "$temp/portal-peer.log")"
+desktop_contact="$(tail -n1 "$temp/desktop-peer.log")"
+jq -en --argjson portal "$portal_contact" --argjson desktop "$desktop_contact" \
+  '$portal == $desktop and $portal.status == 503 and ($portal.digest | test("^[0-9a-f]{64}$"))' >/dev/null
+verify_unprovisioned_peer "$desktop_container" 10002 "$portal_name" "$portal_ip"
+echo 'Installed apps completed one authenticated fictional HELLO. Portal returned QUARANTINED, wrote no domain data and closed the listener; no sync was enabled.'
