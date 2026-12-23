@@ -12,12 +12,16 @@ case "$mode" in
     portal_root=/opt/ltm/ltm2-fictional-v2
     desktop_root=/opt/ltm
     ;;
-  existing-channel)
+  existing-channel|supervisor-local)
     existing=1
     portal_alias=a688c396-ltm-portal-fixture-preview
     desktop_alias=9e5a50d1-distrikt-beta
     portal_root=/opt/ltm
     desktop_root=/opt/distrikt
+    if [[ $mode == supervisor-local ]]; then
+      portal_alias=local-ltm-portal-fixture-preview
+      desktop_alias=local-distrikt-beta
+    fi
     ;;
   *) exit 2 ;;
 esac

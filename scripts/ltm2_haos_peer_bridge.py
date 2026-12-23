@@ -46,6 +46,13 @@ PORTAL = "local-ltm-portal-fixture-beta1"
 DESKTOP = "local-ltm-desktop-fixture-beta1"
 CHANNEL_PORTAL = "a688c396-ltm-portal-fixture-preview"
 CHANNEL_DESKTOP = "9e5a50d1-distrikt-beta"
+# This can only be placed in the immutable source tree by the hosted
+# Supervisor rehearsal stagers, not by Supervisor options or /data.
+if (os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+        and (Path(__file__).resolve().parents[1] / "ci-local-peer").is_file()):
+    CHANNEL_PORTAL = "local-ltm-portal-fixture-preview"
+    CHANNEL_DESKTOP = "local-distrikt-beta"
+
 PORT = 9243
 NETWORK = ip_network("172.30.32.0/23")
 PROFILE = "ltm-2.0-fictional-haos-peer-1"

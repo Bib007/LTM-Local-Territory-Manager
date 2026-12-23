@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -41,7 +42,11 @@ LAUNCHER_FILES = (
 )
 
 
-def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=None, public_tunnel=False, paired_connection=False):
+def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=None, public_tunnel=False, paired_connection=False, ci_local_peer=False):
+    if ci_local_peer and not (paired_connection and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_HEAD_REF") == "feature/ltm2-g41-fictional-pair-marker"):
+        raise ValueError("Local peer names are for the isolated Supervisor CI only.")
     revision = preview.git("rev-parse", "HEAD").decode("ascii").strip()
     if revision != expected_revision:
         raise ValueError("The source checkout must match the pinned commit")
@@ -93,7 +98,9 @@ ENV LTM_PRIVATE_DEVICE_PREVIEW=1
 """ + (CLOUDFLARED_DOCKER if public_tunnel else "") + ("""
 COPY distrikt/app/ distrikt/app/
 ENV PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
-""" if paired_connection else ""))
+""" if paired_connection else "") + ("COPY ci-local-peer ./ci-local-peer\n" if ci_local_peer else ""))
+        if ci_local_peer:
+            (app / "ci-local-peer").write_text("private CI identities only\n", encoding="ascii")
         (app / "stage.json").write_text(json.dumps({
             "source_revision": revision, "browser_bundle_sha256": expected_bundle_sha256,
             "app_slug": SLUG, "version": version, "fictional_only": True, "publishable": False,
@@ -119,6 +126,7 @@ if __name__ == "__main__":
                         help="Stage the disabled-by-default fictional public tunnel option")
     parser.add_argument("--paired-connection", action="store_true",
                         help="Stage the local, provisioned, read-only peer check; never publish")
+    parser.add_argument("--ci-local-peer", action="store_true")
     parser.add_argument("--expected-revision", required=True)
     parser.add_argument("--expected-bundle-sha256", required=True)
     args = vars(parser.parse_args())

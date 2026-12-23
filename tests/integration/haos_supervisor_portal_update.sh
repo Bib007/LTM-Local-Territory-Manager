@@ -28,7 +28,7 @@ mkdir "$temp/old"
 (umask 022; git archive "$old" -- "$slug" | tar -xf - -C "$temp/old")
 stage="$(
   umask 022
-  python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
+  python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection --ci-local-peer \
     --expected-revision "$(git rev-parse HEAD)" --bundle "$bundle" \
     --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)"
 )"
@@ -484,8 +484,8 @@ from pathlib import Path
 import sys
 from scripts import ltm2_haos_peer_bridge as bridge
 
-bridge.CHANNEL_PORTAL = "local-ltm-portal-fixture-preview"
-bridge.CHANNEL_DESKTOP = "local-distrikt-beta"
+assert bridge.CHANNEL_PORTAL == "local-ltm-portal-fixture-preview"
+assert bridge.CHANNEL_DESKTOP == "local-distrikt-beta"
 role = sys.argv[1]
 if role == "prepare":
     root = Path("/fixture")
@@ -592,7 +592,7 @@ verify_image_copy() {
 verify_image_copy Portal "$portal_copy" "$portal_image"
 verify_image_copy Desktop "$desktop_copy" "$desktop_image"
 printf 'Running the independently witnessed card round trip on the two verified local copies.\n'
-bash tests/integration/haos_installed_pair_roundtrip.sh "$portal_copy" "$desktop_copy" existing-channel
+bash tests/integration/haos_installed_pair_roundtrip.sh "$portal_copy" "$desktop_copy" supervisor-local
 echo 'The matching Supervisor-installed image contents passed the independently witnessed card round trip on a separate, internal network.'
 
 # A one-shot upgrade receipt is not a normal restart credential. Measure

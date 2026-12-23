@@ -92,6 +92,7 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
             if re.search(r"^stdin:", config, re.M):
                 raise ValueError("Unexpected inherited stdin setting")
             config += "\nstdin: true\n"
+            (app / "ci-local-peer").write_text("private CI identities only\n", encoding="ascii")
             (app / "ci-restart.json").write_text(json.dumps({"run": run, "public_key": public_key}), encoding="ascii")
             (app / "haos_cold_restart_proof.py").write_bytes(
                 git("show", commit + ":tests/integration/haos_cold_restart_proof.py"))
@@ -121,7 +122,7 @@ COPY app ./distrikt/app
 ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
 """ if paired_connection else "") + (
             "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + (
-            "COPY ci-restart.json haos_cold_restart_proof.py ./\n" if ci_restart is not None else "") + """
+            "COPY ci-restart.json haos_cold_restart_proof.py ci-local-peer ./\n" if ci_restart is not None else "") + """
 USER 10002:10002
 CMD ["/opt/distrikt/run.sh"]
 """)
