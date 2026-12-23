@@ -19,6 +19,10 @@ Betaportal, 1.16 Stable, DNS eller live-synkronisering.
 - Kopier med samme platform, filsystemlag, konfiguration og kilderevision
   bestod udlevering og aflevering af ét fiktivt kort på et *separat*
   internt testnet. Afleveringen var registreret efter genåbning.
+- [Genstartskontrollen](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51229046510)
+  i den faktiske Desktop-pakke godkendte kun den aktuelle, skrivebeskyttede
+  kopi med frisk svar fra et uafhængigt vidne. Ældre data og fraværende
+  svar blev afvist. Det er ikke en vellykket ordinær Supervisor-genstart.
 - Det eksisterende Betaportal-genlogin er tidligere afprøvet. Denne
   Supervisor-test verificerede en eksisterende Desktop-loginfil, ikke et
   fysisk telefon-genlogin efter den nye Portal-opdatering. En brugertest

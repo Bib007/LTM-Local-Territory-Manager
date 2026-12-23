@@ -44,6 +44,29 @@ class BootChallenge:
         verifier.verify(signature, self.message())
 
 
+def read_restart_signature(fd, *, deadline):
+    """Read one bounded ASCII signature without blocking on a partial line."""
+    import os
+    import selectors
+
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while len(data) < 129:
+            remaining = deadline - monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                return None
+            chunk = os.read(fd, 130 - len(data))
+            if not chunk:
+                return None
+            data.extend(chunk)
+            if b"\n" in data:
+                if not re.fullmatch(rb"[0-9a-f]{128}\n", data):
+                    return None
+                return bytes.fromhex(data[:-1].decode("ascii"))
+    return None
+
+
 def witness_boot(challenge, *, marker, signer, desktop_state, portal_state):
     """Sign only a stopped profile verified by the independently opened witness."""
     stopped = deepcopy(desktop_state)
@@ -72,11 +95,11 @@ def cold_restart_worker():
 
     boot = BootChallenge(candidate, run, observe())
     print(boot.message().hex(), flush=True)
-    response = sys.stdin.readline(132)
-    if not re.fullmatch(r"[a-f0-9]{128}\n", response):
+    response = read_restart_signature(sys.stdin.fileno(), deadline=boot._deadline)
+    if response is None:
         return 2
     try:
-        boot.authorize(verifier, bytes.fromhex(response), current_state=observe())
+        boot.authorize(verifier, response, current_state=observe())
     except (AccessDenied, InvalidSignature):
         return 2
     print("verified stopped fictional profile", flush=True)

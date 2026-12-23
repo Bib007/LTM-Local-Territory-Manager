@@ -1065,3 +1065,23 @@ class SupervisorColdRestartWitnessTests(unittest.TestCase):
         self.database.write_bytes(old_sqlite)
         self.assertEqual(trial(available=True), (2, ""))
         self.assertEqual(self.database.read_bytes(), old_sqlite)
+
+    def test_worker_stops_waiting_for_a_partial_or_overlong_signature(self):
+        from time import monotonic
+        from haos_cold_restart_proof import read_restart_signature
+
+        def trial(payload):
+            read_fd, write_fd = os.pipe()
+            try:
+                # The writer intentionally stays open; a partial line cannot
+                # delay startup beyond the original deadline.
+                os.write(write_fd, payload)
+                return read_restart_signature(read_fd, deadline=monotonic() + 0.1)
+            finally:
+                os.close(write_fd)
+                os.close(read_fd)
+
+        self.assertEqual(trial(b"a" * 128 + b"\n"), bytes.fromhex("a" * 128))
+        self.assertIsNone(trial(b"a" * 60))
+        self.assertIsNone(trial(b"a" * 129 + b"\n"))
+        self.assertIsNone(trial(b"a" * 128 + b"\nextra"))
