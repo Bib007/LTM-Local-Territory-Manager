@@ -753,11 +753,16 @@ echo 'Normal Supervisor app lifecycles established authenticated fictional conta
 # still-running containers, with a separate witness owned by the outer runner.
 for role in desktop portal; do
   if [[ $role == desktop ]]; then container=$nested_app; uid=10002; else container=$portal_container; uid=10001; fi
-  docker exec "$name" docker exec --user "$uid:$uid" "$container" mkdir -m 755 /tmp/ltm-offer-tools
-  for fixture in haos_supervisor_first_offer.py haos_pair_stdio.py; do
-    docker cp "tests/integration/$fixture" "$name:$restart_work/tools/$fixture"
-    docker exec "$name" docker cp "$restart_work/tools/$fixture" "$container:/tmp/ltm-offer-tools/$fixture"
-  done
+  # Portal's /tmp may be a private tmpfs that docker cp cannot see.
+  # Create and extract from inside that same mount as the service UID.
+  tar -C tests/integration -cf - haos_supervisor_first_offer.py haos_pair_stdio.py |
+    docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" sh -ec '
+      umask 077
+      mkdir -m 700 /tmp/ltm-offer-tools
+      tar --no-same-owner -xf - -C /tmp/ltm-offer-tools
+      test -f /tmp/ltm-offer-tools/haos_supervisor_first_offer.py
+      test -f /tmp/ltm-offer-tools/haos_pair_stdio.py
+    '
 done
 PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_first_offer.py \
   coordinate "$name" "$nested_app" "$portal_container"
