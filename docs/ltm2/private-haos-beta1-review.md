@@ -22,7 +22,13 @@ Betaportal, 1.16 Stable, DNS eller live-synkronisering.
 - [Genstartskontrollen](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51229046510)
   i den faktiske Desktop-pakke godkendte kun den aktuelle, skrivebeskyttede
   kopi med frisk svar fra et uafhængigt vidne. Ældre data og fraværende
-  svar blev afvist. Det er ikke en vellykket ordinær Supervisor-genstart.
+  svar blev afvist. [En senere CI-kørsel](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51243332961)
+  verificerede en egentlig Supervisor-genstart med frisk uafhængig
+  godkendelse og bevaret Desktop-loginfil. Den samme kørsel viste, at et
+  fiktivt kort kunne udleveres, tages og afleveres i de to installerede
+  containere via særskilte testprocesser, og at Desktop beholdt
+  afleveringen efter genåbning af testjournalen. De kørende apps'
+  almindelige synkronisering var stadig lukket.
 - Det eksisterende Betaportal-genlogin er tidligere afprøvet. Denne
   Supervisor-test verificerede en eksisterende Desktop-loginfil, ikke et
   fysisk telefon-genlogin efter den nye Portal-opdatering. En brugertest
@@ -33,8 +39,8 @@ Betaportal, 1.16 Stable, DNS eller live-synkronisering.
 1. **Genstart:** Gendannelsesbeviset er med vilje til engangsbrug. Før en
    beta må almindelig genstart kunne bevare profilen uden at forveksle en
    gendannet, ældre kopi med det senest godkendte indhold. Verificér
-   genstart og afvisning af ældre data særskilt; genbrug ikke en gammel
-   opgraderingskvittering.
+   den valgte driftstjeneste for frisk godkendelse; genbrug ikke en gammel
+   opgraderingskvittering eller CI-nøglen.
 2. **Synkronisering i de kørende apps:** Forbind de faktiske Supervisor-apps
    til en uafhængig, vedvarende kontrol af dataversionen, og gentag
    kortforløbet i det miljø. Testnettet ovenfor og en vellykket første

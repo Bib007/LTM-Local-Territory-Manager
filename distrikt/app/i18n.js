@@ -627,6 +627,8 @@ const I18n={
   "Tester Portalforbindelsen…":"Testing the Portal connection…",
   "Gem Portaladressen, før du tester forbindelsen.":"Save the Portal address before testing the connection.",
   "Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.":"Secure connection verified. Sync is not enabled.",
+  "Portal svarede sikkert. Synkronisering er stadig slået fra.":"Portal responded securely. Sync is still off.",
+  "Seneste test nåede Portal. Synkronisering er stadig slået fra.":"The last test reached Portal. Sync is still off.",
   "Den sikre Portalforbindelse kunne ikke bekræftes.":"The secure Portal connection could not be verified.",
   "Portalens lokale forbindelse svarer ikke. Prøv igen senere.":"The local Portal connection is not responding. Try again later.",
   "Seneste test bekræftede forbindelsen.":"The last test verified the connection.",

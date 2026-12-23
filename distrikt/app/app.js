@@ -719,6 +719,7 @@ const PortalProbeDisplay={
  },
  label(setup){
   const states={verified:'Seneste test bekræftede forbindelsen.',
+   fixture_quarantined:'Seneste test nåede Portal. Synkronisering er stadig slået fra.',
    unreachable:'Portal svarede ikke ved seneste test.',
    unverified:'Forbindelsen kunne ikke bekræftes ved seneste test.'};
   if(!Object.hasOwn(states,setup.last_probe))return '';
@@ -809,6 +810,7 @@ async function testPortalConnection(button){
   if(addressChanged()){saveFirst();return;}
   const messages={
    verified:'Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.',
+   fixture_quarantined:'Portal svarede sikkert. Synkronisering er stadig slået fra.',
    unverified:'Den sikre Portalforbindelse kunne ikke bekræftes.',
    unreachable:'Portalens lokale forbindelse svarer ikke. Prøv igen senere.',
    unavailable:'Forbindelsestest er ikke tilgængelig.',
@@ -816,7 +818,7 @@ async function testPortalConnection(button){
   };
   const status=result?.result?.transport;
   output.textContent=I18n.text(result?.ok===true&&Object.hasOwn(messages,status)?messages[status]:messages.unavailable);
-  if(result?.ok===true&&['verified','unverified','unreachable'].includes(status))
+  if(result?.ok===true&&['verified','unverified','unreachable','fixture_quarantined'].includes(status))
    PortalProbeDisplay.mount(output,{wall:began.wall+limit,mono:began.mono+limit});
  }catch(error){
   if(stillCurrent()){if(addressChanged())saveFirst();else I18n.errorContent(output,error);}

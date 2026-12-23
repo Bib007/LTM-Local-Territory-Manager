@@ -74,6 +74,13 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     release({ok:true,result:{transport:'unreachable'}});
     await unreachable;
     assert.equal(output.textContent,'Portalens lokale forbindelse svarer ikke. Prøv igen senere.');
+    const contacted = scope.testPortalConnection(button);
+    await Promise.resolve();
+    release({ok:true,result:{transport:'fixture_quarantined'}});
+    await contacted;
+    assert.equal(output.textContent,'Portal svarede sikkert. Synkronisering er stadig slået fra.');
+    assert.equal(button.disabled,false);
+    assert.ok([...scheduled.values()].some(t=>t.delay>0&&t.delay<=300000));
     const edited = scope.testPortalConnection(button);
     await Promise.resolve();
     address.value='https://draft.example.test';
@@ -91,7 +98,8 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
 })().catch(error => { console.error(error); process.exitCode = 1; });
 for(const [last_probe,copy] of [['verified','Seneste test bekræftede forbindelsen.'],
     ['unverified','Forbindelsen kunne ikke bekræftes ved seneste test.'],
-    ['unreachable','Portal svarede ikke ved seneste test.']]){
+    ['unreachable','Portal svarede ikke ved seneste test.'],
+    ['fixture_quarantined','Seneste test nåede Portal. Synkronisering er stadig slået fra.']]){
     const settings={state:'setup',can_test_connection:true,last_probe,last_probe_remaining_ms:1000};
     scope.expiry.remember(settings,scope.expiry.clock());
     assert.ok(show({portal_setup:settings}).includes(copy));
