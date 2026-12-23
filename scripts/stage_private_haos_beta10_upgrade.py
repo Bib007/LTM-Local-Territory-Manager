@@ -28,7 +28,9 @@ def git(*args):
     return subprocess.check_output(("git", *args), cwd=ROOT, timeout=40)
 
 
-def stage(commit, output, *, paired_connection=False):
+def stage(commit, output, *, paired_connection=False, supervisor_offline=False):
+    if supervisor_offline and not paired_connection:
+        raise ValueError("Offline Supervisor mode requires the private paired fixture.")
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or git("rev-parse", commit).decode().strip() != commit:
         raise ValueError("Use exact 40-character candidate commit")
     old = git("show", FROZEN + ":distrikt/config.yaml").decode()
@@ -69,12 +71,14 @@ def stage(commit, output, *, paired_connection=False):
         config = old.replace('version: "1.16.0-beta.10"', f'version: "{VERSION}"').replace(
             "homeassistant_api: true", "homeassistant_api: false").replace("8788/tcp: 8788", "8788/tcp: null")
         config = "\n".join(line for line in config.split("\n")
-                           if not line.startswith(("watchdog:",) if paired_connection else ("webui:", "watchdog:")))
-        if paired_connection:
+                           if not line.startswith(("watchdog:",) if paired_connection and not supervisor_offline else ("webui:", "watchdog:")))
+        if paired_connection and not supervisor_offline:
             # Expose the familiar LAN route only after both an explicit
             # application opt-in and a Supervisor port mapping.
             config = config.replace("options:\n", "options:\n  private_pc_browser: false\n", 1).replace(
                 "schema:\n", "schema:\n  private_pc_browser: bool\n", 1)
+        if supervisor_offline:
+            (app / "supervisor-loopback-only").write_text("fictional CI fixture: no LAN listener\n", encoding="ascii")
         (app / "config.yaml").write_text(config)
         (output / "repository.yaml").write_bytes(git("show", FROZEN + ":repository.yaml"))
         server = app / "app/server.py"
@@ -99,7 +103,8 @@ COPY shared ./shared
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt && python -m pip check
 COPY app ./distrikt/app
 ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
-""" if paired_connection else "") + """
+""" if paired_connection else "") + (
+            "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + """
 USER 10002:10002
 CMD ["/opt/distrikt/run.sh"]
 """)
@@ -114,6 +119,7 @@ CMD ["/opt/distrikt/run.sh"]
                     "legacy_revision": FROZEN, "data_path": "/data/distrikt-beta",
                     "slug": "distrikt_beta", "version": VERSION,
                     **({"paired_probe_only": True, "paired_writes_default": False} if paired_connection else {}),
+                    **({"supervisor_loopback_only": True} if supervisor_offline else {}),
                     "files": {p.relative_to(output).as_posix(): sha256(p.read_bytes()).hexdigest()
                               for p in sorted(output.rglob("*")) if p.is_file()}}
         (output / "offline-stage.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -130,5 +136,8 @@ if __name__ == "__main__":
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--paired-connection", action="store_true",
                      help="Stage the local, provisioned, read-only peer check; never publish")
+    cli.add_argument("--supervisor-offline", action="store_true",
+                     help="Immutable loopback-only Desktop listener, for isolated Supervisor CI")
     opts = cli.parse_args()
-    print(stage(opts.commit, opts.output, paired_connection=opts.paired_connection))
+    print(stage(opts.commit, opts.output, paired_connection=opts.paired_connection,
+                supervisor_offline=opts.supervisor_offline))

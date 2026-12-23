@@ -215,10 +215,16 @@ path.write_text(source)
 PYCONFIG
 desktop_stage="$(
   umask 022
-  python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection \
+  python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --supervisor-offline \
     --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
 )/distrikt"
 [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+[[ -f "$desktop_stage/supervisor-loopback-only" ]]
+grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
+if grep -Eq '^webui:|private_pc_browser:' "$desktop_stage/config.yaml"; then
+  echo 'Unexpected LAN option in loopback-only Supervisor fixture.' >&2
+  exit 1
+fi
 slug=distrikt
 app=local_distrikt_beta
 wanted=2.0.0-beta.1
@@ -342,6 +348,15 @@ docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
 ha apps start "$app"
 if ! wait_for 35 desktop_running; then
   echo 'Desktop failed to start after verified fictional rollback preparation.' >&2
+  docker exec "$name" bash -c '
+    p=$1
+    stat -c "Supervisor options: uid=%u mode=%a" "$p/options.json" || true
+    if test -f "$p/fictional-beta10-proof.json"; then
+      echo "Fictional receipt was not consumed."
+    else
+      echo "Fictional receipt no longer present."
+    fi
+  ' bash "$desktop_volume" >&2
   report_app_startup
   exit 1
 fi

@@ -116,7 +116,10 @@ def _pc_bind():
 
 def pc_listener(volume):
     """Retain the old explicit LAN host, with its stored Beta credentials."""
-    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+    # The explicitly loopback-only CI image has no browser opt-in and
+    # never requests Supervisor's private options file (written 0600).
+    # All other builds retain the strict options-file validation below.
+    if (STAGE / "supervisor-loopback-only").is_file() or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
         return "127.0.0.1", "127.0.0.1"
     try:
         fd = os.open(volume / "options.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
