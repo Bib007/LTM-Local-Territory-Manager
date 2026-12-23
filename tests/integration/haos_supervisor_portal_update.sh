@@ -511,22 +511,33 @@ docker exec "$name" docker image tag "$portal_image" "$portal_copy"
 docker exec "$name" docker image tag "$desktop_image" "$desktop_copy"
 timeout 180 docker exec "$name" docker image save "$portal_copy" "$desktop_copy" | timeout 180 docker image load
 verify_image_copy() {
-  local role=$1 copied=$2 expected=$3 loaded label inner outer format
+  local role=$1 copied=$2 expected=$3 loaded label inner outer format projection source_runtime copied_runtime
   loaded="$(docker image inspect --format '{{.Id}}' "$copied")"
   label="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$copied")"
   printf '%s image: Supervisor=%s local=%s source=%s\n' "$role" "$expected" "$loaded" "$label"
   # An engine ID may name an index or a platform image. Compare the platform,
-  # ordered content-addressed filesystem layers and complete execution config.
+  # ordered content-addressed filesystem layers and OCI runtime fields.
   format='{"os":{{json .Os}},"arch":{{json .Architecture}},"variant":{{json .Variant}},"rootfs":{{json .RootFS}},"config":{{json .Config}}}'
   inner="$(docker exec "$name" docker image inspect --format "$format" "$expected" | jq -cS .)"
   outer="$(docker image inspect --format "$format" "$copied" | jq -cS .)"
-  if [[ $inner != "$outer" || $label != "$revision" ]] ||
+  # Docker's inspect schema adds compatibility metadata that isn't in the
+  # execution spec. Compare the OCI fields explicitly, normalizing empty
+  # optional maps/lists; also compare the Docker healthcheck and shell.
+  projection='.config |= {User:(.User//""), Env:(.Env//[]), Entrypoint:(.Entrypoint//[]),
+    Cmd:(.Cmd//[]), WorkingDir:(.WorkingDir//""), ExposedPorts:(.ExposedPorts//{}),
+    Volumes:(.Volumes//{}), StopSignal:(.StopSignal//""), Shell:(.Shell//[]),
+    Healthcheck, revision:.Labels["org.opencontainers.image.revision"]}'
+  source_runtime="$(jq -ceS "$projection" <<<"$inner")" || return 1
+  copied_runtime="$(jq -ceS "$projection" <<<"$outer")" || return 1
+  if [[ $source_runtime != "$copied_runtime" || $label != "$revision" ]] ||
     ! jq -e '.os=="linux" and .arch=="amd64" and
       (.rootfs.Layers | type=="array" and length>0 and all(.[]; test("^sha256:[a-f0-9]{64}$")))' <<<"$inner" >/dev/null; then
     echo "The $role copy does not match the platform, exact layers, runtime config, and source revision." >&2
     jq -n --argjson source "$inner" --argjson copy "$outer" \
       '{platform: ([$source.os,$source.arch,$source.variant]==[$copy.os,$copy.arch,$copy.variant]),
-        rootfs: ($source.rootfs==$copy.rootfs), config: ($source.config==$copy.config)}' >&2
+        rootfs: ($source.rootfs==$copy.rootfs),
+        differing_config_fields: ([($source.config|keys[]),($copy.config|keys[])]|unique|
+          map(. as $key | select($source.config[$key]!=$copy.config[$key])))}' >&2
     return 1
   fi
   printf '%s platform, exact ordered layers, and runtime config match.\n' "$role"
