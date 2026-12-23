@@ -258,13 +258,13 @@ esac
 ha apps stop "$app"
 desktop_digest() {
   docker exec "$name" bash -euo pipefail -c '
-    path=$1/distrikt-beta
+    path=$1/$2
     test -d "$path" && test ! -L "$path"
     cd "$path"
     test -z "$(find . -type l -print -quit)"
     test -n "$(find . -type f -name "*.sqlite3" -print -quit)"
     find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d " " -f 1
-  ' bash "$desktop_volume"
+  ' bash "$desktop_volume" "${1:-distrikt-beta}"
 }
 desktop_before="$(desktop_digest)"
 echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
@@ -322,3 +322,46 @@ fi
 [[ $(desktop_mount) == "$desktop_volume" ]]
 [[ $(desktop_digest) == "$desktop_before" ]]
 echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
+
+
+# The negative start has already been verified. Re-run the normal start after
+# handing it the verified receipt for a byte-identical fresh fictional copy.
+candidate_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
+[[ $candidate_image =~ ^sha256:[0-9a-f]{64}$ ]]
+revision="$(git rev-parse HEAD)"
+docker exec "$name" docker run --rm --network none --cap-drop ALL \
+  --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
+  --security-opt no-new-privileges --entrypoint python3 \
+  --mount "type=bind,src=$rollback_dir,dst=/rehearsal,readonly" \
+  --mount "type=bind,src=$desktop_volume,dst=/fixture-data" "$candidate_image" \
+  -B /rehearsal/rehearse.py --prepare /rehearsal /fixture-data "$revision"
+[[ $(desktop_digest) == "$desktop_before" ]]
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+ha apps start "$app"
+if ! wait_for 35 desktop_running; then
+  echo 'Desktop failed to start after verified fictional rollback preparation.' >&2
+  report_app_startup
+  exit 1
+fi
+desktop_ping() {
+  timeout 8 docker exec "$name" docker exec --user 10002:10002 "$nested_app" python3 -c '
+import json
+from urllib.request import urlopen
+with urlopen("http://127.0.0.1:8788/api/ping", timeout=2) as reply:
+    assert json.load(reply) == {"app": "Distrikt", "version": "2.0.0-beta.1"}
+' 2>/dev/null
+}
+if ! wait_for 25 desktop_ping; then
+  echo 'The upgraded Desktop did not respond on its own loopback interface.' >&2
+  report_app_startup
+  exit 1
+fi
+require_app_state "$wanted"
+docker exec "$name" bash -ec '
+  test ! -e "$1/fictional-beta10-proof.json"
+  cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"
+' bash "$desktop_volume"
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+app=local_ltm_portal_fixture_preview
+require_app_state 0.1.6
+echo 'Both upgraded apps are running in the same Supervisor; Desktop consumed verified fictional rollback evidence and kept the existing access file. Paired sync was not attempted.'
