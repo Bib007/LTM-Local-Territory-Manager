@@ -224,7 +224,7 @@ def _prepare_fresh_boot(volume):
 
 
 @contextmanager
-def _fresh_workspace(volume, store_factory, lock_factory):
+def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
     """An explicit 2.0 fictional profile, independent of the legacy app state."""
     base = volume / FRESH_PROFILE
     inspect(base, folder=True)
@@ -239,6 +239,8 @@ def _fresh_workspace(volume, store_factory, lock_factory):
             raise ValueError("The fictional workspace is already open")
         lifetime.enter_context(closing(lock))
         if not os.path.lexists(workspace) and not os.path.lexists(profile):
+            if paired:
+                raise ValueError("The paired fictional workspace must be provisioned offline")
             if {entry.name for entry in base.iterdir()} != {"startup.lock"}:
                 raise ValueError("Unexpected content; no fictional profile opened")
             workspace.mkdir(mode=0o700)
@@ -287,11 +289,17 @@ def launch(volume, *, port=8788, options=None):
         inspect(root, folder=True)
         inspect(root / "app.lock")
     with ExitStack() as lifetime:
+        capsule = volume / "ltm-desktop-peer-fictional-beta1"
+        paired = fresh_profile and os.path.lexists(capsule / "haos-sync.json")
         if fresh_profile:
             credential = options.get("password")
             if type(credential) is not str or not 12 <= len(credential) <= 1024:
                 raise ValueError("Set the fictional Desktop password in the HAOS configuration")
-            store = lifetime.enter_context(_fresh_workspace(volume, Store, acquire_lock))
+            store_factory = Store
+            if paired:
+                from scripts.ltm2_haos_desktop_sync import open_paired_workspace
+                store_factory = open_paired_workspace
+            store = lifetime.enter_context(_fresh_workspace(volume, store_factory, acquire_lock, paired=paired))
         else:
             credential = None
             lock = acquire_lock(root / "app.lock")
@@ -305,8 +313,13 @@ def launch(volume, *, port=8788, options=None):
         server.update_checker.fetcher = lambda: []
         # No HA API, scheduled fetching or sharing worker. The opt-in F31
         # fixture uses its own journal, never this restored Beta profile.
-        capsule = volume / "ltm-desktop-peer-fictional-beta1"
-        if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
+        if paired:
+            from scripts.ltm2_haos_desktop_sync import DesktopFictionalSync
+            if not server.access or server.profiles.enabled:
+                raise ValueError("Use the existing private password-only fictional HAOS workspace")
+            server.fictional_haos_sync = DesktopFictionalSync(store)
+            lifetime.enter_context(server.fictional_haos_sync.browser_lease_worker())
+        elif os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
             from scripts.ltm2_haos_peer_bridge import channel_probe
             server.portal_transport_probe = lambda: channel_probe(capsule)
         def stop(*_):

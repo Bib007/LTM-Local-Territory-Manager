@@ -210,7 +210,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
-            process = peer_process = ci_worker = None
+            process = peer_process = paired_receiver = ci_worker = None
             try:
                 child = None
                 if not rehearsal:
@@ -233,10 +233,15 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                     peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
                         "--private-fictional", "--existing-channel", "portal-service", str(capsule)],
                         stdin=subprocess.DEVNULL)
+                if (not rehearsal and paired_connection and not ci_image and not public_beta
+                        and os.environ.get("LTM_SUPERVISOR_REHEARSAL_ORIGIN") != "1"
+                        and (capsule / "haos-sync.json").is_file()):
+                    paired_receiver = subprocess.Popen([sys.executable, "-m",
+                        "scripts.ltm2_haos_paired_receiver"], stdin=subprocess.DEVNULL)
                 yield
             finally:
                 app.state.path = None
-                for child_process in (ci_worker, peer_process, process):
+                for child_process in (ci_worker, paired_receiver, peer_process, process):
                     if child_process is not None:
                         _stop_device_login(child_process)
 

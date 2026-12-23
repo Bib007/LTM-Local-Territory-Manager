@@ -229,7 +229,9 @@ def _reopen_offer(raw, inbox, original, *, allow_beta_actor=False):
 
 
 def _decode_offer(raw, inbox, window, *, allow_beta_actor=False):
-    require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY and not inbox._synthetic_ib_enabled)
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
+    fictional_ib = inbox._synthetic_ib_enabled
+    require(not fictional_ib or (allow_beta_actor and inbox._haos_fictional_slot))
     value = json.loads(raw)
     require(type(value) is dict and _pack(value) == raw)
     accounts = ()
@@ -248,11 +250,15 @@ def _decode_offer(raw, inbox, window, *, allow_beta_actor=False):
     _, projection, _ = (event["payload"] for event in events)
     material = projection["card"]
     base = material["base"]
-    require(not ({"ib_entries", "ib_count"} & projection.keys())
-            and base["name"].startswith("TEST-D21-") and base["area"] == ""
-            and base["boundary_simplified"] == [[[0,0],[0,1],[1,1],[0,0]]]
-            and material["addresses"] == material["street_lines"] == []
-            and material["s12_front"]["content_b64"] == b64encode(b"%PDF-fixture").decode())
+    require(base["name"].startswith("TEST-D21-") and base["area"] == ""
+            and base["boundary_simplified"] == [[[0,0],[0,1],[1,1],[0,0]]])
+    if fictional_ib:
+        from portal.haos_fictional_ib import check_projection
+        check_projection(projection)
+    else:
+        require(not ({"ib_entries", "ib_count"} & projection.keys())
+                and material["addresses"] == material["street_lines"] == []
+                and material["s12_front"]["content_b64"] == b64encode(b"%PDF-fixture").decode())
     snapshot = dict(state=state, events=events,
         cards=[[projection["card_id"], "reserved", projection["card_revision"],
                 projection["projection_revision"]]],
@@ -260,4 +266,4 @@ def _decode_offer(raw, inbox, window, *, allow_beta_actor=False):
         portal_pin=inbox.binding.portal_pin)
     return CommittedSource(snapshot, window, registry=inbox.registry, binding=inbox.binding,
         credential_id=inbox.credential_id, desktop_stream=inbox.desktop_stream,
-        portal_stream=inbox.portal_stream, accounts=accounts, ib_enabled=False)
+        portal_stream=inbox.portal_stream, accounts=accounts, ib_enabled=fictional_ib)

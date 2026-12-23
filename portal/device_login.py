@@ -40,6 +40,9 @@ def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_
     """The device shell; each transport must install its own boundary."""
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise PlanError("An exact staged browser bundle is required")
+    from .paired_beta_read import PairedBetaRequestView
+    paired_ib_display = (paired_actions is True and type(paired_read) is PairedBetaRequestView
+                         and paired_read.fictional_ib_display)
     with _owned_fixture_login("small", origin=origin, rp_id=rp_id, with_card=fictional_cards,
                               card_journey_only=fictional_cards, beta_config=beta_config, paired_read=paired_read,
                               paired_actions=paired_actions, existing_beta_login=existing_beta_login) as auth:
@@ -63,6 +66,7 @@ def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_
         async def descriptor():
             return JSONResponse({"account_id": auth.account_id, "descriptor": auth.transport.descriptor(),
                                  **({"fictional_cards": True} if fictional_cards else {}),
+                                 **({"paired_fictional_ib_display": True} if paired_ib_display else {}),
                                  **({"paired_fictional_actions": True} if paired_actions else
                                     {"paired_fictional_read_only": True} if paired_read is not None else {})})
 
@@ -73,6 +77,8 @@ def _device_fixture_login(origin, rp_id, bundle, *, fictional_cards=False, beta_
         assets = ("portal.css", "portal.js", "portal-login.mjs", "passkey.mjs", "device-login.mjs")
         if fictional_cards:
             assets += ("s12-front.mjs",)
+        if paired_ib_display:
+            assets += ("protected-ib-list.mjs",)
         for name in assets:
             def route_for(asset):
                 async def asset_route():

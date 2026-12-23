@@ -3,11 +3,16 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && $3 == --fresh-profile ) ) && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full ) ) ) && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request &&
    ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 bundle=$2
 fresh_profile=${3:-}
+paired_full=
+if [[ $fresh_profile == --paired-full ]]; then
+  paired_full=1
+  source tests/integration/haos_paired_witness_setup.sh
+fi
 portal_args=()
 [[ -n $fresh_profile ]] || portal_args+=(--ci-local-peer)
 echo "Exact Supervisor source commit: $(git rev-parse HEAD)"
@@ -16,7 +21,7 @@ old=27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
 slug=ltm_portal_fixture_preview
 app=local_$slug
 nested_app=
-temp="$(mktemp -d)"
+temp="$(mktemp -d "${RUNNER_TEMP:?}/ltm-supervisor.XXXXXXXX")"
 name="ltm-supervisor-${GITHUB_RUN_ID:?}-$$"
 stage=
 passkey_browser=
@@ -211,6 +216,12 @@ if ! wait_for 80 test -f "$temp/passkey-before"; then
   exit 1
 fi
 echo 'Chromium registered one virtual passkey in the old installed Portal and took a fictional card.'
+portal_data=
+portal_config=
+if [[ -n $paired_full ]]; then
+  portal_data="$(docker exec "$name" docker inspect --format     '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app")"
+  portal_config="$(docker exec "$name" docker inspect --format     '{{range .Mounts}}{{if and (eq .Destination "/config") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app")"
+fi
 ha apps stop "$app"
 echo 'Stopped the installed app; preparing the replacement Store sources.'
 replace_store_source() {
@@ -245,11 +256,12 @@ replace_store_source() {
   fi
   echo 'Supervisor accepted Store reload; checking the offered version.'
 }
-replace_store_source "$stage" config.json
 update_visible() {
   app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
     .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
 }
+if [[ -z $paired_full ]]; then
+replace_store_source "$stage" config.json
 if ! wait_for 45 update_visible 0.1.4; then
   echo 'The local Store did not offer the exact staged Portal update.' >&2
   app_info >&2 || true
@@ -275,6 +287,7 @@ if [[ -n $fresh_profile ]]; then
 fi
 wait "$passkey_browser"
 passkey_browser=
+fi
 
 # Continue in the same disposable Supervisor. Prove the exact Desktop package
 # update cannot open or change the legacy profile before approved rollback proof.
@@ -388,6 +401,25 @@ if [[ -n $fresh_profile ]]; then
     printf "%s\n" "isolated fictional Stable" > "$1"
   ' bash "$stable_canary"
   stable_before="$(docker exec "$name" sha256sum "$stable_canary")"
+  if [[ -n $paired_full ]]; then
+    fixture="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage")"
+    paired_witness_start "$name" "$temp" "$outer_id"
+    paired_witness_install_inputs "$name" "$fixture" "$desktop_volume" "$portal_data" "$portal_config"
+    slug=ltm_portal_fixture_preview
+    app=local_$slug
+    wanted="$(jq -er .version "$stage/config.json")"
+    replace_store_source "$stage" config.json
+    wait_for 45 update_visible 0.1.4
+    ha apps update "$app"
+    ha apps start "$app"
+    require_portal_home
+    require_app_state "$wanted"
+    [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+    portal_container=$nested_app
+    slug=distrikt
+    app=local_distrikt_beta
+    wanted=2.0.0-beta.1
+  fi
   replace_store_source "$desktop_stage" config.yaml
   wait_for 45 update_visible 1.16.0-beta.10
   ha apps update "$app"
@@ -396,6 +428,37 @@ if [[ -n $fresh_profile ]]; then
     desktop_running && docker exec "$name" docker exec --user 10002:10002 "$nested_app" \
       test -f /data/ltm-2.0-beta-fictional/profile.json
   }
+  if [[ -n $paired_full ]]; then
+    wait_for 45 desktop_fresh_ready || { report_app_startup; exit 1; }
+    require_app_state "$wanted"
+    [[ $(desktop_mount) == "$desktop_volume" && $(desktop_digest) == "$desktop_before" ]]
+    signal_pair() {
+      local phase=$1
+      printf '%s\n%s\n' "$portal_container" "$nested_app" > "$temp/start-$phase.tmp"
+      mv -- "$temp/start-$phase.tmp" "$temp/start-$phase"
+    }
+    signal_pair after
+    wait_for 120 test -f "$temp/pair-claimed"
+    ha apps restart "$app"
+    wait_for 45 desktop_fresh_ready || { report_app_startup; exit 1; }
+    require_app_state "$wanted"
+    [[ $(desktop_mount) == "$desktop_volume" ]]
+    desktop_container=$nested_app
+    app=local_ltm_portal_fixture_preview
+    ha apps restart "$app"
+    require_portal_home
+    require_app_state 0.1.6
+    [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+    portal_container=$nested_app
+    app=local_distrikt_beta
+    nested_app=$desktop_container
+    signal_pair restart
+    wait "$passkey_browser"
+    passkey_browser=
+    [[ $(desktop_digest) == "$desktop_before" && $(docker exec "$name" sha256sum "$stable_canary") == "$stable_before" ]]
+    echo 'Existing login and active fictional card survived both Supervisor restarts; Desktop then confirmed return. Historical Beta10 and the fictional Stable canary were unchanged.'
+    exit 0
+  fi
   for phase in upgraded restarted; do
     echo "Waiting for initialized Desktop 2.0 fictional profile: $phase"
     if ! wait_for 45 desktop_fresh_ready; then

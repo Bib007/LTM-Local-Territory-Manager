@@ -2,8 +2,11 @@
 from dataclasses import dataclass, field
 from http.client import HTTPSConnection, HTTPException
 import json
+import os
+from pathlib import Path
 import re
 import ssl
+import stat
 from urllib.parse import urlsplit
 
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
@@ -48,6 +51,48 @@ class BetaDataVersion:
             raise ValueError("A beta marker access token is required")
         object.__setattr__(self, "_host", host)
         object.__setattr__(self, "_tls", ssl.create_default_context())
+
+    @classmethod
+    def from_haos_file(cls, directory, *, role):
+        """Read only this app's private operator configuration, if present.
+
+        Configuration is deliberately not a HA ingress, browser input, or
+        part of either app's shared pairing capsule. No network request is
+        made here. A missing file leaves synchronization disabled.
+        """
+        from portal.storage import _safe_ancestors
+
+        if role not in _SIDES:
+            raise ValueError("Invalid beta role")
+        directory = Path(directory)
+        _safe_ancestors(directory)
+        try:
+            fd = os.open(directory / "beta-data-version.json",
+                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise ValueError("Unsafe HAOS beta data-version configuration")
+            raw = source.read(1025)
+        if len(raw) > 1024:
+            raise ValueError("Invalid HAOS beta data-version configuration")
+
+        def unique(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError("Duplicate beta data-version option")
+                result[key] = value
+            return result
+
+        config = json.loads(raw, object_pairs_hook=unique)
+        if (type(config) is not dict or config.keys() != {"origin", "role", "token"}
+                or config["role"] != role or type(config["origin"]) is not str):
+            raise ValueError("Wrong beta data-version configuration for this app")
+        return cls(config["origin"], role, config["token"])
 
     def __call__(self, request):
         if type(request) is not dict:

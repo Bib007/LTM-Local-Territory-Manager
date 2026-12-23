@@ -18,7 +18,56 @@ from playwright.sync_api import sync_playwright
 HOST = "betaportal.localterritorymanager.com"
 ORIGIN = "https://" + HOST
 APP = r"(?:app|addon)_local_ltm_portal_fixture_preview"
-CONFIG = "/config/ci-passkey"
+DESKTOP = r"(?:app|addon)_local_distrikt_beta"
+DESKTOP_REQUEST = r"""
+from http.cookiejar import CookieJar
+import json, re, sys, time
+from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
+
+phase = sys.argv[1]
+assert phase in ('offer', 'restart', 'return')
+host = 'http://127.0.0.1:8788'
+client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+
+def call(path, data=None, token=None):
+    headers = {} if data is None else {'Content-Type': 'application/json', 'Origin': host}
+    if token:
+        headers['X-Distrikt-Token'] = token
+    req = Request(host + path, headers=headers,
+                  data=None if data is None else json.dumps(data).encode('ascii'))
+    with client.open(req, timeout=14) as reply:
+        assert reply.status == 200 and reply.url == host + path
+        return reply.read(2_000_001)
+
+for attempt in range(10):
+    try:
+        assert json.loads(call('/api/ping'))['version'] == '2.0.0-beta.1'
+        break
+    except OSError:
+        if attempt == 9:
+            raise
+        time.sleep(1)
+
+assert json.loads(call('/api/login', {'password': 'ci-fictional-beta10-only'})) == {'ok': True}
+html = call('/').decode('utf-8')
+token = re.search(r'<meta name="app-token" content="([a-zA-Z0-9_-]+)">', html)
+assert token
+state = json.loads(call('/api/state'))
+cards = [card['id'] for card in state['cards'] if card['number'] == 'TEST-BRIDGE']
+assert len(cards) == 1
+assert state['fictional_haos_sync'] == ('ready' if phase == 'offer' else 'sent')
+if phase != 'restart':
+    expected = 'sent' if phase == 'offer' else 'returned'
+    for attempt in range(5):
+        result = json.loads(call('/api/portal/fictional-haos-transfer', {'action': phase}, token[1]))
+        if result.get('state') != 'busy':
+            break
+        time.sleep(.25)  # Only retry a known no-write 'busy'; no ambiguous retries.
+    assert result == {'ok': True, 'state': expected}
+    assert json.loads(call('/api/state'))['fictional_haos_sync'] == expected
+print(json.dumps(cards[0]))
+"""
+
 LAUNCH = r"""
 from pathlib import Path
 import sys
@@ -67,9 +116,11 @@ def require(condition, label):
         raise RuntimeError(label)
 
 
-def cycle(outer, initial, work, *, verify_restart=False):
+def cycle(outer, initial, work, *, verify_restart=False, paired=False):
     require(bool(re.fullmatch(r"ltm-supervisor-\d+-\d+", outer)), "fixture supervisor name")
     require(bool(re.fullmatch(APP, initial)), "fixture app name")
+
+    config = "/config/public-beta" if paired else "/config/ci-passkey"
 
     def inner(app, *args, root=False, detached=False, payload=None):
         require(bool(re.fullmatch(APP, app)), "fixture app name")
@@ -81,11 +132,11 @@ def cycle(outer, initial, work, *, verify_restart=False):
 
     def start(app, phase):
         if phase == "before":
-            inner(app, "install", "-d", "-m", "0700", "-o", "10001", "-g", "10001", CONFIG, root=True)
+            inner(app, "install", "-d", "-m", "0700", "-o", "10001", "-g", "10001", config, root=True)
         else:
-            inner(app, "test", "-d", CONFIG + "/run-before")
-        runtime = CONFIG + "/run-" + phase
-        inner(app, "python", "-c", LAUNCH, CONFIG, phase, detached=True)
+            inner(app, "test", "-d", config + "/run-before")
+        runtime = config + "/run-" + phase
+        inner(app, "python", "-c", LAUNCH, config, phase, detached=True)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             try:
@@ -142,21 +193,100 @@ def cycle(outer, initial, work, *, verify_restart=False):
         page.goto("about:blank")
         context.clear_cookies()
         (work / "passkey-before").touch(exist_ok=False)
-        def reopen(phase, timeout):
-            nonlocal app, runtime
+        def wait_signal(phase, timeout):
             signal = work / ("start-" + phase)
             deadline = time.monotonic() + timeout
             while not signal.exists():
                 if time.monotonic() >= deadline:
                     raise RuntimeError("Supervisor did not signal the " + phase + " app")
                 time.sleep(.4)
-            app = signal.read_text().strip()
+            return signal.read_text().splitlines()
+
+        def sign_in(restored):
+            page.goto(restored["url"])
+            page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+            page.get_by_role("button", name="Continue on this device", exact=True).click()
+            page.get_by_role("button", name="Sign out of the test", exact=True).wait_for()
+
+        def desktop(app_name, phase):
+            require(bool(re.fullmatch(DESKTOP, app_name)), "fixture Desktop name")
+            result = subprocess.run(
+                ["docker", "exec", outer, "docker", "exec", "--user", "10002:10002",
+                 app_name, "python3", "-c", DESKTOP_REQUEST, phase],
+                capture_output=True, timeout=35)
+            require(result.returncode == 0, "Desktop " + phase + " did not complete")
+            return json.loads(result.stdout)
+
+        def wait_paired_listener(app_name):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                # Read only socket state. A TCP readiness probe would take
+                # a slot on the application listener's mTLS accept queue.
+                ready = inner(app_name, "python", "-c",
+                    "from scripts.ltm2_haos_peer_bridge import OWNED_SYNC_PORT; "
+                    "port=f':{OWNED_SYNC_PORT:04X}'; "
+                    "print(any(line.split()[1].endswith(port) and line.split()[3] == '0A' "
+                    "for line in open('/proc/net/tcp').read().splitlines()[1:]))")
+                if ready.strip() == b"True":
+                    return
+                time.sleep(.25)
+            raise RuntimeError("paired listener unavailable")
+
+        def open_ib():
+            page.get_by_role("button", name="View map · Territory TEST-BRIDGE", exact=True).click()
+            page.get_by_role("heading", name="Territory map · TEST-BRIDGE", exact=True).wait_for()
+            page.locator("[data-map-outline][d^='M']").wait_for(state="attached")
+            page.get_by_role("button", name="Show approved addresses", exact=True).click()
+            page.get_by_text("Fiktiv Testvej 1", exact=True).wait_for()
+            page.locator('time[datetime="2026-12-01"]').wait_for()
+            require(page.get_by_role("button", name="Show S-12 back", exact=True).count() == 0
+                    or not page.get_by_role("button", name="Show S-12 back", exact=True).is_visible(),
+                    "protected S-12 back is not available")
+
+        if paired:
+            app, desktop_app = wait_signal("after", 720)
+            runtime, updated = start(app, "after")
+            require(updated["url"] == before["url"] and updated["invitation"] is None,
+                    "same start link, no new invitation")
+            wait_paired_listener(app)
+            identifier = desktop(desktop_app, "offer")
+            sign_in(updated)
+            page.get_by_role("button", name="Load available territories", exact=True).click()
+            page.get_by_role("button", name="Take territory · Territory TEST-BRIDGE", exact=True).click()
+            page.get_by_role("button", name="Confirm assignment", exact=True).click()
+            page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
+            open_ib()
+            page.goto("about:blank")
+            context.clear_cookies()
+            (work / "pair-claimed").touch(exist_ok=False)
+            print("Fictional Desktop offered the card; Portal claimed it and read the map and approved IB.", flush=True)
+
+            app, desktop_app = wait_signal("restart", 140)
+            require(desktop(desktop_app, "restart") == identifier, "same Desktop card after restart")
+            runtime, restarted = start(app, "restart")
+            require(restarted["url"] == before["url"] and restarted["invitation"] is None,
+                    "same start link after restart without invitation")
+            wait_paired_listener(app)
+            sign_in(restarted)
+            open_ib()
+            page.get_by_role("button", name="Back to My territories", exact=True).click()
+            page.get_by_role("button", name="Return territory · Territory TEST-BRIDGE", exact=True).click()
+            page.get_by_role("button", name="Confirm return", exact=True).click()
+            page.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
+            page.get_by_text("You have no active territories.", exact=True).wait_for()
+            require(desktop(desktop_app, "return") == identifier, "same Desktop card returned")
+            page.get_by_role("button", name="Sign out of the test", exact=True).click()
+            page.unroute_all(behavior="wait")
+            print("Same fictional Portal passkey and active card survived restart; Desktop durably received the return.", flush=True)
+            return
+
+        def reopen(phase, timeout):
+            nonlocal app, runtime
+            app, = wait_signal(phase, timeout)
             runtime, after = start(app, phase)
             require(after["url"] == before["url"] and after["invitation"] is None,
                     "preserved start link without invitation")
-            page.goto(after["url"])
-            page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
-            page.get_by_role("button", name="Continue on this device", exact=True).click()
+            sign_in(after)
             page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
             page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
             print("Chromium used the same fictional Portal passkey and retained card: " + phase, flush=True)
@@ -170,14 +300,14 @@ def cycle(outer, initial, work, *, verify_restart=False):
 
 
 if __name__ == "__main__":
-    if ((len(sys.argv) != 4 and sys.argv[4:] != ["--fresh-profile"]) or os.environ.get("GITHUB_ACTIONS") != "true" or
+    if ((len(sys.argv) != 4 and sys.argv[4:] not in (["--fresh-profile"], ["--paired-full"])) or os.environ.get("GITHUB_ACTIONS") != "true" or
             os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or
             os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or
             os.environ.get("GITHUB_HEAD_REF") != "feature/ltm2-g41-fictional-pair-marker"):
         raise SystemExit(64)
     work = Path(sys.argv[3])
     try:
-        cycle(sys.argv[1], sys.argv[2], work, verify_restart=len(sys.argv) == 5)
+        cycle(sys.argv[1], sys.argv[2], work, verify_restart=len(sys.argv) == 5, paired=sys.argv[4:] == ["--paired-full"])
     except Exception as error:
         phase = "after-upgrade" if (work / "passkey-before").exists() else "before-upgrade"
         raise SystemExit(f"Fictional Supervisor passkey test failed in {phase}: {type(error).__name__}.") from None

@@ -37,6 +37,7 @@ from .sync_identity import journal_peer
 from . import sync_directory
 from .contract_version import directory, fixture_contract, V2
 
+HAOS_PAIRED_FICTIONAL_SLOT = Path("/data/ltm2-private-home/paired-fictional-beta")
 _ZERO = "0"*64
 _STATE = ("desktop_id","portal_id","epoch_id","desktop_stream","portal_stream",
           "watermark","revision","commit_id","journal_head","witness_key_sha256")
@@ -197,14 +198,27 @@ class SyntheticInbox:
     original proof window. No source or proof is deserialized from a request.
     """
     def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls,
-                 synthetic_ib_enabled=False, fixture_marker=None):
+                 synthetic_ib_enabled=False, fixture_marker=None, haos_fictional_slot=False):
         self.path = Path(path)
-        # persistent_store and any normal product profile cannot opt in.
-        require(os.name == "posix" and self.path.name == DB_NAME
-                and self.path.parent.parent == Path("/tmp").resolve()
-                and self.path.parent.name.startswith("ltm-portal-b08-")
+        require(type(haos_fictional_slot) is bool
+                and os.name == "posix" and self.path.name == DB_NAME
                 and type(registry) is PairingRegistry and registry.path == self.path
                 and type(binding) is Binding)
+        if haos_fictional_slot:
+            # Nothing from HTTP or Supervisor options can select this path.
+            # Only the versioned internal bridge may call it, and only for
+            # an already provisioned V2 candidate owned by this app.
+            require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+                    and self.path.parent == HAOS_PAIRED_FICTIONAL_SLOT
+                    and binding.contract_version == V2)
+            _check_files(self.path, startup=True)
+            _existing_header(self.path)
+            _private(self.path.with_name(".d21-guard.json"))
+            require(not os.path.lexists(self.path.with_name(".d21-pending.json")))
+        else:
+            require(self.path.parent.parent == Path("/tmp").resolve()
+                    and self.path.parent.name.startswith("ltm-portal-b08-"))
+        self._haos_fictional_slot = haos_fictional_slot
         self.registry, self.binding = registry,binding.checked()
         self.credential_id = uuid(credential_id)
         self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
@@ -261,6 +275,7 @@ class SyntheticInbox:
 
     def provision(self):
         """Explicit one-time empty-history fixture ceremony; never recover."""
+        require(not self._haos_fictional_slot)
         with _slot_lock(self.path.parent), self._db() as db:
             require(not os.path.lexists(self.guard) and not os.path.lexists(self.pending))
             self.registry._require_root(db)
@@ -389,6 +404,8 @@ class SyntheticInbox:
         require(self.clock() < deadline)
 
     def _independent_fixture_marker(self, op, commit_id, mark):
+        if self._haos_fictional_slot:
+            require(self._fixture_marker is not None)
         if self._fixture_marker is not None:
             # Give the fixture transport a copy, never access to the DB/writer.
             require(self._fixture_marker(op, commit_id, json.loads(_pack(mark))) is True)
@@ -584,7 +601,7 @@ class SyntheticInbox:
         Only the closed action API crosses this private boundary. This does
         not accept SQL callbacks or borrow a caller's database transaction.
         """
-        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list","ib_display")
         require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain")
                 or (operation in ("group_status","group_mine","congregation_statistics")
                     and self.binding.contract_version == V2 and connection is not None)
@@ -727,7 +744,7 @@ class SyntheticInbox:
         require_domain(db)
         main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
         require(Path(main) == self.path)
-        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list","ib_display")
         accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
         api = self._api(db,accounts,source,
             material=operation in ("detail","s12","retain","return","physical_retain"))
@@ -746,6 +763,9 @@ class SyntheticInbox:
                 physical=operation=="physical_retain",final_checks=checks)
         elif operation == "ib_list":
             result = api.list_entries(policy,session,evidence,final_checks=checks)
+        elif operation == "ib_display":
+            require(self._haos_fictional_slot and self._synthetic_ib_enabled)
+            result = api.display_entries(policy,session,evidence,final_checks=checks)
         elif ib_operation:
             require(evidence is not None and evidence.operation == operation)
             handler = api.case_status if operation == "ib.cases" else api.submit

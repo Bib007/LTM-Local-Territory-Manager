@@ -62,12 +62,45 @@ def _owned_origin(*, enabled=False, bundle, certificate, key, ca_bundle, runtime
 
 
 def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory, beta_config=None):
-    # The normal beta launcher never activates the private bridge.
+    # Normal beta launch keeps its existing behavior. Only the exact HAOS
+    # candidate and its operator-owned files can mount live fictional views.
+    leases = view = None
+    if (enabled is True and beta_config == Path("/config/public-beta")
+            and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+            and os.path.lexists("/config/fictional-peer/haos-sync.json")):
+        from portal.haos_browser_lease import HAOSBrowserLease
+        from portal.paired_beta_read import PairedBetaRequestView
+
+        leases = HAOSBrowserLease()
+        view = PairedBetaRequestView(leases.provide, fictional_ib_display=True)
     with _owned_origin(enabled=enabled, bundle=bundle, certificate=certificate, key=key,
-                       ca_bundle=ca_bundle, runtime_directory=runtime_directory, beta_config=beta_config) as (server, listener):
-        server.run(sockets=[listener])
-        if not server.started:
-            raise OSError("Fictional beta listener did not start")
+                       ca_bundle=ca_bundle, runtime_directory=runtime_directory, beta_config=beta_config,
+                       paired_read=view, paired_actions=view is not None) as (server, listener):
+        with ExitStack() as lifetime:
+            if leases is not None:
+                from threading import Event, Thread
+                from portal.access_policy import AccessDenied
+                from scripts.ltm2_haos_paired_receiver import serve
+
+                stop = Event()
+
+                def receiver():
+                    try:
+                        serve(stop, leases=leases)
+                    except (AccessDenied, OSError, ValueError, TypeError, KeyError):
+                        print("Fictional paired Portal admission is unavailable.", file=sys.stderr)
+
+                worker = Thread(target=receiver, daemon=True)
+                worker.start()
+
+                def finish():
+                    stop.set()
+                    worker.join(timeout=12)
+
+                lifetime.callback(finish)
+            server.run(sockets=[listener])
+            if not server.started:
+                raise OSError("Fictional beta listener did not start")
 
 
 def main():

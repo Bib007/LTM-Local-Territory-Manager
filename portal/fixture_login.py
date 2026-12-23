@@ -68,8 +68,8 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
     if type(paired_actions) is not bool or (paired_actions and paired_read is None):
         raise ValueError("An explicit guarded fictional action view is required")
     if paired_read is not None:
-        from .paired_beta_read import PairedBetaRead
-        if type(paired_read) is not PairedBetaRead or beta_config is None:
+        from .paired_beta_read import PairedBetaRead, PairedBetaRequestView
+        if type(paired_read) not in (PairedBetaRead, PairedBetaRequestView) or beta_config is None:
             raise ValueError("A guarded paired read requires the owned beta login")
     if existing_beta_login and (beta_config is None or not paired_actions):
         raise ValueError("An existing login is only required by the paired Beta origin")
@@ -194,6 +194,8 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
         if intent is not None:
             intent._attach(transport)
             transport._paired_beta_intent = intent
+        if paired_read is not None and type(paired_read) is PairedBetaRequestView:
+            transport._paired_beta_request_view = paired_read
         enrolled = beta_config is not None and db.execute("SELECT 1 FROM b12_credentials LIMIT 1").fetchone()
         pending = previous and previous[2] is not None and issued < previous[1]
         invitation = None if enrolled or pending else invitations.issue(decision)

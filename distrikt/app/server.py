@@ -71,6 +71,7 @@ class Server(ThreadingHTTPServer):
         self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
         self.portal_probe_lock=threading.Lock()
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
+        self.fictional_haos_sync=None  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()
@@ -130,6 +131,8 @@ class Server(ThreadingHTTPServer):
             result=self.store.state()
             result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links(),address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
+            if self.fictional_haos_sync is not None:
+                result['fictional_haos_sync']=self.fictional_haos_sync.public_status()
             from offline_basemap import status as offline_status
             result['offline_basemap']=offline_status(self.store.root,(self.store.main_boundary() or {}).get('points',[]))
             if self.profiles.enabled:
@@ -251,6 +254,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         parsed=urlsplit(self.path);path=parsed.path;q=parse_qs(parsed.query)
         public=path in ('/','/login.js','/style.css','/theme.js','/theme.css','/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg','/apple-touch-icon.png','/api/ping')
         if not self.allowed(public=public):return
+        if (self.server.fictional_haos_sync is not None and path.startswith('/api/')
+                and path not in ('/api/state','/api/geo','/api/map','/api/update-check')):
+            return self.send({'error':'Handlingen er ikke tilgængelig i den fiktive prøve.'},status=403)
         try:
             if self.profile_get(path):return
             if path=='/offline-map-tile.svg':
@@ -347,7 +353,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 with self.server.store.lock:
                     return self.send(view(self.server.store,self.server.accounts,self.profile_user))
             if path=='/api/state':
-                self.server.store.purge_expired()
+                if self.server.fictional_haos_sync is None:
+                    self.server.store.purge_expired()
                 return self.send(self.server.app_state(self.profile_token()))
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
@@ -444,6 +451,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send({'ok':True},headers={'Set-Cookie':self.server.access.cookie_name+'='+session+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'})
             except (ValueError,TypeError,AttributeError):return self.send({'error':'Forkert adgangskode eller for mange forsøg. Vent fem minutter efter gentagne forsøg.'},status=401)
         if not self.allowed(token=True):return
+        if self.server.fictional_haos_sync is not None:
+            if self.path not in ('/api/portal/fictional-haos-transfer','/api/logout'):
+                return self.send({'error':'Den fiktive arbejdsprofil kan kun sende og modtage testkort.'},status=403)
         if self.path=='/api/restore/preview':
             try:
                 if self.headers.get('Content-Type')!='application/zip':raise ValueError('Vælg en ZIP-sikkerhedskopi.')
@@ -455,6 +465,17 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not 0<length<=16000000:raise ValueError('Forespørgslen er for stor eller tom.')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
+            if self.path=='/api/portal/fictional-haos-transfer':
+                runtime=self.server.fictional_haos_sync
+                if runtime is None or not self.server.access or self.server.profiles.enabled:
+                    return self.send({'error':'Den fiktive prøve er ikke aktiv.'},status=404)
+                if data.keys()!={'action'} or data['action'] not in ('offer','return'):
+                    return self.send({'error':'Ugyldig handling.'},status=400)
+                try:
+                    state=runtime.run(data['action'])
+                except (PermissionError,ValueError,OSError,RuntimeError):
+                    return self.send({'error':'Portal bekræftede ikke overførslen. Ingen ny aflevering er bekræftet.'},status=409)
+                return self.send({'ok':True,'state':state})
             if self.path=='/api/portal/connection-test':
                 return self.prepare_portal_probe(data)
             if self.path=='/api/portal/fixture-proposal-decision':

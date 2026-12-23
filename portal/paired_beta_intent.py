@@ -7,7 +7,7 @@ from .access_policy import Session, require, uuid
 from .card_delivery import ProtectedCardDelivery
 from .content_transport import ContentTransport, ProtectedResult, Route, VerifiedEnvelope
 from .contract_version import V1
-from .paired_beta_read import PairedBetaRead
+from .paired_beta_read import PairedBetaRead, PairedBetaRequestView
 from .reservations import Reservations
 from .session_security import Request
 
@@ -23,11 +23,16 @@ class PairedBetaIntentAdmission:
     login process restart. A separate verified dispatcher is still needed.
     """
     def __init__(self, view, db, *, login_instance, login_epoch, origin, clock):
-        require(type(view) is PairedBetaRead and not db.in_transaction)
-        self._view, self._db = view, db
+        require(type(view) in (PairedBetaRead, PairedBetaRequestView) and not db.in_transaction)
+        self._view_binding, self._db = view, db
         self._login_instance, self._login_epoch = uuid(login_instance), uuid(login_epoch)
         self._origin, self._clock = origin, clock
         self._transport = None
+
+    @property
+    def _view(self):
+        binding = self._view_binding
+        return binding.current() if type(binding) is PairedBetaRequestView else binding
 
     def _prepare(self):
         # Passkey setup configures SQLite TEMP storage and can clear earlier

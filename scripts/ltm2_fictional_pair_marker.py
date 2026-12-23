@@ -8,6 +8,7 @@ from pathlib import Path
 import selectors
 import subprocess
 from threading import RLock
+from time import monotonic
 from uuid import UUID
 
 from portal.access_policy import require
@@ -86,8 +87,84 @@ def resume_haos_beta_marker(client, *, desktop, portal):
     from portal.beta_data_version import BetaDataVersion
 
     require(type(client) is BetaDataVersion)
-    marker = PairMarker(client)
+    marker = PairMarker(client, writer_role=client.role)
     marker.resume(desktop, portal)
+    return marker
+
+
+_HAOS_ROLE_PRIVATE_CONFIG = {
+    "desktop": Path("/data/ltm2-data-version-desktop"),
+    "portal": Path("/config/ltm2-data-version-portal"),
+}
+
+
+def resume_configured_haos_beta_marker(role, *, desktop, portal):
+    """Compose the version guard for an already authenticated fictional pair.
+
+    Runtime code must supply the actual locked journal snapshots, not fields
+    from a request or HELLO. This is intentionally not called at app startup:
+    contact alone never warrants trusting a backup or enabling writes.
+    """
+    from portal.beta_data_version import BetaDataVersion
+
+    require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+            and role in _HAOS_ROLE_PRIVATE_CONFIG)
+    client = BetaDataVersion.from_haos_file(_HAOS_ROLE_PRIVATE_CONFIG[role], role=role)
+    require(client is not None)
+    return resume_haos_beta_marker(client, desktop=desktop, portal=portal)
+
+
+def negotiate_haos_beta_marker(role, connection, *, local_journal, authorize):
+    """Compare two live private app journals on the existing authenticated channel.
+
+    Run immediately before an A05 operation, under the calling app's writer
+    guard. The peer sends only its revision and digest, not a document,
+    credential, file, card, or approval. Both apps must independently verify
+    the exact pair; a matched marker never authorizes other operations.
+    """
+    from portal.beta_data_version import BetaDataVersion, _pointer as valid_pointer
+
+    require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+            and role in _HAOS_ROLE_PRIVATE_CONFIG)
+    client = BetaDataVersion.from_haos_file(_HAOS_ROLE_PRIVATE_CONFIG[role], role=role)
+    require(client is not None)
+    other = "portal" if role == "desktop" else "desktop"
+    authorize()
+    own = _pointer(role, local_journal())
+    require(valid_pointer(own))
+    payload = _pack({"purpose": "haos-beta-data-version", "side": role, "pointer": own})
+    prefix = b"LTMG41\x01"
+    deadline = monotonic() + 2
+
+    def read_exact(count):
+        result = bytearray()
+        while len(result) < count:
+            remaining = deadline - monotonic()
+            require(remaining > 0)
+            connection.settimeout(remaining)
+            part = connection.recv(count - len(result))
+            require(part)
+            result.extend(part)
+        return bytes(result)
+
+    connection.settimeout(deadline - monotonic())
+    connection.sendall(prefix + len(payload).to_bytes(2, "big") + payload)
+    require(read_exact(len(prefix)) == prefix)
+    size = int.from_bytes(read_exact(2), "big")
+    require(0 < size <= 256)
+    frame = read_exact(size)
+    peer = json.loads(frame)
+    require(type(peer) is dict and _pack(peer) == frame
+            and peer.keys() == {"purpose", "side", "pointer"}
+            and peer["purpose"] == "haos-beta-data-version" and peer["side"] == other
+            and valid_pointer(peer["pointer"]))
+    authorize()
+    require(_pointer(role, local_journal()) == own)
+    marker = PairMarker(client, writer_role=role)
+    marker.resume_observed_pointers({role: own, other: peer["pointer"]})
+    # Cloud verification must not extend or replace the live paired session.
+    authorize()
+    require(_pointer(role, local_journal()) == own)
     return marker
 
 
@@ -112,8 +189,10 @@ class DesktopPipeMarker:
 
 
 class PairMarker:
-    def __init__(self, send):
+    def __init__(self, send, *, writer_role=None):
+        require(writer_role in (None, "desktop", "portal"))
         self._send = send
+        self._writer_role = writer_role
         self._lock = RLock()
         self._pair = None
         self._held = None
@@ -141,6 +220,18 @@ class PairMarker:
         """Reopen only a witnessed exact pair. Never reset or recover a held write."""
         self._bind("verify", desktop, portal)
 
+    def resume_observed_pointers(self, pair):
+        """Verify pointers obtained on the authenticated internal HAOS transport."""
+        from portal.beta_data_version import _pointer as valid_pointer
+
+        with self._lock:
+            require(self._writer_role is not None and self._pair is None and not self._denied)
+            require(type(pair) is dict and pair.keys() == frozenset(("desktop", "portal"))
+                    and all(valid_pointer(v) for v in pair.values()))
+            pair = {side: value.copy() for side, value in pair.items()}
+            self._checked("verify", pair)
+            self._pair = pair
+
     @contextmanager
     def desktop_offer(self, state):
         """Freeze Desktop writes, without trapping the Portal HTTP worker on our lock."""
@@ -164,6 +255,9 @@ class PairMarker:
         def call(op, commit_id, state):
             with self._lock:
                 require(self._pair is not None and not self._denied)
+                # Each cloud credential belongs to one app. Reject another
+                # app's writes before touching the local marker or the network.
+                require(op == "verify" or self._writer_role in (None, side))
                 # The offer owns the Desktop generation until the browser /
                 # Portal worker is finished. Only that side's mutations are barred.
                 require(self._desktop_offer is None or side != "desktop" or op == "verify")
