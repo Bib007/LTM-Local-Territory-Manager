@@ -222,10 +222,12 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
-                if (not rehearsal and paired_connection
-                        and (Path("/config/fictional-peer") / "peer.json").is_file()):
+                capsule = (Path("/data/ltm2-private-home/ci-fictional-peer")
+                           if paired_connection and (Path(__file__).resolve().parents[2] / "ci-local-peer").is_file()
+                           else Path("/config/fictional-peer"))
+                if not rehearsal and paired_connection and (capsule / "peer.json").is_file():
                     peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
-                        "--private-fictional", "--existing-channel", "portal-service", "/config/fictional-peer"],
+                        "--private-fictional", "--existing-channel", "portal-service", str(capsule)],
                         stdin=subprocess.DEVNULL)
                 yield
             finally:

@@ -653,6 +653,42 @@ PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_super
 [[ $(desktop_digest) == "$upgraded_before_restart" ]]
 [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
 
+# Now exercise the normal services' own contact hooks, not an exec-launched
+# listener. Trust is confined to separate fictional capsules inside each app's
+# existing test volume, never the upgraded profile or Portal projection.
+install_test_capsule() {
+  local role=$1 container=$2 uid=$3 dest=$4
+  case "$role:$uid:$dest" in
+    portal:10001:/data/ltm2-private-home/ci-fictional-peer|desktop:10002:/data/ltm-desktop-peer-fictional-beta1) ;;
+    *) return 64 ;;
+  esac
+  docker exec "$name" tar -C "$peer_root/$role" -cf - . |
+    docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" sh -ec '
+      umask 077
+      test ! -e "$1" && test ! -L "$1"
+      mkdir -m 700 "$1"
+      tar --no-same-owner -xf - -C "$1"
+    ' sh "$dest"
+}
+install_test_capsule portal "$portal_container" 10001 /data/ltm2-private-home/ci-fictional-peer
+# The Desktop container is stopped. Copy only the allowlisted capsule into
+# the already validated synthetic app volume; preserve its other files.
+docker exec "$name" bash -euo pipefail -c '
+  target=$1/ltm-desktop-peer-fictional-beta1
+  [[ ! -e $target && ! -L $target ]]
+  cp -a -- "$2/desktop" "$target"
+  chown -R 10002:10002 "$target"
+' bash "$desktop_volume" "$peer_root"
+portal_registry_before="$(docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
+  sha256sum /data/ltm2-private-home/ci-fictional-peer/portal.sqlite3)"
+app=local_ltm_portal_fixture_preview
+ha apps restart "$app"
+require_portal_home
+require_app_state 0.1.6
+portal_container=$nested_app
+[[ $(docker exec "$name" docker exec --user 10001:10001 "$portal_container" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+app=local_distrikt_beta
+
 # Finally exercise a new Supervisor start of the actual CI app. Sign only
 # the unmodified snapshot observed before this start, not a supplied hash.
 # The separate read-only worker above used its own distinguished snapshot.
@@ -699,3 +735,16 @@ require_app_state 2.0.0-beta.1
 docker exec "$name" docker logs "$nested_app" 2>&1 | grep -Fxq 'fictional_ci_restart_authorized'
 docker exec "$name" bash -ec 'cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"' bash "$desktop_volume"
 echo 'Actual Supervisor restart succeeded using fresh independent authorization; the existing fictional login file was retained.'
+
+runtime_contact() {
+  docker exec "$name" docker logs "$nested_app" 2>&1 |
+    grep -Fx 'fictional_beta10_peer_contact_seen' >/dev/null
+}
+if ! wait_for 25 runtime_contact; then
+  echo 'The actual Desktop runtime did not observe its authenticated Portal peer.' >&2
+  report_app_startup
+  exit 1
+fi
+[[ $(docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
+  sha256sum /data/ltm2-private-home/ci-fictional-peer/portal.sqlite3) == "$portal_registry_before" ]]
+echo 'Normal Supervisor app lifecycles established authenticated fictional contact; Portal registry unchanged and no live synchronization enabled.'
