@@ -245,6 +245,17 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
                 ["docker", "exec", outer, "docker", "exec", "--user", "10002:10002",
                  app_name, "python3", "-c", DESKTOP_REQUEST, phase],
                 capture_output=True, timeout=35)
+            if result.returncode:
+                # The fixture contains synthetic data, but log only traceback
+                # locations and exception class, never response bodies or tokens.
+                stderr = result.stderr.decode("utf-8", errors="replace")
+                for line in stderr.splitlines():
+                    frame = re.fullmatch(r'\s*File "([^"/]{1,60})", line ([0-9]+)(?:, in [a-zA-Z0-9_<>]+)?', line)
+                    kind = re.fullmatch(r'([A-Za-z][A-Za-z0-9_.]*(?:Error|Exception))(?::.*)?', line)
+                    if frame:
+                        print("Desktop fixture frame: " + frame.group(1) + ":" + frame.group(2), flush=True)
+                    elif kind:
+                        print("Desktop fixture exception: " + kind.group(1), flush=True)
             require(result.returncode == 0, "Desktop " + phase + " did not complete")
             return json.loads(result.stdout)
 
