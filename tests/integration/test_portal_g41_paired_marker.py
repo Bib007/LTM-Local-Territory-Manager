@@ -1035,3 +1035,41 @@ class SupervisorColdRestartWitnessTests(unittest.TestCase):
         migration = BootChallenge("2" * 40, "isolated-run-42", current)
         with self.assertRaises(InvalidSignature):
             migration.authorize(key.public_key(), signature, current_state=current)
+
+    def test_fresh_restart_worker_accepts_only_an_external_witness_response(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from haos_cold_restart_proof import DOMAIN, BootChallenge
+
+        old_sqlite = self.database.read_bytes()
+        _, current = self.checkpoint()
+        key = Ed25519PrivateKey.generate()
+        expected = BootChallenge("2" * 40, "isolated-run-99", current)
+        helper = Path(__file__).with_name("haos_cold_restart_proof.py")
+
+        def trial(*, available):
+            with subprocess.Popen([sys.executable, "-P", str(helper), str(self.desktop),
+                                   expected.candidate, expected.run, key.public_key().public_bytes_raw().hex()],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True) as worker, selectors.DefaultSelector() as selector:
+                selector.register(worker.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(5), "No challenge from the cold restart worker")
+                raw = bytes.fromhex(worker.stdout.readline(2048))
+                self.assertTrue(raw.startswith(DOMAIN))
+                message = json.loads(raw[len(DOMAIN):])
+                nonce = message["nonce"]
+                expected.nonce = nonce
+                response = ""
+                # Never sign the message supplied by the worker unless it is
+                # identical to the expected independent stopped inventory.
+                if available and raw == expected.message():
+                    with self.marker() as marker:
+                        marker.resume(current, self.portal_state)
+                        response = key.sign(expected.message()).hex() + "\n"
+                out, err = worker.communicate(input=response, timeout=5)
+                return worker.returncode, out, err
+
+        self.assertEqual(trial(available=True), (0, "verified stopped fictional profile\n", ""))
+        self.assertEqual(trial(available=False), (2, "", ""))
+        self.database.write_bytes(old_sqlite)
+        self.assertEqual(trial(available=True), (2, "", ""))
+        self.assertEqual(self.database.read_bytes(), old_sqlite)

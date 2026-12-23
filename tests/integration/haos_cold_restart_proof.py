@@ -51,3 +51,37 @@ def witness_boot(challenge, *, marker, signer, desktop_state, portal_state):
     require(challenge._profile == _pack(stopped))
     marker.resume(stopped, deepcopy(portal_state))
     return signer.sign(payload)
+
+
+def cold_restart_worker():
+    """Observe a stopped fictional copy in a fresh process, without opening Store."""
+    import sys
+    from pathlib import Path
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from haos_supervisor_desktop_rollback import inventory
+    from portal.access_policy import AccessDenied
+
+    profile, candidate, run, public_key = sys.argv[1:]
+    profile = Path(profile)
+    require(profile.is_absolute())
+    verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
+
+    def observe():
+        return {"guard_revision": 2, "profile": "fictional-cold-restart", "files": inventory(profile)}
+
+    boot = BootChallenge(candidate, run, observe())
+    print(boot.message().hex(), flush=True)
+    response = sys.stdin.readline(132)
+    if not re.fullmatch(r"[a-f0-9]{128}\n", response):
+        return 2
+    try:
+        boot.authorize(verifier, bytes.fromhex(response), current_state=observe())
+    except (AccessDenied, InvalidSignature):
+        return 2
+    print("verified stopped fictional profile", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cold_restart_worker())
