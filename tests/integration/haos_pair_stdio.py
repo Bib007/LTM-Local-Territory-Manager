@@ -118,25 +118,41 @@ class InstalledPairWitness:
         if type(data) is not dict or set(data) != {"op", "commit_id", "state"}:
             raise ValueError("Invalid fixture marker fields")
         op, commit, state = data["op"], data["commit_id"], data["state"]
+        pair = {**self._pair, sender: self._pointer(sender, state)}
+        request = {"op": op, "pair": pair}
+        if op in ("prepare", "finish"):
+            from uuid import UUID
+            request.update(side=sender, ticket=UUID(commit).hex)
+        elif commit is not None:
+            raise ValueError("Unexpected witness commit identifier")
+        return self.pointers(sender, request)
+
+    def pointers(self, sender, request):
+        if sender not in ("desktop", "portal") or type(request) is not dict:
+            raise ValueError("Invalid fixture marker peer")
+        op, pair = request.get("op"), request.get("pair")
+        if type(pair) is not dict or set(pair) != {"desktop", "portal"}:
+            raise ValueError("Invalid fixture marker pair")
+        other = "portal" if sender == "desktop" else "desktop"
+        if pair[other] != self._pair[other]:
+            raise ValueError("An app cannot change the other app's pointer")
         if self._frozen and sender == "desktop" and op != "verify":
             raise ValueError("The Desktop generation is frozen for the active offer")
-        pointer = self._pointer(sender, state)
-        pair = {**self._pair, sender: pointer}
-        if op == "verify" and commit is None and self._held is None and pair == self._pair:
-            self._apply({"op": op, "pair": pair})
-        elif op in ("prepare", "finish"):
-            from uuid import UUID
-
-            ticket = UUID(commit).hex
+        if op == "verify" and set(request) == {"op", "pair"} and self._held is None and pair == self._pair:
+            self._apply(request)
+        elif op in ("prepare", "finish") and set(request) == {"op", "pair", "side", "ticket"}:
+            if request["side"] != sender:
+                raise ValueError("Wrong writer for this control channel")
+            ticket = request["ticket"]
             if op == "prepare":
                 if self._held is not None or pair != self._pair:
                     raise ValueError("Unexpected marker preparation")
-                self._apply({"op": op, "pair": pair, "side": sender, "ticket": ticket})
+                self._apply(request)
                 self._held = (sender, ticket)
             else:
                 if self._held != (sender, ticket):
                     raise ValueError("The requested marker is not held by this app")
-                self._apply({"op": op, "pair": pair, "side": sender, "ticket": ticket})
+                self._apply(request)
                 self._held = None
                 self._pair = pair
         else:

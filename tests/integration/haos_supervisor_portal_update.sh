@@ -748,3 +748,18 @@ fi
 [[ $(docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
   sha256sum /data/ltm2-private-home/ci-fictional-peer/portal.sqlite3) == "$portal_registry_before" ]]
 echo 'Normal Supervisor app lifecycles established authenticated fictional contact; Portal registry unchanged and no live synchronization enabled.'
+
+# Run the installed application handlers as their service users in the two
+# still-running containers, with a separate witness owned by the outer runner.
+for role in desktop portal; do
+  if [[ $role == desktop ]]; then container=$nested_app; uid=10002; else container=$portal_container; uid=10001; fi
+  docker exec "$name" docker exec --user "$uid:$uid" "$container" mkdir -m 755 /tmp/ltm-offer-tools
+  for fixture in haos_supervisor_first_offer.py haos_pair_stdio.py; do
+    docker cp "tests/integration/$fixture" "$name:$restart_work/tools/$fixture"
+    docker exec "$name" docker cp "$restart_work/tools/$fixture" "$container:/tmp/ltm-offer-tools/$fixture"
+  done
+done
+PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_first_offer.py \
+  coordinate "$name" "$nested_app" "$portal_container"
+desktop_ping
+require_app_state 2.0.0-beta.1
