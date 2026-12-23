@@ -43,6 +43,7 @@ def main(args=None):
     actions = parser.add_subparsers(dest="command", required=True)
     actions.add_parser("initialize-accounts")
     actions.add_parser("initialize-login-keys")
+    actions.add_parser("prepare-first-login")
     actions.add_parser("initialize-desktop")
     actions.add_parser("initialize-desktop-approvals")
     peer = actions.add_parser("initialize-peer")
@@ -85,6 +86,11 @@ def main(args=None):
             initialize_peer(registry, request.admin_key)
         else:
             accounts = HAOSAccountStore(registry)
+            if request.command == "prepare-first-login":
+                from .haos_login_keys import prepare_first_login
+                prepare_first_login(accounts)
+                print("Kontolager og servicenøgler er klar. Ingen forkynderkonto eller adgangsnøgle er oprettet.")
+                return 0
             if request.command == "initialize-login-keys":
                 from .haos_login_keys import initialize_keys
                 initialize_keys(accounts)

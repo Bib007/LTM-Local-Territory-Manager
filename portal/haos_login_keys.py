@@ -11,10 +11,12 @@ from .storage import _private
 KEYS = "beta-service-keys.json"
 
 
-def initialize_keys(store):
+def initialize_keys(store, *, require_empty=False):
     """Explicit local setup; never silently replace an existing key pair."""
     require(type(store) is HAOSAccountStore)
-    with store.open():
+    with store.open() as db:
+        if require_empty:
+            require(db.execute("SELECT 1 FROM accounts LIMIT 1").fetchone() is None)
         path = store.folder / KEYS
         if os.path.lexists(path):
             raise FileExistsError(path)
@@ -30,6 +32,22 @@ def initialize_keys(store):
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+def prepare_first_login(store):
+    """Prepare a fresh account slot and service keys without replacing either.
+
+    An occupied slot must open successfully as the owned account store;
+    an existing malformed key file is an error, never a request to reset it.
+    Later runs may reuse existing material, but create no user credentials.
+    """
+    require(type(store) is HAOSAccountStore)
+    if not os.path.lexists(store.folder):
+        store.initialize()
+    if not os.path.lexists(store.folder / KEYS):
+        initialize_keys(store, require_empty=True)
+    with store.open():
+        load_keys(store)
 
 
 def load_keys(store):

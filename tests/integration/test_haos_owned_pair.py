@@ -152,8 +152,19 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         (old / "marker").write_text("fictional old slot")
         accounts = HAOSAccountStore(reopened)
         with redirect_stdout(StringIO()) as success:
-            self.assertEqual(setup(["initialize-accounts"]), 0)
-        self.assertIn("tom", success.getvalue())
+            self.assertEqual(setup(["prepare-first-login"]), 0)
+        self.assertIn("Ingen forkynderkonto", success.getvalue())
+        from portal.haos_login_keys import KEYS
+        key_path = accounts.folder / KEYS
+        initial_keys = key_path.read_bytes()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(setup(["prepare-first-login"]), 0)
+        self.assertEqual(initial_keys, key_path.read_bytes())
+        key_path.write_bytes(b"fictional malformed service keys")
+        with redirect_stderr(StringIO()):
+            self.assertEqual(setup(["prepare-first-login"]), 2)
+        self.assertEqual(key_path.read_bytes(), b"fictional malformed service keys")
+        key_path.unlink()  # Fixture only. The operator command cannot do this.
         with redirect_stderr(StringIO()) as refused:
             self.assertEqual(setup(["initialize-accounts"]), 2)
         self.assertIn("Ingen nulstilling", refused.getvalue())
@@ -252,6 +263,11 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                         (fresh.account_id,)).fetchall(), [("publisher",new_publisher.group_id)])
             self.assertEqual(db.execute("SELECT label FROM publishers WHERE publisher_id=?",
                                         (fresh.publisher_id,)).fetchall(), [("",)])
+
+        # First-run setup cannot manufacture replacement keys for an account store.
+        with redirect_stderr(StringIO()):
+            self.assertEqual(setup(["prepare-first-login"]), 2)
+        self.assertFalse(key_path.exists())
 
         from portal.haos_login_keys import load_keys
         with self.assertRaises(FileNotFoundError):

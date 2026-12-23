@@ -5,6 +5,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+
+from portal.haos_pair_cli import line_input
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -70,6 +73,42 @@ with r._transaction() as db:
             raise ValueError("The apps do not hold the same paired credential.")
         return desktop
 
+    def check_transport():
+        # This test uses the local Store DNS names. Production keeps its
+        # fixed Store aliases. The installed transport still resolves and
+        # validates both internal addresses and checks the actual app certs.
+        aliases_code = """
+from portal import haos_peer_transport as transport
+transport.DESKTOP_APP = 'local_distrikt_beta'
+transport.PORTAL_APP = 'local_ltm_portal_fixture_preview'
+"""
+        listen = aliases_code + """
+import select
+import sys
+with transport.portal_transport_service():
+    print('{"ready":true}', flush=True)
+    if select.select([sys.stdin], [], [], 20)[0]:
+        sys.stdin.buffer.read(1)
+"""
+        portal_cmd = command(PORT, UIDS[PORT], "python3", "-c", listen)
+        with subprocess.Popen(portal_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as child:
+            try:
+                if line_input(child.stdout, time.time()+10) != {"ready": True}:
+                    raise ValueError("The installed Portal listener was not ready.")
+                result = call(DESK, "python3", "-c", aliases_code +
+                    "\nprint(transport.probe_portal_transport())")
+                if result.strip() != b"verified":
+                    raise ValueError("The installed paired apps did not confirm the private connection.")
+            finally:
+                child.stdin.close()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        print("Installed Desktop and Portal confirmed the private paired connection after restart.", flush=True)
+
     if phase == "enroll":
         with tempfile.TemporaryDirectory(dir=state) as directory:
             tmp = Path(directory)
@@ -114,6 +153,7 @@ with r._transaction() as db:
         if registrations() != (state / "supervisor-pair-confirmation").read_bytes():
             raise ValueError("The existing pairing did not survive restart.")
         print("Both installed app registries retained the exact same pairing after restart.", flush=True)
+        check_transport()
     else:
         raise ValueError("Unknown pairing test phase.")
 
