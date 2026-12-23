@@ -59,6 +59,20 @@ if [[ -n $fresh_profile ]]; then
 fi
 wanted="$(jq -er .version "$stage/config.json")"
 [[ $wanted == 0.1.6 && $(basename "$stage") == "$slug" ]]
+stage_fresh_desktop() {
+  desktop_stage="$(
+    umask 022
+    python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --fresh-fictional-profile \
+      --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
+  )/distrikt"
+  [[ -f "$desktop_stage/fresh-fictional-profile" && ! -e "$desktop_stage/ci-restart.json" ]]
+  [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+  grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
+}
+if [[ -n $paired_full ]]; then
+  stage_fresh_desktop
+  fixture="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage")"
+fi
 outer_id="$(docker info --format '{{.ID}}')"
 docker pull "$image"
 # Only official software is privileged, on a fresh hosted Linux VM. No host
@@ -146,6 +160,9 @@ if ! wait_for 360 ready; then
   exit 1
 fi
 echo 'Official isolated Supervisor ready (not a physical HAOS system).'
+if [[ -n $paired_full ]]; then
+  paired_witness_start "$name" "$temp" "$outer_id"
+fi
 reload_test_store
 if ! wait_for 45 store_offers "$app" 0.1.4; then
   echo 'The local Store did not offer the exact historical Portal build.' >&2
@@ -318,15 +335,8 @@ if grep -Eq '^webui:|private_pc_browser:' "$desktop_stage/config.yaml"; then
   echo 'Unexpected LAN option in loopback-only Supervisor fixture.' >&2
   exit 1
 fi
-else
-desktop_stage="$(
-  umask 022
-  python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --fresh-fictional-profile \
-    --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
-)/distrikt"
-[[ -f "$desktop_stage/fresh-fictional-profile" && ! -e "$desktop_stage/ci-restart.json" ]]
-[[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
-grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
+elif [[ -z $paired_full ]]; then
+  stage_fresh_desktop
 fi
 slug=distrikt
 app=local_distrikt_beta
@@ -402,8 +412,6 @@ if [[ -n $fresh_profile ]]; then
   ' bash "$stable_canary"
   stable_before="$(docker exec "$name" sha256sum "$stable_canary")"
   if [[ -n $paired_full ]]; then
-    fixture="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage")"
-    paired_witness_start "$name" "$temp" "$outer_id"
     paired_witness_install_inputs "$name" "$fixture" "$desktop_volume" "$portal_data" "$portal_config"
     slug=ltm_portal_fixture_preview
     app=local_$slug

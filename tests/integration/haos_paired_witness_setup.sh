@@ -84,12 +84,17 @@ paired_witness_start() {
   for ((attempt=0; attempt<40; attempt++)); do
     if docker exec "$outer" docker logs ltm-paired-witness 2>&1 |
       grep -Fxq 'Isolated HAOS HTTPS version witness ready.'; then break; fi
+    if [[ $(docker exec "$outer" docker inspect --format '{{.State.Running}}' ltm-paired-witness) != true ]]; then
+      attempt=40
+      break
+    fi
     sleep 1
   done
   if (( attempt == 40 )); then
     echo 'The isolated HTTPS version witness did not start.' >&2
     docker exec "$outer" docker logs --tail 12 ltm-paired-witness 2>&1 |
-      grep -E '^Error:|^TypeError:|^ReferenceError:|^Node.js v' >&2 || true
+      grep -Ei '^[a-zA-Z]*Error[: \[]|^Node.js v|workerd|GLIBC|permission denied|not found|module' |
+      grep -Eiv 'authorization|bearer|cookie|secret|password|token' | cut -c1-260 >&2 || true
     return 1
   fi
   local inputs="$work/paired-witness/inputs/ltm-haos-fictional-inputs"
