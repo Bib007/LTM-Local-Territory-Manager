@@ -41,7 +41,15 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if sys.argv[3] == "pc":
     os.environ["LTM_PRIVATE_PAIR_CANDIDATE"] = "1"
-    module._pc_bind = lambda: "127.0.0.2"
+    from importlib.util import find_spec
+    def select_paired_bind():
+        # Keep the rehearsal isolated from the real LAN, but exercise the
+        # exact -I import dependency of the packaged HAOS launcher.
+        staged = Path(sys.argv[1]).resolve().parent
+        driver = find_spec("scripts.ltm2_haos_peer_bridge")
+        assert driver is not None and Path(driver.origin) == staged / "scripts/ltm2_haos_peer_bridge.py"
+        return "127.0.0.2"
+    module._pc_bind = select_paired_bind
 module.launch(Path(sys.argv[2]), port=0)
 """
 

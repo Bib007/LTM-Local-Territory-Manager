@@ -179,7 +179,17 @@ def verify_ci_restart(root, revision):
         raise ValueError("Incorrect fictional authorization") from None
     print("fictional_ci_restart_authorized", flush=True)
 
+def _paired_import_root():
+    # The shipped launcher uses Python -I, so it never honors PYTHONPATH.
+    # Load only the immutable packaged modules beside this launch file.
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1":
+        root = str(STAGE)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+
+
 def launch(volume, *, port=8788):
+    _paired_import_root()
     revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
     bind, host = pc_listener(volume)
     is_ci_restart = (STAGE / "ci-restart.json").is_file() and not os.path.lexists(volume / RECEIPT)
@@ -194,7 +204,6 @@ def launch(volume, *, port=8788):
     if is_ci_restart:
         inspect(root, folder=True)
         inspect(root / "app.lock")
-        sys.path.append(str(STAGE))
     lock = acquire_lock(root / "app.lock")
     if lock is None:
         raise ValueError("Fictional profile already open")
