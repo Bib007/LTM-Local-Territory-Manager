@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import tempfile
 from unittest import TestCase
@@ -692,3 +693,54 @@ class PrivateBridgeTests(TestCase):
         self.assertIn("Ran 1 test", result.stderr)
         self.assertNotIn("skipped", result.stderr)
         self.assertIn("\nOK", result.stderr)
+
+
+class InstalledPairControlFrameTests(TestCase):
+    def test_isolated_witness_and_offer_channels_cross_a_real_process_boundary(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        from haos_pair_stdio import FixtureFrames
+
+        child = """
+import sys
+from haos_pair_stdio import FixtureFrames
+wire = FixtureFrames(sys.stdin.buffer, sys.stdout.buffer)
+assert wire.request("marker", b"verify-stopped-pair") == b"ok"
+assert wire.request("handoff", b"offer") == b"receipt"
+wire.send("phase", b"done")
+"""
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent))
+        with subprocess.Popen([sys.executable, "-P", "-c", child], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+            wire = FixtureFrames(worker.stdout, worker.stdin)
+            self.assertEqual(wire.read(timeout=5), ("marker", b"verify-stopped-pair"))
+            wire.send("marker", b"ok")
+            self.assertEqual(wire.read(timeout=5), ("handoff", b"offer"))
+            wire.send("handoff", b"receipt")
+            self.assertEqual(wire.read(timeout=5), ("phase", b"done"))
+            self.assertEqual(worker.wait(timeout=5), 0)
+
+    def test_partial_frame_cannot_hold_the_witness_open(self):
+        from haos_pair_stdio import FixtureFrames, FRAME_LIMIT
+
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as sink:
+            wire = FixtureFrames(source, sink)
+            with self.assertRaises(ValueError):
+                wire.send("unexpected", b"data")
+            with self.assertRaises(ValueError):
+                wire.send("handoff", b"x" * FRAME_LIMIT)
+            sink.write(b'["marker","')
+            sink.flush()
+            with self.assertRaises(TimeoutError):
+                wire.read(timeout=0.1)
+
+    def test_idle_reader_cannot_hold_the_sending_process_open(self):
+        from haos_pair_stdio import FixtureFrames, PAYLOAD_LIMIT
+
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as sink:
+            wire = FixtureFrames(source, sink)
+            with self.assertRaises(TimeoutError):
+                wire.send("handoff", b"x" * PAYLOAD_LIMIT, timeout=0.1)
