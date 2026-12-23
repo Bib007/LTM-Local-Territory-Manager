@@ -338,9 +338,23 @@ def launch(volume, *, port=8788, options=None):
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         raise SystemExit(78)
+    volume = Path("/data")
+    fresh = (STAGE / FRESH_STAGE).is_file()
+    stage = "supervisor-options-and-identity" if fresh else "legacy-rehearsal"
     try:
-        volume = Path("/data")
-        options = _prepare_fresh_boot(volume) if (STAGE / FRESH_STAGE).is_file() else None
+        options = _prepare_fresh_boot(volume) if fresh else None
+        if fresh:
+            stage = "password-option"
+            password = options.get("password")
+            if type(password) is not str or not 12 <= len(password) <= 1024:
+                raise ValueError("A configured password is required")
+            stage = "fictional-workspace-and-listener"
         launch(volume, options=options)
-    except (ValueError, TypeError, KeyError, OSError):
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        if fresh:
+            # Never render an exception, password, path, or Supervisor options.
+            reason = type(exc).__name__
+            if isinstance(exc, OSError):
+                reason += f" errno={exc.errno}"
+            print(f"Fictional Desktop startup error: {stage} ({reason})", file=sys.stderr, flush=True)
         raise SystemExit("Private Beta 10 rehearsal refused; no live upgrade is enabled.") from None

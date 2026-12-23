@@ -323,6 +323,19 @@ if ! wait_for 45 store_offers "$app" 1.16.0-beta.10; then
   exit 1
 fi
 ha apps install "$app"
+if [[ -n $fresh_profile ]]; then
+  # The old test manifest supplies a default, not a saved setting. A Store
+  # update replaces defaults. Save an explicit fictional password just like
+  # the Configuration UI, before the update, in this disposable Supervisor.
+  timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
+    test -n "$SUPERVISOR_TOKEN"
+    wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
+      --header "Content-Type: application/json" \
+      --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
+  ' sh '{"options":{"password":"ci-fictional-beta10-only","access_host":"homeassistant.local","drift_status":false}}' |
+    jq -e '.result == "ok"' >/dev/null
+  echo 'Saved the fictional Desktop password as a user option before update.'
+fi
 ha apps start "$app"
 desktop_running() {
   local candidate
