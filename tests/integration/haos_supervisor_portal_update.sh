@@ -85,9 +85,41 @@ ready() {
   timeout 12 docker exec "$name" ha supervisor info --raw-json 2>/dev/null |
     jq -e '.result == "ok" and (.data.version | type == "string")' >/dev/null
 }
+store_offers() {
+  local slug=$1 version=$2
+  timeout 12 docker exec "$name" ha store apps --raw-json 2>/dev/null |
+    jq -e --arg slug "$slug" --arg version "$version" '
+      .result == "ok" and any((.data.addons // .data.apps // [])[];
+        .slug == $slug and (.version // .version_latest) == $version)' >/dev/null
+}
+# Put both historical source trees in the Store before it first indexes them.
+# A later reload must not race publication of the historical Desktop source.
+legacy=188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+mkdir "$temp/desktop-old"
+(umask 022; git archive "$legacy" -- distrikt | tar -xf - -C "$temp/desktop-old")
+# The legacy app enforces at least 12 characters even on an empty profile,
+# but its shipped default is empty. Supply ordinary fictional first-run
+# options through the test Store manifest; keep the shipped executable exact.
+python3 - "$temp/desktop-old/distrikt/config.yaml" <<'PYCONFIG'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+replacements = (
+    ('  password: ""\n', '  password: "ci-fictional-beta10-only"\n'),
+    ('  drift_status: true\n', '  drift_status: false\n'),
+)
+for old, new in replacements:
+    if source.count(old) != 1:
+        raise SystemExit("Unexpected historical Desktop fixture defaults")
+    source = source.replace(old, new)
+path.write_text(source)
+PYCONFIG
 wait_for 120 nested_isolated
 docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
 docker cp "$temp/old/$slug" "$name:/mnt/supervisor/apps/local/ltm-test/"
+docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
 docker exec "$name" bash devcontainer_bootstrap
 docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
 if ! wait_for 360 ready; then
@@ -97,6 +129,10 @@ if ! wait_for 360 ready; then
 fi
 echo 'Official isolated Supervisor ready (not a physical HAOS system).'
 reload_test_store
+if ! wait_for 45 store_offers "$app" 0.1.4; then
+  echo 'The local Store did not offer the exact historical Portal build.' >&2
+  exit 1
+fi
 ha apps install "$app"
 ha apps start "$app"
 app_info() {
@@ -209,28 +245,7 @@ printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Loca
 
 # Continue in the same disposable Supervisor. Prove the exact Desktop package
 # update cannot open or change the legacy profile before approved rollback proof.
-legacy=188bc0d6fe06d0f57c3c76773da1f2433ae828c5
-mkdir "$temp/desktop-old"
-(umask 022; git archive "$legacy" -- distrikt | tar -xf - -C "$temp/desktop-old")
-# The legacy app enforces at least 12 characters even on an empty profile,
-# but its shipped default is empty. Supply ordinary fictional first-run
-# options through the test Store manifest; keep the shipped executable exact.
-python3 - "$temp/desktop-old/distrikt/config.yaml" <<'PYCONFIG'
-from pathlib import Path
-import sys
 
-path = Path(sys.argv[1])
-source = path.read_text()
-replacements = (
-    ('  password: ""\n', '  password: "ci-fictional-beta10-only"\n'),
-    ('  drift_status: true\n', '  drift_status: false\n'),
-)
-for old, new in replacements:
-    if source.count(old) != 1:
-        raise SystemExit("Unexpected historical Desktop fixture defaults")
-    source = source.replace(old, new)
-path.write_text(source)
-PYCONFIG
 desktop_stage="$(
   umask 022
   python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --supervisor-offline \
@@ -246,8 +261,10 @@ fi
 slug=distrikt
 app=local_distrikt_beta
 wanted=2.0.0-beta.1
-docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
-reload_test_store
+if ! wait_for 45 store_offers "$app" 1.16.0-beta.10; then
+  echo 'The local Store did not offer the exact historical Desktop build.' >&2
+  exit 1
+fi
 ha apps install "$app"
 ha apps start "$app"
 desktop_running() {
