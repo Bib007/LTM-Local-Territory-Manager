@@ -4,6 +4,7 @@ Do not expose a TCP port or mount the external witness into either app.
 This module is a test transport, not a Portal or Desktop API endpoint.
 """
 import base64
+from contextlib import contextmanager
 import json
 import os
 import selectors
@@ -76,3 +77,68 @@ class FixtureFrames:
         if reply != channel:
             raise ValueError("Unexpected fixture reply channel")
         return result
+
+
+class InstalledPairWitness:
+    """Outer-runner adapter; bind each request to the app that sent it."""
+
+    def __init__(self, durable_request, *, desktop, portal):
+        from scripts.ltm2_fictional_pair_marker import _pointer
+
+        self._request = durable_request
+        self._pointer = _pointer
+        self._pair = {"desktop": _pointer("desktop", desktop), "portal": _pointer("portal", portal)}
+        self._held = None
+        self._frozen = False
+        self._failed = False
+        self._apply({"op": "provision", "pair": self._pair})
+
+    def _apply(self, data):
+        if self._failed:
+            raise ValueError("The test witness is closed")
+        self._failed = True
+        if self._request(data) is not True:
+            raise ValueError("The independent witness denied the request")
+        self._failed = False
+
+    @contextmanager
+    def desktop_offer(self):
+        if self._held is not None or self._frozen or self._failed:
+            raise ValueError("The Desktop generation is not available for a frozen offer")
+        self._frozen = True
+        try:
+            yield
+        finally:
+            self._frozen = False
+
+    def state(self, sender, raw):
+        if sender not in ("desktop", "portal") or type(raw) is not bytes or len(raw) > 8192:
+            raise ValueError("Invalid fixture marker request")
+        data = json.loads(raw)
+        if type(data) is not dict or set(data) != {"op", "commit_id", "state"}:
+            raise ValueError("Invalid fixture marker fields")
+        op, commit, state = data["op"], data["commit_id"], data["state"]
+        if self._frozen and sender == "desktop" and op != "verify":
+            raise ValueError("The Desktop generation is frozen for the active offer")
+        pointer = self._pointer(sender, state)
+        pair = {**self._pair, sender: pointer}
+        if op == "verify" and commit is None and self._held is None and pair == self._pair:
+            self._apply({"op": op, "pair": pair})
+        elif op in ("prepare", "finish"):
+            from uuid import UUID
+
+            ticket = UUID(commit).hex
+            if op == "prepare":
+                if self._held is not None or pair != self._pair:
+                    raise ValueError("Unexpected marker preparation")
+                self._apply({"op": op, "pair": pair, "side": sender, "ticket": ticket})
+                self._held = (sender, ticket)
+            else:
+                if self._held != (sender, ticket):
+                    raise ValueError("The requested marker is not held by this app")
+                self._apply({"op": op, "pair": pair, "side": sender, "ticket": ticket})
+                self._held = None
+                self._pair = pair
+        else:
+            raise ValueError("The app cannot perform this witness operation")
+        return b"ok"

@@ -25,7 +25,7 @@ def _pointer(side, state):
 
 
 @contextmanager
-def open_pair_marker(directory, *, independent_of):
+def _open_pair_marker_rpc(directory, *, independent_of):
     """Start a local process against a separate, app-unmounted witness directory."""
     directory = Path(directory).absolute()
     _safe_ancestors(directory.parent)
@@ -58,7 +58,7 @@ def open_pair_marker(directory, *, independent_of):
                 return json.loads(reply) == {"status": status, "state": state}
 
             try:
-                yield PairMarker(rpc)
+                yield rpc
             finally:
                 process.stdin.close()
                 try:
@@ -68,6 +68,12 @@ def open_pair_marker(directory, *, independent_of):
                     process.wait(timeout=3)
     finally:
         os.close(lock)
+
+
+@contextmanager
+def open_pair_marker(directory, *, independent_of):
+    with _open_pair_marker_rpc(directory, independent_of=independent_of) as rpc:
+        yield PairMarker(rpc)
 
 
 class DesktopPipeMarker:

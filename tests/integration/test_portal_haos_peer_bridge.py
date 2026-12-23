@@ -744,3 +744,37 @@ wire.send("phase", b"done")
             wire = FixtureFrames(source, sink)
             with self.assertRaises(TimeoutError):
                 wire.send("handoff", b"x" * PAYLOAD_LIMIT, timeout=0.1)
+
+    def test_outer_runner_witness_only_allows_the_app_holding_a_change(self):
+        import json
+        from uuid import uuid4
+        from haos_pair_stdio import InstalledPairWitness
+        from scripts.ltm2_fictional_pair_marker import _open_pair_marker_rpc
+
+        if os.environ.get("LTM_G41_WORKERD") != "1":
+            self.skipTest("requires isolated independent workerd marker")
+        store = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        desktop = {"guard_revision": 1, "fixture": "desktop"}
+        portal = {"state": {"revision": 1}, "fixture": "portal"}
+        current = {**desktop, "guard_revision": 2}
+        ticket = str(uuid4())
+
+        def frame(op, commit_id, state):
+            return json.dumps({"op": op, "commit_id": commit_id, "state": state}).encode()
+
+        with _open_pair_marker_rpc(store, independent_of=()) as rpc:
+            remote = InstalledPairWitness(rpc, desktop=desktop, portal=portal)
+            self.assertEqual(remote.state("desktop", frame("verify", None, desktop)), b"ok")
+            self.assertEqual(remote.state("desktop", frame("prepare", ticket, desktop)), b"ok")
+            with self.assertRaises(ValueError):
+                remote.state("portal", frame("finish", ticket, portal))
+            with self.assertRaises(ValueError):
+                remote.state("portal", frame("verify", None, portal))
+            self.assertEqual(remote.state("desktop", frame("finish", ticket, current)), b"ok")
+            with self.assertRaises(ValueError):
+                remote.state("desktop", frame("verify", None, desktop))
+            self.assertEqual(remote.state("desktop", frame("verify", None, current)), b"ok")
+            with remote.desktop_offer():
+                self.assertEqual(remote.state("desktop", frame("verify", None, current)), b"ok")
+                with self.assertRaises(ValueError):
+                    remote.state("desktop", frame("prepare", str(uuid4()), current))
