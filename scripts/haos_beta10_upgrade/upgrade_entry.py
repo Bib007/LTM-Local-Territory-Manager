@@ -17,6 +17,10 @@ VERSION = "2.0.0-beta.1"
 TRACK = "distrikt-beta"
 STAGE = Path(__file__).resolve().parent
 RECEIPT = "fictional-beta10-proof.json"
+FRESH_PROFILE = "ltm-2.0-beta-fictional"
+FRESH_STAGE = "fresh-fictional-profile"
+FRESH_MARK = {"profile": FRESH_PROFILE, "schema": 1}
+UID = GID = 10002
 
 
 def inspect(path, *, folder=False):
@@ -115,17 +119,11 @@ def _pc_bind():
     return _address(CHANNEL_DESKTOP)
 
 
-def pc_listener(volume):
-    """Retain the old explicit LAN host, with its stored Beta credentials."""
-    # The explicitly loopback-only CI image has no browser opt-in and
-    # never requests Supervisor's private options file (written 0600).
-    # All other builds retain the strict options-file validation below.
-    if (STAGE / "supervisor-loopback-only").is_file() or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
-        return "127.0.0.1", "127.0.0.1"
+def _supervisor_options(volume):
     try:
         fd = os.open(volume / "options.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return "127.0.0.1", "127.0.0.1"
+        return {}
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(file.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o022:
@@ -136,6 +134,18 @@ def pc_listener(volume):
     options = json.loads(raw)
     if type(options) is not dict:
         raise ValueError("Invalid owned Supervisor options")
+    return options
+
+
+def pc_listener(volume, *, options=None):
+    """Retain the old explicit LAN host, with its stored Beta credentials."""
+    # The explicitly loopback-only CI image has no browser opt-in and
+    # never requests Supervisor's private options file (written 0600).
+    # All other builds retain the strict options-file validation below.
+    if (STAGE / "supervisor-loopback-only").is_file() or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        return "127.0.0.1", "127.0.0.1"
+    if options is None:
+        options = _supervisor_options(volume)
     enabled = options.get("private_pc_browser", False)
     if type(enabled) is not bool:
         raise ValueError("PC rehearsal requires a Supervisor boolean")
@@ -188,12 +198,84 @@ def _paired_import_root():
             sys.path.insert(0, root)
 
 
-def launch(volume, *, port=8788):
+def _prepare_fresh_boot(volume):
+    """Create only the dedicated fictional directory; never inspect Beta10."""
+    os.umask(0o077)
+    if os.geteuid() != 0 or not stat.S_ISDIR(volume.lstat().st_mode):
+        raise ValueError("The fictional package requires the app-owned Supervisor volume")
+    options = _supervisor_options(volume)
+    base = volume / FRESH_PROFILE
+    try:
+        base.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        os.chown(base, UID, GID, follow_symlinks=False)
+    info = base.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid) != (UID, GID)
+            or info.st_mode & 0o077):
+        raise ValueError("The existing fictional workspace is not an owned directory")
+    os.setgroups([])
+    os.setgid(GID)
+    os.setuid(UID)
+    if os.geteuid() != UID or os.getegid() != GID or os.getgroups():
+        raise ValueError("Desktop must run without root or supplementary groups")
+    return options
+
+
+@contextmanager
+def _fresh_workspace(volume, store_factory, lock_factory):
+    """An explicit 2.0 fictional profile, independent of the legacy app state."""
+    base = volume / FRESH_PROFILE
+    inspect(base, folder=True)
+    workspace = base / "workspace"
+    profile = base / "profile.json"
+    with ExitStack() as lifetime:
+        lock_path = base / "startup.lock"
+        if os.path.lexists(lock_path):
+            inspect(lock_path)
+        lock = lock_factory(lock_path)
+        if lock is None:
+            raise ValueError("The fictional workspace is already open")
+        lifetime.enter_context(closing(lock))
+        if not os.path.lexists(workspace) and not os.path.lexists(profile):
+            if {entry.name for entry in base.iterdir()} != {"startup.lock"}:
+                raise ValueError("Unexpected content; no fictional profile opened")
+            workspace.mkdir(mode=0o700)
+            new = True
+        else:
+            inspect(workspace, folder=True)
+            inspect(profile)
+            if json.loads(profile.read_text()) != FRESH_MARK:
+                raise ValueError("Unknown fictional profile format")
+            for folder, directories, files in os.walk(workspace, followlinks=False):
+                for name in directories:
+                    inspect(Path(folder) / name, folder=True)
+                for name in files:
+                    inspect(Path(folder) / name)
+            new = False
+        store = lifetime.enter_context(closing(store_factory(workspace)))
+        if new:
+            from access import write_private
+            store.mutate("settings.save", {"external_data_enabled": False})
+            for number in range(1, 4):
+                store.mutate("card.save", {"number": f"TEST-{number}", "name": f"Fiktivt distrikt {number}",
+                                           "kind": "By", "temporary": True})
+            store.mutate("publisher.save", {"name": "Fiktiv forkynder", "group": "Fiktiv gruppe"})
+            write_private(profile, FRESH_MARK)
+        yield store
+
+
+def launch(volume, *, port=8788, options=None):
     _paired_import_root()
+    fresh_profile = (STAGE / FRESH_STAGE).is_file()
+    if fresh_profile and (options is None or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1"):
+        raise ValueError("Use the explicit fictional HAOS bootstrap")
     revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
-    bind, host = pc_listener(volume)
-    is_ci_restart = (STAGE / "ci-restart.json").is_file() and not os.path.lexists(volume / RECEIPT)
-    root = volume / TRACK if is_ci_restart else approved_profile(volume, revision)
+    bind, host = pc_listener(volume, options=options)
+    is_ci_restart = (not fresh_profile and (STAGE / "ci-restart.json").is_file()
+                     and not os.path.lexists(volume / RECEIPT))
+    root = None if fresh_profile else volume / TRACK if is_ci_restart else approved_profile(volume, revision)
     sys.path.insert(0, str(STAGE / "app"))
     os.environ["LTM_CHANNEL"] = "beta"
     from server import acquire_lock, Server, VERSION as server_version
@@ -204,15 +286,22 @@ def launch(volume, *, port=8788):
     if is_ci_restart:
         inspect(root, folder=True)
         inspect(root / "app.lock")
-    lock = acquire_lock(root / "app.lock")
-    if lock is None:
-        raise ValueError("Fictional profile already open")
     with ExitStack() as lifetime:
-        lifetime.enter_context(closing(lock))
-        if is_ci_restart:
-            verify_ci_restart(root, revision)
-        store = lifetime.enter_context(closing(Store(root)))
-        server = lifetime.enter_context(Server((bind, port), store, access_host=host))
+        if fresh_profile:
+            credential = options.get("password")
+            if type(credential) is not str or not 12 <= len(credential) <= 1024:
+                raise ValueError("Set the fictional Desktop password in the HAOS configuration")
+            store = lifetime.enter_context(_fresh_workspace(volume, Store, acquire_lock))
+        else:
+            credential = None
+            lock = acquire_lock(root / "app.lock")
+            if lock is None:
+                raise ValueError("Fictional profile already open")
+            lifetime.enter_context(closing(lock))
+            if is_ci_restart:
+                verify_ci_restart(root, revision)
+            store = lifetime.enter_context(closing(Store(root)))
+        server = lifetime.enter_context(Server((bind, port), store, access_host=host, password=credential))
         server.update_checker.fetcher = lambda: []
         # No HA API, scheduled fetching or sharing worker. The opt-in F31
         # fixture uses its own journal, never this restored Beta profile.
@@ -250,6 +339,8 @@ if __name__ == "__main__":
     if len(sys.argv) != 1:
         raise SystemExit(78)
     try:
-        launch(Path("/data"))
+        volume = Path("/data")
+        options = _prepare_fresh_boot(volume) if (STAGE / FRESH_STAGE).is_file() else None
+        launch(volume, options=options)
     except (ValueError, TypeError, KeyError, OSError):
         raise SystemExit("Private Beta 10 rehearsal refused; no live upgrade is enabled.") from None
