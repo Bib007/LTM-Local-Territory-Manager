@@ -1,0 +1,76 @@
+name: Private Supervisor Portal update rehearsal
+
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths:
+      - '.github/workflows/ltm2-private-supervisor-portal.yml'
+      - 'tests/integration/haos_supervisor_portal_update.sh'
+      - 'tests/integration/haos_paired_witness_setup.sh'
+      - 'tests/integration/haos_paired_marker/**'
+      - 'tests/integration/haos_supervisor_portal_passkey.py'
+      - 'tests/integration/haos_supervisor_desktop_browser.py'
+      - 'tests/integration/haos_supervisor_desktop_rollback.py'
+      - 'tests/integration/haos_supervisor_cold_restart.py'
+      - 'tests/integration/haos_supervisor_first_offer.py'
+      - 'tests/integration/haos_ci_fixture_service.py'
+      - 'tests/integration/haos_cold_restart_proof.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ltm2-private-supervisor-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  portal-update:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feature/ltm2-g41-fictional-pair-marker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - id: requested
+        name: Require an explicit private rehearsal commit
+        shell: bash
+        run: |
+          if git log -1 --format=%B "${{ github.event.pull_request.head.sha }}" 2>/dev/null | grep -q '^\[supervisor-ci\]'; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            # A shallow PR checkout may contain only the merge commit.
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.head.sha }}"
+            if git log -1 --format=%B FETCH_HEAD | grep -q '^\[supervisor-ci\]'; then
+              echo 'enabled=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.requested.outputs.enabled == 'true'
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7
+        if: steps.requested.outputs.enabled == 'true'
+        with:
+          python-version: '3.13'
+      - name: Rehearse Portal and Desktop updates in a disposable Supervisor
+        if: steps.requested.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
+          python3 -m pip install --only-binary=:all: -r portal/requirements.txt playwright==1.65.3 greenlet==3.5.6
+          python3 -m playwright install --with-deps chromium
+          args=(--private-fictional "$bundle")
+          if [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then
+            args+=(--paired-full)
+          elif [[ $(git log -1 --format=%s) == '[supervisor-ci] fresh-profile '* ]]; then
+            args+=(--fresh-profile)
+          fi
+          bash tests/integration/haos_supervisor_portal_update.sh "${args[@]}"

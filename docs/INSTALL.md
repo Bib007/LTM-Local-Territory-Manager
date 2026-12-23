@@ -1,5 +1,7 @@
 # Installation og opdatering
 
+> **LTM 2.0 (beta):** ZIP-pakker og manuel installation kræver Python 3.10 eller nyere. Det ændrer ikke kravene til 1.16 Stable.
+
 ## Egen computer eller privat server
 
 Hent pakken til din platform fra [seneste Stable-udgivelse](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest). App- og serverpakkerne i ZIP kræver Python 3.9 eller nyere. Hvis udgivelsen også tilbyder en [DMG eller Setup.exe](NATIVE-INSTALLERS.md), følger Python med i den installation. Til privat server eller Linux kan du følge [Egen hosting](SELF-HOSTING.md). Luk LTM før opdatering, og behold datamappen.

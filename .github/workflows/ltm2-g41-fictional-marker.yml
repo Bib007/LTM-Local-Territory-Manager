@@ -1,0 +1,65 @@
+name: G41 fictional rollback marker
+
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths:
+      - 'scripts/g41-fictional-marker/**'
+      - 'tests/integration/test_portal_g41_paired_marker.py'
+      - 'tests/integration/test_portal_v2_fictional_runner.py'
+      - 'scripts/ltm2_haos_peer_bridge.py'
+      - 'scripts/stage_haos_device_preview.py'
+      - 'tests/integration/test_portal_haos_peer_bridge.py'
+      - 'tests/integration/haos_staged_desktop_first_offer.py'
+      - 'scripts/ltm2_fictional_pair_marker.py'
+      - 'scripts/ltm2_fictional_a05_exchange.py'
+      - 'tests/integration/test_portal_d21_durable_sync.py'
+      - '.github/workflows/ltm2-g41-fictional-marker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  marker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: scripts/g41-fictional-marker
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Fetch the exact installed HAOS beta inputs
+        working-directory: .
+        run: |
+          git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          git show 188bc0d6fe06d0f57c3c76773da1f2433ae828c5:distrikt/config.yaml >/dev/null
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git show 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620:ltm_portal_fixture_preview/config.json >/dev/null
+      - name: Check both application journals with workerd
+        working-directory: .
+        env:
+          LTM_G41_WORKERD: '1'
+          PORTAL_PRIVATE_DNS_BROWSER: '1'
+          PYTHONPATH: .:distrikt/app
+        run: |
+          python -m pip install --only-binary=:all: -r portal/requirements-test.txt playwright==1.65.3 greenlet==3.5.6
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          export B62_BROWSER_BUNDLE="$RUNNER_TEMP/ltm-g41-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$B62_BROWSER_BUNDLE"
+          export LTM_G41_PACKAGED_BUNDLE="$B62_BROWSER_BUNDLE"
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends libnss3-tools
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/ltm-g41.XXXXXXXX")"
+          python -m unittest discover -s tests/integration -p 'test_portal_g41_paired_marker.py' -v
+          python -m unittest discover -s tests/integration -p 'test_portal_v2_fictional_runner.py' -v
+          python -m unittest discover -s tests/integration -p 'test_portal_haos_peer_bridge.py' -v

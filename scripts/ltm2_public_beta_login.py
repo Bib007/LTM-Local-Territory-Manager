@@ -31,7 +31,10 @@ def _origin_socket(directory):
             path.unlink(missing_ok=True)
 
 
-def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory, beta_config=None):
+@contextmanager
+def _owned_origin(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory, beta_config=None,
+                  paired_read=None, paired_actions=False):
+    """App-owned socket factory; no CLI, option or HTTP field selects a paired view."""
     if enabled is not True:
         raise PlanError("Public fictional beta sign-in requires explicit opt-in")
     _safe_ancestors(runtime_directory)
@@ -45,7 +48,8 @@ def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory
     _private(key)
     tls = verified_server_context(BETA_ORIGIN, certificate, key, ca_bundle)
     with ExitStack() as stack:
-        app, handoff = stack.enter_context(public_beta_login(enabled=True, bundle=bundle, beta_config=beta_config))
+        app, handoff = stack.enter_context(public_beta_login(enabled=True, bundle=bundle, beta_config=beta_config,
+                                                              paired_read=paired_read, paired_actions=paired_actions))
         listener = stack.enter_context(_origin_socket(runtime_directory))
         config = uvicorn.Config(
             app, uds=str(runtime_directory / SOCKET_NAME),
@@ -54,9 +58,49 @@ def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory
             server_header=False, workers=1, timeout_graceful_shutdown=5)
         server = _DeviceServer(config,
             lambda: stack.enter_context(_handoff(runtime_directory, handoff)), stack)
-        server.run(sockets=[listener])
-        if not server.started:
-            raise OSError("Fictional beta listener did not start")
+        yield server, listener
+
+
+def run(*, enabled=False, bundle, certificate, key, ca_bundle, runtime_directory, beta_config=None):
+    # Normal beta launch keeps its existing behavior. Only the exact HAOS
+    # candidate and its operator-owned files can mount live fictional views.
+    leases = view = None
+    if (enabled is True and beta_config == Path("/config/public-beta")
+            and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+            and os.path.lexists("/config/fictional-peer/haos-sync.json")):
+        from portal.haos_browser_lease import HAOSBrowserLease
+        from portal.paired_beta_read import PairedBetaRequestView
+
+        leases = HAOSBrowserLease()
+        view = PairedBetaRequestView(leases.provide, fictional_ib_display=True)
+    with _owned_origin(enabled=enabled, bundle=bundle, certificate=certificate, key=key,
+                       ca_bundle=ca_bundle, runtime_directory=runtime_directory, beta_config=beta_config,
+                       paired_read=view, paired_actions=view is not None) as (server, listener):
+        with ExitStack() as lifetime:
+            if leases is not None:
+                from threading import Event, Thread
+                from portal.access_policy import AccessDenied
+                from scripts.ltm2_haos_paired_receiver import serve
+
+                stop = Event()
+
+                def receiver():
+                    try:
+                        serve(stop, leases=leases)
+                    except (AccessDenied, OSError, ValueError, TypeError, KeyError):
+                        print("Fictional paired Portal admission is unavailable.", file=sys.stderr)
+
+                worker = Thread(target=receiver, daemon=True)
+                worker.start()
+
+                def finish():
+                    stop.set()
+                    worker.join(timeout=12)
+
+                lifetime.callback(finish)
+            server.run(sockets=[listener])
+            if not server.started:
+                raise OSError("Fictional beta listener did not start")
 
 
 def main():

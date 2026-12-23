@@ -1,0 +1,943 @@
+#!/usr/bin/env bash
+# Real Supervisor in its official disposable Docker-in-Docker devcontainer.
+# This is not Home Assistant OS hardware, the remote Store, or the user's HA.
+set -euo pipefail
+umask 077
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full ) ) ) && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
+   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request &&
+   ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
+bundle=$2
+fresh_profile=${3:-}
+paired_full=
+if [[ $fresh_profile == --paired-full ]]; then
+  paired_full=1
+  source tests/integration/haos_paired_witness_setup.sh
+fi
+portal_args=()
+[[ -n $fresh_profile ]] || portal_args+=(--ci-local-peer)
+echo "Exact Supervisor source commit: $(git rev-parse HEAD)"
+image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
+old=27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+slug=ltm_portal_fixture_preview
+app=local_$slug
+nested_app=
+temp="$(mktemp -d "${RUNNER_TEMP:?}/ltm-supervisor.XXXXXXXX")"
+name="ltm-supervisor-${GITHUB_RUN_ID:?}-$$"
+stage=
+passkey_browser=
+cleanup() {
+  if [[ -n $passkey_browser ]]; then
+    kill "$passkey_browser" 2>/dev/null || true
+    wait "$passkey_browser" 2>/dev/null || true
+  fi
+  docker rm -f -v "$name" >/dev/null 2>&1 || true
+  docker image rm "${portal_copy:-$name-portal:rehearsal}" "${desktop_copy:-$name-desktop:rehearsal}" >/dev/null 2>&1 || true
+  rm -rf -- "$temp"
+  if [[ -n $stage ]]; then rm -rf -- "$(dirname "$stage")"; fi
+}
+trap cleanup EXIT
+mkdir "$temp/old"
+# Only image source files need conventional modes. The surrounding temporary
+# directories remain 0700, and later app-data fixtures inherit umask 077.
+(umask 022; git archive "$old" -- "$slug" | tar -xf - -C "$temp/old")
+stage="$(
+  umask 022
+  python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection "${portal_args[@]}" \
+    --expected-revision "$(git rev-parse HEAD)" --bundle "$bundle" \
+    --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)"
+)"
+# Supervisor builds both images as root; Portal reads migrations after
+# permanently dropping to UID 10001. Reject unusable contexts before CI boot.
+for source in "$temp/old/$slug" "$stage"; do
+  [[ -r "$source/portal/migrations/001_initial.sql" ]]
+  [[ -z $(find "$source" -mindepth 1 -type d ! -perm -001 -print -quit) ]]
+  [[ -z $(find "$source" -mindepth 1 -type f ! -perm -004 -print -quit) ]]
+done
+if [[ -n $fresh_profile ]]; then
+  [[ ! -e "$stage/ci-local-peer" ]]
+  jq -e --arg revision "$(git rev-parse HEAD)" '.source_revision == $revision' "$stage/stage.json" >/dev/null
+fi
+wanted="$(jq -er .version "$stage/config.json")"
+[[ $wanted == 0.1.6 && $(basename "$stage") == "$slug" ]]
+stage_fresh_desktop() {
+  desktop_stage="$(
+    umask 022
+    python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --fresh-fictional-profile \
+      --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
+  )/distrikt"
+  [[ -f "$desktop_stage/fresh-fictional-profile" && ! -e "$desktop_stage/ci-restart.json" ]]
+  [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+  grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
+}
+if [[ -n $paired_full ]]; then
+  stage_fresh_desktop
+  fixture="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage")"
+fi
+outer_id="$(docker info --format '{{.ID}}')"
+docker pull "$image"
+# Only official software is privileged, on a fresh hosted Linux VM. No host
+# Docker socket or worktree bind, no mapped ports, credentials, or reused data.
+docker run -d --name "$name" --privileged \
+  --env SUPERVISOR_CHANNEL=stable \
+  --env WORKSPACE_DIRECTORY=/mnt/supervisor/apps/local/ltm-test \
+  --volume /var/lib/docker --volume /var/lib/containerd --volume /mnt/supervisor --tmpfs /tmp \
+  "$image" >/dev/null
+ha() { timeout 300 docker exec "$name" ha "$@"; }
+reload_test_store() {
+  local output
+  if output="$(ha store reload 2>&1)"; then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  # The official CLI can time out while the isolated Store request is still
+  # completing. This read-only rescan is idempotent. Allow one retry for
+  # that precise transport timeout, never for a Supervisor rejection.
+  if [[ $output != *'context deadline exceeded (Client.Timeout exceeded while awaiting headers)'* ]]; then
+    return 1
+  fi
+  sleep 10
+  echo 'Retrying the disposable Store rescan once after a CLI timeout.'
+  ha store reload
+}
+wait_for() {
+  local until=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    if (( SECONDS >= until )); then return 1; fi
+    sleep 5
+  done
+}
+nested_isolated() {
+  local inner
+  inner="$(timeout 8 docker exec "$name" docker info --format '{{.ID}}' 2>/dev/null)" || return 1
+  [[ -n $inner && $inner != "$outer_id" ]]
+}
+ready() {
+  timeout 12 docker exec "$name" ha supervisor info --raw-json 2>/dev/null |
+    jq -e '.result == "ok" and (.data.version | type == "string")' >/dev/null
+}
+store_offers() {
+  local slug=$1 version=$2
+  timeout 12 docker exec "$name" ha store apps --raw-json 2>/dev/null |
+    jq -e --arg slug "$slug" --arg version "$version" '
+      .result == "ok" and any((.data.addons // .data.apps // [])[];
+        .slug == $slug and (.version // .version_latest) == $version)' >/dev/null
+}
+# Put both historical source trees in the Store before it first indexes them.
+# A later reload must not race publication of the historical Desktop source.
+legacy=188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+mkdir "$temp/desktop-old"
+(umask 022; git archive "$legacy" -- distrikt | tar -xf - -C "$temp/desktop-old")
+# The legacy app enforces at least 12 characters even on an empty profile,
+# but its shipped default is empty. Supply ordinary fictional first-run
+# options through the test Store manifest; keep the shipped executable exact.
+python3 - "$temp/desktop-old/distrikt/config.yaml" <<'PYCONFIG'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+replacements = (
+    ('  password: ""\n', '  password: "ci-fictional-beta10-only"\n'),
+    ('  drift_status: true\n', '  drift_status: false\n'),
+)
+for old, new in replacements:
+    if source.count(old) != 1:
+        raise SystemExit("Unexpected historical Desktop fixture defaults")
+    source = source.replace(old, new)
+path.write_text(source)
+PYCONFIG
+wait_for 120 nested_isolated
+docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
+docker cp "$temp/old/$slug" "$name:/mnt/supervisor/apps/local/ltm-test/"
+docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
+docker exec "$name" bash devcontainer_bootstrap
+docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
+if ! wait_for 360 ready; then
+  echo 'The official devcontainer did not provide a ready Supervisor; no update ran.' >&2
+  docker exec "$name" bash -c 'tail -20 /tmp/ltm-supervisor-bootstrap.log' >&2 || true
+  exit 1
+fi
+echo 'Official isolated Supervisor ready (not a physical HAOS system).'
+if [[ -n $paired_full ]]; then
+  paired_witness_start "$name" "$temp" "$outer_id"
+fi
+reload_test_store
+if ! wait_for 45 store_offers "$app" 0.1.4; then
+  echo 'The local Store did not offer the exact historical Portal build.' >&2
+  exit 1
+fi
+ha apps install "$app"
+ha apps start "$app"
+app_info() {
+  ha apps info "$app" --raw-json | jq -e '
+    if .result != "ok" then error("Supervisor app info unavailable")
+    else .data | {slug, version, version_latest, update_available, state} end'
+}
+portal_home_ready() {
+  local candidate
+  # The upstream Supervisor uses app_<slug> and can migrate addon_<slug>
+  # from a previous installation. Neither name may point at host Docker.
+  for candidate in "app_$app" "addon_$app"; do
+    if timeout 8 docker exec "$name" docker exec --user 10001:10001 "$candidate" test -d /data/ltm2-private-home 2>/dev/null; then
+      nested_app=$candidate
+      return 0
+    fi
+  done
+  return 1
+}
+report_app_startup() {
+  local candidate
+  app_info >&2 || true
+  for candidate in "app_$app" "addon_$app"; do
+    docker exec "$name" docker inspect --format '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}}' "$candidate" 2>/dev/null || true
+    # Keep logs restricted to bounded startup exceptions in the synthetic
+    # app. Do not dump environment, configuration, or credentials.
+    docker exec "$name" docker logs --tail 35 "$candidate" 2>&1 |
+      grep -Ei 'Traceback|[.]py", line |[[:alpha:]]+Error:|Application startup|[[:space:]](not found|permission denied)|no such file|exec format error|Private Beta 10 rehearsal refused|Fictional Desktop startup error' |
+      grep -Eiv 'key=|authorization|cookie|secret|password|token' >&2 || true
+  done
+}
+require_portal_home() {
+  if ! wait_for 25 portal_home_ready; then
+    echo 'The expected Portal app did not create its private data directory.' >&2
+    report_app_startup
+    return 1
+  fi
+}
+require_portal_home
+cold="$(
+  docker exec "$name" docker exec --user 10001:10001 "$nested_app" sh -ec '
+    f=/data/ltm2-private-home/ci-supervisor-fixture
+    test ! -e "$f"
+    printf "%s\n" "fictional beta app data only" > "$f"
+    sha256sum "$f"
+  '
+)"
+require_app_state() {
+  local revision=$1 snapshot
+  snapshot="$(app_info)"
+  if ! jq -e --arg app "$app" --arg version "$revision" \
+    '.slug == $app and .version == $version and .state == "started"' <<<"$snapshot" >/dev/null; then
+    printf 'Expected running app %s, observed: %s\n' "$revision" "$snapshot" >&2
+    return 1
+  fi
+}
+require_app_state 0.1.4
+echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
+python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" $fresh_profile &
+passkey_browser=$!
+if ! wait_for 80 test -f "$temp/passkey-before"; then
+  echo 'Could not register the virtual passkey and take the fictional card in the old app.' >&2
+  exit 1
+fi
+echo 'Chromium registered one virtual passkey in the old installed Portal and took a fictional card.'
+portal_data=
+portal_config=
+if [[ -n $paired_full ]]; then
+  portal_data="$(docker exec "$name" docker inspect --format     '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app")"
+  portal_config="$(docker exec "$name" docker inspect --format     '{{range .Mounts}}{{if and (eq .Destination "/config") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app")"
+fi
+ha apps stop "$app"
+echo 'Stopped the installed app; preparing the replacement Store sources.'
+replace_store_source() {
+  # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
+  # relying on /tmp surviving bootstrap or on a cross-mount rename.
+  local source=$1 manifest=$2 repo_dir incoming
+  case "$manifest" in config.json|config.yaml) ;; *) return 64 ;; esac
+  repo_dir=/mnt/supervisor/apps/local/ltm-test
+  incoming="$repo_dir/.ltm-portal-ci-incoming"
+  docker exec "$name" mkdir "$incoming"
+  docker cp "$source/." "$name:$incoming/"
+  docker exec "$name" bash -ec '
+    current=$1/$2
+    incoming=$3
+    retired=$1/.ltm-portal-ci-retired
+    manifest=$4
+    if [[ ! -f $current/$manifest || ! -f $incoming/$manifest || -e $retired ]]; then
+      echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
+      exit 1
+    fi
+    mv -T -- "$current" "$retired"
+    mv -T -- "$incoming" "$current"
+    touch -- "$current/$manifest"
+    # Remove only disposable source files, never the installed app or its /data.
+    rm -r -- "$retired"
+  ' bash "$repo_dir" "$slug" "$incoming" "$manifest"
+  echo 'Replaced only the local Store sources; reloading the Store.'
+  if ! reload_test_store; then
+    echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
+    app_info >&2 || true
+    return 1
+  fi
+  echo 'Supervisor accepted Store reload; checking the offered version.'
+}
+update_visible() {
+  app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
+    .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
+}
+if [[ -z $paired_full ]]; then
+replace_store_source "$stage" config.json
+if ! wait_for 45 update_visible 0.1.4; then
+  echo 'The local Store did not offer the exact staged Portal update.' >&2
+  app_info >&2 || true
+  exit 1
+fi
+printf 'Local Store offers %s as an in-place update.\n' "$wanted"
+ha apps update "$app"
+ha apps start "$app"
+require_portal_home
+require_app_state "$wanted"
+[[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"
+printf '%s\n' "$nested_app" > "$temp/start-after.tmp"
+mv -- "$temp/start-after.tmp" "$temp/start-after"
+if [[ -n $fresh_profile ]]; then
+  wait_for 80 test -f "$temp/passkey-updated"
+  ha apps restart "$app"
+  require_portal_home
+  require_app_state "$wanted"
+  [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+  printf '%s\n' "$nested_app" > "$temp/start-restart.tmp"
+  mv -- "$temp/start-restart.tmp" "$temp/start-restart"
+fi
+wait "$passkey_browser"
+passkey_browser=
+fi
+
+# Continue in the same disposable Supervisor. Prove the exact Desktop package
+# update cannot open or change the legacy profile before approved rollback proof.
+
+# Make the temporary authorization key on the outer runner only. The
+# staged image receives the public half; neither app volume gets the key.
+if [[ -z $fresh_profile ]]; then
+restart_public="$(python3 - "$temp/restart-signing.key" <<'PYKEY'
+from pathlib import Path
+import sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+key = Ed25519PrivateKey.generate()
+with Path(sys.argv[1]).open("xb") as file:
+    file.write(key.private_bytes_raw())
+print(key.public_key().public_bytes_raw().hex())
+PYKEY
+)"
+desktop_stage="$(
+  umask 022
+  python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --supervisor-offline \
+    --ci-restart "ci-$GITHUB_RUN_ID" "$restart_public" \
+    --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
+)/distrikt"
+[[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+[[ -f "$desktop_stage/supervisor-loopback-only" ]]
+grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
+if grep -Eq '^webui:|private_pc_browser:' "$desktop_stage/config.yaml"; then
+  echo 'Unexpected LAN option in loopback-only Supervisor fixture.' >&2
+  exit 1
+fi
+elif [[ -z $paired_full ]]; then
+  stage_fresh_desktop
+fi
+slug=distrikt
+app=local_distrikt_beta
+wanted=2.0.0-beta.1
+if ! wait_for 45 store_offers "$app" 1.16.0-beta.10; then
+  echo 'The local Store did not offer the exact historical Desktop build.' >&2
+  exit 1
+fi
+ha apps install "$app"
+if [[ -n $fresh_profile ]]; then
+  # The old test manifest supplies a default, not a saved setting. A Store
+  # update replaces defaults. Save an explicit fictional password just like
+  # the Configuration UI, before the update, in this disposable Supervisor.
+  timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
+    test -n "$SUPERVISOR_TOKEN"
+    wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
+      --header "Content-Type: application/json" \
+      --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
+  ' sh '{"options":{"password":"ci-fictional-beta10-only","access_host":"homeassistant.local","drift_status":false}}' |
+    jq -e '.result == "ok"' >/dev/null
+  echo 'Saved the fictional Desktop password as a user option before update.'
+fi
+ha apps start "$app"
+desktop_running() {
+  local candidate
+  for candidate in "app_$app" "addon_$app"; do
+    if timeout 8 docker exec "$name" docker exec "$candidate" test -d /data/distrikt-beta 2>/dev/null; then
+      nested_app=$candidate
+      return 0
+    fi
+  done
+  return 1
+}
+if ! wait_for 35 desktop_running; then
+  echo 'The installed historical Desktop did not create its private data directory.' >&2
+  report_app_startup
+  exit 1
+fi
+require_app_state 1.16.0-beta.10
+desktop_mount() {
+  docker exec "$name" docker inspect --format \
+    '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app"
+}
+# Supervisor may remove the container at stop. Identify its actual bind
+# while it is running; inspect only this app's data inside nested Docker.
+desktop_volume="$(desktop_mount)"
+legacy_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
+[[ $legacy_image =~ ^sha256:[0-9a-f]{64}$ ]]
+case "$desktop_volume" in
+  "/mnt/supervisor/apps/data/$app"|"/mnt/supervisor/addons/data/$app") ;;
+  *) echo 'Unexpected Desktop data mount in the isolated Supervisor.' >&2; exit 1 ;;
+esac
+ha apps stop "$app"
+desktop_digest() {
+  docker exec "$name" bash -euo pipefail -c '
+    path=$1/$2
+    test -d "$path" && test ! -L "$path"
+    cd "$path"
+    test -z "$(find . -type l -print -quit)"
+    test -n "$(find . -type f -name "*.sqlite3" -print -quit)"
+    find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d " " -f 1
+  ' bash "$desktop_volume" "${1:-distrikt-beta}"
+}
+desktop_before="$(desktop_digest)"
+echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
+if [[ -n $fresh_profile ]]; then
+  # The separate Stable app's synthetic sibling path must stay untouched.
+  stable_canary="${desktop_volume%/*}/local_distrikt/distrikt/ci-stable-canary"
+  docker exec "$name" bash -euc '
+    test ! -e "${1%/distrikt/*}"
+    mkdir -p -- "${1%/*}"
+    printf "%s\n" "isolated fictional Stable" > "$1"
+  ' bash "$stable_canary"
+  stable_before="$(docker exec "$name" sha256sum "$stable_canary")"
+  if [[ -n $paired_full ]]; then
+    paired_witness_install_inputs "$name" "$fixture" "$desktop_volume" "$portal_data" "$portal_config"
+    slug=ltm_portal_fixture_preview
+    app=local_$slug
+    wanted="$(jq -er .version "$stage/config.json")"
+    replace_store_source "$stage" config.json
+    wait_for 45 update_visible 0.1.4
+    ha apps update "$app"
+    ha apps start "$app"
+    require_portal_home
+    require_app_state "$wanted"
+    [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+    portal_container=$nested_app
+    slug=distrikt
+    app=local_distrikt_beta
+    wanted=2.0.0-beta.1
+  fi
+  replace_store_source "$desktop_stage" config.yaml
+  wait_for 45 update_visible 1.16.0-beta.10
+  ha apps update "$app"
+  ha apps start "$app"
+  desktop_fresh_ready() {
+    desktop_running && docker exec "$name" docker exec --user 10002:10002 "$nested_app" \
+      test -f /data/ltm-2.0-beta-fictional/profile.json
+  }
+  if [[ -n $paired_full ]]; then
+    wait_for 45 desktop_fresh_ready || { report_app_startup; exit 1; }
+    require_app_state "$wanted"
+    [[ $(desktop_mount) == "$desktop_volume" && $(desktop_digest) == "$desktop_before" ]]
+    signal_pair() {
+      local phase=$1
+      printf '%s\n%s\n' "$portal_container" "$nested_app" > "$temp/start-$phase.tmp"
+      mv -- "$temp/start-$phase.tmp" "$temp/start-$phase"
+    }
+    signal_pair after
+    claimed_or_browser_stopped() {
+      [[ -f $temp/pair-claimed ]] || ! kill -0 "$passkey_browser" 2>/dev/null
+    }
+    if ! wait_for 120 claimed_or_browser_stopped || [[ ! -f $temp/pair-claimed ]]; then
+      report_app_startup
+      exit 1
+    fi
+    ha apps restart "$app"
+    wait_for 45 desktop_fresh_ready || { report_app_startup; exit 1; }
+    require_app_state "$wanted"
+    [[ $(desktop_mount) == "$desktop_volume" ]]
+    desktop_container=$nested_app
+    app=local_ltm_portal_fixture_preview
+    ha apps restart "$app"
+    require_portal_home
+    require_app_state 0.1.6
+    [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+    portal_container=$nested_app
+    app=local_distrikt_beta
+    nested_app=$desktop_container
+    signal_pair restart
+    wait "$passkey_browser"
+    passkey_browser=
+    [[ $(desktop_digest) == "$desktop_before" && $(docker exec "$name" sha256sum "$stable_canary") == "$stable_before" ]]
+    echo 'Existing login and active fictional card survived both Supervisor restarts; Desktop then confirmed return. Historical Beta10 and the fictional Stable canary were unchanged.'
+    exit 0
+  fi
+  for phase in upgraded restarted; do
+    echo "Waiting for initialized Desktop 2.0 fictional profile: $phase"
+    if ! wait_for 45 desktop_fresh_ready; then
+      echo "Supervisor Desktop did not create its new profile: $phase" >&2
+      report_app_startup
+      exit 1
+    fi
+    require_app_state 2.0.0-beta.1
+    if [[ $(desktop_mount) != "$desktop_volume" || $(desktop_digest) != "$desktop_before" ]]; then
+      echo "Desktop data mount or historical Beta10 digest differed: $phase" >&2
+      exit 1
+    fi
+    echo "Starting authenticated Chromium Desktop check: $phase"
+    python3 tests/integration/haos_supervisor_desktop_browser.py "$name" "$nested_app" "$phase" "$temp"
+    if [[ $phase == upgraded ]]; then ha apps restart "$app"; fi
+  done
+  [[ $(desktop_digest) == "$desktop_before" && $(docker exec "$name" sha256sum "$stable_canary") == "$stable_before" ]]
+  echo 'Verified the exact ordinary fictional Desktop package after Supervisor upgrade and restart; historical Beta 10 profile and separate fictional Stable canary unchanged.'
+  exit 0
+fi
+
+# Rehearse rollback before requesting the update: Supervisor may prune the
+# old image during update. The old image sees only copies, never the active
+# data mount, and has no network or access to the Supervisor API.
+rollback_dir="$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-desktop-rollback.XXXXXXXX)"
+[[ $rollback_dir =~ ^/mnt/supervisor/ltm-desktop-rollback[.][a-zA-Z0-9]{8}$ ]]
+docker cp tests/integration/haos_supervisor_desktop_rollback.py "$name:$rollback_dir/rehearse.py"
+docker exec "$name" bash -euo pipefail -c '
+  umask 077
+  source=$1/distrikt-beta
+  case_dir=$2
+  [[ -d $source && ! -L $source && -d $case_dir && ! -L $case_dir ]]
+  [[ -z $(find "$source" ! -type d ! -type f -print -quit) ]]
+  cp -a -- "$source" "$case_dir/cold"
+  cp -a -- "$case_dir/cold" "$case_dir/working"
+  cp -a -- "$case_dir/cold" "$case_dir/reopened"
+' bash "$desktop_volume" "$rollback_dir"
+docker exec "$name" docker run --rm --network none --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint python3 \
+  --env PYTHONPATH=/opt/distrikt/app --env PYTHONDONTWRITEBYTECODE=1 \
+  --mount "type=bind,src=$rollback_dir,dst=/rehearsal" "$legacy_image" \
+  -B /rehearsal/rehearse.py /rehearsal
+[[ $(desktop_digest) == "$desktop_before" ]]
+echo 'Verified the historical rollback on isolated copies; the installed fictional profile was not changed.'
+
+replace_store_source "$desktop_stage" config.yaml
+if ! wait_for 45 update_visible 1.16.0-beta.10; then
+  echo 'The local Store did not offer the exact staged Desktop update.' >&2
+  app_info >&2 || true
+  exit 1
+fi
+ha apps update "$app"
+app_info | jq -e --arg version "$wanted" '.version == $version' >/dev/null
+# A refused start is required here; don't equate a failed start or any arbitrary
+# exit with the explicit application gate, and don't create a proof here.
+ha apps start "$app" || echo 'Supervisor reported that Desktop did not start.'
+desktop_blocked() {
+  local candidate
+  for candidate in "app_$app" "addon_$app"; do
+    if [[ $(docker exec "$name" docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$candidate" 2>/dev/null) == 'exited 1' ]] &&
+      docker exec "$name" docker logs "$candidate" 2>&1 | grep -Fx 'Private Beta 10 rehearsal refused; no live upgrade is enabled.' >/dev/null; then
+      nested_app=$candidate
+      return 0
+    fi
+  done
+  return 1
+}
+if ! wait_for 25 desktop_blocked; then
+  echo 'Did not observe the explicit Desktop upgrade gate refusal.' >&2
+  report_app_startup
+  exit 1
+fi
+[[ $(desktop_mount) == "$desktop_volume" ]]
+[[ $(desktop_digest) == "$desktop_before" ]]
+echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
+
+
+# The negative start has already been verified. Re-run the normal start after
+# handing it the verified receipt for a byte-identical fresh fictional copy.
+candidate_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
+[[ $candidate_image =~ ^sha256:[0-9a-f]{64}$ ]]
+revision="$(git rev-parse HEAD)"
+# The exact candidate defaults to UID 10002. Only this offline evidence
+# helper runs as root; the Supervisor starts the unchanged non-root app.
+docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
+  --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
+  --security-opt no-new-privileges --entrypoint python3 \
+  --mount "type=bind,src=$rollback_dir,dst=/rehearsal,readonly" \
+  --mount "type=bind,src=$desktop_volume,dst=/fixture-data" "$candidate_image" \
+  -B /rehearsal/rehearse.py --prepare /rehearsal /fixture-data "$revision"
+[[ $(desktop_digest) == "$desktop_before" ]]
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+ha apps start "$app"
+if ! wait_for 35 desktop_running; then
+  echo 'Desktop failed to start after verified fictional rollback preparation.' >&2
+  docker exec "$name" bash -c '
+    p=$1
+    stat -c "Supervisor options: uid=%u mode=%a" "$p/options.json" || true
+    if test -f "$p/fictional-beta10-proof.json"; then
+      echo "Fictional receipt was not consumed."
+    else
+      echo "Fictional receipt no longer present."
+    fi
+  ' bash "$desktop_volume" >&2
+  report_app_startup
+  exit 1
+fi
+desktop_ping() {
+  timeout 8 docker exec "$name" docker exec --user 10002:10002 "$nested_app" python3 -c '
+import json
+from urllib.request import urlopen
+with urlopen("http://127.0.0.1:8788/api/ping", timeout=2) as reply:
+    info = json.load(reply)
+    assert info["app"] == "Distrikt" and info["version"] == "2.0.0-beta.1"
+' 2>/dev/null
+}
+if ! wait_for 25 desktop_ping; then
+  echo 'The upgraded Desktop did not respond on its own loopback interface.' >&2
+  report_app_startup
+  exit 1
+fi
+require_app_state "$wanted"
+docker exec "$name" bash -ec '
+  test ! -e "$1/fictional-beta10-proof.json"
+  cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"
+' bash "$desktop_volume"
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+desktop_container=$nested_app
+app=local_ltm_portal_fixture_preview
+require_app_state 0.1.6
+require_portal_home
+portal_container=$nested_app
+echo 'Both upgraded apps are running in the same Supervisor; Desktop consumed verified fictional rollback evidence and kept the existing access file.'
+
+# Establish the installed network boundary before provisioning any certificate
+# or witness. Read only the nested containers' built-in Supervisor network.
+# Do not install DNS overrides or expose a test port on the outer runner.
+for candidate in "$desktop_container" "$portal_container"; do
+  docker exec "$name" docker inspect --format '{{json .NetworkSettings.Ports}}' "$candidate" |
+    jq -e '((. // {}) | [.[] | select(. != null)] | length) == 0' >/dev/null
+done
+installed_identity() {
+  docker exec "$name" docker inspect --format '{{.Config.Hostname}} {{with index .NetworkSettings.Networks "hassio"}}{{.IPAddress}}{{end}}' "$1"
+}
+read -r desktop_name desktop_ip <<<"$(installed_identity "$desktop_container")"
+read -r portal_name portal_ip <<<"$(installed_identity "$portal_container")"
+[[ $desktop_ip != "$portal_ip" ]]
+verify_unprovisioned_peer() {
+  local container=$1 uid=$2 target=$3 expected=$4
+  timeout 12 docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" \
+    python3 - "$target" "$expected" <<'PYNET'
+import ipaddress
+import re
+import socket
+import sys
+
+name, expected = sys.argv[1:]
+assert re.fullmatch(r"local-[a-z0-9-]+", name), "Not a local Supervisor app alias"
+assert ipaddress.IPv4Address(expected) in ipaddress.IPv4Network("172.30.32.0/23")
+found = {row[4][0] for row in socket.getaddrinfo(name, 9243, socket.AF_INET, socket.SOCK_STREAM)}
+assert found == {expected}, "Supervisor did not resolve the exact installed peer"
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+    peer.settimeout(2)
+    result = peer.connect_ex((expected, 9243))
+assert result != 0, "A peer listener was accessible before controlled fictional provisioning"
+print(f"Verified the local Supervisor alias {name}; no peer listener is accessible.")
+PYNET
+}
+verify_unprovisioned_peer "$desktop_container" 10002 "$portal_name" "$portal_ip"
+verify_unprovisioned_peer "$portal_container" 10001 "$desktop_name" "$desktop_ip"
+echo 'Both installed apps resolve each other on the isolated Supervisor network without host ports. No trust was provisioned and no sync was attempted.'
+
+# Use the installed package's actual mutual TLS implementation and the fixed
+# developer Store identities established above. Scope the alias selection to
+# these disposable test processes: no app launch, DNS or live settings change.
+# Capsules use container /tmp, not either installed app's existing data.
+[[ $portal_name == local-ltm-portal-fixture-preview && $desktop_name == local-distrikt-beta ]]
+peer_script=$(cat <<'PYPEER'
+import json
+from pathlib import Path
+import sys
+from scripts import ltm2_haos_peer_bridge as bridge
+
+assert bridge.CHANNEL_PORTAL == "local-ltm-portal-fixture-preview"
+assert bridge.CHANNEL_DESKTOP == "local-distrikt-beta"
+role = sys.argv[1]
+if role == "prepare":
+    root = Path("/fixture")
+    portal, desktop = root / "portal", root / "desktop"
+    portal.mkdir(mode=0o700)
+    desktop.mkdir(mode=0o700)
+    bridge.prepare(portal, desktop, channel=True)
+    bridge.prepare_journal(desktop, channel=True)
+else:
+    capsule = Path("/tmp/ltm-supervisor-peer")
+    if role == "portal":
+        result = bridge.portal_once(capsule, bound=True, channel=True,
+                                    on_ready=lambda: print("peer_listening", flush=True))
+        assert result["portal_domain_writes"] is False
+    elif role == "desktop":
+        result = bridge.desktop_once(capsule, "hello", durable=True, bound=True, channel=True)
+    else:
+        raise SystemExit(64)
+    assert result["profile"] == bridge.CHANNEL_PROFILE and result["status"] == 503
+    print(json.dumps({"digest": result["digest"], "status": result["status"]}), flush=True)
+PYPEER
+)
+peer_root="$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-peer-ci.XXXXXXXX)"
+[[ $peer_root =~ ^/mnt/supervisor/ltm-peer-ci[.][a-zA-Z0-9]{8}$ ]]
+docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint python3 \
+  --mount "type=bind,src=$peer_root,dst=/fixture" "$candidate_image" -B -c "$peer_script" prepare
+copy_peer_capsule() {
+  local role=$1 container=$2 uid=$3
+  docker exec "$name" tar -C "$peer_root/$role" -cf - . |
+    docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" sh -ec '
+      umask 077
+      mkdir -m 700 /tmp/ltm-supervisor-peer
+      tar --no-same-owner -xf - -C /tmp/ltm-supervisor-peer
+    '
+}
+copy_peer_capsule portal "$portal_container" 10001
+copy_peer_capsule desktop "$desktop_container" 10002
+
+peer_listening() { grep -Fxq 'peer_listening' "$temp/portal-peer.log"; }
+timeout 30 docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
+  python3 -B -c "$peer_script" portal >"$temp/portal-peer.log" 2>&1 &
+peer_pid=$!
+if ! wait_for 10 peer_listening; then
+  echo 'The installed Portal did not open the isolated authenticated contact listener.' >&2
+  wait "$peer_pid" || true
+  grep -Ei 'Traceback|[.]py", line |[[:alpha:]]+Error:' "$temp/portal-peer.log" >&2 || true
+  exit 1
+fi
+timeout 15 docker exec "$name" docker exec --user 10002:10002 "$desktop_container" \
+  python3 -B -c "$peer_script" desktop >"$temp/desktop-peer.log"
+wait "$peer_pid"
+portal_contact="$(tail -n1 "$temp/portal-peer.log")"
+desktop_contact="$(tail -n1 "$temp/desktop-peer.log")"
+jq -en --argjson portal "$portal_contact" --argjson desktop "$desktop_contact" \
+  '$portal == $desktop and $portal.status == 503 and ($portal.digest | test("^[0-9a-f]{64}$"))' >/dev/null
+verify_unprovisioned_peer "$desktop_container" 10002 "$portal_name" "$portal_ip"
+echo 'Installed apps completed one authenticated fictional HELLO. Portal returned QUARANTINED, wrote no domain data and closed the listener; no sync was enabled.'
+
+# Reuse the exact Supervisor-built images for the full card cycle. The
+# round-trip harness runs on a separate internal network with its own witness,
+# no Supervisor ports and no access to the upgraded app data. Keep image bytes
+# on this ephemeral runner, never publish or upload an artifact.
+portal_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$portal_container")"
+desktop_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$desktop_container")"
+[[ $portal_image =~ ^sha256:[0-9a-f]{64}$ && $desktop_image == "$candidate_image" ]]
+portal_copy="$name-portal:rehearsal"
+desktop_copy="$name-desktop:rehearsal"
+docker exec "$name" docker image tag "$portal_image" "$portal_copy"
+docker exec "$name" docker image tag "$desktop_image" "$desktop_copy"
+timeout 180 docker exec "$name" docker image save "$portal_copy" "$desktop_copy" | timeout 180 docker image load
+verify_image_copy() {
+  local role=$1 copied=$2 expected=$3 loaded label inner outer format projection source_runtime copied_runtime
+  loaded="$(docker image inspect --format '{{.Id}}' "$copied")"
+  label="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$copied")"
+  printf '%s image: Supervisor=%s local=%s source=%s\n' "$role" "$expected" "$loaded" "$label"
+  # An engine ID may name an index or a platform image. Compare the platform,
+  # ordered content-addressed filesystem layers and OCI runtime fields.
+  format='{"os":{{json .Os}},"arch":{{json .Architecture}},"variant":{{json .Variant}},"rootfs":{{json .RootFS}},"config":{{json .Config}}}'
+  inner="$(docker exec "$name" docker image inspect --format "$format" "$expected" | jq -cS .)"
+  outer="$(docker image inspect --format "$format" "$copied" | jq -cS .)"
+  # Docker's inspect schema adds compatibility metadata that isn't in the
+  # execution spec. Compare the OCI fields explicitly, normalizing empty
+  # optional maps/lists; also compare the Docker healthcheck and shell.
+  projection='.config |= {User:(.User//""), Env:(.Env//[]), Entrypoint:(.Entrypoint//[]),
+    Cmd:(.Cmd//[]), WorkingDir:(.WorkingDir//""), ExposedPorts:(.ExposedPorts//{}),
+    Volumes:(.Volumes//{}), StopSignal:(.StopSignal//""), Shell:(.Shell//[]),
+    Healthcheck, revision:.Labels["org.opencontainers.image.revision"]}'
+  source_runtime="$(jq -ceS "$projection" <<<"$inner")" || return 1
+  copied_runtime="$(jq -ceS "$projection" <<<"$outer")" || return 1
+  if [[ $source_runtime != "$copied_runtime" || $label != "$revision" ]] ||
+    ! jq -e '.os=="linux" and .arch=="amd64" and
+      (.rootfs.Layers | type=="array" and length>0 and all(.[]; test("^sha256:[a-f0-9]{64}$")))' <<<"$inner" >/dev/null; then
+    echo "The $role copy does not match the platform, exact layers, runtime config, and source revision." >&2
+    jq -n --argjson source "$inner" --argjson copy "$outer" \
+      '{platform: ([$source.os,$source.arch,$source.variant]==[$copy.os,$copy.arch,$copy.variant]),
+        rootfs: ($source.rootfs==$copy.rootfs),
+        differing_config_fields: ([($source.config|keys[]),($copy.config|keys[])]|unique|
+          map(. as $key | select($source.config[$key]!=$copy.config[$key])))}' >&2
+    return 1
+  fi
+  printf '%s platform, exact ordered layers, and runtime config match.\n' "$role"
+}
+verify_image_copy Portal "$portal_copy" "$portal_image"
+verify_image_copy Desktop "$desktop_copy" "$desktop_image"
+printf 'Running the independently witnessed card round trip on the two verified local copies.\n'
+bash tests/integration/haos_installed_pair_roundtrip.sh "$portal_copy" "$desktop_copy" supervisor-local
+echo 'The matching Supervisor-installed image contents passed the independently witnessed card round trip on a separate, internal network.'
+
+# A one-shot upgrade receipt is not a normal restart credential. Measure
+# today's product boundary instead of declaring the package restartable.
+app=local_distrikt_beta
+require_app_state 2.0.0-beta.1
+ha apps stop "$app"
+upgraded_before_restart="$(desktop_digest)"
+ha apps start "$app" || echo 'Supervisor reported that Desktop did not restart.'
+if ! wait_for 25 desktop_blocked; then
+  echo 'Expected Desktop to deny restart without separately verified resume evidence.' >&2
+  report_app_startup
+  exit 1
+fi
+[[ $(desktop_mount) == "$desktop_volume" ]]
+[[ $(desktop_digest) == "$upgraded_before_restart" ]]
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+echo 'Desktop refused a later restart without fresh proof; the upgraded fictional profile and preserved original were unchanged.'
+
+# Verify a signed restart decision with the exact installed image and
+# disposable read-only copies. This does not start the Supervisor app.
+restart_work="$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-restart-ci.XXXXXXXX)"
+[[ $restart_work =~ ^/mnt/supervisor/ltm-restart-ci[.][a-zA-Z0-9]{8}$ ]]
+docker exec "$name" bash -euo pipefail -c '
+  volume=$1
+  work=$2
+  install -d -m 755 "$work/tools"
+  cp -a -- "$volume/distrikt-beta" "$work/current"
+  cp -a -- "$volume/.ci-before-positive-start" "$work/prior"
+  # Give this read-only test copy its own generation when the real profile
+  # content is unchanged after an empty start. Do not edit the installed data.
+  (umask 077; printf "%s\n" "CI snapshot generation 2" > "$work/current/.ci-fixture-generation")
+  for profile in "$work/current" "$work/prior"; do
+    test -z "$(find "$profile" ! -type f ! -type d -print -quit)"
+    chown -R 10002:10002 "$profile"
+  done
+' bash "$desktop_volume" "$restart_work"
+for fixture in haos_cold_restart_proof.py haos_supervisor_desktop_rollback.py; do
+  docker cp "tests/integration/$fixture" "$name:$restart_work/tools/$fixture"
+done
+read_restart_inventory() {
+  local snapshot=$1
+  [[ $snapshot == current || $snapshot == prior || $snapshot == native ]]
+  docker exec "$name" docker run --rm --network none --read-only --cap-drop ALL --user 10002:10002 \
+    --security-opt no-new-privileges --entrypoint python3 \
+    --mount "type=bind,src=$restart_work/tools,dst=/fixture-tools,readonly" \
+    --mount "type=bind,src=$restart_work/$snapshot,dst=/fixture-profile,readonly" "$candidate_image" \
+    -B -c 'import json, sys; from pathlib import Path
+sys.path.insert(0, "/fixture-tools")
+from haos_supervisor_desktop_rollback import inventory
+print(json.dumps(inventory(Path("/fixture-profile"))))' >"$temp/restart-inventory-$snapshot.json"
+}
+read_restart_inventory prior
+read_restart_inventory current
+PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_cold_restart.py \
+  "$name" "$restart_work" "$candidate_image" "$revision" "ci-$GITHUB_RUN_ID" \
+  "$temp/restart-inventory-current.json" "$temp/restart-inventory-prior.json"
+[[ $(desktop_digest) == "$upgraded_before_restart" ]]
+[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+
+# Now exercise the normal services' own contact hooks, not an exec-launched
+# listener. Trust is confined to separate fictional capsules inside each app's
+# existing test volume, never the upgraded profile or Portal projection.
+install_test_capsule() {
+  local role=$1 container=$2 uid=$3 dest=$4
+  case "$role:$uid:$dest" in
+    portal:10001:/data/ltm2-private-home/ci-fictional-peer|desktop:10002:/data/ltm-desktop-peer-fictional-beta1) ;;
+    *) return 64 ;;
+  esac
+  docker exec "$name" tar -C "$peer_root/$role" -cf - . |
+    docker exec -i "$name" docker exec -i --user "$uid:$uid" "$container" sh -ec '
+      umask 077
+      test ! -e "$1" && test ! -L "$1"
+      mkdir -m 700 "$1"
+      tar --no-same-owner -xf - -C "$1"
+    ' sh "$dest"
+}
+install_test_capsule portal "$portal_container" 10001 /data/ltm2-private-home/ci-fictional-peer
+# The Desktop container is stopped. Copy only the allowlisted capsule into
+# the already validated synthetic app volume; preserve its other files.
+docker exec "$name" bash -euo pipefail -c '
+  target=$1/ltm-desktop-peer-fictional-beta1
+  [[ ! -e $target && ! -L $target ]]
+  cp -a -- "$2/desktop" "$target"
+  chown -R 10002:10002 "$target"
+' bash "$desktop_volume" "$peer_root"
+portal_registry_before="$(docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
+  sha256sum /data/ltm2-private-home/ci-fictional-peer/portal.sqlite3)"
+app=local_ltm_portal_fixture_preview
+ha apps restart "$app"
+require_portal_home
+require_app_state 0.1.6
+portal_container=$nested_app
+[[ $(docker exec "$name" docker exec --user 10001:10001 "$portal_container" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+app=local_distrikt_beta
+
+# Finally exercise a new Supervisor start of the actual CI app. Sign only
+# the unmodified snapshot observed before this start, not a supplied hash.
+# The separate read-only worker above used its own distinguished snapshot.
+docker exec "$name" bash -euo pipefail -c '
+  cp -a -- "$1/distrikt-beta" "$2/native"
+' bash "$desktop_volume" "$restart_work"
+# Reuse the inventory reader with an exact additional allowlisted snapshot.
+read_restart_inventory native
+ha apps start "$app"
+restart_challenge() {
+  local candidate
+  for candidate in "app_$app" "addon_$app"; do
+    [[ $(docker exec "$name" docker inspect --format '{{.Image}} {{.State.Running}} {{.Config.OpenStdin}}' "$candidate" 2>/dev/null) == "$candidate_image true true" ]] || continue
+    challenge="$(docker exec "$name" docker logs "$candidate" 2>/dev/null |
+      sed -n 's/^fictional_ci_restart_challenge \([a-f0-9]\{1,1024\}\)$/\1/p' | tail -n 1)"
+    if [[ -n $challenge ]]; then nested_app=$candidate; return 0; fi
+  done
+  return 1
+}
+if ! wait_for 10 restart_challenge; then
+  echo 'No fresh restart challenge from the Supervisor-started test app.' >&2
+  report_app_startup
+  exit 1
+fi
+# Attach only to this proven nested, disposable app. Docker's signal proxy
+# stays off so a short attach cannot stop the Supervisor-managed process.
+# The signed frame is never passed in command arguments or written to disk.
+PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_cold_restart.py \
+  "$name" "$restart_work" "$candidate_image" "$revision" "ci-$GITHUB_RUN_ID" \
+  "$temp/restart-inventory-native.json" "$temp/restart-inventory-prior.json" \
+  "$temp/restart-signing.key" "$challenge" |
+  {
+    set +e
+    timeout 4 docker exec -i "$name" docker attach --sig-proxy=false "$nested_app" >/dev/null
+    attach_result=$?
+    [[ $attach_result == 0 || $attach_result == 124 ]]
+  }
+if ! wait_for 15 desktop_ping; then
+  echo 'The Desktop app did not return after its fresh independently authorized Supervisor start.' >&2
+  report_app_startup
+  exit 1
+fi
+require_app_state 2.0.0-beta.1
+docker exec "$name" docker logs "$nested_app" 2>&1 | grep -Fxq 'fictional_ci_restart_authorized'
+docker exec "$name" bash -ec 'cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"' bash "$desktop_volume"
+echo 'Actual Supervisor restart succeeded using fresh independent authorization; the existing fictional login file was retained.'
+
+runtime_contact() {
+  docker exec "$name" docker logs "$nested_app" 2>&1 |
+    grep -Fx 'fictional_beta10_peer_contact_seen' >/dev/null
+}
+if ! wait_for 25 runtime_contact; then
+  echo 'The actual Desktop runtime did not observe its authenticated Portal peer.' >&2
+  report_app_startup
+  exit 1
+fi
+[[ $(docker exec "$name" docker exec --user 10001:10001 "$portal_container" \
+  sha256sum /data/ltm2-private-home/ci-fictional-peer/portal.sqlite3) == "$portal_registry_before" ]]
+echo 'Normal Supervisor app lifecycles established authenticated fictional contact; Portal registry unchanged and no live synchronization enabled.'
+
+# Both normal app lifecycles own their already-started worker; docker exec
+# below only verifies readiness and relays the worker's bounded private frames.
+for role in desktop portal; do
+  if [[ $role == desktop ]]; then container=$nested_app; uid=10002; else container=$portal_container; uid=10001; fi
+  if ! wait_for 20 docker exec "$name" docker exec --user "$uid:$uid" "$container" \
+      test -S /tmp/ltm-ci-offer/control.sock; then
+    echo "The Supervisor-owned fictional worker did not come up for $role." >&2
+    exit 1
+  fi
+done
+PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_first_offer.py \
+  coordinate "$name" "$nested_app" "$portal_container"
+worker_finished() {
+  docker exec "$name" docker logs "$1" 2>&1 | grep -Fx "Supervisor-owned fictional worker finished: $2" >/dev/null
+}
+wait_for 15 worker_finished "$nested_app" desktop
+wait_for 15 worker_finished "$portal_container" portal
+echo 'Both normal Supervisor app lifecycles owned their fictional synchronization workers.'
+desktop_ping
+require_app_state 2.0.0-beta.1

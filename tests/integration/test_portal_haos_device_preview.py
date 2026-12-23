@@ -39,3 +39,37 @@ class DevicePreviewTests(unittest.TestCase):
             self.assertEqual(popen.call_args.args[0][-2:], ["-m", "portal.container.haos_device_preview"])
             popen.return_value.terminate.assert_called_once()
             popen.return_value.wait.assert_called_once_with(timeout=8)
+
+
+    def test_paired_probe_never_replaces_public_passkey_child(self):
+        @contextmanager
+        def store(*args):
+            yield Path("/fictional-db")
+
+        async def exercise(opted):
+            app = haos_preview.create_preview_app(store=store, public_beta=True, paired_connection=opted)
+            async with app.router.lifespan_context(app):
+                pass
+
+        for is_ci, peer_home in (
+            (False, Path("/config/fictional-peer")),
+            (True, Path("/data/ltm2-private-home/ci-fictional-peer")),
+        ):
+            with self.subTest(is_ci=is_ci):
+                def capsule_exists(path):
+                    if path.name == "ci-local-peer":
+                        return is_ci
+                    return path == peer_home / "peer.json"
+
+                with (patch.object(haos_preview, "database_ready", return_value=True),
+                      patch.object(haos_preview.Path, "is_file", autospec=True, side_effect=capsule_exists),
+                      patch.object(haos_preview.subprocess, "Popen") as popen):
+                    asyncio.run(exercise(False))
+                    self.assertEqual(popen.call_count, 1)
+                    self.assertEqual(popen.call_args.args[0][-2:], ["-m", "portal.container.haos_public_beta_tunnel"])
+                    popen.reset_mock()
+                    asyncio.run(exercise(True))
+                    self.assertEqual(popen.call_count, 2)
+                    self.assertEqual(popen.call_args_list[0].args[0][-1], "portal.container.haos_public_beta_tunnel")
+                    self.assertEqual(popen.call_args_list[1].args[0][-4:],
+                                     ["--private-fictional", "--existing-channel", "portal-service", str(peer_home)])

@@ -1,5 +1,5 @@
 """Supervisor-only, persistent fictional preview; never serves Portal authentication."""
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 import json
 import os
 from pathlib import Path
@@ -157,7 +157,50 @@ def _stop_device_login(process):
             process.wait()
 
 
-def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False):
+def run_existing_channel_fixture(peer_dir, action, **data):
+    """Private Supervisor rehearsal only: never starts from an HTTP route."""
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        raise ValueError("An explicit existing-channel fixture build is required")
+    from scripts.ltm2_haos_peer_bridge import portal_first_offer, portal_resume_pending_return, portal_return_poll
+    operations = {"offer": portal_first_offer, "return": portal_return_poll, "resume-return": portal_resume_pending_return}
+    if action not in operations:
+        raise ValueError("Unknown private Portal action")
+    return operations[action](peer_dir, channel=True, **data)
+
+
+@contextmanager
+def existing_channel_paired_origin(*, inbox, connection, source, beta_config, bundle,
+                                   certificate, key, ca_bundle, runtime_directory):
+    """Serve the existing Beta passkey state during one live witnessed peer lease.
+
+    The isolated HAOS runner owns this context and its open mTLS connection.
+    No Supervisor option, CLI, HTTP request or tunnel can select the paired
+    route, supply its proof, or extend the Desktop's lease.
+    """
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        raise ValueError("An explicit existing-channel fixture build is required")
+    from portal.access_policy import require
+    from portal.paired_beta_read import PairedBetaRead
+    from scripts.ltm2_fictional_sync_witness import CommittedSource
+    from scripts.ltm2_public_beta_login import _owned_origin
+
+    require(type(source) is CommittedSource and not source._ib_enabled)
+    view = PairedBetaRead(inbox, connection, source)
+    view._checked_inbox()
+    require(source.binding == inbox.binding and source.credential_id == inbox.credential_id
+            and source._registry.path == inbox.path
+            and (source.desktop_stream, source.portal_stream) == (inbox.desktop_stream, inbox.portal_stream))
+    source.check()
+    require(beta_config is not None)
+    with _owned_origin(enabled=True, bundle=bundle, certificate=certificate, key=key,
+                       ca_bundle=ca_bundle, runtime_directory=runtime_directory,
+                       beta_config=beta_config, paired_read=view, paired_actions=True) as owned:
+        source.check()
+        yield owned
+
+
+def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
+                       paired_connection=False):
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -167,7 +210,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             if not check(path):
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
-            process = None
+            process = peer_process = paired_receiver = ci_worker = None
             try:
                 child = None
                 if not rehearsal:
@@ -179,11 +222,28 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
+                root = Path(__file__).resolve().parents[2]
+                ci_image = paired_connection and (root / "ci-local-peer").is_file()
+                capsule = (Path("/data/ltm2-private-home/ci-fictional-peer") if ci_image
+                           else Path("/config/fictional-peer"))
+                if not rehearsal and ci_image and (root / "haos_ci_fixture_service.py").is_file():
+                    ci_worker = subprocess.Popen([sys.executable, "-B", str(root / "haos_ci_fixture_service.py"),
+                        "portal", "serve"], stdin=subprocess.DEVNULL)
+                if not rehearsal and paired_connection and (capsule / "peer.json").is_file():
+                    peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
+                        "--private-fictional", "--existing-channel", "portal-service", str(capsule)],
+                        stdin=subprocess.DEVNULL)
+                if (not rehearsal and paired_connection and not ci_image and not public_beta
+                        and os.environ.get("LTM_SUPERVISOR_REHEARSAL_ORIGIN") != "1"
+                        and (capsule / "haos-sync.json").is_file()):
+                    paired_receiver = subprocess.Popen([sys.executable, "-m",
+                        "scripts.ltm2_haos_paired_receiver"], stdin=subprocess.DEVNULL)
                 yield
             finally:
                 app.state.path = None
-                if process is not None:
-                    _stop_device_login(process)
+                for child_process in (ci_worker, paired_receiver, peer_process, process):
+                    if child_process is not None:
+                        _stop_device_login(child_process)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
                   debug=False, redirect_slashes=False)
@@ -280,7 +340,9 @@ if __name__ == "__main__":
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(
-        create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta), host="0.0.0.0", port=PORT, workers=1, reload=False,
+        create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
+            paired_connection=os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"),
+        host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
     ))

@@ -537,9 +537,15 @@ class ContentTransport:
             # route. Only the exact guarded synthetic C65 adapter may opt in.
             from .ib import IBChanges
             authority = self._b11._authority
-            p.require(isinstance(authority, IBChanges))
-            authority._ib_gate()
-            p.require(authority._ib_routes.get(op) is route)
+            paired_view = getattr(self, "_paired_beta_request_view", None)
+            if op == "ib.entries" and paired_view is not None:
+                from .paired_beta_read import PairedBetaRequestView
+                p.require(type(paired_view) is PairedBetaRequestView
+                          and paired_view.owns_ib_display(route))
+            else:
+                p.require(isinstance(authority, IBChanges))
+                authority._ib_gate()
+                p.require(authority._ib_routes.get(op) is route)
         p.require(route.validate(evidence.body) is True)
         idem = None
         if op in MUTATIONS:
@@ -577,6 +583,10 @@ class ContentTransport:
 
     def exchange(self, origin, token, compact, *, peer=None):
         """Only wire adapter entry. All untrusted failures are neutral; no logs."""
+        with ExitStack() as request_scope:
+            return self._exchange_scoped(origin, token, compact, request_scope=request_scope, peer=peer)
+
+    def _exchange_scoped(self, origin, token, compact, *, request_scope, peer=None):
         verified = None
         evidence = None
         try:
@@ -649,6 +659,19 @@ class ContentTransport:
                         self._b11._recheck(req, ("pre_auth",), ctx)
                         p.require(self._binding(ctx.session_id) == binding
                                   and self._check_message_deadline(m) is keys)
+                    paired_view = getattr(self, "_paired_beta_request_view", None)
+                    if paired_view is not None and evidence.operation in (
+                            "cards.available", "cards.mine", "cards.detail", "cards.claim", "loans.return", "ib.entries"):
+                        from .paired_beta_read import PairedBetaRequestView
+                        p.require(type(paired_view) is PairedBetaRequestView and ctx.kind == "authenticated"
+                                  and binding.confirmed == 1
+                                  and self._verify_client(ctx, evidence.operation, evidence.body, evidence))
+                        self._b11._recheck(req, ("authenticated",), ctx)
+                        _, actor, _ = self._b11._policy(ctx)
+                        from .fixtures import fixture_id
+                        p.require((actor.account_id, actor.publisher_id) ==
+                                  (fixture_id("account", 1), fixture_id("publisher", 1)))
+                        request_scope.enter_context(paired_view.scope(evidence.operation))
                     result, cookie = self._dispatch(m, ctx, binding, req, evidence, now, final_checks)
                 # Recheck profile TTL after trusted callbacks; fail closed if
                 # encryption/validation cannot finish before request expiry.
@@ -676,7 +699,36 @@ class ContentTransport:
                     if m["server_encryption_kid"] in self._retiring:
                         p.require(mono < self._retiring[m["server_encryption_kid"]][1])
                 self._hold_original_publication_deadline(m, bounds)
-                return response  # contextmanager commits BEFORE the caller receives it.
+                intent = getattr(self, "_paired_beta_intent", None)
+                act_after_commit = (intent is not None and evidence is not None
+                    and evidence.operation in ("cards.claim", "loans.return")
+                    and result.get("status") == "awaiting_verification")
+                if not act_after_commit:
+                    return response  # contextmanager commits BEFORE the caller receives it.
+            # Only the explicit fictional composition installs the dispatcher.
+            # Keep the original encrypted pending result if guarded execution
+            # or resealing cannot prove success; never claim a Desktop receipt.
+            from .paired_beta_intent import PairedBetaIntentAdmission
+            p.require(type(intent) is PairedBetaIntentAdmission)
+            try:
+                result = intent.execute(req)
+                with self._b11._transaction(None, origin, token):
+                    _, _, still_fresh = self._b11._policy(ctx)
+                    self._b11._recheck(req, ("authenticated",), ctx,
+                                       deadlines=(still_fresh,),
+                                       caps=tuple(b.monotonic_until for b in bounds if b.monotonic_until is not None))
+                    p.require(self._binding(ctx.session_id) == binding
+                              and self._check_message_deadline(m) is keys)
+                    confirmed = self._response(m, keys, encryption, result)
+                    self._b11._recheck(req, ("authenticated",), ctx, deadlines=(still_fresh,),
+                                       caps=tuple(b.monotonic_until for b in bounds if b.monotonic_until is not None))
+                    utc = self._checked_utc()
+                    p.require(self._check_message_deadline(m) is keys
+                              and all(b.utc_until is None or utc < b.utc_until for b in bounds))
+                    self._hold_original_publication_deadline(m, bounds)
+                    return confirmed
+            except (p.Denied, AccessDenied, RateLimited, OSError):
+                return response
         except (p.Denied, AccessDenied, RateLimited):
             # No recipient available on unverified/malformed input. If the
             # request was authenticated to a live B11 binding, encrypt even denial.

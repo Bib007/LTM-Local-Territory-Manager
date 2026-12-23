@@ -4,7 +4,7 @@ The out-of-band witness exists ONLY in tests. It cannot provide G41 proof
 or activate the shipped D19 listener. No real data or network inside a TX.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 import copy
 import json
@@ -2299,26 +2299,37 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
                          and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium fixture")
     def test_d66_paired_v2_passkey_and_card_browser_journey(self):
+        self._paired_v2_browser()
+
+    def _paired_v2_browser(self, *, desktop_write=nullcontext, portal_write=nullcontext,
+                           delivered_source=None, frontend=None):
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         from portal.fixture_content_v2 import ENDPOINT
-        self.stage(self.digital,digital=True)
-        source = self.witness()
-        self.deliver(source,self.exchange(source,1,3))
+        if delivered_source is None:
+            with desktop_write():
+                self.stage(self.digital,digital=True)
+            source = self.witness()
+            with portal_write():
+                self.deliver(source,self.exchange(source,1,3))
+        else:
+            source = delivered_source
         origin = "https://ltm-portal-fixture.test:18443"
-        frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
+        frontend = frontend if frontend is not None else Path(__file__).resolve().parents[2] / "portal/frontend"
         modules = {"/login.mjs": frontend/"portal-login.mjs",
                    "/passkey.mjs": frontend/"passkey.mjs",
                    "/portal.css": frontend/"portal.css",
                    "/crypto.mjs": Path(os.environ["B62_BROWSER_BUNDLE"])}
         steps = []
 
-        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
-                                      origin=origin) as channel:
-            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
-            descriptor = wire.descriptor()
-            account = self.session().account_id
-            invitation = wire._issue_fixture_invitation(account)
+        with ExitStack() as lifetime:
+            with portal_write():
+                channel = lifetime.enter_context(_open_fixture_v2_channel(
+                    self.inbox, connection=self.server, source=source, origin=origin))
+                wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+                descriptor = wire.descriptor()
+                account = self.session().account_id
+                invitation = wire._issue_fixture_invitation(account)
             def route(request_route):
                 request = request_route.request
                 if request.method == "GET" and request.url == origin + "/":
@@ -2338,8 +2349,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                            if part.partition("=")[0].strip() == FIXTURE_V2_COOKIE]
                 self.assertLessEqual(len(matches),1)
                 self.assertEqual(request.header_value("content-type"),"application/jose")
-                reply = wire.exchange(request.header_value("origin"),
-                                      matches[0] if matches else None,request.post_data)
+                with portal_write():
+                    reply = wire.exchange(request.header_value("origin"),
+                                          matches[0] if matches else None,request.post_data)
                 headers = {"content-type": "application/jose" if reply.encrypted else "text/plain",
                            "cache-control": "no-store"}
                 if reply.cookie:
@@ -2351,8 +2363,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self._v2_browser_journey(origin,descriptor,account,invitation,route=route)
             self.assertTrue(steps and all(status == 200 for status in steps))
 
-        receipt = adopt_portal_poll(*self.d23_poll(source))
+        with portal_write():
+            acknowledgment = self.d23_poll(source)
+        with desktop_write():
+            receipt = adopt_portal_poll(*acknowledgment)
         self.assertEqual(receipt["contiguous_sequence"],3)
+        return receipt
 
 
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
@@ -2365,7 +2381,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def test_d66_paired_v2_passkey_and_card_synthetic_ib_loopback_tls(self):
         self._paired_v2_loopback_tls(synthetic_ib_display=True)
 
-    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False):
+    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False, delivered_source=None,
+                                desktop_write=nullcontext, portal_write=nullcontext):
         import time
 
         from cryptography.hazmat.primitives import serialization
@@ -2375,14 +2392,18 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         from scripts.ltm2_v2_loopback import prepare_listener, trial_server
         from test_portal_private_https_preflight import FixtureCA, issue
 
-        self.stage(self.digital,digital=True)
-        if synthetic_ib_display:
-            from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
+        if delivered_source is None:
+            self.stage(self.digital,digital=True)
+            if synthetic_ib_display:
+                from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
 
-            provision_trial_invitation(self.store, self.session().account_id)
-            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
-        source = self.witness()
-        self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
+                provision_trial_invitation(self.store, self.session().account_id)
+                self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
+            source = self.witness()
+            self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
+        else:
+            self.assertFalse(synthetic_ib_display)
+            source = delivered_source
         listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
         listener.bind(("127.0.0.1",0))
         listener.listen(64)
@@ -2407,8 +2428,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         launch = dict(env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(home/".local/share")},
                       args=[f"--host-resolver-rules=MAP {PRIVATE_FIXTURE_RP} 127.0.0.1","--no-proxy-server"])
 
-        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
-                                      origin=origin) as channel:
+        with portal_write(), _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                                      origin=origin) as channel:
             wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks,
                                             synthetic_ib_display=synthetic_ib_display)
             descriptor = wire.descriptor()
@@ -2436,8 +2457,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 server.run()
                 job.result(timeout=30)
 
-        receipt = adopt_portal_poll(*self.d23_poll(source))
+        with portal_write():
+            acknowledgment = self.d23_poll(source)
+        with desktop_write():
+            receipt = adopt_portal_poll(*acknowledgment)
         self.assert_portal_return_saved_in_desktop(receipt)
+        return receipt
 
     def test_d66_owned_writer_cohorts_ingress_replay_and_domain(self):
         # Rehearse the transaction boundary, not a browser or WebAuthn login.
