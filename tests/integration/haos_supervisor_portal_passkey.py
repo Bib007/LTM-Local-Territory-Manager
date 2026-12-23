@@ -52,7 +52,7 @@ assert json.loads(call('/api/login', {'password': 'ci-fictional-beta10-only'})) 
 html = call('/').decode('utf-8')
 token = re.search(r'<meta name="app-token" content="([a-zA-Z0-9_-]+)">', html)
 assert token
-state = json.loads(call('/api/state'))
+state = json.loads(call('/api/state', token=token[1]))
 cards = [card['id'] for card in state['cards'] if card['number'] == 'TEST-BRIDGE']
 assert len(cards) == 1
 assert state['fictional_haos_sync'] == ('ready' if phase == 'offer' else 'sent')
@@ -64,7 +64,7 @@ if phase != 'restart':
             break
         time.sleep(.25)  # Only retry a known no-write 'busy'; no ambiguous retries.
     assert result == {'ok': True, 'state': expected}
-    assert json.loads(call('/api/state'))['fictional_haos_sync'] == expected
+    assert json.loads(call('/api/state', token=token[1]))['fictional_haos_sync'] == expected
 print(json.dumps(cards[0]))
 """
 
