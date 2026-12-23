@@ -672,7 +672,7 @@ def serve_existing_channel(folder, *, stop=None, on_ready=None):
     ready = on_ready if on_ready is not None else lambda: None
     local, remote = _address(CHANNEL_PORTAL), _address(CHANNEL_DESKTOP)
     require(local != remote)
-    with _portal_listener(local, 2) as listener:
+    with _portal_listener(local, 2, port=PORT) as listener:
         while not stop.is_set():
             try:
                 portal_once(folder, bound=True, channel=True, on_ready=ready, _listener=listener)

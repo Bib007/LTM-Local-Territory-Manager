@@ -17,7 +17,7 @@ Brug den faktiske **isolerede** markøradresse før en samlet prøve. Kommandoen
 | `desktop-data/` | Nye, navngivne undermapper i den fiktive Desktop-apps `/data`, privat ejet af dens runtime-bruger. |
 | `portal-data/` | Kun `ltm2-private-home/paired-fictional-beta` i den fiktive Portal-apps `/data`, privat ejet af dens runtime-bruger. |
 | `portal-config/` | Nye, navngivne undermapper i Portal-appens `/config`. Lad `public-beta` og adgangsnøglen fra den allerede kørende fiktive loginprøve være urørt. |
-| `operator-only/` | Behold uden for begge apps. Brug rolle-kontrolsummerne til den isolerede markør og send kun første revisions-/kontrolsumpar med dens særskilte engangsnøgle. Ingen kortdata i markøren. |
+| `operator-only/` | Behold uden for begge apps. Brug rolle-kontrolsummerne til den isolerede markør og send første revisions-/kontrolsumpar med dens særskilte engangsnøgle. Anvend derefter den særskilte Desktop-rolle til at registrere første reservation som én versionsændring. Ingen kortdata i markøren. |
 
 Overfør ikke hele outputmappen som en app-mappe. Bevar separate tilladelser, og overskriv ikke eksisterende filer. Ingen genklargøring oven på en afvist delskrivning. Denne klargøring indeholder ét fiktivt kort og én fast fiktiv bruger; den er ikke en konvertering af en virkelig menighed eller et bevis for godkendt IB-levering.
 

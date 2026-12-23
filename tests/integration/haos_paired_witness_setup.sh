@@ -57,7 +57,9 @@ DOCKER
   printf '\nENV LTM_SUPERVISOR_REHEARSAL_ORIGIN=1\n' >> "$portal_stage/Dockerfile"
   install -m 644 tests/integration/haos_paired_marker/{Dockerfile,serve.mjs} "$context/"
   install -m 644 scripts/g41-fictional-marker/{package.json,package-lock.json,beta-witness.mjs,worker.mjs,marker.mjs} "$context/"
-  install -m 600 "$fixture/operator-only/"*.json "$proof/secrets/"
+  for target in marker-provision.json marker-role-digests.json marker-provisioner.json; do
+    install -m 600 "$fixture/operator-only/$target" "$proof/secrets/"
+  done
   printf '%s\n' "$fixture"
 }
 
@@ -81,11 +83,52 @@ paired_witness_start() {
   local attempt
   for ((attempt=0; attempt<40; attempt++)); do
     if docker exec "$outer" docker logs ltm-paired-witness 2>&1 |
-      grep -Fxq 'Isolated HAOS HTTPS version witness ready.'; then return 0; fi
+      grep -Fxq 'Isolated HAOS HTTPS version witness ready.'; then break; fi
     sleep 1
   done
-  echo 'The isolated HTTPS version witness did not start.' >&2
-  return 1
+  if (( attempt == 40 )); then
+    echo 'The isolated HTTPS version witness did not start.' >&2
+    docker exec "$outer" docker logs --tail 12 ltm-paired-witness 2>&1 |
+      grep -E '^Error:|^TypeError:|^ReferenceError:|^Node.js v' >&2 || true
+    return 1
+  fi
+  local inputs="$work/paired-witness/inputs/ltm-haos-fictional-inputs"
+  # Establish the committed Desk revision by one authenticated transition.
+  # The writer token is streamed over stdin, never mounted or logged.
+  jq -cn --slurpfile cfg "$inputs/desktop-data/ltm2-data-version-desktop/beta-data-version.json" \
+    --slurpfile chain "$inputs/operator-only/marker-desktop-bootstrap.json" \
+    --rawfile ca "$work/paired-witness/ca.crt" '{configuration:$cfg[0],actions:$chain[0],ca:$ca}' |
+  docker exec -i "$outer" docker exec -i --user 1000:1000 ltm-paired-witness node -e '
+    const https = require("node:https"), fs = require("node:fs");
+    (async () => {
+      const { configuration, actions, ca } = JSON.parse(fs.readFileSync(0, "utf8"));
+      const host = "ltm-beta-version.test";
+      if (configuration.origin !== "https://" + host || configuration.role !== "desktop" ||
+          !/^[A-Za-z0-9_-]{43}$/.test(configuration.token) || actions.length !== 3 ||
+          actions.map(item => item.op).join(",") !== "prepare,finish,verify") throw Error();
+      const states = ["held","committed","verified"];
+      for (const [i, action] of actions.entries()) {
+        const body = JSON.stringify(action);
+        await new Promise((resolve, reject) => {
+          const req = https.request({host:"127.0.0.1", port:443, servername:host, ca,
+            path:"/v1/marker", method:"POST", headers:{host,"content-type":"application/json",
+            "content-length":Buffer.byteLength(body), authorization:"Bearer "+configuration.token}},
+            res => {
+              let reply = "";
+              res.on("data", chunk => { reply += chunk; if (reply.length > 128) req.destroy(Error()); });
+              res.on("end", () => {
+                if (res.statusCode === 200 && reply === JSON.stringify({state:states[i]})) resolve();
+                else reject(Error());
+              });
+            });
+          req.setTimeout(3000, () => req.destroy(Error()));
+          req.on("error", reject);
+          req.end(body);
+        });
+      }
+      console.log("Isolated marker accepted the fictional Desktop first reservation revision.");
+    })().catch(() => { console.error("Fictional marker bootstrap failed."); process.exitCode = 1; });
+  '
 }
 
 paired_witness_install_inputs() {

@@ -53,6 +53,8 @@ def _desktop(root, binding, streams, receipt_key):
                   delivery=(streams[1], sha256(receipt_key).hexdigest()), contract_version=V2,
                   ib_front=FRONT, ib_addresses=[(card, ADDRESS_ID, 1, ADDRESS_LABEL)],
                   ib_entries=[(card, ADDRESS_ID, IB_DATE)])
+    initial = read_guard(guard_path(root))
+    require(initial["status"] == "committed" and initial["state"]["guard_revision"] == 1)
     # This is deliberately the initial reservation in a brand-new unopened
     # fixture. No previously enrolled or running app may use this provisioner.
     with closing(open_fixture(root, contract_version=V2)) as store:
@@ -61,7 +63,8 @@ def _desktop(root, binding, streams, receipt_key):
                                                    paper_removed=True, auth_revision=None)
     state = read_guard(guard_path(root))
     require(state["status"] == "committed" and state["state"]["stream_sequence"] == 3)
-    return state["state"]
+    require(state["state"]["guard_revision"] == initial["state"]["guard_revision"] + 1)
+    return initial["state"], state["state"]
 
 
 def _portal(destination, capsule, binding, credential, streams, receipt_key):
@@ -117,7 +120,7 @@ def prepare_bundle(output, marker_origin):
         require(_metadata(desktop_capsule, channel=True) == (binding, credential))
         streams = tuple(str(uuid4()) for _ in range(2))
         receipt_key = secrets.token_bytes(32)
-        dstate = _desktop(desktop_profile/"workspace", binding, streams, receipt_key)
+        dinitial, dstate = _desktop(desktop_profile/"workspace", binding, streams, receipt_key)
         pstate = _portal(inbox, portal_capsule, binding, credential, streams, receipt_key)
         _write(desktop_profile/"profile.json", _pack({"profile": "ltm-2.0-beta-fictional", "schema": 1}))
         for role, base in (("desktop", desktop), ("portal", portal_config)):
@@ -128,8 +131,13 @@ def prepare_bundle(output, marker_origin):
         _write(desktop_capsule/"haos-sync.json", _pack({"profile": PROFILE, "receipt_key": receipt_key.hex()}))
         _write(portal_capsule/"haos-sync.json", _pack({"profile": PROFILE, "desktop_stream": streams[0],
                    "portal_stream": streams[1], "receipt_key": receipt_key.hex(), "fictional_ib_display": True}))
-        _write(operator/"marker-provision.json", _pack({"op": "provision", "pair": {
-            "desktop": _pointer("desktop", dstate), "portal": _pointer("portal", pstate)}}))
+        first = {"desktop": _pointer("desktop", dinitial), "portal": _pointer("portal", pstate)}
+        newest = dict(first, desktop=_pointer("desktop", dstate))
+        move = {"side": "desktop", "ticket": secrets.token_hex(16)}
+        _write(operator/"marker-provision.json", _pack({"op": "provision", "pair": first}))
+        _write(operator/"marker-desktop-bootstrap.json", _pack([
+            dict(move, op="prepare", pair=first), dict(move, op="finish", pair=newest),
+            {"op": "verify", "pair": newest}]))
         _write(operator/"marker-role-digests.json", _pack({
             f"LTM_{role.upper()}_TOKEN_SHA256": sha256(tokens[role].encode("ascii")).hexdigest()
             for role in roles}))
