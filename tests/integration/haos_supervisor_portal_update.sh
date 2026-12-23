@@ -3,10 +3,14 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ $# == 2 && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
+[[ ( $# == 2 || ( $# == 3 && $3 == --fresh-profile ) ) && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request &&
    ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 bundle=$2
+fresh_profile=${3:-}
+portal_args=()
+[[ -n $fresh_profile ]] || portal_args+=(--ci-local-peer)
+echo "Exact Supervisor source commit: $(git rev-parse HEAD)"
 image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
 old=27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
 slug=ltm_portal_fixture_preview
@@ -33,7 +37,7 @@ mkdir "$temp/old"
 (umask 022; git archive "$old" -- "$slug" | tar -xf - -C "$temp/old")
 stage="$(
   umask 022
-  python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection --ci-local-peer \
+  python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection "${portal_args[@]}" \
     --expected-revision "$(git rev-parse HEAD)" --bundle "$bundle" \
     --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)"
 )"
@@ -44,6 +48,10 @@ for source in "$temp/old/$slug" "$stage"; do
   [[ -z $(find "$source" -mindepth 1 -type d ! -perm -001 -print -quit) ]]
   [[ -z $(find "$source" -mindepth 1 -type f ! -perm -004 -print -quit) ]]
 done
+if [[ -n $fresh_profile ]]; then
+  [[ ! -e "$stage/ci-local-peer" ]]
+  jq -e --arg revision "$(git rev-parse HEAD)" '.source_revision == $revision' "$stage/stage.json" >/dev/null
+fi
 wanted="$(jq -er .version "$stage/config.json")"
 [[ $wanted == 0.1.6 && $(basename "$stage") == "$slug" ]]
 outer_id="$(docker info --format '{{.ID}}')"
@@ -196,7 +204,7 @@ require_app_state() {
 }
 require_app_state 0.1.4
 echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
-python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" &
+python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" $fresh_profile &
 passkey_browser=$!
 if ! wait_for 80 test -f "$temp/passkey-before"; then
   echo 'Could not register the virtual passkey and take the fictional card in the old app.' >&2
@@ -256,6 +264,15 @@ require_app_state "$wanted"
 printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"
 printf '%s\n' "$nested_app" > "$temp/start-after.tmp"
 mv -- "$temp/start-after.tmp" "$temp/start-after"
+if [[ -n $fresh_profile ]]; then
+  wait_for 80 test -f "$temp/passkey-updated"
+  ha apps restart "$app"
+  require_portal_home
+  require_app_state "$wanted"
+  [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+  printf '%s\n' "$nested_app" > "$temp/start-restart.tmp"
+  mv -- "$temp/start-restart.tmp" "$temp/start-restart"
+fi
 wait "$passkey_browser"
 passkey_browser=
 
@@ -264,6 +281,7 @@ passkey_browser=
 
 # Make the temporary authorization key on the outer runner only. The
 # staged image receives the public half; neither app volume gets the key.
+if [[ -z $fresh_profile ]]; then
 restart_public="$(python3 - "$temp/restart-signing.key" <<'PYKEY'
 from pathlib import Path
 import sys
@@ -286,6 +304,16 @@ grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
 if grep -Eq '^webui:|private_pc_browser:' "$desktop_stage/config.yaml"; then
   echo 'Unexpected LAN option in loopback-only Supervisor fixture.' >&2
   exit 1
+fi
+else
+desktop_stage="$(
+  umask 022
+  python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --fresh-fictional-profile \
+    --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
+)/distrikt"
+[[ -f "$desktop_stage/fresh-fictional-profile" && ! -e "$desktop_stage/ci-restart.json" ]]
+[[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
 fi
 slug=distrikt
 app=local_distrikt_beta
@@ -338,6 +366,32 @@ desktop_digest() {
 }
 desktop_before="$(desktop_digest)"
 echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
+if [[ -n $fresh_profile ]]; then
+  # The separate Stable app's synthetic sibling path must stay untouched.
+  stable_canary="${desktop_volume%/*}/local_distrikt/distrikt/ci-stable-canary"
+  docker exec "$name" bash -euc '
+    test ! -e "${1%/distrikt/*}"
+    mkdir -p -- "${1%/*}"
+    printf "%s\n" "isolated fictional Stable" > "$1"
+  ' bash "$stable_canary"
+  stable_before="$(docker exec "$name" sha256sum "$stable_canary")"
+  replace_store_source "$desktop_stage" config.yaml
+  wait_for 45 update_visible 1.16.0-beta.10
+  ha apps update "$app"
+  ha apps start "$app"
+  for phase in upgraded restarted; do
+    wait_for 45 desktop_running || { report_app_startup; exit 1; }
+    require_app_state 2.0.0-beta.1
+    [[ $(desktop_mount) == "$desktop_volume" && $(desktop_digest) == "$desktop_before" ]]
+    docker exec "$name" docker exec --user 10002:10002 "$nested_app" test -f /data/ltm-2.0-beta-fictional/profile.json
+    python3 tests/integration/haos_supervisor_desktop_browser.py "$name" "$nested_app" "$phase" "$temp"
+    if [[ $phase == upgraded ]]; then ha apps restart "$app"; fi
+  done
+  [[ $(desktop_digest) == "$desktop_before" && $(docker exec "$name" sha256sum "$stable_canary") == "$stable_before" ]]
+  echo 'Verified the exact ordinary fictional Desktop package after Supervisor upgrade and restart; historical Beta 10 profile and separate fictional Stable canary unchanged.'
+  exit 0
+fi
+
 # Rehearse rollback before requesting the update: Supervisor may prune the
 # old image during update. The old image sees only copies, never the active
 # data mount, and has no network or access to the Supervisor API.

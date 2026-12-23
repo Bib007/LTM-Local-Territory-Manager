@@ -7,6 +7,7 @@ on:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
       - 'tests/integration/haos_supervisor_portal_passkey.py'
+      - 'tests/integration/haos_supervisor_desktop_browser.py'
       - 'tests/integration/haos_supervisor_desktop_rollback.py'
       - 'tests/integration/haos_supervisor_cold_restart.py'
       - 'tests/integration/haos_supervisor_first_offer.py'
@@ -29,6 +30,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
       - id: requested
         name: Require an explicit private rehearsal commit
         shell: bash
@@ -63,4 +65,8 @@ jobs:
           npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
           python3 -m pip install --only-binary=:all: -r portal/requirements.txt playwright==1.65.3 greenlet==3.5.6
           python3 -m playwright install --with-deps chromium
-          bash tests/integration/haos_supervisor_portal_update.sh --private-fictional "$bundle"
+          args=(--private-fictional "$bundle")
+          if [[ $(git log -1 --format=%s) == '[supervisor-ci] fresh-profile '* ]]; then
+            args+=(--fresh-profile)
+          fi
+          bash tests/integration/haos_supervisor_portal_update.sh "${args[@]}"

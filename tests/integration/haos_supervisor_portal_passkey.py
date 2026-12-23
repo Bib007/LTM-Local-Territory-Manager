@@ -67,7 +67,7 @@ def require(condition, label):
         raise RuntimeError(label)
 
 
-def cycle(outer, initial, work):
+def cycle(outer, initial, work, *, verify_restart=False):
     require(bool(re.fullmatch(r"ltm-supervisor-\d+-\d+", outer)), "fixture supervisor name")
     require(bool(re.fullmatch(APP, initial)), "fixture app name")
 
@@ -142,32 +142,42 @@ def cycle(outer, initial, work):
         page.goto("about:blank")
         context.clear_cookies()
         (work / "passkey-before").touch(exist_ok=False)
-        after_file = work / "start-after"
-        deadline = time.monotonic() + 540
-        while not after_file.exists():
-            if time.monotonic() >= deadline:
-                raise RuntimeError("Supervisor did not signal the updated app")
-            time.sleep(.4)
-        app = after_file.read_text().strip()
-        runtime, after = start(app, "after")
-        require(after["url"] == before["url"] and after["invitation"] is None, "preserved start link without invitation")
-        page.goto(after["url"])
-        page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
-        page.get_by_role("button", name="Continue on this device", exact=True).click()
-        page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
-        page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
-        print("Chromium used the same fictional passkey and opened its retained card after Supervisor updated the Portal.")
+        def reopen(phase, timeout):
+            nonlocal app, runtime
+            signal = work / ("start-" + phase)
+            deadline = time.monotonic() + timeout
+            while not signal.exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Supervisor did not signal the " + phase + " app")
+                time.sleep(.4)
+            app = signal.read_text().strip()
+            runtime, after = start(app, phase)
+            require(after["url"] == before["url"] and after["invitation"] is None,
+                    "preserved start link without invitation")
+            page.goto(after["url"])
+            page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+            page.get_by_role("button", name="Continue on this device", exact=True).click()
+            page.get_by_role("button", name="View map · Territory TEST-001", exact=True).click()
+            page.get_by_role("heading", name="Territory map · TEST-001", exact=True).wait_for()
+            print("Chromium used the same fictional Portal passkey and retained card: " + phase, flush=True)
+
+        reopen("after", 540)
+        if verify_restart:
+            page.goto("about:blank")
+            context.clear_cookies()
+            (work / "passkey-updated").touch(exist_ok=False)
+            reopen("restart", 90)
 
 
 if __name__ == "__main__":
-    if (len(sys.argv) != 4 or os.environ.get("GITHUB_ACTIONS") != "true" or
+    if ((len(sys.argv) != 4 and sys.argv[4:] != ["--fresh-profile"]) or os.environ.get("GITHUB_ACTIONS") != "true" or
             os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or
             os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or
             os.environ.get("GITHUB_HEAD_REF") != "feature/ltm2-g41-fictional-pair-marker"):
         raise SystemExit(64)
     work = Path(sys.argv[3])
     try:
-        cycle(sys.argv[1], sys.argv[2], work)
+        cycle(sys.argv[1], sys.argv[2], work, verify_restart=len(sys.argv) == 5)
     except Exception as error:
         phase = "after-upgrade" if (work / "passkey-before").exists() else "before-upgrade"
         raise SystemExit(f"Fictional Supervisor passkey test failed in {phase}: {type(error).__name__}.") from None
