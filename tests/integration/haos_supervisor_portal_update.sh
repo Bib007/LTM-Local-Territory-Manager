@@ -17,6 +17,7 @@ name="ltm-supervisor-${GITHUB_RUN_ID:?}-$$"
 stage=
 cleanup() {
   docker rm -f -v "$name" >/dev/null 2>&1 || true
+  docker image rm "${portal_copy:-$name-portal:rehearsal}" "${desktop_copy:-$name-desktop:rehearsal}" >/dev/null 2>&1 || true
   rm -rf -- "$temp"
   if [[ -n $stage ]]; then rm -rf -- "$(dirname "$stage")"; fi
 }
@@ -496,3 +497,20 @@ jq -en --argjson portal "$portal_contact" --argjson desktop "$desktop_contact" \
   '$portal == $desktop and $portal.status == 503 and ($portal.digest | test("^[0-9a-f]{64}$"))' >/dev/null
 verify_unprovisioned_peer "$desktop_container" 10002 "$portal_name" "$portal_ip"
 echo 'Installed apps completed one authenticated fictional HELLO. Portal returned QUARANTINED, wrote no domain data and closed the listener; no sync was enabled.'
+
+# Reuse the exact Supervisor-built image IDs for the full card cycle. The
+# round-trip harness runs on a separate internal network with its own witness,
+# no Supervisor ports and no access to the upgraded app data. Keep image bytes
+# on this ephemeral runner, never publish or upload an artifact.
+portal_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$portal_container")"
+desktop_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$desktop_container")"
+[[ $portal_image =~ ^sha256:[0-9a-f]{64}$ && $desktop_image == "$candidate_image" ]]
+portal_copy="$name-portal:rehearsal"
+desktop_copy="$name-desktop:rehearsal"
+docker exec "$name" docker image tag "$portal_image" "$portal_copy"
+docker exec "$name" docker image tag "$desktop_image" "$desktop_copy"
+timeout 180 docker exec "$name" docker image save "$portal_copy" "$desktop_copy" | timeout 180 docker image load
+[[ $(docker image inspect --format '{{.Id}}' "$portal_copy") == "$portal_image" ]]
+[[ $(docker image inspect --format '{{.Id}}' "$desktop_copy") == "$desktop_image" ]]
+bash tests/integration/haos_installed_pair_roundtrip.sh "$portal_copy" "$desktop_copy" existing-channel
+echo 'The exact two Supervisor-installed image IDs passed the independently witnessed card round trip on a separate, internal network.'

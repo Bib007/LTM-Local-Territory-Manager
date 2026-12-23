@@ -51,4 +51,5 @@ jobs:
           npm --prefix portal install --ignore-scripts --no-audit --no-fund
           bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
           bash tests/integration/haos_supervisor_portal_update.sh --private-fictional "$bundle"
