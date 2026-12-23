@@ -153,7 +153,21 @@ if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pai
   docker cp "$stage" "$name:/mnt/supervisor/apps/local/ltm-test/"
   docker cp "$temp/candidate-test/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
   bootstrap_supervisor
-  reload_test_store
+  # The local Store was populated before boot. A reload also contacts
+  # unrelated remote catalogues and can outlive the HA CLI timeout.
+  candidates_indexed() {
+    store_offers "$app" 0.1.6 && store_offers local_distrikt_beta 2.0.0-beta.1
+  }
+  if ! wait_for 35 candidates_indexed; then
+    # Request a single scan; only the two exact local entries count as ready.
+    timeout 150 docker exec "$name" docker exec hassio_cli sh -ec '
+      test -n "$SUPERVISOR_TOKEN"
+      wget -T 135 -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
+        --header "Content-Type: application/json" --post-data "{}" http://supervisor/store/reload
+    ' | jq -e '.result == "ok"' >/dev/null || echo "Store rescan unconfirmed; checking both exact local versions."
+    wait_for 90 candidates_indexed
+  fi
+  echo "Supervisor Store offers both exact local candidate versions."
 
   candidate_ready() {
     local id=$1 version=$2 port=$3 path=$4 role=$5 container
