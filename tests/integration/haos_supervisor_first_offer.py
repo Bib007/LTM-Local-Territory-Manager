@@ -46,7 +46,10 @@ def worker(role):
     receipt_key = bytes.fromhex(cfg["receipt_key"])
     account, publisher = fixture_id("account", 1), fixture_id("publisher", 1)
 
-    with tempfile.TemporaryDirectory(prefix="ltm-installed-offer-", dir="/tmp") as work:
+    # Match the existing SyntheticInbox contract: it admits only a dedicated
+    # ltm-portal-b08-* directory directly below /tmp, never an app dataset.
+    prefix = "ltm-portal-b08-" if role == "portal" else "ltm-installed-offer-"
+    with tempfile.TemporaryDirectory(prefix=prefix, dir="/tmp") as work:
         base = Path(work)
         capsule = base / "ltm-desktop-peer-fictional-beta1" if role == "desktop" else base / "portal-peer"
         capsule.mkdir(mode=0o700)
