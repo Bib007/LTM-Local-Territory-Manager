@@ -71,7 +71,10 @@ const areaForm = {
   },
 };
 (async () => {
-  const submit = () => listeners.submit[0]({target: areaForm, preventDefault() {}});
+  const submit = async () => {
+    const event = {target: areaForm, preventDefault() {}};
+    for (const listener of listeners.submit) await listener(event);
+  };
   await submit();
   assert.equal(confirmations, 1);
   assert.equal(run('typeof testResult'), 'undefined', 'Declined overwrite must not save');
