@@ -204,6 +204,10 @@ def _prepare_fresh_boot(volume):
     if os.geteuid() != 0 or not stat.S_ISDIR(volume.lstat().st_mode):
         raise ValueError("The fictional package requires the app-owned Supervisor volume")
     options = _supervisor_options(volume)
+    if options.get("congregation_peer_transport") is True:
+        _paired_import_root()
+        from portal.haos_pair_setup import prepare_directory
+        prepare_directory(volume / "ltm-deployment", UID)
     base = volume / FRESH_PROFILE
     try:
         base.mkdir(mode=0o700)
@@ -330,6 +334,16 @@ def launch(volume, *, port=8788, options=None):
                 raise ValueError("Use the existing private password-only fictional HAOS workspace")
             lifetime.enter_context(sync.browser_lease_worker())
         elif congregation_transport:
+            from portal.haos_pair_setup import pair_from_options
+            try:
+                pairing = pair_from_options("desktop", options)
+            except (ValueError, OSError, TypeError, RuntimeError):
+                print("Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. "
+                      "Bevar eksisterende opsætning.", flush=True)
+                pairing = "failed"
+            if pairing == "paired":
+                print("Desktop har gemt parringen. Forbindelsen kontrolleres nu.", flush=True)
+        if congregation_transport and pairing in ("existing", "paired"):
             from portal.haos_peer_transport import confirm_startup_connection, probe_portal_transport
             server.portal_transport_probe = probe_portal_transport
             from haos_publisher_selection import SelectionConfirmation, select_publisher
@@ -358,7 +372,7 @@ def launch(volume, *, port=8788, options=None):
 
             server.haos_transport_at_startup = "checking"
             threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()
-        elif os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
+        elif not paired and not congregation_transport and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
             from scripts.ltm2_haos_peer_bridge import channel_probe
             server.portal_transport_probe = lambda: channel_probe(capsule)
         def stop(*_):

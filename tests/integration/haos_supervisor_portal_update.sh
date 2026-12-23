@@ -183,6 +183,18 @@ else:
     read -r id version <<< "$tuple"
     wait_for 45 store_offers "$id" "$version"
     ha apps install "$id"
+    if [[ $fresh_profile == --candidate-pair ]]; then
+      opts='{"options":{"congregation_peer_transport":true}}'
+      if [[ $id == "$desktop_id" ]]; then
+        opts='{"options":{"congregation_peer_transport":true,"password":"ci-fictional-candidate-only"}}'
+      fi
+      timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
+        test -n "$SUPERVISOR_TOKEN"
+        wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
+          --header "Content-Type: application/json" --post-data "$1" \
+          "http://supervisor/addons/$2/options"
+      ' sh "$opts" "$id" | jq -e '.result == "ok"' >/dev/null
+    fi
     ha apps start "$id"
   done
   wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal

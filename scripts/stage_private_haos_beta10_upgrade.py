@@ -86,8 +86,8 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
         if paired_connection and not supervisor_offline:
             # Expose the familiar LAN route only after both an explicit
             # application opt-in and a Supervisor port mapping.
-            config = config.replace("options:\n", "options:\n  private_pc_browser: false\n  congregation_peer_transport: false\n", 1).replace(
-                "schema:\n", "schema:\n  private_pc_browser: bool\n  congregation_peer_transport: bool\n", 1)
+            config = config.replace("options:\n", "options:\n  private_pc_browser: false\n  congregation_peer_transport: false\n  peer_fingerprint: \"\"\n  version_origin: \"\"\n", 1).replace(
+                "schema:\n", "schema:\n  private_pc_browser: bool\n  congregation_peer_transport: bool\n  peer_fingerprint: str\n  version_origin: str\n", 1)
         if supervisor_offline:
             (app / "supervisor-loopback-only").write_text("fictional CI fixture: no LAN listener\n", encoding="ascii")
         if ci_restart is not None:

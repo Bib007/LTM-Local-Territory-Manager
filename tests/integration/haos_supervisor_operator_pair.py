@@ -4,17 +4,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 from portal.haos_pair_cli import line_input
-
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-from scripts import haos_pair_operator as operator
-from scripts.prepare_haos_deployment import prepare
-from test_portal_d19_pairing import material
 
 PORT = "portal"
 DESK = "desktop"
@@ -138,46 +130,70 @@ with transport.portal_transport_service():
         print("Installed Desktop and Portal confirmed the private paired connection after restart.", flush=True)
 
     if phase == "enroll":
-        with tempfile.TemporaryDirectory(dir=state) as directory:
-            tmp = Path(directory)
-            pins = material(tmp)
-            export = prepare(tmp / "roles", "https://version.example.test")
-            operator_key = Ed25519PrivateKey.generate()
-            pub = operator_key.public_key().public_bytes(serialization.Encoding.PEM,
-                                                          serialization.PublicFormat.SubjectPublicKeyInfo)
-            prv = operator_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                              serialization.NoEncryption())
-            for role, dest in ROOTS.items():
-                uid = str(UIDS[role])
-                call(role, "sh", "-ceu", 'mkdir -m 700 "$1"; chown "$2:$2" "$1"',
-                     "sh", dest, uid, uid=0)
-                for file in (export / role).iterdir():
-                    private_file(role, f"{dest}/{file.name}", file.read_bytes())
-            setup(DESK, "initialize-desktop")
-            portal_dir = ROOTS[PORT] + "/portal-peer"
-            call(PORT, "mkdir", "-m", "700", portal_dir)
-            for role in (PORT, DESK):
-                folder = ROOTS[role] + f"/{role}-peer"
-                for src, dst in ((role + ".key", "app.key"), (role + ".pem", "app.pem"), ("ca.pem", "ca.pem")):
-                    private_file(role, f"{folder}/{dst}", (tmp / src).read_bytes())
-            private_file(PORT, portal_dir + "/admin.pub", pub)
-            admin = ROOTS[PORT] + "/operator.pem"
-            copied_certificate = ROOTS[PORT] + "/desktop.pem"
-            private_file(PORT, admin, prv)
-            private_file(PORT, copied_certificate, (tmp / "desktop.pem").read_bytes())
+        import json
+        # First boot creates each app's own private identity via the real
+        # Supervisor option. Supply only the other public pin back to each app.
+        pins = {}
+        for role, root in ROOTS.items():
+            pins[role] = call(role, "python3", "-c", """
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from pathlib import Path
+import sys
+cert = x509.load_pem_x509_certificate(Path(sys.argv[1]).read_bytes())
+print(cert.fingerprint(hashes.SHA256()).hex())
+""", root + "/pairing-identity/app.pem").decode().strip()
+            assert re.fullmatch("[0-9a-f]{64}", pins[role])
+        assert pins[DESK] != pins[PORT]
+
+        def worker(role, other):
+            # Only local Store aliases differ. No trust root, private key,
+            # signed challenge or pairing receipt passes through this driver.
+            options = {"congregation_peer_transport":True, "peer_fingerprint":pins[other],
+                       "version_origin":"https://version.example.test"}
+            return command(role, UIDS[role], "python3", "-u", "-c", """
+import json, sys, traceback
+from portal import haos_peer_transport as transport
+from portal.haos_pair_setup import pair_from_options
+transport.DESKTOP_APP = 'local_distrikt_beta'
+transport.PORTAL_APP = 'local_ltm_portal_fixture_preview'
+role, body = sys.argv[1:]
+def ready():
+    print(json.dumps({"ready":True}), flush=True)
+try:
+    opts = json.loads(body)
+    assert pair_from_options(role, opts, listening=ready) == "paired"
+    assert pair_from_options(role, opts) == "existing"
+    print(json.dumps({"stored": True}), flush=True)
+except Exception as error:
+    print(json.dumps({"failed":type(error).__name__, "frames":[
+        [f.name,f.lineno] for f in traceback.extract_tb(error.__traceback__)[-5:]]}), flush=True)
+    sys.exit(1)
+""", role, json.dumps(options))
+
+        def expect(child, field):
+            result = line_input(child.stdout, time.time()+20)
+            if result != {field:True}:
+                raise ValueError(f"Installed options worker: {result.get('failed')} {result.get('frames')}")
+
+        with subprocess.Popen(worker(PORT, DESK), stdout=subprocess.PIPE, bufsize=0,
+                              stderr=subprocess.DEVNULL) as listener:
             try:
-                setup(PORT, "initialize-peer", "--admin-key", admin)
-                operator.pair_operator(desktop_pin=pins[DESK], portal_pin=pins[PORT],
-                    admin_key=admin, desktop_certificate=copied_certificate,
-                    command=lambda container, action, opts: command(
-                        role := PORT if container == operator.PORTAL else DESK, UIDS[role],
-                        "python3", "-m", "portal.haos_setup", action, *opts))
+                # The first line is the app's public fingerprint.
+                assert pins[PORT].encode() in listener.stdout.readline(256)
+                expect(listener, "ready")
+                with subprocess.Popen(worker(DESK, PORT), stdout=subprocess.PIPE, bufsize=0,
+                                      stderr=subprocess.DEVNULL) as sender:
+                    assert pins[DESK].encode() in sender.stdout.readline(256)
+                    expect(sender, "stored")
+                    assert sender.wait(timeout=10) == 0
+                expect(listener, "stored")
+                assert listener.wait(timeout=10) == 0
             finally:
-                call(PORT, "rm", "-f", admin, copied_certificate)
-            with (state / "supervisor-pair-confirmation").open("xb") as file:
-                file.write(registrations())
-        setup(DESK, "initialize-desktop-approvals")
-        setup(PORT, "prepare-first-login")
+                if listener.poll() is None:
+                    listener.kill()
+        with (state / "supervisor-pair-confirmation").open("xb") as file:
+            file.write(registrations())
         original = invitation_readiness()
         setup(PORT, "prepare-first-login")
         if invitation_readiness() != original:
@@ -186,7 +202,7 @@ with transport.portal_transport_service():
             file.write(original)
         print("Both installed apps prepared their empty invitation stores without exposing a login route.",
               flush=True)
-        print("One operator command paired the two installed fictional apps.", flush=True)
+        print("The two installed apps paired using only approved public pins and the version origin.", flush=True)
     elif phase == "verify-restart":
         if registrations() != (state / "supervisor-pair-confirmation").read_bytes():
             raise ValueError("The existing pairing did not survive restart.")

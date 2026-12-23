@@ -1,0 +1,253 @@
+"""Pair fresh HAOS apps after separate operator approval of both public pins."""
+from contextlib import contextmanager
+from threading import Event, Thread
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from ipaddress import ip_address
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import time
+from uuid import uuid4
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization as ser
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from .access_policy import require
+from .haos_deployment import HAOSDeployment, BETA_ORIGIN, FILE, _unique
+from .haos_pair_cli import desktop_module, finish_desktop, pair_portal, prove_desktop
+from .haos_peer_transport import _addresses, _read
+from .peer_pairing import pin
+from .storage import _private, _safe_ancestors
+
+SETUP_PORT = 9246
+DESKTOP = Path("/data/ltm-deployment")
+PORTAL = Path("/config/ltm-deployment")
+
+
+def prepare_directory(root, uid):
+    """Called before dropping privileges. Never adopt an existing directory."""
+    require(root in (DESKTOP, PORTAL))
+    _safe_ancestors(root.parent)
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        os.chown(root, uid, uid, follow_symlinks=False)
+
+
+def _save(path, data):
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _identity(root, role):
+    """Create one leaf and keep its private key in this app only."""
+    _safe_ancestors(root)
+    _private(root, directory=True)
+    folder = root / "pairing-identity"
+    if not os.path.lexists(folder):
+        require(not os.path.lexists(root / FILE) and not os.path.lexists(root / (role + "-peer")))
+        folder.mkdir(mode=0o700)
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "LTM beta " + role)])
+        now = datetime.now(timezone.utc)
+        usage = ExtendedKeyUsageOID.SERVER_AUTH if role == "portal" else ExtendedKeyUsageOID.CLIENT_AUTH
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                .serial_number(x509.random_serial_number()).public_key(key.public_key())
+                .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=365))
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
+                .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
+                .sign(key, hashes.SHA256()))
+        _save(folder / "app.key", key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+        _save(folder / "app.pem", cert.public_bytes(ser.Encoding.PEM))
+    _private(folder, directory=True)
+    for name in ("app.pem", "app.key"):
+        _private(folder / name)
+    cert = x509.load_pem_x509_certificate((folder / "app.pem").read_bytes())
+    return folder, cert.public_bytes(ser.Encoding.DER)
+
+
+def _send(sock, data):
+    require(0 < len(data) <= 4096)
+    sock.sendall(len(data).to_bytes(2, "big") + data)
+
+
+def _receive(sock, deadline):
+    size = int.from_bytes(_read(sock, 2, deadline), "big")
+    require(0 < size <= 4096)
+    return bytes(_read(sock, size, deadline))
+
+
+def _connect(raw, role, folder, own, expected, version):
+    # Only public certificates precede TLS. Trust is the exact SHA-256 pin
+    # entered locally in Supervisor, never a value learned from this link.
+    server = role == "portal"
+    raw.settimeout(5)
+    _send(raw, own)
+    peer = _receive(raw, time.monotonic() + 5)
+    require(sha256(peer).hexdigest() == pin(expected) and peer != own)
+    trust = x509.load_der_x509_certificate(peer).public_bytes(ser.Encoding.PEM)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.load_verify_locations(cadata=trust.decode("ascii"))
+    ctx.load_cert_chain(folder / "app.pem", folder / "app.key", password=lambda:"")
+    with ctx.wrap_socket(raw, server_side=server, server_hostname=None if server else "127.0.0.1") as link:
+        require(link.getpeercert(binary_form=True) == peer)
+        link.settimeout(10)
+        _ceremony(link, role, folder, trust, sha256(own).hexdigest(), expected, version)
+
+
+def _ceremony(link, role, folder, trust, local_pin, peer_pin, version):
+    root = folder.parent
+    server = role == "portal"
+    pins = dict(desktop_pin=peer_pin if server else local_pin, portal_pin=local_pin if server else peer_pin)
+
+    def send(frame):
+        _send(link, json.dumps(frame, separators=(",", ":")).encode())
+
+    def read():
+        return json.loads(_receive(link, time.monotonic()+10), object_pairs_hook=_unique)
+
+    if server:
+        remote = HAOSDeployment(**read())
+        config = HAOSDeployment(remote.installation, role, BETA_ORIGIN, version)
+        config.require_match(remote)
+        send(vars(config))
+    else:
+        config = HAOSDeployment(str(uuid4()), role, BETA_ORIGIN, version)
+        send(vars(config))
+        config.require_match(HAOSDeployment(**read()))
+    config.write_new(root)
+    dest = root / (role + "-peer")
+    if server:
+        dest.mkdir(mode=0o700)
+    else:
+        desktop_module("haos_peer_registry").HAOSDesktopPeerRegistry.initialize_local_admin()
+    for name in ("app.pem", "app.key"):
+        _save(dest / name, (folder / name).read_bytes())
+    _save(dest / "ca.pem", trust)
+    if server:
+        from .haos_account_store import HAOSAccountStore
+        from .haos_login_keys import prepare_first_login
+        from .haos_peer_registry import HAOSPortalPeerRegistry
+        from .haos_setup import initialize_peer
+        key = ed25519.Ed25519PrivateKey.generate()
+        _save(dest / "admin.pub", key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo))
+        # Keep the independent administrator key in the private app slot.
+        operator = dest / "operator.pem"
+        _save(operator, key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+        registry = HAOSPortalPeerRegistry.from_owned_admin_key()
+        initialize_peer(registry, operator)
+
+        def exchange(packet, deadline):
+            send(packet)
+            return read()
+
+        receipt = pair_portal(registry=registry, approval_key=key, desktop_certificate=dest / "ca.pem",
+                              exchange=exchange, **pins)
+        prepare_first_login(HAOSAccountStore(registry))
+        send(receipt)
+        require(read() == {"stored":receipt["credential"]})
+    else:
+        challenge = read()
+        send(prove_desktop(challenge, **pins))
+        receipt = read()
+        require(receipt["binding"] == challenge["binding"])
+        finish_desktop(receipt, port=19443, **pins)
+        desktop_module("haos_publisher_approvals").DesktopPublisherApprovals(root).initialize()
+        send({"stored":receipt["credential"]})
+
+
+def pair_from_options(role, options, *, listening=lambda: None):
+    require(role in ("desktop", "portal") and options.get("congregation_peer_transport") is True)
+    root = DESKTOP if role == "desktop" else PORTAL
+    version = options.get("version_origin", "")
+    peer = options.get("peer_fingerprint", "")
+    if os.path.lexists(root / FILE):
+        current = HAOSDeployment.load(root, role=role)
+        require(current is not None and (not version or current.data_version_origin == version))
+        if peer:
+            trusted = root / (role + "-peer") / "ca.pem"
+            _private(trusted)
+            require(x509.load_pem_x509_certificate(trusted.read_bytes()).fingerprint(
+                hashes.SHA256()).hex() == pin(peer))
+        return "existing"
+    folder, own = _identity(root, role)
+    print("LTM " + role + " · offentligt fingeraftryk: " + sha256(own).hexdigest(), flush=True)
+    if not version or not peer:
+        print("Angiv den anden apps fingeraftryk og den separate versionstjenestes HTTPS-adresse. "
+              "Genstart Portal først og derefter Desktop.", flush=True)
+        return "setup"
+    pin(peer)
+    HAOSDeployment(str(uuid4()), role, BETA_ORIGIN, version)
+    desktop, portal = _addresses()
+    with socket.socket() as sock:
+        sock.settimeout(5)
+        if role == "portal":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((portal, SETUP_PORT))
+            sock.listen(1)
+            sock.settimeout(90)
+            listening()
+            raw, address = sock.accept()
+            with raw:
+                require(address[0] == desktop)
+                _connect(raw, role, folder, own, peer, version)
+        else:
+            sock.bind((desktop, 0))
+            sock.connect((portal, SETUP_PORT))
+            _connect(sock, role, folder, own, peer, version)
+    return "paired"
+
+@contextmanager
+def serve_portal_pairing(options, state):
+    """Keep Ingress responsive while the operator starts Desktop."""
+    from .haos_peer_transport import portal_transport_service
+    stopped = Event()
+
+    def work():
+        try:
+            def waiting():
+                state.pair_help = "Portal venter i 90 sekunder. Start Desktop med Portalens fingeraftryk nu."
+
+            result = pair_from_options("portal", options, listening=waiting)
+            if result == "setup":
+                state.pair_help = ("Se Portalens offentlige fingeraftryk i appens log i Home Assistant. "
+                                   "Indtast Desktopens fingeraftryk og den separate versionsadresse i Portal.")
+                return
+            with portal_transport_service():
+                state.peer_listener_started = True
+                state.pair_help = None
+                stopped.wait()
+        except (ValueError, OSError, TypeError, RuntimeError):
+            state.pair_help = ("Parring ikke bekræftet. Kontrollér begge fingeraftryk, versionsadressen "
+                               "og appenes status. En eksisterende parring skal bevares.")
+            print(state.pair_help, flush=True)
+        finally:
+            state.peer_listener_started = False
+
+    thread = Thread(target=work, daemon=True, name="haos-portal-pair")
+    thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        thread.join(timeout=1)

@@ -139,7 +139,7 @@ def _device_login_modes(options=Path("/data/options.json"), *, public_supported=
     if public_supported:
         allowed.add("public_beta_login")
     if transport_supported:
-        allowed.add("congregation_peer_transport")
+        allowed.update(("congregation_peer_transport", "peer_fingerprint", "version_origin"))
     if type(value) is not dict or set(value) - allowed:
         raise ValueError("Unexpected Supervisor options")
     private = value.get("private_device_login") is True
@@ -220,7 +220,7 @@ def _pairing_help(preparation, *, enabled, listening):
 
 
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
-                       paired_connection=False, congregation_transport=False):
+                       paired_connection=False, congregation_transport=False, pairing_options=None):
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -233,6 +233,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             process = peer_process = paired_receiver = ci_worker = None
             peers = ExitStack()
             app.state.peer_listener_started = False
+            app.state.pair_help = None
             try:
                 child = None
                 if not rehearsal:
@@ -244,7 +245,10 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
-                if congregation_transport and paired_connection and not rehearsal:
+                if congregation_transport and paired_connection and not rehearsal and pairing_options is not None:
+                    from portal.haos_pair_setup import serve_portal_pairing
+                    peers.enter_context(serve_portal_pairing(pairing_options, app.state))
+                elif congregation_transport and paired_connection and not rehearsal:
                     from portal.haos_peer_transport import portal_transport_service
                     try:
                         peers.enter_context(portal_transport_service())
@@ -314,7 +318,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         if paired_connection and not rehearsal:
             from portal.haos_deployment import preparation_state
             setup = preparation_state(Path("/config/ltm-deployment"), role="portal")
-            hint = _pairing_help(setup, enabled=congregation_transport,
+            hint = app.state.pair_help or _pairing_help(setup, enabled=congregation_transport,
                                  listening=app.state.peer_listener_started)
             panel = (f'<section class="panel" aria-labelledby="haos-pairing-title">'
                      f'<h2 id="haos-pairing-title">Forbind til Desktop</h2><p>{hint}</p></section>')
@@ -381,6 +385,11 @@ if __name__ == "__main__":
         congregation_transport = (paired_candidate and
             _supervisor_options(Path("/data/options.json")).get("congregation_peer_transport") is True)
     initialize_private_home(rehearsal=rehearsal)
+    pairing_options = None
+    if congregation_transport:
+        from portal.haos_pair_setup import prepare_directory
+        pairing_options = _supervisor_options(Path("/data/options.json"))
+        prepare_directory(Path("/config/ltm-deployment"), ID)
     os.setgroups([])
     os.setgid(ID)
     os.setuid(ID)
@@ -389,7 +398,8 @@ if __name__ == "__main__":
 
     server = uvicorn.Server(uvicorn.Config(
         create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
-            paired_connection=paired_candidate, congregation_transport=congregation_transport),
+            paired_connection=paired_candidate, congregation_transport=congregation_transport,
+            pairing_options=pairing_options),
         host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
