@@ -1,0 +1,128 @@
+"""Validate and apply one verified Desktop approval; no network endpoint."""
+from dataclasses import dataclass
+import json
+from datetime import datetime, timezone
+
+from .access_policy import emergency_stopped, require, uuid
+from .account_administration import AccountAdministration, AccountCommand
+from .haos_account_store import HAOSAccountStore
+from .haos_account_version import guarded_account_change
+from .haos_deployment import BETA_ORIGIN, _unique
+from .haos_publisher_invitation import HAOSPublisherInvitations, PublisherInvitation
+from .invitations import Decision, PURPOSE
+
+
+@dataclass(frozen=True)
+class PublisherEnrollment:
+    desktop_id: str
+    group_id: str
+    decision: Decision
+
+    def checked(self):
+        uuid(self.desktop_id)
+        uuid(self.group_id)
+        d = self.decision
+        require(type(d) is Decision and d.purpose == PURPOSE and d.revision == 1
+                and all(type(value) is int and 0 < value < 2**53
+                        for value in (d.sequence, d.issued, d.expires))
+                and 0 < d.expires - d.issued <= 60)
+        for value in (d.account_id, d.publisher_id, d.installation_id, d.epoch_id):
+            uuid(value)
+        return self
+
+
+_MAX_HANDOFF_BYTES = 640
+_HANDOFF_KIND = "haos-beta-publisher-enrollment-1"
+
+
+def encode_publisher_enrollment(enrollment):
+    """Serialize only the opaque IDs and the original approval window."""
+    require(type(enrollment) is PublisherEnrollment)
+    d = enrollment.checked().decision
+    return json.dumps({
+        "kind": _HANDOFF_KIND, "desktop_id": enrollment.desktop_id,
+        "group_id": enrollment.group_id, "account_id": d.account_id,
+        "publisher_id": d.publisher_id, "installation_id": d.installation_id,
+        "epoch_id": d.epoch_id, "sequence": d.sequence, "issued": d.issued,
+        "expires": d.expires,
+    }, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def decode_publisher_enrollment(raw):
+    """Parse a bounded message. Parsing is not authorization or freshness."""
+    require(type(raw) is bytes and 0 < len(raw) <= _MAX_HANDOFF_BYTES)
+    payload = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
+    require(type(payload) is dict and payload.keys() == {
+        "kind", "desktop_id", "group_id", "account_id", "publisher_id",
+        "installation_id", "epoch_id", "sequence", "issued", "expires",
+    } and payload["kind"] == _HANDOFF_KIND)
+    value = PublisherEnrollment(payload["desktop_id"], payload["group_id"], Decision(
+        payload["account_id"], payload["publisher_id"], payload["installation_id"],
+        payload["epoch_id"], 1, PURPOSE, payload["sequence"], payload["issued"], payload["expires"],
+    ))
+    require(encode_publisher_enrollment(value) == raw)
+    return value
+
+
+def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment,
+                     freshness_for, deadline, clock=None):
+    """Use a trusted current Desktop receipt, not a browser or mTLS assertion.
+
+    This operation is restricted to *new* ordinary publisher accounts. It
+    cannot activate, link, move groups, or change roles of an existing
+    account. Publication of the code waits for the independent commit.
+    """
+    now = clock or (lambda: datetime.now(timezone.utc))
+    require(type(store) is HAOSAccountStore and type(enrollment) is PublisherEnrollment
+            and callable(verify_enrollment) and callable(freshness_for))
+    enrollment.checked()
+    d = enrollment.decision
+    require(enrollment.desktop_id == store.peers.deployment.installation
+            and store.peers.installation_identity() == (d.installation_id, d.epoch_id))
+    create = AccountCommand("create",d.account_id,d.publisher_id,0,1)
+    activate = AccountCommand("snapshot",d.account_id,d.publisher_id,1,1,
+                              role="publisher",group_id=enrollment.group_id,enabled=True)
+
+    def verify():
+        stamp = now()
+        require(type(stamp) is datetime and stamp.tzinfo is timezone.utc
+                and d.issued <= stamp.timestamp() < d.expires
+                and verify_enrollment(enrollment) is True)
+
+    def preflight(db):
+        verify()
+        require(not emergency_stopped(db)
+                and db.execute("SELECT 1 FROM accounts WHERE account_id=? OR publisher_id=? LIMIT 1",
+                               (d.account_id, d.publisher_id)).fetchone() is None
+                and db.execute("SELECT 1 FROM publishers WHERE publisher_id=?",
+                               (d.publisher_id,)).fetchone() is None)
+
+    def action(db):
+        preflight(db)
+
+        def verify_account(command, installation, epoch):
+            verify()
+            return command in (create, activate) and (installation, epoch) == (d.installation_id, d.epoch_id)
+
+        def verify_invitation(decision):
+            verify()
+            return decision == d
+
+        authority = AccountAdministration(db, verify_desktop=verify_account, freshness_for=freshness_for)
+        db.execute("INSERT INTO groups(group_id,label) VALUES (?,'') ON CONFLICT(group_id) DO NOTHING",
+                   (enrollment.group_id,))
+        db.execute("INSERT INTO publishers(publisher_id,group_id,label) VALUES (?,?,'')",
+                   (d.publisher_id, enrollment.group_id))
+        authority.apply(create)
+        authority.apply(activate)
+        invitations = HAOSPublisherInvitations(store.peers.deployment, authority, clock=now,
+                                                verify_desktop_decision=verify_invitation)._issuer
+        token, cutoff = invitations._issue_locked(d)
+        verify()
+        require(now() < cutoff)
+        return token, cutoff
+
+    code, cutoff = guarded_account_change(store, gate, read_desktop=read_desktop,
+                                           action=action, deadline=deadline, preflight=preflight)
+    require(now() < cutoff)
+    return PublisherInvitation(BETA_ORIGIN, code)

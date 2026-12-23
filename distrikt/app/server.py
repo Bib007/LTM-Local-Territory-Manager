@@ -71,6 +71,11 @@ class Server(ThreadingHTTPServer):
         self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
         self.portal_probe_lock=threading.Lock()
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
+        self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
+        self.haos_transport_at_startup=None
+        self.haos_data_version_at_startup=None
+        self.haos_publisher_preview=None
+        self.haos_publisher_confirm=None
         self.fictional_haos_sync=fictional_haos_sync  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
@@ -133,6 +138,12 @@ class Server(ThreadingHTTPServer):
             result=self.store.state()
             result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links() if self.sharing is not None else [],address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
+            if self.haos_deployment_state is not None:
+                result['haos_deployment_state']=self.haos_deployment_state()
+            if self.haos_transport_at_startup is not None:
+                result['haos_transport_at_startup']=self.haos_transport_at_startup
+            if self.haos_data_version_at_startup is not None:
+                result['haos_data_version_at_startup']=self.haos_data_version_at_startup
             if self.fictional_haos_sync is not None:
                 result['fictional_haos_sync']=self.fictional_haos_sync.public_status()
             from offline_basemap import status as offline_status
@@ -483,6 +494,14 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send({'ok':True,'state':state})
             if self.path=='/api/portal/connection-test':
                 return self.prepare_portal_probe(data)
+            if self.path=='/api/portal/publisher-preview':
+                if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
+                    raise PermissionError()
+                return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
+            if self.path=='/api/portal/publisher-confirm':
+                if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
+                    raise PermissionError()
+                return self.send(self.server.haos_publisher_confirm(self.profile_token(), data))
             if self.path=='/api/portal/fixture-proposal-decision':
                 decisions=getattr(self.server,'fixture_proposal_decisions',None)
                 if decisions is None or self.client_address[0]!='127.0.0.1':

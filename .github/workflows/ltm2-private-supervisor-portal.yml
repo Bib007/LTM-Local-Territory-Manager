@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   portal-update:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feature/ltm2-g41-fictional-pair-marker'
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'feature/ltm2-g41-fictional-pair-marker' || github.head_ref == 'feature/ltm2-haos-congregation-beta')
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -68,7 +68,10 @@ jobs:
           python3 -m pip install --only-binary=:all: -r portal/requirements.txt playwright==1.65.3 greenlet==3.5.6
           python3 -m playwright install --with-deps chromium
           args=(--private-fictional "$bundle")
-          if [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then
+          if [[ "$GITHUB_HEAD_REF" == feature/ltm2-haos-congregation-beta ]]; then
+            [[ $(git log -1 --format=%s) == '[supervisor-ci] candidate-startup '* ]] || exit 64
+            args+=(--candidate-startup)
+          elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then
             args+=(--paired-full)
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] fresh-profile '* ]]; then
             args+=(--fresh-profile)

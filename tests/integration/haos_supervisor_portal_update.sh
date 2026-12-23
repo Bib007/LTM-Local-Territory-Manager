@@ -3,11 +3,17 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full ) ) ) && $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
-   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request &&
-   ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ) ) ) &&
+   $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
+   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
 fresh_profile=${3:-}
+if [[ $fresh_profile == --candidate-startup ]]; then
+  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
+     $(git log -1 --format=%s) == '[supervisor-ci] candidate-startup '* ]] || exit 64
+else
+  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
+fi
 paired_full=
 if [[ $fresh_profile == --paired-full ]]; then
   paired_full=1
@@ -124,6 +130,72 @@ store_offers() {
       .result == "ok" and any((.data.addons // .data.apps // [])[];
         .slug == $slug and (.version // .version_latest) == $version)' >/dev/null
 }
+bootstrap_supervisor() {
+  docker exec "$name" bash devcontainer_bootstrap
+  docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
+  if ! wait_for 360 ready; then
+    echo 'The official devcontainer did not provide a ready Supervisor; no app was started.' >&2
+    docker exec "$name" bash -c 'tail -20 /tmp/ltm-supervisor-bootstrap.log' >&2 || true
+    return 1
+  fi
+  echo 'Official isolated Supervisor ready (not a physical HAOS system).'
+}
+
+if [[ $fresh_profile == --candidate-startup ]]; then
+  stage_fresh_desktop
+  mkdir "$temp/candidate-test"
+  cp -a "$desktop_stage" "$temp/candidate-test/distrikt"
+  # A disposable-config default only; the hashed source stage stays untouched.
+  sed -i 's/^  password: ""$/  password: "ci-fictional-candidate-only"/' "$temp/candidate-test/distrikt/config.yaml"
+  grep -Fx '  password: "ci-fictional-candidate-only"' "$temp/candidate-test/distrikt/config.yaml" >/dev/null
+  wait_for 120 nested_isolated
+  docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
+  docker cp "$stage" "$name:/mnt/supervisor/apps/local/ltm-test/"
+  docker cp "$temp/candidate-test/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
+  bootstrap_supervisor
+  reload_test_store
+
+  candidate_ready() {
+    local id=$1 version=$2 port=$3 path=$4 role=$5 container
+    timeout 12 docker exec "$name" ha apps info "$id" --raw-json 2>/dev/null |
+      jq -e --arg version "$version" '
+         .result == "ok" and .data.version == $version and .data.state == "started"' >/dev/null || return 1
+    for container in "app_$id" "addon_$id"; do
+      if timeout 8 docker exec "$name" docker exec "$container" python3 -c '
+import json, sys, urllib.request
+role, url = sys.argv[1:]
+with urllib.request.urlopen(url, timeout=2) as reply:
+    value = json.load(reply)
+if role == "portal":
+    assert value["status"] == "ok" and value["synthetic_only"] is True
+else:
+    from pathlib import Path
+    assert Path("/data/ltm-2.0-beta-fictional/profile.json").is_file()
+' "$role" "http://127.0.0.1:$port/$path" 2>/dev/null; then
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  desktop_id=local_distrikt_beta
+  for tuple in "$app 0.1.6" "$desktop_id 2.0.0-beta.1"; do
+    read -r id version <<< "$tuple"
+    wait_for 45 store_offers "$id" "$version"
+    ha apps install "$id"
+    ha apps start "$id"
+  done
+  wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal
+  wait_for 45 candidate_ready "$desktop_id" 2.0.0-beta.1 8788 api/ping desktop
+  ha apps restart "$app"
+  ha apps restart "$desktop_id"
+  wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal
+  wait_for 45 candidate_ready "$desktop_id" 2.0.0-beta.1 8788 api/ping desktop
+  echo "Both candidates from $(git rev-parse HEAD) were installed, started and restarted by disposable Supervisor."
+  echo 'Fresh fictional profiles only. No pairing, beta upgrade, public Portal or release was tested.'
+  exit 0
+fi
+
 # Put both historical source trees in the Store before it first indexes them.
 # A later reload must not race publication of the historical Desktop source.
 legacy=188bc0d6fe06d0f57c3c76773da1f2433ae828c5
@@ -152,14 +224,7 @@ wait_for 120 nested_isolated
 docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
 docker cp "$temp/old/$slug" "$name:/mnt/supervisor/apps/local/ltm-test/"
 docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
-docker exec "$name" bash devcontainer_bootstrap
-docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
-if ! wait_for 360 ready; then
-  echo 'The official devcontainer did not provide a ready Supervisor; no update ran.' >&2
-  docker exec "$name" bash -c 'tail -20 /tmp/ltm-supervisor-bootstrap.log' >&2 || true
-  exit 1
-fi
-echo 'Official isolated Supervisor ready (not a physical HAOS system).'
+bootstrap_supervisor
 if [[ -n $paired_full ]]; then
   paired_witness_start "$name" "$temp" "$outer_id"
 fi

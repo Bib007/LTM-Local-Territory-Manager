@@ -188,11 +188,17 @@ class PairingRegistry:
     def _now(self):
         return int(self.clock())
 
+    def _check_registry_file(self):
+        _check_files(self.path)
+        _existing_header(self.path)
+
+    def _check_registry_identity(self, db):
+        """The fixture uses the existing Portal database identity."""
+
     @contextmanager
     def _transaction(self, *, initial=False):
         try:
-            _check_files(self.path)
-            _existing_header(self.path)
+            self._check_registry_file()
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
                                          isolation_level=None, timeout=5)) as db:
                 db.execute("PRAGMA foreign_keys=ON")
@@ -201,6 +207,7 @@ class PairingRegistry:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     require(db.execute("PRAGMA user_version").fetchone()[0] >= 18)
+                    self._check_registry_identity(db)
                     # Reject a regressing/unavailable monotonic source even on
                     # ordinary credential checks; do not make a new time origin.
                     self.deadlines.observe(self.clock())
@@ -501,15 +508,21 @@ class PairingRegistry:
         require(len(matches) == 1)
         return matches[0]
 
-    def authorize_status(self, connection, *, local_pin):
-        # No claimed identity on a GET. Resolve only the authenticated socket
-        # against the durable single peer binding, then deny absent guard.
+    def _status_binding(self, db, connection, local_pin):
+        peer = self._peer(db)
+        require(peer is not None)
+        return Binding(peer[0], peer[1], peer[2],
+                       presented_client_fingerprint(connection), local_pin, peer[3])
+
+    def authorize_transport_status(self, connection, *, local_pin):
+        """One transport-only probe, with no route to data or sync authority."""
         with self._transaction() as db:
-            peer = self._peer(db)
-            require(peer is not None)
-        binding = Binding(peer[0], peer[1], peer[2],
-                          presented_client_fingerprint(connection), local_pin, peer[3])
-        self.authorize_sync(connection, local_pin=local_pin, binding=binding)
+            binding = self._status_binding(db, connection, local_pin)
+            self._transport_binding_locked(db, connection, local_pin=local_pin, binding=binding)
+
+    def authorize_status(self, connection, *, local_pin):
+        self.authorize_transport_status(connection, local_pin=local_pin)
+        raise Quarantined()
 
     def authorize_sync(self, connection, *, local_pin, binding):
         self.transport_binding(connection, local_pin=local_pin, binding=binding)

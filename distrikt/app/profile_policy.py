@@ -76,6 +76,8 @@ POST={
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),
  '/api/photo/read':('ib.view','ib.edit'), '/api/photo/cancel':('ib.view','ib.edit'),
  '/api/portal/connection-test':('settings.manage','users.manage','roles.manage'),
+ '/api/portal/publisher-preview':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/publisher-confirm':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/fixture-proposal-decision':('settings.manage','users.manage','roles.manage'),
  '/api/open-data':('settings.manage',), '/api/shutdown':('settings.manage',),
 }

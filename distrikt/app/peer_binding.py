@@ -1,8 +1,8 @@
-"""D19 Desktop-local synthetic peer registry and outbound adapter.
+"""D19 Desktop-local peer registry and outbound adapter.
 
 This does not import Portal or open a Desktop user database. Provisioning is an
 explicit local administrative ceremony, separate from the service credential.
-The database and admin secret must live in an already private synthetic root.
+Each concrete store restricts its own private registry and admin secret.
 There is no browser endpoint, automatic creation, repair or sync authorization.
 """
 from contextlib import closing, contextmanager
@@ -250,7 +250,9 @@ class _SocketEvidence:
     context: ssl.SSLContext
 
 
-class DesktopPeerStore:
+class _DesktopPeerRegistry:
+    application_id = APPLICATION_ID
+
     def __init__(self, root, *, admin_key_file, clock=time.time, deadlines=None):
         self.root = Path(root)
         self.path = self.root / DB_NAME
@@ -260,8 +262,6 @@ class DesktopPeerStore:
         self.scope = str(self.path)
         self._sockets = weakref.WeakKeyDictionary()
         self._socket_lock = threading.RLock()
-        # The D19 adapter cannot be attached to a real Desktop profile.
-        require(self.root.name.startswith("d19-synthetic-"))
         self._private_root()
         require(self.admin_key_file.parent == self.root
                 and self.admin_key_file.name != DB_NAME)
@@ -322,7 +322,7 @@ class DesktopPeerStore:
                 try:
                     self.deadlines.observe(self.clock())
                     if not fresh:
-                        require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
+                        require(db.execute("PRAGMA application_id").fetchone()[0] == self.application_id
                                 and db.execute("PRAGMA user_version").fetchone()[0] == 1)
                     if not fresh:
                         require(db.execute("SELECT pin FROM admin_root").fetchall()
@@ -409,7 +409,7 @@ class DesktopPeerStore:
                        "high_water INTEGER NOT NULL CHECK(high_water>=0))")
             db.execute("INSERT INTO admin_root VALUES (1,?)", (admin_pin,))
             db.execute("INSERT INTO clock VALUES (1,?)", (now,))
-            db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+            db.execute(f"PRAGMA application_id={self.application_id}")
             db.execute("PRAGMA user_version=1")
             db.execute("INSERT INTO admin_nonces VALUES (?)", (nonce,))
             db.execute("INSERT INTO peer VALUES (1,?,?,?,?,?,?)", binding.identity())
@@ -613,3 +613,11 @@ class DesktopPeerStore:
         # G41 must prove independent current state and fence older installations.
         # No local flag or remote guard status can substitute for that evidence.
         raise PeerQuarantined()
+
+
+class DesktopPeerStore(_DesktopPeerRegistry):
+    """Existing fixture adapter; never attach it to a Desktop user profile."""
+
+    def __init__(self, root, *, admin_key_file, clock=time.time, deadlines=None):
+        require(Path(root).name.startswith("d19-synthetic-"))
+        super().__init__(root, admin_key_file=admin_key_file, clock=clock, deadlines=deadlines)

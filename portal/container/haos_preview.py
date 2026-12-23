@@ -120,19 +120,26 @@ def initialize_private_home(parent=Path("/data"), uid=ID, gid=ID, *, rehearsal=F
         os.close(top)
 
 
-def _device_login_modes(options=Path("/data/options.json"), *, public_supported=False):
-    """Read Supervisor settings without loading any tunnel credentials."""
+def _supervisor_options(options):
     try:
         with options.open("rb") as source:
             raw = source.read(4097)
         if len(raw) > 4096:
             raise ValueError("Unexpected Supervisor options")
-        value = json.loads(raw)
+        return json.loads(raw)
     except FileNotFoundError:
-        return False, False
+        return {}
+
+
+def _device_login_modes(options=Path("/data/options.json"), *, public_supported=False,
+                        transport_supported=False):
+    """Read Supervisor settings without loading any tunnel credentials."""
+    value = _supervisor_options(options)
     allowed = {"private_device_login"}
     if public_supported:
         allowed.add("public_beta_login")
+    if transport_supported:
+        allowed.add("congregation_peer_transport")
     if type(value) is not dict or set(value) - allowed:
         raise ValueError("Unexpected Supervisor options")
     private = value.get("private_device_login") is True
@@ -200,7 +207,7 @@ def existing_channel_paired_origin(*, inbox, connection, source, beta_config, bu
 
 
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
-                       paired_connection=False):
+                       paired_connection=False, congregation_transport=False):
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -211,6 +218,8 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 raise RuntimeError("The isolated HAOS preview store could not start")
             app.state.path = path
             process = peer_process = paired_receiver = ci_worker = None
+            peers = ExitStack()
+            app.state.peer_listener_started = False
             try:
                 child = None
                 if not rehearsal:
@@ -222,6 +231,14 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
+                if congregation_transport and paired_connection and not rehearsal:
+                    from portal.haos_peer_transport import portal_transport_service
+                    try:
+                        peers.enter_context(portal_transport_service())
+                    except (OSError, ValueError):
+                        pass  # Leave existing browser login usable when pairing is not ready.
+                    else:
+                        app.state.peer_listener_started = True
                 root = Path(__file__).resolve().parents[2]
                 ci_image = paired_connection and (root / "ci-local-peer").is_file()
                 capsule = (Path("/data/ltm2-private-home/ci-fictional-peer") if ci_image
@@ -229,11 +246,11 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 if not rehearsal and ci_image and (root / "haos_ci_fixture_service.py").is_file():
                     ci_worker = subprocess.Popen([sys.executable, "-B", str(root / "haos_ci_fixture_service.py"),
                         "portal", "serve"], stdin=subprocess.DEVNULL)
-                if not rehearsal and paired_connection and (capsule / "peer.json").is_file():
+                if not congregation_transport and not rehearsal and paired_connection and (capsule / "peer.json").is_file():
                     peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
                         "--private-fictional", "--existing-channel", "portal-service", str(capsule)],
                         stdin=subprocess.DEVNULL)
-                if (not rehearsal and paired_connection and not ci_image and not public_beta
+                if (not congregation_transport and not rehearsal and paired_connection and not ci_image and not public_beta
                         and os.environ.get("LTM_SUPERVISOR_REHEARSAL_ORIGIN") != "1"
                         and (capsule / "haos-sync.json").is_file()):
                     paired_receiver = subprocess.Popen([sys.executable, "-m",
@@ -241,6 +258,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 yield
             finally:
                 app.state.path = None
+                peers.close()
                 for child_process in (ci_worker, paired_receiver, peer_process, process):
                     if child_process is not None:
                         _stop_device_login(child_process)
@@ -265,6 +283,11 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                   "portal_login": False, "ib_enabled": False}
         if rehearsal:
             result.update(storage_contract="2.0.0", paired=False)
+        if paired_connection and not rehearsal:
+            from portal.haos_deployment import preparation_state
+            result["deployment_setup"] = preparation_state(Path("/config/ltm-deployment"), role="portal")
+        if congregation_transport:
+            result["peer_listener_started"] = app.state.peer_listener_started
         return JSONResponse(result, status_code=200 if ok else 503)
 
     @app.get("/")
@@ -328,10 +351,14 @@ if __name__ == "__main__":
     if args not in ([], ["--v2-storage-rehearsal"]):
         raise SystemExit("Unknown private Supervisor app variant")
     rehearsal = bool(args)
-    device_login = public_beta = False
+    device_login = public_beta = congregation_transport = False
+    paired_candidate = os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
     if not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1":
         device_login, public_beta = _device_login_modes(
-            public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1")
+            public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1",
+            transport_supported=paired_candidate)
+        congregation_transport = (paired_candidate and
+            _supervisor_options(Path("/data/options.json")).get("congregation_peer_transport") is True)
     initialize_private_home(rehearsal=rehearsal)
     os.setgroups([])
     os.setgid(ID)
@@ -341,7 +368,7 @@ if __name__ == "__main__":
 
     server = uvicorn.Server(uvicorn.Config(
         create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
-            paired_connection=os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"),
+            paired_connection=paired_candidate, congregation_transport=congregation_transport),
         host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,

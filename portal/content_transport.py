@@ -188,6 +188,12 @@ class ContentTransport:
         # before committing the public key provision record.
         self._provision_keys(keys)
 
+    def _storage_profile_allowed(self, db):
+        """Default B62 mode accepts only its original synthetic store."""
+        return (db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
+                and db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+                and fixture_contract(db) == V1)
+
     def _provision_keys(self, keys):
         # Main-DB public generation metadata survives restart. Live private
         # keys are supplied by trusted local setup, never loaded from SQLite.
@@ -196,9 +202,7 @@ class ContentTransport:
                   and db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
                   and db.execute("PRAGMA synchronous").fetchone()[0] >= 2
                   and bool(db.execute("PRAGMA database_list").fetchone()[2])
-                  and db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
-                  and db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-                  and fixture_contract(db) == V1)
+                  and self._storage_profile_allowed(db))
         db.execute("BEGIN IMMEDIATE")
         try:
             p.require(not marked(db))

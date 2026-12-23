@@ -1,0 +1,428 @@
+from dataclasses import replace
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+import shutil
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from distrikt.app import haos_peer_registry as desktop_registry
+from portal import haos_peer_registry as portal_registry, haos_peer_transport
+from portal.access_policy import AccessDenied, Freshness
+from portal.account_administration import AccountAdministration, AccountCommand
+from portal.haos_account_store import HAOSAccountStore
+from portal.haos_setup import main as setup
+from portal.haos_pair_cli import finish_desktop, pair_portal, prove_desktop
+from portal.haos_login import open_haos_login
+from test_portal_content_encryption import Client
+from portal.haos_publisher_invitation import HAOSPublisherInvitations, issue_guarded_publisher_invitation
+from portal.invitations import Decision, PURPOSE
+from portal.haos_deployment import BETA_ORIGIN, HAOSDeployment
+from portal.peer_pairing import Binding
+import test_portal_d19_pairing as fixture
+
+
+class HAOSOwnedPairTests(fixture.PairingTests):
+    def test_startup_retries_contact_but_never_data_version(self):
+        with patch.object(haos_peer_transport, "sleep") as pause:
+            with patch.object(haos_peer_transport, "probe_portal_transport",
+                              side_effect=["unverified", "verified", "unverified"]) as probe:
+                self.assertEqual(haos_peer_transport.confirm_startup_connection(check_data_version=True),
+                                 ("verified", "unverified"))
+                self.assertEqual([call.kwargs for call in probe.call_args_list],
+                                 [{}, {}, {"verify_version": True}])
+                pause.assert_called_once_with(1)
+            pause.reset_mock()
+            with patch.object(haos_peer_transport, "probe_portal_transport",
+                              return_value="unverified") as probe:
+                self.assertEqual(haos_peer_transport.confirm_startup_connection(check_data_version=True),
+                                 ("unverified", None))
+                self.assertEqual([call.kwargs for call in probe.call_args_list], [{}] * 4)
+                self.assertEqual([call.args for call in pause.call_args_list], [(1,), (2,), (4,)])
+
+    def test_both_owned_registries_reopen_same_approved_credential(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        portal_path, desktop_path = root / "portal", root / "desktop"
+        settings = HAOSDeployment(str(uuid4()), "portal", BETA_ORIGIN,
+                                  "https://version.example.test")
+        desktop_settings = replace(settings, role="desktop")
+        for path, config in ((portal_path, settings), (desktop_path, desktop_settings)):
+            path.mkdir(mode=0o700)
+            config.write_new(path)
+        self.enterContext(patch.object(portal_registry, "DEPLOYMENT_ROOT", portal_path))
+        self.enterContext(patch.object(desktop_registry, "DEPLOYMENT_ROOT", desktop_path))
+
+        (portal_path / "portal-peer").mkdir(mode=0o700)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(setup(["initialize-desktop"]), 0)
+        key = desktop_path / "desktop-peer" / "admin.key"
+        secret = key.read_bytes()
+        self.assertEqual(len(secret), 32)
+        with redirect_stderr(StringIO()):
+            self.assertEqual(setup(["initialize-desktop"]), 2)
+        self.assertEqual(key.read_bytes(), secret)
+
+        def open_portal():
+            return portal_registry.HAOSPortalPeerRegistry(admin_public_key=self.key.public_key())
+
+        portal = open_portal()
+        desktop = desktop_registry.HAOSDesktopPeerRegistry()
+        public = portal.path.parent / "admin.pub"
+        public.write_bytes(self.key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        public.chmod(0o600)
+        operator = root / "operator.pem"
+        operator.touch(mode=0o600)
+        operator.write_bytes(Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        with redirect_stderr(StringIO()):
+            self.assertEqual(setup(["initialize-peer", "--admin-key", str(operator)]), 2)
+        self.assertFalse(portal.path.exists())
+        operator.write_bytes(self.key.private_bytes(serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        operator.chmod(0o600)
+        with redirect_stdout(StringIO()) as success:
+            self.assertEqual(setup(["initialize-peer", "--admin-key", str(operator)]), 0)
+        self.assertIn("ikke parret", success.getvalue())
+        portal_id, epoch_id = portal.installation_identity()
+        with self.assertRaises(AccessDenied):
+            portal.initialize()
+        binding = Binding(settings.installation, portal_id, epoch_id,
+                          self.pins["desktop"], self.pins["portal"])
+
+        for folder, role in ((portal.path.parent, "portal"), (desktop.root, "desktop")):
+            for source, target in ((role + ".key", "app.key"), (role + ".pem", "app.pem"),
+                                   ("ca.pem", "ca.pem")):
+                shutil.copyfile(self.folder / source, folder / target)
+                (folder / target).chmod(0o600)
+        pins = dict(desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin)
+        def exchange(packet, deadline):
+            self.assertEqual(packet["deadline"], deadline)
+            with self.assertRaises(AccessDenied):
+                prove_desktop(packet, **dict(pins, portal_pin=self.pins["portal2"]))
+            return prove_desktop(packet, **pins)
+        receipt = pair_portal(registry=portal, approval_key=self.key,
+                             desktop_certificate=self.folder / "desktop.pem",
+                             exchange=exchange, **pins)
+        local = finish_desktop(receipt, port=fixture.free_port(), **pins)
+        credential = receipt["credential"]
+
+        self.assertEqual(desktop_registry.HAOSDesktopPeerRegistry().binding(credential), local)
+        reopened = open_portal()
+        with reopened._transaction() as db:
+            self.assertEqual(reopened._peer(db), binding.identity())
+            self.assertEqual([row[0] for row in reopened._active(db, reopened._time(db))],
+                             [credential])
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name IN "
+                                        "('accounts', 'cards', 'b12_credentials')").fetchall())
+        with self.assertRaises(ValueError):
+            self.registry.__class__(portal.path, admin_public_key=self.key.public_key())._check_registry_file()
+
+        with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
+            with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
+                with haos_peer_transport.portal_transport_service():
+                    self.assertEqual(haos_peer_transport.probe_portal_transport(), "verified")
+                self.assertEqual(haos_peer_transport.probe_portal_transport(), "unverified")
+                def portal_finishes_starting(_):
+                    startup.enter_context(haos_peer_transport.portal_transport_service())
+
+                from contextlib import ExitStack
+                with ExitStack() as startup:
+                    with patch.object(haos_peer_transport, "sleep", side_effect=portal_finishes_starting) as wait:
+                        self.assertEqual(haos_peer_transport.confirm_startup_connection(check_data_version=False),
+                                         ("verified", None))
+                        wait.assert_called_once_with(1)
+
+
+        # The existing login isn't read, copied, or reset by first setup.
+        old = portal_path / "fictional-login-v1"
+        old.mkdir()
+        (old / "marker").write_text("fictional old slot")
+        accounts = HAOSAccountStore(reopened)
+        with redirect_stdout(StringIO()) as success:
+            self.assertEqual(setup(["initialize-accounts"]), 0)
+        self.assertIn("tom", success.getvalue())
+        with redirect_stderr(StringIO()) as refused:
+            self.assertEqual(setup(["initialize-accounts"]), 2)
+        self.assertIn("Ingen nulstilling", refused.getvalue())
+        now = datetime.now(timezone.utc)
+        account, publisher, group = (str(uuid4()) for _ in range(3))
+        with accounts.open() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM b12_credentials").fetchone(), (0,))
+            create = AccountCommand("create", account, publisher, 0, 1)
+            snapshot = AccountCommand("snapshot", account, publisher, 1, 1,
+                                      role="publisher", group_id=group, enabled=True)
+            authority = AccountAdministration(db,
+                verify_desktop=lambda c, i, e: c in (create, snapshot) and (i,e) == (portal_id,epoch_id),
+                freshness_for=lambda _, i, e: Freshness(i,e,now,now+timedelta(minutes=1),True))
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO groups VALUES (?,?)", (group, "TEST-GROUP"))
+            db.execute("INSERT INTO publishers VALUES (?,?,?)", (publisher, group, "TEST-PUBLISHER"))
+            authority.apply(create)
+            authority.apply(snapshot)
+            db.execute("COMMIT")
+            issued = int(now.timestamp())
+            decision = Decision(account, publisher, portal_id, epoch_id, 1, PURPOSE, 1, issued, issued+60)
+            invitation = HAOSPublisherInvitations(settings, authority, clock=lambda: now,
+                verify_desktop_decision=lambda candidate: candidate == decision).issue(decision)
+            self.assertEqual(invitation.origin, BETA_ORIGIN)
+        with HAOSAccountStore(open_portal()).open() as db:
+            self.assertEqual(db.execute("SELECT account_id,publisher_id FROM accounts").fetchall(),
+                             [(account, publisher)])
+            self.assertEqual(db.execute("SELECT account_id FROM c13_invitations").fetchall(), [(account,)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM b12_credentials").fetchone(), (0,))
+        self.assertEqual((old / "marker").read_text(), "fictional old slot")
+
+        from portal.beta_data_version import BetaDataVersion
+        from portal.haos_account_version import guarded_account_change, portal_account_pointer
+        from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+        marker = BetaDataVersion(settings.data_version_origin, "portal", "a" * 43)
+        gate = HAOSVersionGate(settings, marker, monotonic=lambda: 1.0)
+        desktop_current = VersionPointer("desktop", 1, "a" * 64)
+        operations = []
+        portal_before = portal_account_pointer(accounts)
+        def witness(request):
+            operations.append(request)
+            return True
+
+        with patch.object(BetaDataVersion, "__call__", side_effect=witness):
+            result = guarded_account_change(accounts, gate, read_desktop=lambda: desktop_current,
+                deadline=2, action=lambda db: db.execute("UPDATE groups SET label='TEST New group'").rowcount)
+        self.assertEqual(result, 1)
+        self.assertEqual([x["op"] for x in operations], ["verify", "prepare", "finish"])
+        self.assertEqual(operations[1]["ticket"], operations[2]["ticket"])
+        self.assertEqual(operations[0]["pair"]["portal"], portal_before.request_value())
+        self.assertEqual(operations[2]["pair"]["portal"]["revision"], portal_before.revision+1)
+        self.assertNotIn("TEST", str(operations))
+        def freshness(_, i, e):
+            return Freshness(i,e,now,now+timedelta(minutes=1),True)
+
+        next_decision = replace(decision, sequence=2)
+        def approve(candidate):
+            return candidate == next_decision
+        params = dict(read_desktop=lambda: desktop_current, verify_desktop_decision=approve,
+                      freshness_for=freshness, deadline=2, clock=lambda: now)
+        operations.clear()
+        with patch.object(BetaDataVersion, "__call__", side_effect=witness):
+            with self.assertRaises(AccessDenied):
+                issue_guarded_publisher_invitation(accounts, gate, decision, **params)
+            self.assertEqual(operations, [])
+            prior_code = invitation.code
+            invitation = issue_guarded_publisher_invitation(accounts, gate, next_decision, **params)
+            self.assertNotEqual(prior_code, invitation.code)
+            self.assertEqual([x["op"] for x in operations], ["verify", "prepare", "finish"])
+            with self.assertRaises(AccessDenied):
+                issue_guarded_publisher_invitation(accounts, gate, next_decision, **params)
+            self.assertEqual(len(operations), 3)
+        self.assertNotIn(invitation.code, str(operations))
+
+        from portal.haos_first_publisher import (PublisherEnrollment, decode_publisher_enrollment,
+                                                  enroll_and_issue)
+        fresh = replace(decision, account_id=str(uuid4()), publisher_id=str(uuid4()), sequence=3)
+        new_publisher = PublisherEnrollment(settings.installation, str(uuid4()), fresh)
+        expected = dict(read_desktop=lambda: desktop_current,
+            verify_enrollment=lambda approval: approval == new_publisher,
+            freshness_for=freshness, deadline=2, clock=lambda: now)
+        operations.clear()
+        with patch.object(BetaDataVersion, "__call__", side_effect=witness):
+            with self.assertRaises(AccessDenied):
+                enroll_and_issue(accounts, gate, replace(new_publisher, group_id=group), **expected)
+            self.assertEqual(operations, [])
+            first_code = enroll_and_issue(accounts, gate, new_publisher, **expected)
+            self.assertEqual(first_code.origin, BETA_ORIGIN)
+            self.assertEqual([x["op"] for x in operations], ["verify","prepare","finish"])
+            with self.assertRaises(AccessDenied):
+                enroll_and_issue(accounts, gate, new_publisher, **expected)
+            self.assertEqual(len(operations), 3)
+        with accounts.open() as db:
+            self.assertEqual(db.execute("SELECT role,group_id FROM account_authorization WHERE account_id=?",
+                                        (fresh.account_id,)).fetchall(), [("publisher",new_publisher.group_id)])
+            self.assertEqual(db.execute("SELECT label FROM publishers WHERE publisher_id=?",
+                                        (fresh.publisher_id,)).fetchall(), [("",)])
+
+        from portal.haos_login_keys import load_keys
+        with self.assertRaises(FileNotFoundError):
+            load_keys(accounts)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(setup(["initialize-login-keys"]), 0)
+        beta_public = load_keys(accounts).public()
+        with redirect_stderr(StringIO()):
+            self.assertEqual(setup(["initialize-login-keys"]), 2)
+        self.assertEqual(load_keys(accounts).public(), beta_public)
+        with open_haos_login(accounts, verify_desktop_decision=approve,
+                             freshness_for=freshness, clock=lambda: now) as (login, _):
+            self.assertEqual(login.descriptor()["origin"], BETA_ORIGIN)
+            client = Client(SimpleNamespace(transport=login, clock=lambda: now))
+            client.begin()
+            granted = client.send("auth.invitation.verify", {"invitation_token": invitation.code})
+            self.assertEqual(granted["kind"], "recovery_only")
+            public = client.send("auth.options", {"account_id":account})["publicKey"]
+            self.assertEqual(public["rp"]["id"], "betaportal.localterritorymanager.com")
+            self.assertEqual(login._routes, {})
+
+        # Both genuine app journals supply their own pointer over the pinned TLS connection.
+        import json
+        from haos_publisher_approvals import DesktopPublisherApprovals
+        journal = DesktopPublisherApprovals(desktop_path)
+        journal.initialize()
+        for root, deployment in ((desktop_path, desktop_settings), (portal_path, settings)):
+            config = root / "beta-data-version.json"
+            config.write_text(json.dumps({"role":deployment.role,"origin":deployment.data_version_origin,
+                                          "token":"x"*43}))
+            config.chmod(0o600)
+        expected = {"desktop":journal.pointer().request_value(),
+                    "portal":portal_account_pointer(accounts).request_value()}
+        roles = []
+        def check_exact(marker, request):
+            roles.append(marker.role)
+            return request == {"op":"verify","pair":expected}
+        with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
+            with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
+                with haos_peer_transport.portal_transport_service():
+                    with patch.object(BetaDataVersion, "__call__", autospec=True, side_effect=check_exact):
+                        self.assertEqual(haos_peer_transport.probe_portal_transport(verify_version=True), "verified")
+                    self.assertCountEqual(roles, ["desktop","portal"])
+                    expected["portal"] = dict(expected["portal"], revision=999)
+                    with patch.object(BetaDataVersion, "__call__", autospec=True, side_effect=check_exact):
+                        self.assertEqual(haos_peer_transport.probe_portal_transport(verify_version=True), "unverified")
+
+        # Use the actual Desktop administrator selection, durable guarded
+        # approval, and both app journals; only the external marker is local.
+        from haos_publisher_selection import select_publisher, verified_selection
+        from profile_accounts import ProfileAccounts
+        from store import Store
+        local = Store(root / "desktop-workspace")
+        self.addCleanup(local.close)
+        person = local.mutate("publisher.save", {"name":"TEST HELENE","group":"TEST NORD"})["id"]
+        with local.transaction():
+            settings_record = local.get("settings", "config")
+            settings_record.update(portal_opt_in=True, portal_browser_origin=BETA_ORIGIN)
+            local.put("settings", settings_record)
+        admin = ProfileAccounts(local.root)
+        admin.bootstrap("TEST Admin","Fictional local 123!")
+        token = admin.login("TEST Admin","Fictional local 123!","TEST")
+        selection = select_publisher(local, admin, token, desktop_settings, {"publisher_id":person})
+        desktop_marker = BetaDataVersion(settings.data_version_origin,"desktop","x"*43)
+        desktop_gate = HAOSVersionGate(desktop_settings, desktop_marker, monotonic=lambda:1.0)
+        known_pair = {"desktop":journal.pointer().request_value(),
+                      "portal":portal_account_pointer(accounts).request_value()}
+        held = []
+
+        def independent(marker, request):
+            if request["op"] == "verify":
+                return not held and request["pair"] == known_pair
+            if request["op"] == "prepare":
+                if held or request["pair"] != known_pair or marker.role != request["side"]:
+                    return False
+                held.append((request["side"], request["ticket"]))
+                return True
+            if request["op"] == "finish" and held == [(request["side"],request["ticket"])]:
+                side = request["side"]
+                other = "portal" if side == "desktop" else "desktop"
+                if request["pair"][other] != known_pair[other] or (
+                        request["pair"][side]["revision"] != known_pair[side]["revision"]+1):
+                    return False
+                known_pair.update(request["pair"])
+                held.clear()
+                return True
+            return False
+
+        with patch.object(BetaDataVersion, "__call__", autospec=True, side_effect=independent):
+            portal_version = portal_account_pointer(accounts)
+            approval = journal.approve_guarded(local, admin, token, expected=selection,
+                gate=desktop_gate, read_portal=lambda:portal_version, deadline=2)
+            observed = approval
+            message = journal.enrollment_payload(local, admin, token, expected=selection,
+                approval=approval, portal_identity=(portal_id, epoch_id), gate=desktop_gate,
+                read_portal=lambda:portal_version, deadline=2)
+            approval_pointer = journal.pointer()
+            exact = decode_publisher_enrollment(message)
+            self.assertEqual(exact, PublisherEnrollment(settings.installation, observed.group_id,
+                Decision(observed.account_id, observed.publisher_id, portal_id, epoch_id, 1, PURPOSE,
+                         observed.sequence, observed.issued, observed.expires)))
+            for invalid in (message[:-1] + b',"name":"Test"}',
+                            message[:-1] + b',"group_id":"duplicate"}',
+                            message.replace(b'"sequence":' + str(observed.sequence).encode(),
+                                            b'"sequence":true'),
+                            message + b" ", b" " * 641):
+                with self.assertRaises((AccessDenied, ValueError)):
+                    decode_publisher_enrollment(invalid)
+
+            def export(identity, _deadline):
+                return journal.enrollment_payload(local, admin, token, expected=selection,
+                    approval=approval, portal_identity=identity, gate=desktop_gate,
+                    read_portal=lambda: portal_version, deadline=2)
+
+            def verify_exact(candidate):
+                with verified_selection(local, admin, token, desktop_settings,
+                                        {"publisher_id":person}) as current:
+                    return (current == selection and candidate == exact
+                            and journal.pointer() == approval_pointer and int(journal.clock()) < observed.expires)
+
+            def actual_clock():
+                return datetime.now(timezone.utc)
+
+            def received_freshness(state, i, e):
+                if (state.account_id, state.publisher_id, state.group_id, i, e) != (
+                        observed.account_id, observed.publisher_id, observed.group_id,portal_id,epoch_id):
+                    return None
+                if not verify_exact(exact):
+                    return None
+                return Freshness(i,e,datetime.fromtimestamp(observed.issued,timezone.utc),
+                                 datetime.fromtimestamp(observed.expires,timezone.utc),True)
+
+            # The actual network-delivered object must reach the guarded
+            # account write. The verifier can read both local journals only
+            # because this is an isolated rehearsal, not operational authority.
+            issued_in_portal = []
+
+            def receive(enrollment):
+                result = enroll_and_issue(accounts, gate, enrollment, read_desktop=journal.pointer,
+                    verify_enrollment=verify_exact, freshness_for=received_freshness,
+                    deadline=2, clock=actual_clock)
+                issued_in_portal.append(result)
+                return True
+
+            with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
+                with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
+                    with haos_peer_transport.portal_transport_service():
+                        self.assertEqual(haos_peer_transport.transfer_publisher_enrollment(export), "unverified")
+                    self.assertEqual(portal_account_pointer(accounts), portal_version)
+                    self.assertFalse(issued_in_portal)
+                    with haos_peer_transport.portal_transport_service(enrollment_received=receive):
+                        self.assertEqual(haos_peer_transport.transfer_publisher_enrollment(export), "verified")
+                        created_version = portal_account_pointer(accounts)
+                        self.assertEqual(created_version.revision, portal_version.revision + 1)
+
+                        def repeat(identity, _deadline):
+                            self.assertEqual(identity, (portal_id, epoch_id))
+                            return message
+
+                        self.assertEqual(haos_peer_transport.transfer_publisher_enrollment(repeat), "unverified")
+                        self.assertEqual(portal_account_pointer(accounts), created_version)
+            self.assertEqual(len(issued_in_portal), 1)
+            draft = issued_in_portal[0]
+            self.assertFalse(held)
+            with open_haos_login(accounts, verify_desktop_decision=lambda d: (
+                    d == exact.decision and verify_exact(exact)), freshness_for=received_freshness,
+                    clock=actual_clock) as (login, _):
+                client = Client(SimpleNamespace(transport=login, clock=actual_clock))
+                client.begin()
+                self.assertEqual(client.send("auth.invitation.verify", {"invitation_token":draft.code})["kind"],
+                                 "recovery_only")
+
+        with patch.object(BetaDataVersion, "__call__", side_effect=[True, True, False]):
+            with self.assertRaises(AccessDenied):
+                guarded_account_change(accounts, gate, read_desktop=lambda: desktop_current,
+                    deadline=2, action=lambda db: db.execute("UPDATE groups SET label='TEST ambiguous'"))
+        # The local commit made it to SQLite, but the operation did not succeed
+        # at the authority boundary and no caller receives a result.
+        with accounts.open() as db:
+            self.assertEqual(db.execute("SELECT label FROM groups").fetchone(), ("TEST ambiguous",))

@@ -89,6 +89,10 @@ class ProfileRuntime:
                 decisions=getattr(self.server,'fixture_proposal_decisions',None)
                 if decisions is not None:
                     result['settings']['fixture_proposal_review']=decisions.list(token)
+            if (setup and setup['state']=='setup' and callable(self.server.haos_publisher_preview)
+                    and setup.get('origin') == 'https://betaportal.localterritorymanager.com'
+                    and 'publishers.view' in user['permissions']):
+                setup['can_preview_publisher']=True
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe

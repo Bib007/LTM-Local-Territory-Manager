@@ -78,7 +78,7 @@ class RequestError extends Error{
  }
 }
 const WriteGuard={uncertain:false,needsReview:false,loginExpired:false,error:null,epoch:0,
- writes(path,body){return !!body&&!(path==='/api/mutate'&&typeof body.action==='string'&&body.action.endsWith('.preview'))&&!(path==='/api/profiles/since-login/ack'&&(body.claim_popup===true||body.mark_read===true||typeof body.popup_rendered==='string'))&&!['/api/profiles/edit-base','/api/profiles/edit-base/release','/api/runtime/test','/api/portal/connection-test','/api/profiles/heartbeat','/api/profiles/guide/preview','/api/photo/read','/api/photo/cancel','/api/share/prepare','/api/share/date-preview','/api/address-source/overture-preview','/api/share/check','/api/address-source/diagnose','/api/restore/preview','/api/profiles/backup/preview','/api/address-source/check','/api/open-data','/api/logout','/api/shutdown','/api/geo/pause'].includes(path);},
+ writes(path,body){return !!body&&!(path==='/api/mutate'&&typeof body.action==='string'&&body.action.endsWith('.preview'))&&!(path==='/api/profiles/since-login/ack'&&(body.claim_popup===true||body.mark_read===true||typeof body.popup_rendered==='string'))&&!['/api/profiles/edit-base','/api/profiles/edit-base/release','/api/runtime/test','/api/portal/connection-test','/api/portal/publisher-preview','/api/profiles/heartbeat','/api/profiles/guide/preview','/api/photo/read','/api/photo/cancel','/api/share/prepare','/api/share/date-preview','/api/address-source/overture-preview','/api/share/check','/api/address-source/diagnose','/api/restore/preview','/api/profiles/backup/preview','/api/address-source/check','/api/open-data','/api/logout','/api/shutdown','/api/geo/pause'].includes(path);},
  assert(epoch=this.epoch){if(this.uncertain||this.needsReview||epoch!==this.epoch)throw new RequestError('Kontrollér den tidligere ændring med Opdater, før du gemmer igen.','blocked',0,'',true);if(this.loginExpired)throw new RequestError('Login er udløbet · log ind igen.','login',401,'',true);},
  mark(error){this.uncertain=true;this.error=error;this.epoch++;clearTimeout(autosaveTimer);failed(error);},
  requireRefresh(error){this.needsReview=true;this.error=error;this.epoch++;clearTimeout(autosaveTimer);failed(error);},
@@ -751,6 +751,70 @@ const PortalProbeDisplay={
   else this.timers.set(output,setTimeout(expire,Math.ceil(time)));
  }
 };
+function portalPublisherPreview(setup){
+ if(setup.can_preview_publisher!==true)return '';
+ const people=(state.publishers||[]).filter(person=>person.group);
+ if(!people.length)return `<p class="hint">${ui('Tilføj en forkynder i en tjenestegruppe først.')}</p>`;
+ return `<form id="portalPublisherPreviewForm" class="settingsField">
+  <label for="portalPublisher">${ui('Forkynder til Portal')}</label>
+  <select id="portalPublisher" name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
+   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.name)} · ${esc(person.group)}</option>`).join('')}
+  </select>
+  <button type="submit">${ui('Kontrollér valget')}</button>
+  <button type="button" data-publisher-confirm hidden>${ui('Gem valget lokalt')}</button>
+  <p class="hint" role="status" data-publisher-preview></p>
+ </form>`;
+}
+document.addEventListener('submit',async event=>{
+ const form=event.target;
+ if(form.id!=='portalPublisherPreviewForm')return;
+ event.preventDefault();
+ const output=form.querySelector('[data-publisher-preview]');
+ const confirm=form.querySelector('[data-publisher-confirm]');
+ const select=form.elements.publisher_id, button=form.querySelector('button');
+ if(!form.reportValidity()||button.disabled)return;
+ const chosen=select.value;
+ output.textContent='';
+ confirm.hidden=true;
+ delete confirm.dataset.permit;
+ button.disabled=true;
+ try{
+  const result=await(await api('/api/portal/publisher-preview',{publisher_id:chosen})).json();
+  if(form.isConnected&&select.value===chosen&&result.status==='preview_only'){
+   output.textContent=`${result.name} · ${result.group}. ${I18n.text('Ingen invitation er sendt.')}`;
+   if(typeof result.confirmation==='string'){
+    confirm.dataset.permit=result.confirmation;
+    confirm.hidden=false;
+   }
+  }
+ }catch(error){
+  if(form.isConnected&&select.value===chosen)output.textContent=error.message;
+ }finally{button.disabled=false;}
+});
+document.addEventListener('change',event=>{
+ if(event.target.id!=='portalPublisher')return;
+ const form=event.target.form;
+ const confirm=form.querySelector('[data-publisher-confirm]');
+ form.querySelector('[data-publisher-preview]').textContent='';
+ confirm.hidden=true;
+ delete confirm.dataset.permit;
+});
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-publisher-confirm]');
+ if(!button||button.hidden||button.disabled||!button.dataset.permit)return;
+ const output=button.form.querySelector('[data-publisher-preview]');
+ const select=button.form.elements.publisher_id, chosen=select.value;
+ const confirmation=button.dataset.permit;
+ delete button.dataset.permit;
+ button.disabled=true;
+ try{
+  const result=await(await api('/api/portal/publisher-confirm',{confirmation})).json();
+  if(result.status==='saved_locally'&&select.value===chosen)
+   output.textContent=I18n.text('Valget er gemt i Desktop. Ingen invitation er sendt.');
+ }catch(error){
+  if(select.value===chosen)output.textContent=error.message;
+ }finally{button.disabled=false;button.hidden=true;}
+});
 function portalSetupSettings(cfg){
  const setup=cfg.portal_setup;
  // This form only controls local setup, never a paired installation.
@@ -775,9 +839,22 @@ function portalSetupSettings(cfg){
  <p class="hint" role="status" data-fixture-decision-status></p>
  </section>`:'';
 
+ const localDeployment={
+  not_configured:'Denne HAOS-beta har endnu ingen lokal installationsopsætning.',
+  configured:'Den lokale HAOS-opsætning er gemt. Parring er ikke bekræftet.',
+  invalid:'HAOS-opsætningen kan ikke læses. Den eksisterende konfiguration er ikke ændret.'
+ }[state.haos_deployment_state];
+ const startupTransport={
+  verified:'Transportforbindelsen blev bekræftet ved opstart. Kort synkroniseres ikke endnu.',
+  unverified:'Transportforbindelsen kunne ikke bekræftes ved opstart.'
+ }[state.haos_transport_at_startup];
+ const startupVersion={
+  verified:'Dataversionerne på begge apps blev bekræftet ved opstart.',
+  unverified:'Dataversionerne kunne ikke bekræftes ved opstart.'
+ }[state.haos_data_version_at_startup];
  const last=ui(PortalProbeDisplay.label(setup));
  return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
- <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${setup.state==='disabled'?
+ <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
  `<p class="hint">${setup.can_test_connection===true?ui('Synkronisering er ikke aktiveret.'):ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
  <p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>
@@ -786,7 +863,7 @@ function portalSetupSettings(cfg){
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
- <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}`}</section>${fictional}`;
+ <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${portalPublisherPreview(setup)}`}</section>${fictional}`;
 }
 function syncPortalConnectionAddress(address){
  const output=address.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');

@@ -291,6 +291,10 @@ def launch(volume, *, port=8788, options=None):
     with ExitStack() as lifetime:
         capsule = volume / "ltm-desktop-peer-fictional-beta1"
         paired = fresh_profile and os.path.lexists(capsule / "haos-sync.json")
+        congregation_transport = (fresh_profile and options.get("congregation_peer_transport") is True
+                                  and not is_ci_restart)
+        if congregation_transport and paired:
+            raise ValueError("Do not combine congregation and fictional peer transport")
         if fresh_profile:
             credential = options.get("password")
             if type(credential) is not str or not 12 <= len(credential) <= 1024:
@@ -315,6 +319,9 @@ def launch(volume, *, port=8788, options=None):
             sync = DesktopFictionalSync(store)
         server = lifetime.enter_context(Server((bind, port), store, access_host=host, password=credential,
                                                fictional_haos_sync=sync))
+        if fresh_profile:
+            from portal.haos_deployment import preparation_state
+            server.haos_deployment_state = lambda: preparation_state(volume / "ltm-deployment", role="desktop")
         server.update_checker.fetcher = lambda: []
         # No HA API, scheduled fetching or sharing worker. The opt-in F31
         # fixture uses its own journal, never this restored Beta profile.
@@ -322,6 +329,34 @@ def launch(volume, *, port=8788, options=None):
             if not server.access or server.profiles.enabled:
                 raise ValueError("Use the existing private password-only fictional HAOS workspace")
             lifetime.enter_context(sync.browser_lease_worker())
+        elif congregation_transport:
+            from portal.haos_peer_transport import confirm_startup_connection, probe_portal_transport
+            server.portal_transport_probe = probe_portal_transport
+            from haos_publisher_selection import SelectionConfirmation, select_publisher
+            from haos_publisher_approvals import DesktopPublisherApprovals
+            from portal.haos_deployment import HAOSDeployment
+            deployment_root = volume / "ltm-deployment"
+            def approve_publisher(token, expected):
+                return DesktopPublisherApprovals(deployment_root).approve(
+                    store, server.accounts, token, expected=expected)
+
+            journal = deployment_root / "desktop-approvals" / "approvals.sqlite3"
+            confirm = SelectionConfirmation(approve=approve_publisher if journal.is_file() else None)
+
+            def preview_publisher(token, request):
+                settings = HAOSDeployment.load(deployment_root, role="desktop")
+                return confirm.prepare(token, select_publisher(store, server.accounts, token, settings, request))
+
+            server.haos_publisher_preview = preview_publisher
+            server.haos_publisher_confirm = confirm.commit
+
+            def observe_peer():
+                link, version = confirm_startup_connection(
+                    check_data_version=(deployment_root / "beta-data-version.json").is_file())
+                server.haos_transport_at_startup = link
+                server.haos_data_version_at_startup = version
+
+            threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()
         elif os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
             from scripts.ltm2_haos_peer_bridge import channel_probe
             server.portal_transport_probe = lambda: channel_probe(capsule)

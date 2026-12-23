@@ -83,6 +83,8 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
             if predecessor != dict(manifest, version=PUBLIC_VERSION):
                 raise ValueError("The published Portal app identity or Supervisor options changed")
             repository = preview.git("show", f"{PUBLIC_BASE}:repository.yaml")
+            manifest["options"]["congregation_peer_transport"] = False
+            manifest["schema"]["congregation_peer_transport"] = "bool"
         for path in paths:
             target = app / path
             target.parent.mkdir(parents=True, exist_ok=True)

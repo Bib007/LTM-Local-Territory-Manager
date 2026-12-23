@@ -30,6 +30,7 @@ from distrikt.app.desktop_outbox import delivery_config, journal_batch
 from portal.access_policy import require
 from portal.card_assignments import _pack
 from portal.contract_version import V2
+from portal.haos_deployment import DESKTOP_APP, PORTAL_APP
 from portal.peer_deadlines import DeadlineBook
 from portal.peer_listener import _reply, _validator
 from portal.peer_pairing import Binding, PairingRegistry
@@ -44,8 +45,8 @@ from scripts.ltm2_v2_fictional_pair import pair_trial
 
 PORTAL = "local-ltm-portal-fixture-beta1"
 DESKTOP = "local-ltm-desktop-fixture-beta1"
-CHANNEL_PORTAL = "a688c396-ltm-portal-fixture-preview"
-CHANNEL_DESKTOP = "9e5a50d1-distrikt-beta"
+CHANNEL_PORTAL = PORTAL_APP.replace("_", "-")
+CHANNEL_DESKTOP = DESKTOP_APP.replace("_", "-")
 # This can only be placed in the immutable source tree by the hosted
 # Supervisor rehearsal stagers, not by Supervisor options or /data.
 if (os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
