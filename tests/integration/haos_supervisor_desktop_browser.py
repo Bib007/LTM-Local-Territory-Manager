@@ -76,9 +76,14 @@ def check(outer, app, phase, work):
         page.route("**/*", serve)
         page.goto(ORIGIN, wait_until="domcontentloaded")
         page.locator("#loginPassword").fill("ci-fictional-beta10-only")
+        print("Desktop browser loaded the packaged login form: " + phase, flush=True)
         with page.expect_response(lambda response: response.url == ORIGIN + "/api/login") as login:
             page.locator("#loginForm button[type=submit]").click()
-        assert login.value.ok and login.value.json()["ok"] is True
+        # Successful login immediately replaces the document. Chromium may
+        # discard the old response body by the time the test asks for it.
+        # Assert status and the authenticated workspace that the app itself loads.
+        assert login.value.status == 200, "Desktop login returned HTTP " + str(login.value.status)
+        print("Desktop browser received HTTP 200 on login: " + phase, flush=True)
         page.wait_for_function("!document.querySelector('#loginPassword') && typeof state === 'object' && state?.cards?.length === 3")
         cards = page.evaluate("state.cards.map(({id, number}) => [number, id])")
         assert {number for number, _ in cards} == {"TEST-1", "TEST-2", "TEST-3"}
@@ -89,6 +94,7 @@ def check(outer, app, phase, work):
                 json.dump(sorted(cards), stream)
         else:
             assert json.loads(card_ids.read_text()) == sorted(cards)
+        page.unroute_all(behavior="wait")
         browser.close()
     print("Chromium signed into Supervisor Desktop and read the same three seeded cards: " + phase)
 
