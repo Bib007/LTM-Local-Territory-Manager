@@ -23,13 +23,40 @@ from haos_pair_stdio import FixtureFrames, InstalledPairWitness
 from portal.card_assignments import _pack
 
 
+
+def claim_and_return(inbox, link, proof, *, account, publisher, binding, clock):
+    from portal.access_policy import Session
+    from portal.content_transport import VerifiedEnvelope
+
+    if proof._accounts != {(account, publisher)}:
+        raise ValueError("Unexpected fictional card actor")
+    card = proof.snapshot["events"][1]["payload"]
+    session = Session(account, publisher, binding.portal_id, binding.epoch_id, 1, "authenticated")
+    def evidence(operation, **fields):
+        body = _pack({**{k: card[k] for k in ("card_id", "generation", "card_revision", "projection_revision")},
+                      "idempotency_key": str(uuid4()), **fields})
+        now = int(clock())
+        return VerifiedEnvelope(operation=operation, body=body, payload_sha256=sha256(body).hexdigest(),
+            request_id=str(uuid4()), operation_id=str(uuid4()), client_id=str(uuid4()),
+            signing_kid="test", encryption_kid="test", installation_id=binding.portal_id,
+            epoch_id=binding.epoch_id, session_id=str(uuid4()), auth_revision=1,
+            origin="https://test.invalid", server_signing_kid="test", server_encryption_kid="test",
+            nonce_id=str(uuid4()), issued_at=now, expires_at=now + 15, request_hash="test",
+            contract_version=binding.contract_version)
+    loan = inbox.domain("claim", connection=link, source=proof, session=session, evidence=evidence("cards.claim"))
+    returned = inbox.domain("return", connection=link, source=proof, session=session,
+        evidence=evidence("loans.return", loan_id=loan["loan_id"], loan_revision=1, cycle_revision=1,
+                          auth_revision=1, complete=False))
+    if returned["closed"] is not True:
+        raise ValueError("The fictional card did not close")
+
 def worker(role):
     from portal.assignment_inbox import SyntheticInbox, _read_guard
     from portal.account_administration import AccountAdministration, AccountCommand
     from portal.fixtures import fixture_id
     from scripts import ltm2_haos_peer_bridge as bridge
     from scripts.ltm2_fictional_pair_marker import PairMarker
-    from distrikt.app.desktop_outbox import guard_path, read_guard
+    from distrikt.app.desktop_outbox import delivery_high, guard_path, read_guard
 
     if (os.getuid() != {"desktop": 10002, "portal": 10001}[role]
             or bridge.CHANNEL_PORTAL != "local-ltm-portal-fixture-preview"
@@ -124,6 +151,23 @@ def worker(role):
                 commit = app.run_existing_channel_fixture(capsule, "offer", marker=marker,
                     receipt_key=receipt_key, give_offer=lambda raw: wire.send("handoff", raw),
                     read_receipt=lambda: json.loads(read_handoff(wire)))
+                wire.send("phase", _pack({"offer": commit, "state": read_guard(guard_path(root))["state"]}))
+                if read_handoff(wire, "phase") != b"return-start":
+                    raise ValueError("The fresh return listener was not ready")
+                returned = app.run_existing_channel_fixture(capsule, "return", marker=marker,
+                    receipt_key=receipt_key, give_offer=lambda raw: wire.send("handoff", raw),
+                    read_receipt=lambda: json.loads(read_handoff(wire)))
+                if returned["contiguous_sequence"] != 2:
+                    raise ValueError("Expected distinct claim and return events")
+                with closing(bridge.open_fixture(root, contract_version=bridge.V2,
+                             fixture_marker=marker.participant("desktop"))) as reopened:
+                    outbox = reopened._desktop_outbox
+                    row = outbox.db.execute(
+                        "SELECT commit_id,json_extract(envelope,'$.event_type') FROM d23_inbox WHERE sequence=2"
+                    ).fetchone()
+                    if tuple(row or ()) != (returned["commit_id"], "digital.return") or delivery_high(outbox.db) != 3:
+                        raise ValueError("The returned card did not survive reopening Desktop's journal")
+                wire.send("phase", _pack({"returned": True}))
             finally:
                 marker_end.close()
         else:
@@ -134,10 +178,23 @@ def worker(role):
             app.run_existing_channel_fixture(capsule, "offer", db_path=path, marker=marker,
                 desktop_stream=streams[0], portal_stream=streams[1], receipt_key=receipt_key,
                 read_offer=lambda: read_handoff(wire), give_receipt=lambda receipt: wire.send("handoff", _pack(receipt)),
-                on_ready=lambda: wire.send("phase", b"listening"))
+                on_ready=lambda: wire.send("phase", b"listening"),
+                on_issued=lambda inbox, link, proof: claim_and_return(inbox, link, proof,
+                    account=account, publisher=publisher, binding=binding, clock=registry.clock))
             with inbox._db() as db:
                 commit, = db.execute("SELECT commit_id FROM d21_batches").fetchone()
-        wire.send("phase", _pack({"commit": commit}))
+            observed = _read_guard(inbox.guard)
+            wire.send("phase", _pack({"offer": commit, "state": observed}))
+            # Drop the old connection, deadline book and in-memory offer.
+            # The next watcher only uses the two current persisted journals.
+            other = json.loads(read_handoff(wire, "phase"))
+            marker = PairMarker(lambda call: wire.request("marker", _pack(call)) == b"ok")
+            marker.resume(other, observed)
+            app.run_existing_channel_fixture(capsule, "resume-return", db_path=path, marker=marker,
+                desktop_stream=streams[0], portal_stream=streams[1], receipt_key=receipt_key,
+                read_offer=lambda: read_handoff(wire), give_receipt=lambda receipt: wire.send("handoff", _pack(receipt)),
+                on_ready=lambda: wire.send("phase", b"return-listening"))
+            wire.send("phase", _pack({"returned": True}))
 
 
 def read_handoff(wire, expect="handoff"):
@@ -211,9 +268,10 @@ def coordinate(name, desktop, portal):
         # Keep Portal parked until Desktop has committed the reservation.
         wires["desktop"].send("phase", _pack(initial["portal"]))
         commits = {}
+        done = set()
         latest = None
         freeze = stack.enter_context(ExitStack())
-        while len(commits) < 2:
+        while len(done) < 2:
             role, channel, payload = packet()
             other = "portal" if role == "desktop" else "desktop"
             if channel == "marker":
@@ -229,18 +287,31 @@ def coordinate(name, desktop, portal):
                 wires["portal"].send("phase", latest)
             elif channel == "phase" and role == "portal" and payload == b"listening":
                 wires["desktop"].send("phase", b"start")
+            elif channel == "phase" and role == "portal" and payload == b"return-listening":
+                wires["desktop"].send("phase", b"return-start")
             elif channel == "phase":
-                commits[role] = json.loads(payload)["commit"]
-            elif channel == "closed" and role in commits:
+                data = json.loads(payload)
+                if data == {"returned": True} and role in commits:
+                    done.add(role)
+                elif set(data) == {"offer", "state"} and role not in commits:
+                    commits[role] = data
+                    if len(commits) == 2:
+                        if commits["desktop"]["offer"] != commits["portal"]["offer"]:
+                            raise RuntimeError("The two installed apps did not acknowledge the same offer")
+                        # Freeze the committed Desktop generation for the separate
+                        # return poll until Portal supplies its witnessed receipt.
+                        freeze.enter_context(witness.desktop_offer())
+                        wires["portal"].send("phase", _pack(commits["desktop"]["state"]))
+                else:
+                    raise RuntimeError("Unexpected completion frame")
+            elif channel == "closed" and role in done:
                 continue
             else:
                 raise RuntimeError(f"Unexpected installed offer phase: {role}/{channel}")
-        if commits["desktop"] != commits["portal"]:
-            raise RuntimeError("The two installed apps did not acknowledge the same offer")
         for worker in workers.values():
             if worker.wait(timeout=5) != 0:
                 raise RuntimeError("An installed fixture worker failed")
-    print("Both installed app containers independently witnessed and acknowledged one fictional card offer.")
+    print("Both installed app containers issued and returned one witnessed fictional card; Desktop retained the return after reopening.")
 
 
 if __name__ == "__main__":
