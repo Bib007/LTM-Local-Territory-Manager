@@ -219,6 +219,7 @@ class PairedMarkerTests(unittest.TestCase):
             routes = active.transport._routes
             self.assertIn("cards.available", routes)
             self.assertNotIn("cards.claim", routes)
+            self.assertNotIn("cards.detail", routes)
             self.assertNotIn("loans.return", routes)
             route = routes["cards.available"]
             self.assertTrue(route.validate(b"{}"))
@@ -421,8 +422,13 @@ class PairedMarkerTests(unittest.TestCase):
             self.assertEqual(own["loan_id"], claim["loan_id"])
             self.assertEqual(own["number"], "D21-D")
             return_binding = {key: own[key] for key in (*binding, "loan_id", "loan_revision", "cycle_revision", "auth_revision")}
+            card_map = client.send("cards.detail", return_binding)
+            self.assertEqual(card_map["number"], own["number"])
+            self.assertTrue(card_map["boundary_simplified"])
+            self.assertEqual(card_map["addresses"], [])
             self.assertTrue(client.send("loans.return", dict(return_binding, idempotency_key=str(uuid4()), complete=False))["closed"])
             self.assertEqual(client.send("cards.mine", {}), {"assignments": []})
+            self.assertNotIn("boundary_simplified", client.send("cards.detail", return_binding) or {})
 
     def test_existing_channel_browser_origin_needs_original_private_lease(self):
         from portal.access_policy import AccessDenied

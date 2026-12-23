@@ -21,8 +21,8 @@ if (root && globalThis.isSecureContext && /^[a-f0-9]{64}$/.test(fingerprint ?? '
     (await makeClient()).discard();
     const renderS12 = cards && !paired ? (await import('/s12-front.mjs')).renderS12Front : null;
     mountPortalLogin(root, {accountId: account_id, showMine:cards && !pairedRead, showAvailable:cards, showClaim:cards && !pairedRead,
-      showMap:cards && !paired, showActions:pairedActions, returnOnly:pairedActions,
-      mapBrowserBack:cards && !paired, localOnly:cards && !paired, renderS12, createReadyClient: async () => {
+      showMap:cards && !pairedRead, showActions:pairedActions, returnOnly:pairedActions,
+      mapBrowserBack:cards && !pairedRead, localOnly:cards && !paired, renderS12, createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;
