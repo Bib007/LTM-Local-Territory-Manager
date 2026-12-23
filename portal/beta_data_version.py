@@ -1,0 +1,84 @@
+"""HAOS beta transport for the independent G41 marker, not a pairing grant."""
+from dataclasses import dataclass, field
+from http.client import HTTPSConnection, HTTPException
+import json
+import re
+import ssl
+from urllib.parse import urlsplit
+
+_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_TICKET = re.compile(r"[0-9a-f]{32}")
+_SIDES = {"portal", "desktop"}
+_EXPECTED = {"verify": "verified", "prepare": "held", "finish": "committed"}
+_PATH = "/v1/marker"
+
+
+def _pointer(value):
+    return (type(value) is dict and value.keys() == {"revision", "digest"}
+            and type(value["revision"]) is int and 1 <= value["revision"] <= 2**53 - 1
+            and type(value["digest"]) is str and bool(_DIGEST.fullmatch(value["digest"])))
+
+
+@dataclass(frozen=True)
+class BetaDataVersion:
+    """A fixed HTTPS origin supplied by the HAOS operator, never by a browser.
+
+    Only revision/hash pairs and write tickets leave the app. A failed
+    request is not retried automatically: whether a remote write completed
+    is unknown, and the existing coordinator must stop on an ambiguous reply.
+    This adapter intentionally cannot provision or reset a marker.
+    """
+
+    origin: str
+    role: str
+    _token: str = field(repr=False)
+    _tls: ssl.SSLContext = field(init=False, repr=False, compare=False)
+    _host: str = field(init=False, repr=False)
+
+    def __post_init__(self):
+        origin = urlsplit(self.origin)
+        host = origin.hostname or ""
+        if self.origin != f"https://{host}" or len(host) > 253 or not _HOST.fullmatch(host):
+            raise ValueError("An exact HTTPS marker origin is required")
+        if type(self.role) is not str or self.role not in _SIDES:
+            raise ValueError("Use the role of this beta app")
+        if type(self._token) is not str or not _TOKEN.fullmatch(self._token):
+            raise ValueError("A beta marker access token is required")
+        object.__setattr__(self, "_host", host)
+        object.__setattr__(self, "_tls", ssl.create_default_context())
+
+    def __call__(self, request):
+        if type(request) is not dict:
+            return False
+        op = request.get("op")
+        if type(op) is not str or op not in _EXPECTED:
+            return False
+        fields = {"op", "pair"} if op == "verify" else {"op", "pair", "side", "ticket"}
+        if request.keys() != fields:
+            return False
+        pair = request["pair"]
+        if type(pair) is not dict or pair.keys() != _SIDES or not all(_pointer(v) for v in pair.values()):
+            return False
+        if op != "verify" and (request["side"] != self.role or type(request["ticket"]) is not str
+                               or not _TICKET.fullmatch(request["ticket"])):
+            return False
+        body = json.dumps(request, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        connection = HTTPSConnection(self._host, 443, timeout=3, context=self._tls)
+        try:
+            connection.request("POST", _PATH, body=body, headers={
+                "Authorization": "Bearer " + self._token,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Connection": "close",
+            })
+            with connection.getresponse() as response:
+                if response.status != 200 or response.getheader("Content-Type") != "application/json":
+                    return False
+                raw = response.read(129)
+                return len(raw) <= 128 and json.loads(raw) == {"state": _EXPECTED[op]}
+        except (OSError, HTTPException, ValueError):
+            return False
+        finally:
+            connection.close()
