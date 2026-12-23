@@ -73,6 +73,34 @@ with r._transaction() as db:
             raise ValueError("The apps do not hold the same paired credential.")
         return desktop
 
+    def invitation_readiness():
+        """Read only the private, empty invitation slots in the installed apps."""
+        desktop = call(DESK, "python3", "-c", """
+import json
+from haos_publisher_approvals import DesktopPublisherApprovals
+from haos_peer_registry import DEPLOYMENT_ROOT
+p=DesktopPublisherApprovals(DEPLOYMENT_ROOT).pointer()
+assert p.revision == 1
+print(json.dumps(p.request_value(), sort_keys=True))
+""").strip()
+        portal = call(PORT, "python3", "-c", """
+import json
+from hashlib import sha256
+from portal.haos_account_store import HAOSAccountStore
+from portal.haos_account_version import portal_account_pointer
+from portal.haos_login_keys import load_keys
+from portal.haos_peer_registry import HAOSPortalPeerRegistry
+s=HAOSAccountStore(HAOSPortalPeerRegistry.from_owned_admin_key())
+with s.open() as db:
+    for name in ('accounts', 'b12_credentials', 'c13_invitations'):
+        assert db.execute('SELECT COUNT(*) FROM ' + name).fetchone() == (0,)
+pointer=portal_account_pointer(s)
+assert pointer.revision == 1
+keys=json.dumps(load_keys(s).public(), sort_keys=True).encode()
+print(json.dumps([pointer.request_value(),sha256(keys).hexdigest()], sort_keys=True))
+""").strip()
+        return desktop + b"\n" + portal
+
     def check_transport():
         # This test uses the local Store DNS names. Production keeps its
         # fixed Store aliases. The installed transport still resolves and
@@ -148,11 +176,24 @@ with transport.portal_transport_service():
                 call(PORT, "rm", "-f", admin, copied_certificate)
             with (state / "supervisor-pair-confirmation").open("xb") as file:
                 file.write(registrations())
+        setup(DESK, "initialize-desktop-approvals")
+        setup(PORT, "prepare-first-login")
+        original = invitation_readiness()
+        setup(PORT, "prepare-first-login")
+        if invitation_readiness() != original:
+            raise ValueError("Repeated Portal preparation changed a journal or key.")
+        with (state / "supervisor-invitation-start").open("xb") as file:
+            file.write(original)
+        print("Both installed apps prepared their empty invitation stores without exposing a login route.",
+              flush=True)
         print("One operator command paired the two installed fictional apps.", flush=True)
     elif phase == "verify-restart":
         if registrations() != (state / "supervisor-pair-confirmation").read_bytes():
             raise ValueError("The existing pairing did not survive restart.")
         print("Both installed app registries retained the exact same pairing after restart.", flush=True)
+        if invitation_readiness() != (state / "supervisor-invitation-start").read_bytes():
+            raise ValueError("An invitation journal or Portal service key changed after restart.")
+        print("Both installed invitation stores and Portal service keys persisted after restart.", flush=True)
         check_transport()
     else:
         raise ValueError("Unknown pairing test phase.")
