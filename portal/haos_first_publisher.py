@@ -9,6 +9,7 @@ from .haos_account_store import HAOSAccountStore
 from .haos_account_version import guarded_account_change
 from .haos_deployment import BETA_ORIGIN, _unique
 from .haos_publisher_invitation import HAOSPublisherInvitations, PublisherInvitation
+from .haos_version_gate import HAOSVersionGate, VersionPointer
 from .invitations import Decision, PURPOSE
 
 
@@ -126,3 +127,31 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
                                            action=action, deadline=deadline, preflight=preflight)
     require(now() < cutoff)
     return PublisherInvitation(BETA_ORIGIN, code)
+
+
+def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None):
+    """Connect the private transport to the one-account guarded write.
+
+    The transport supplies the independently checked Desktop version and
+    its same-connection revalidation callback. Neither is browser input.
+    Account access freshness remains a *separate* trusted provider under
+    A04: never derive reusable login/card authority from this enrollment.
+    Only the local, trusted caller receives the invitation code, once the
+    independent marker has acknowledged the commit. The socket gets a
+    boolean receipt and never the code. No route is enabled by this factory.
+    """
+    require(type(store) is HAOSAccountStore and type(gate) is HAOSVersionGate
+            and callable(freshness_for) and callable(on_committed))
+    gate.require_role("portal")
+
+    def receive(enrollment, desktop_pointer, recheck, deadline):
+        require(type(desktop_pointer) is VersionPointer and desktop_pointer.role == "desktop"
+                and callable(recheck))
+        invitation = enroll_and_issue(store, gate, enrollment,
+            read_desktop=lambda: desktop_pointer,
+            verify_enrollment=lambda candidate: candidate == enrollment and recheck() is True,
+            freshness_for=freshness_for, deadline=deadline, clock=clock)
+        on_committed(invitation)
+        return True
+
+    return receive

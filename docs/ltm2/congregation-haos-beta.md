@@ -275,3 +275,13 @@ side. Kontrollér derfor begge registre, før en operatør prøver igen.
 Denne automatisering er udviklet og afprøvet lokalt med kontrollerede
 konsolsvar. Første afprøvning i de installerede apps er en særskilt
 prøve. Dette er ikke endnu en knap i Home Assistant.
+
+På den private invitationsforbindelse kan den beskyttede modtager nu
+bede Desktop om at genkontrollere den eksakte, kortvarige godkendelse.
+Desktop genlæser administratorens session, forkynderen, gruppen og sin
+journalversion uden at skrive til journalen. Portalens egen
+versionskontrol og kontotransaktion gælder stadig; et svar på
+forbindelsen er ikke en konto- eller korttilladelse. Den lokale prøve
+viser, at en afvist genkontrol hverken opretter konto, udsteder kode
+eller holder den uafhængige version låst. Den beskyttede modtager er
+endnu ikke aktiveret i den normale installerede Portal.

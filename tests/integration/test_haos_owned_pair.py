@@ -241,7 +241,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         self.assertNotIn(invitation.code, str(operations))
 
         from portal.haos_first_publisher import (PublisherEnrollment, decode_publisher_enrollment,
-                                                  enroll_and_issue)
+                                                  enroll_and_issue, guarded_publisher_receiver)
         fresh = replace(decision, account_id=str(uuid4()), publisher_id=str(uuid4()), sequence=3)
         new_publisher = PublisherEnrollment(settings.installation, str(uuid4()), fresh)
         expected = dict(read_desktop=lambda: desktop_current,
@@ -337,7 +337,11 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                       "portal":portal_account_pointer(accounts).request_value()}
         held = []
 
+        reject_portal_version = False
+
         def independent(marker, request):
+            if marker.role == "portal" and reject_portal_version:
+                return False
             if request["op"] == "verify":
                 return not held and request["pair"] == known_pair
             if request["op"] == "prepare":
@@ -358,8 +362,16 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
         with patch.object(BetaDataVersion, "__call__", autospec=True, side_effect=independent):
             portal_version = portal_account_pointer(accounts)
-            approval = journal.approve_guarded(local, admin, token, expected=selection,
-                gate=desktop_gate, read_portal=lambda:portal_version, deadline=2)
+            with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
+                with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
+                    before = journal.pointer()
+                    with self.assertRaises(AccessDenied):
+                        journal.approve_peer(local, admin, token, expected=selection)
+                    self.assertEqual(journal.pointer(), before)
+                    with haos_peer_transport.portal_transport_service():
+                        self.assertEqual(haos_peer_transport.read_verified_portal_pointer(), portal_version)
+                        approval = journal.approve_peer(local, admin, token, expected=selection)
+                    self.assertEqual(journal.pointer().revision, before.revision+1)
             observed = approval
             message = journal.enrollment_payload(local, admin, token, expected=selection,
                 approval=approval, portal_identity=(portal_id, epoch_id), gate=desktop_gate,
@@ -377,7 +389,8 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 with self.assertRaises((AccessDenied, ValueError)):
                     decode_publisher_enrollment(invalid)
 
-            def export(identity, _deadline):
+            def export(identity, portal_pointer, _deadline):
+                self.assertEqual(portal_pointer, portal_version)
                 return journal.enrollment_payload(local, admin, token, expected=selection,
                     approval=approval, portal_identity=identity, gate=desktop_gate,
                     read_portal=lambda: portal_version, deadline=2)
@@ -405,29 +418,62 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             # because this is an isolated rehearsal, not operational authority.
             issued_in_portal = []
 
-            def receive(enrollment):
-                result = enroll_and_issue(accounts, gate, enrollment, read_desktop=journal.pointer,
-                    verify_enrollment=verify_exact, freshness_for=received_freshness,
-                    deadline=2, clock=actual_clock)
-                issued_in_portal.append(result)
-                return True
+            def accept_committed(invitation):
+                self.assertFalse(held)
+                self.assertEqual(portal_account_pointer(accounts).revision, portal_version.revision+1)
+                issued_in_portal.append(invitation)
+
+            receiver = guarded_publisher_receiver(accounts, gate,
+                freshness_for=received_freshness, on_committed=accept_committed, clock=actual_clock)
 
             with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
                 with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
                     with haos_peer_transport.portal_transport_service():
-                        self.assertEqual(haos_peer_transport.transfer_publisher_enrollment(export), "unverified")
+                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(export),
+                                      haos_peer_transport.EnrollmentDelivery.NOT_SENT)
                     self.assertEqual(portal_account_pointer(accounts), portal_version)
                     self.assertFalse(issued_in_portal)
-                    with haos_peer_transport.portal_transport_service(enrollment_received=receive):
-                        self.assertEqual(haos_peer_transport.transfer_publisher_enrollment(export), "verified")
+                    heard = []
+
+                    def capture_but_do_not_ack(enrollment):
+                        heard.append(enrollment)
+                        return False
+
+                    with haos_peer_transport.portal_transport_service(enrollment_received=capture_but_do_not_ack):
+                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(export),
+                                      haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
+                        self.assertEqual(heard, [exact])
+                        self.assertEqual(portal_account_pointer(accounts), portal_version)
+                    with haos_peer_transport.portal_transport_service(enrollment_rechecked=receiver):
+                        # A refused check in Portal cannot reach even the export,
+                        # much less the guarded writer.
+                        def must_not_export(*_):
+                            self.fail("A failed Portal version check released the approval")
+
+                        reject_portal_version = True
+                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(must_not_export),
+                                      haos_peer_transport.EnrollmentDelivery.NOT_SENT)
+                        reject_portal_version = False
+                        self.assertFalse(issued_in_portal)
+                        self.assertEqual(portal_account_pointer(accounts), portal_version)
+                        with patch.object(journal, "recheck_inflight", return_value=False):
+                            self.assertIs(journal.deliver_peer(local, admin, token, expected=selection, approval=approval),
+                                          haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
+                        self.assertFalse(issued_in_portal)
+                        self.assertFalse(held)
+                        self.assertEqual(portal_account_pointer(accounts), portal_version)
+                        self.assertIs(journal.deliver_peer(local, admin, token, expected=selection, approval=approval),
+                                      haos_peer_transport.EnrollmentDelivery.RECEIVED)
                         created_version = portal_account_pointer(accounts)
                         self.assertEqual(created_version.revision, portal_version.revision + 1)
 
-                        def repeat(identity, _deadline):
+                        def repeat(identity, pointer, _deadline):
+                            self.assertEqual(pointer, created_version)
                             self.assertEqual(identity, (portal_id, epoch_id))
                             return message
 
-                        self.assertEqual(haos_peer_transport.transfer_publisher_enrollment(repeat), "unverified")
+                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(repeat),
+                                      haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertEqual(portal_account_pointer(accounts), created_version)
             self.assertEqual(len(issued_in_portal), 1)
             draft = issued_in_portal[0]

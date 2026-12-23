@@ -195,6 +195,8 @@ with transport.portal_transport_service():
             raise ValueError("An invitation journal or Portal service key changed after restart.")
         print("Both installed invitation stores and Portal service keys persisted after restart.", flush=True)
         check_transport()
+        from haos_installed_invitation import run_invitation
+        run_invitation(command, UIDS, ROOTS, private_file, invitation_readiness())
     else:
         raise ValueError("Unknown pairing test phase.")
 

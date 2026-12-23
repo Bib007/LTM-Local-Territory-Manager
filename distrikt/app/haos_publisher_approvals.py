@@ -8,6 +8,7 @@ import os
 import secrets
 import sqlite3
 import time
+from time import monotonic
 from uuid import uuid4
 
 from haos_publisher_selection import PublisherSelection, verified_selection
@@ -176,6 +177,37 @@ class DesktopPublisherApprovals:
                 require(int(self.clock()) < result.expires)
                 return result
 
+    def approve_peer(self, store, accounts, token, *, expected):
+        """Use Portal's real checked snapshot instead of one supplied by a caller."""
+        from portal.haos_peer_transport import read_verified_portal_pointer
+
+        require(type(expected) is PublisherSelection)
+        gate = HAOSVersionGate.load(self.root, role="desktop")
+        # No journal or user-store lock during the socket call. The write
+        # subsequently reserves this checked pair at the independent marker.
+        remote = read_verified_portal_pointer()
+        require(type(remote) is VersionPointer and remote.role == "portal")
+        return self.approve_guarded(store, accounts, token, expected=expected,
+            gate=gate, read_portal=lambda: remote, deadline=monotonic()+6)
+
+    def deliver_peer(self, store, accounts, token, *, expected, approval):
+        """Send that exact approval once over the checked private connection."""
+        from portal.haos_peer_transport import transfer_publisher_enrollment
+
+        require(type(expected) is PublisherSelection and type(approval) is Approval)
+        gate = HAOSVersionGate.load(self.root, role="desktop")
+
+        def export(portal_identity, portal_pointer, deadline):
+            return self.enrollment_payload(store, accounts, token, expected=expected, approval=approval,
+                portal_identity=portal_identity, gate=gate, read_portal=lambda: portal_pointer,
+                deadline=deadline)
+
+        def revalidate(desktop_pointer, deadline):
+            return self.recheck_inflight(store, accounts, token, expected=expected, approval=approval,
+                desktop_pointer=desktop_pointer, deadline=deadline)
+
+        return transfer_publisher_enrollment(export, revalidate=revalidate)
+
     def current_for_delivery(self, store, accounts, token, *, expected, approval,
                              gate, read_portal, deadline):
         """Return only the current independently witnessed approval, for the peer.
@@ -184,9 +216,31 @@ class DesktopPublisherApprovals:
         authenticated Portal connection and a receiver that validates before
         any account write. A local draft or a stale person cannot be sent.
         """
-        require(type(expected) is PublisherSelection and type(approval) is Approval
-                and type(gate) is HAOSVersionGate and callable(read_portal))
+        require(type(gate) is HAOSVersionGate and callable(read_portal))
         gate.require_role("desktop")
+        with self._approved_for_peer(store, accounts, token, expected, approval) as db:
+            def snapshot():
+                portal = read_portal()
+                require(type(portal) is VersionPointer and portal.role == "portal")
+                require(approval.issued <= int(self.clock()) < approval.expires)
+                return self._pointer(db), portal
+
+            gate.verify_current(snapshot, deadline=deadline)
+            require(approval.issued <= int(self.clock()) < approval.expires)
+            return approval
+
+    def recheck_inflight(self, store, accounts, token, *, expected, approval, desktop_pointer, deadline):
+        """Recheck the live local authority while Portal holds its separate marker."""
+        require(type(desktop_pointer) is VersionPointer and desktop_pointer.role == "desktop")
+        require(monotonic() < deadline)
+        with self._approved_for_peer(store, accounts, token, expected, approval) as db:
+            require(self._pointer(db) == desktop_pointer and monotonic() < deadline)
+            require(approval.issued <= int(self.clock()) < approval.expires)
+        return True
+
+    @contextmanager
+    def _approved_for_peer(self, store, accounts, token, expected, approval):
+        require(type(expected) is PublisherSelection and type(approval) is Approval)
         with verified_selection(store, accounts, token, self.settings,
                                 {"publisher_id": expected.publisher_id}) as actual:
             require(actual == expected)
@@ -202,16 +256,7 @@ class DesktopPublisherApprovals:
                         and row[6:] == (approval.sequence, approval.issued, approval.expires)
                         and approval.issued <= int(self.clock()) < approval.expires)
 
-                def snapshot():
-                    portal = read_portal()
-                    require(type(portal) is VersionPointer and portal.role == "portal")
-                    require(approval.issued <= int(self.clock()) < approval.expires)
-                    return self._pointer(db), portal
-
-                gate.verify_current(snapshot, deadline=deadline)
-                require(approval.issued <= int(self.clock()) < approval.expires)
-                # Only opaque IDs and the original approval window cross roles.
-                return approval
+                yield db
 
     def enrollment_payload(self, store, accounts, token, *, expected, approval,
                            portal_identity, gate, read_portal, deadline):
