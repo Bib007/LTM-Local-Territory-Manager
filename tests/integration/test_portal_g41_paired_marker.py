@@ -936,3 +936,75 @@ class PairedMarkerTests(unittest.TestCase):
         if os.environ.get("B62_BROWSER_BUNDLE"):
             self.assertIn("Staged Portal HTTPS Chromium return verified in Desktop", result.stdout)
             print("Staged Portal HTTPS Chromium return verified in Desktop", flush=True)
+
+
+@unittest.skipUnless(os.environ.get("LTM_G41_WORKERD") == "1", "requires the local workerd fixture")
+class SupervisorColdRestartWitnessTests(unittest.TestCase):
+    """Prove the restart gate's prerequisite before wiring it to either app."""
+
+    def setUp(self):
+        import sqlite3
+        from contextlib import closing
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ltm-cold-restart-")))
+        self.desktop, self.portal, self.witness = (folder / name for name in ("desktop", "portal", "witness"))
+        for path in (self.desktop, self.portal, self.witness):
+            path.mkdir(mode=0o700)
+        self.database = self.desktop / "fictional.sqlite3"
+        (self.desktop / "access.json").write_text('{"fictional":true}', encoding="ascii")
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("CREATE TABLE cards (id TEXT PRIMARY KEY, label TEXT)")
+            db.execute("INSERT INTO cards VALUES ('TEST-001','Before restart')")
+        self.portal_state = {"state": {"revision": 1}, "profile": "fictional-cold-restart"}
+
+    def marker(self):
+        from scripts.ltm2_fictional_pair_marker import open_pair_marker
+
+        return open_pair_marker(self.witness, independent_of=(self.desktop, self.portal))
+
+    def state(self, revision):
+        from haos_supervisor_desktop_rollback import inventory
+
+        return {"guard_revision": revision, "profile": "fictional-cold-restart",
+                "files": inventory(self.desktop)}
+
+    def checkpoint(self, *, interrupt=False):
+        import sqlite3
+        from contextlib import closing
+        from uuid import uuid4
+
+        previous = self.state(1)
+        ticket = str(uuid4())
+        with self.marker() as marker:
+            marker.provision(previous, self.portal_state)
+            participant = marker.participant("desktop")
+            participant("prepare", ticket, previous)
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("UPDATE cards SET label='After restart' WHERE id='TEST-001'")
+            current = self.state(2)
+            if not interrupt:
+                participant("finish", ticket, current)
+        return previous, current
+
+    def test_exact_stopped_profile_resumes_but_replaced_old_file_does_not(self):
+        from portal.access_policy import AccessDenied
+
+        old_database = self.database.read_bytes()
+        previous, current = self.checkpoint()
+        with self.marker() as marker:
+            marker.resume(current, self.portal_state)
+        self.database.write_bytes(old_database)
+        # Reusing the current revision cannot make old SQLite bytes current.
+        rolled_back = self.state(2)
+        self.assertEqual(rolled_back["files"], previous["files"])
+        with self.marker() as marker, self.assertRaises(AccessDenied):
+            marker.resume(rolled_back, self.portal_state)
+        self.assertEqual(self.database.read_bytes(), old_database)
+
+    def test_interrupted_checkpoint_does_not_resume_or_accept_the_old_profile(self):
+        from portal.access_policy import AccessDenied
+
+        previous, current = self.checkpoint(interrupt=True)
+        for state in (previous, current):
+            with self.marker() as marker, self.assertRaises(AccessDenied):
+                marker.resume(state, self.portal_state)
