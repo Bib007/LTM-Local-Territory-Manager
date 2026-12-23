@@ -3,14 +3,14 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup || $3 == --candidate-pair ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
 fresh_profile=${3:-}
-if [[ $fresh_profile == --candidate-startup ]]; then
+if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
-     $(git log -1 --format=%s) == '[supervisor-ci] candidate-startup '* ]] || exit 64
+     $(git log -1 --format=%s) == "[supervisor-ci] ${fresh_profile#--} "* ]] || exit 64
 else
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 fi
@@ -141,7 +141,7 @@ bootstrap_supervisor() {
   echo 'Official isolated Supervisor ready (not a physical HAOS system).'
 }
 
-if [[ $fresh_profile == --candidate-startup ]]; then
+if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair ]]; then
   stage_fresh_desktop
   mkdir "$temp/candidate-test"
   cp -a "$desktop_stage" "$temp/candidate-test/distrikt"
@@ -187,12 +187,20 @@ else:
   done
   wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal
   wait_for 45 candidate_ready "$desktop_id" 2.0.0-beta.1 8788 api/ping desktop
+  if [[ $fresh_profile == --candidate-pair ]]; then
+    PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_operator_pair.py       "$name" "$temp" enroll
+  fi
   ha apps restart "$app"
   ha apps restart "$desktop_id"
   wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal
   wait_for 45 candidate_ready "$desktop_id" 2.0.0-beta.1 8788 api/ping desktop
   echo "Both candidates from $(git rev-parse HEAD) were installed, started and restarted by disposable Supervisor."
-  echo 'Fresh fictional profiles only. No pairing, beta upgrade, public Portal or release was tested.'
+  if [[ $fresh_profile == --candidate-pair ]]; then
+    PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_operator_pair.py       "$name" "$temp" verify-restart
+    echo 'Matching paired registries reopened after Supervisor restarted both apps. No card sync or release was tested.'
+  else
+    echo 'Fresh fictional profiles only. No pairing, beta upgrade, public Portal or release was tested.'
+  fi
   exit 0
 fi
 

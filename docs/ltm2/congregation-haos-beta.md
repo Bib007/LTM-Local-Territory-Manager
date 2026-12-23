@@ -252,3 +252,26 @@ Portalens separate tekniske servicenøgler i det nye konto-slot. De er
 ikke forkynderens passkey. Appen bruger det samme sæt efter genstart og
 opretter ikke automatisk et nyt sæt, hvis filen mangler. Den lokale prøve
 åbner loginservicen igen med de gemte nøgler og afviser en ny oprettelse.
+
+### Første automatiske overlevering mellem parringens konsoller
+
+I en **isoleret Supervisor med de to lokale, fiktive test-apps** kan
+operatøren køre én kommando fra testværtens Docker-miljø, efter at begge
+registre, certifikater og de separat verificerede fingeraftryk er klar:
+
+```sh
+python3 -m scripts.haos_pair_operator --private-fictional \
+  --desktop-pin DESKTOP_HEX --portal-pin PORTAL_HEX \
+  --admin-key /privat/operator.pem --desktop-certificate /privat/desktop.pem
+```
+
+Stierne er Portalens lokale stier. Værktøjet flytter de korte beskeder
+direkte mellem de eksisterende to konsolkommandoer og skriver hverken
+parringskode eller kvittering til terminalen. Det åbner ikke en
+netværksrute, starter ingen synkronisering og genprøver ikke en fejl
+automatisk. Hvis sidste trin fejler, kan Portal allerede have gemt sin
+side. Kontrollér derfor begge registre, før en operatør prøver igen.
+
+Denne automatisering er udviklet og afprøvet lokalt med kontrollerede
+konsolsvar. Første afprøvning i de installerede apps er en særskilt
+prøve. Dette er ikke endnu en knap i Home Assistant.

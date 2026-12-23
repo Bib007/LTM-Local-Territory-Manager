@@ -845,10 +845,13 @@ function portalSetupSettings(cfg){
   invalid:'HAOS-opsætningen kan ikke læses. Den eksisterende konfiguration er ikke ændret.'
  }[state.haos_deployment_state];
  const startupTransport={
+  checking:'Desktop prøver at få kontakt til Portal.',
   verified:'Transportforbindelsen blev bekræftet ved opstart. Kort synkroniseres ikke endnu.',
   unverified:'Transportforbindelsen kunne ikke bekræftes ved opstart.'
  }[state.haos_transport_at_startup];
  const startupVersion={
+  not_configured:'Den uafhængige kontrol af dataversion er ikke sat op endnu.',
+  waiting_for_portal:'Dataversionerne er ikke kontrolleret, fordi Portal ikke svarer.',
   verified:'Dataversionerne på begge apps blev bekræftet ved opstart.',
   unverified:'Dataversionerne kunne ikke bekræftes ved opstart.'
  }[state.haos_data_version_at_startup];

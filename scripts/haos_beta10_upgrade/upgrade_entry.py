@@ -356,6 +356,7 @@ def launch(volume, *, port=8788, options=None):
                 server.haos_transport_at_startup = link
                 server.haos_data_version_at_startup = version
 
+            server.haos_transport_at_startup = "checking"
             threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()
         elif os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
             from scripts.ltm2_haos_peer_bridge import channel_probe

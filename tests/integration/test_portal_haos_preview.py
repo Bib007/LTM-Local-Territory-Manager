@@ -1,5 +1,5 @@
 """HAOS preview checks, isolated from any existing device or installation."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,33 @@ from haos_preview_restore_probe import load_fixture, restore
 
 
 class HaosPreview(unittest.IsolatedAsyncioTestCase):
+    async def test_internal_pair_help_distinguishes_setup_from_pairing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "portal-synthetic"
+            cases = (
+                ("not_configured", False, False, "mangler lokal opsætning"),
+                ("invalid", True, False, "kunne ikke læses"),
+                ("configured", False, False, "slået fra"),
+                ("configured", True, False, "kunne ikke åbne den interne forbindelse"),
+                ("configured", True, True, "Portal lytter internt"),
+            )
+            with patch.object(storage, "_persistent_root", return_value=root):
+                for setup, enabled, listening, hint in cases:
+                    app = create_preview_app(paired_connection=True, congregation_transport=enabled)
+                    target = "portal.haos_peer_transport.portal_transport_service"
+                    with patch("portal.haos_deployment.preparation_state", return_value=setup), patch(
+                            target, return_value=nullcontext(), side_effect=None if listening else OSError()):
+                        async with app.router.lifespan_context(app):
+                            code, _, body = await request(app, INGRESS_PEER, "/")
+                            self.assertEqual(code, 200)
+                            self.assertIn(b"Forbind til Desktop", body)
+                            self.assertIn(hint.encode(), body)
+                            self.assertEqual((await request(app, "127.0.0.1", "/"))[0], 403)
+                            self.assertEqual((await request(app, "192.0.2.7", "/"))[0], 403)
+                ordinary = create_preview_app()
+                async with ordinary.router.lifespan_context(ordinary):
+                    self.assertNotIn(b"Forbind til Desktop", (await request(ordinary, INGRESS_PEER, "/"))[2])
+
     def test_cli_stages_only_the_private_app_from_exact_commit(self):
         repo = Path(__file__).resolve().parents[2]
         command = [sys.executable, "scripts/stage_haos_preview.py"]

@@ -42,9 +42,15 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             with patch.object(haos_peer_transport, "probe_portal_transport",
                               return_value="unverified") as probe:
                 self.assertEqual(haos_peer_transport.confirm_startup_connection(check_data_version=True),
-                                 ("unverified", None))
+                                 ("unverified", "waiting_for_portal"))
                 self.assertEqual([call.kwargs for call in probe.call_args_list], [{}] * 4)
                 self.assertEqual([call.args for call in pause.call_args_list], [(1,), (2,), (4,)])
+
+    def test_missing_version_configuration_is_not_a_failed_version_check(self):
+        with patch.object(haos_peer_transport, "probe_portal_transport", return_value="verified") as probe:
+            self.assertEqual(haos_peer_transport.confirm_startup_connection(check_data_version=False),
+                             ("verified", "not_configured"))
+            probe.assert_called_once_with()
 
     def test_both_owned_registries_reopen_same_approved_credential(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -136,7 +142,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 with ExitStack() as startup:
                     with patch.object(haos_peer_transport, "sleep", side_effect=portal_finishes_starting) as wait:
                         self.assertEqual(haos_peer_transport.confirm_startup_connection(check_data_version=False),
-                                         ("verified", None))
+                                         ("verified", "not_configured"))
                         wait.assert_called_once_with(1)
 
 

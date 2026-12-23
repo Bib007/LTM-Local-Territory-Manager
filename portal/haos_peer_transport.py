@@ -219,9 +219,9 @@ def confirm_startup_connection(*, check_data_version):
         if delay:
             sleep(delay)
         if probe_portal_transport() == "verified":
-            version = probe_portal_transport(verify_version=True) if check_data_version else None
+            version = probe_portal_transport(verify_version=True) if check_data_version else "not_configured"
             return "verified", version
-    return "unverified", None
+    return "unverified", "waiting_for_portal" if check_data_version else "not_configured"
 
 
 def transfer_publisher_enrollment(export):

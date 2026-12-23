@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
+      - 'tests/integration/haos_supervisor_operator_pair.py'
       - 'tests/integration/haos_paired_witness_setup.sh'
       - 'tests/integration/haos_paired_marker/**'
       - 'tests/integration/haos_supervisor_portal_passkey.py'
@@ -69,8 +70,11 @@ jobs:
           python3 -m playwright install --with-deps chromium
           args=(--private-fictional "$bundle")
           if [[ "$GITHUB_HEAD_REF" == feature/ltm2-haos-congregation-beta ]]; then
-            [[ $(git log -1 --format=%s) == '[supervisor-ci] candidate-startup '* ]] || exit 64
-            args+=(--candidate-startup)
+            case "$(git log -1 --format=%s)" in
+              '[supervisor-ci] candidate-startup '*) args+=(--candidate-startup) ;;
+              '[supervisor-ci] candidate-pair '*) args+=(--candidate-pair) ;;
+              *) exit 64 ;;
+            esac
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then
             args+=(--paired-full)
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] fresh-profile '* ]]; then

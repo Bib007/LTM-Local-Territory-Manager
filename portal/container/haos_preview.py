@@ -206,6 +206,19 @@ def existing_channel_paired_origin(*, inbox, connection, source, beta_config, bu
         yield owned
 
 
+def _pairing_help(preparation, *, enabled, listening):
+    """Fixed operator hints. Listening is not evidence that Desktop is paired."""
+    if preparation == "invalid":
+        return "Portalens lokale opsætning kunne ikke læses. Ret opsætningen, og genstart Portal."
+    if preparation != "configured":
+        return "Portal mangler lokal opsætning til denne installation. Ingen parring er bekræftet."
+    if not enabled:
+        return "Den interne forbindelse er slået fra. Slå den til for begge beta-apps i Home Assistant, når parringen er klargjort."
+    if not listening:
+        return "Portal kunne ikke åbne den interne forbindelse. Kontrollér den lokale parring, og genstart Portal."
+    return "Portal lytter internt. Åbn Portal-indstillinger i Desktop, og test forbindelsen. Kort og invitationer er ikke slået til."
+
+
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
                        paired_connection=False, congregation_transport=False):
     check = haos_v2_storage_ready if rehearsal else database_ready
@@ -298,6 +311,14 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         source = source.replace('<main class="frame content">', '''<main class="frame content">
       <aside class="panel">HAOS-prøve: fiktive data. Kun visning gennem Home Assistant.
       Intet Portal-login, ingen rigtige kortdata og ingen synkronisering.</aside>''')
+        if paired_connection and not rehearsal:
+            from portal.haos_deployment import preparation_state
+            setup = preparation_state(Path("/config/ltm-deployment"), role="portal")
+            hint = _pairing_help(setup, enabled=congregation_transport,
+                                 listening=app.state.peer_listener_started)
+            panel = (f'<section class="panel" aria-labelledby="haos-pairing-title">'
+                     f'<h2 id="haos-pairing-title">Forbind til Desktop</h2><p>{hint}</p></section>')
+            source = source.replace('<div class="panels">', panel + '<div class="panels">', 1)
         if rehearsal:
             source = source.replace("HAOS-prøve: fiktive data.",
                                     "HAOS-prøve: fiktivt 2.0-lager uden parring.", 1)
