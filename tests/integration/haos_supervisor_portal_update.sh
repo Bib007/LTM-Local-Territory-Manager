@@ -51,6 +51,23 @@ docker run -d --name "$name" --privileged \
   --volume /var/lib/docker --volume /var/lib/containerd --volume /mnt/supervisor --tmpfs /tmp \
   "$image" >/dev/null
 ha() { timeout 300 docker exec "$name" ha "$@"; }
+reload_test_store() {
+  local output
+  if output="$(ha store reload 2>&1)"; then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  # The official CLI can time out while the isolated Store request is still
+  # completing. This read-only rescan is idempotent. Allow one retry for
+  # that precise transport timeout, never for a Supervisor rejection.
+  if [[ $output != *'context deadline exceeded (Client.Timeout exceeded while awaiting headers)'* ]]; then
+    return 1
+  fi
+  sleep 10
+  echo 'Retrying the disposable Store rescan once after a CLI timeout.'
+  ha store reload
+}
 wait_for() {
   local until=$((SECONDS + $1))
   shift
@@ -79,7 +96,7 @@ if ! wait_for 360 ready; then
   exit 1
 fi
 echo 'Official isolated Supervisor ready (not a physical HAOS system).'
-ha store reload
+reload_test_store
 ha apps install "$app"
 ha apps start "$app"
 app_info() {
@@ -165,7 +182,7 @@ replace_store_source() {
     rm -r -- "$retired"
   ' bash "$repo_dir" "$slug" "$incoming" "$manifest"
   echo 'Replaced only the local Store sources; reloading the Store.'
-  if ! ha store reload; then
+  if ! reload_test_store; then
     echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
     app_info >&2 || true
     return 1
@@ -230,7 +247,7 @@ slug=distrikt
 app=local_distrikt_beta
 wanted=2.0.0-beta.1
 docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
-ha store reload
+reload_test_store
 ha apps install "$app"
 ha apps start "$app"
 desktop_running() {
