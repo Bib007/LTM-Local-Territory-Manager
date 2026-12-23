@@ -241,7 +241,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         self.assertNotIn(invitation.code, str(operations))
 
         from portal.haos_first_publisher import (PublisherEnrollment, decode_publisher_enrollment,
-                                                  enroll_and_issue, guarded_publisher_receiver)
+                                                  enroll_and_issue)
         fresh = replace(decision, account_id=str(uuid4()), publisher_id=str(uuid4()), sequence=3)
         new_publisher = PublisherEnrollment(settings.installation, str(uuid4()), fresh)
         expected = dict(read_desktop=lambda: desktop_current,
@@ -420,11 +420,10 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
             def accept_committed(invitation):
                 self.assertFalse(held)
-                self.assertEqual(portal_account_pointer(accounts).revision, portal_version.revision+1)
+                self.assertEqual(known_pair["portal"]["revision"], portal_version.revision+1)
                 issued_in_portal.append(invitation)
 
-            receiver = guarded_publisher_receiver(accounts, gate,
-                freshness_for=received_freshness, on_committed=accept_committed, clock=actual_clock)
+            from portal.haos_browser_login import serve_haos_paired_sign_in
 
             with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
                 with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
@@ -444,7 +443,10 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                       haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertEqual(heard, [exact])
                         self.assertEqual(portal_account_pointer(accounts), portal_version)
-                    with haos_peer_transport.portal_transport_service(enrollment_rechecked=receiver):
+                    with serve_haos_paired_sign_in(accounts, gate, bundle=b"export {};", read_desktop=journal.pointer,
+                            verify_desktop_decision=lambda d: d == exact.decision and verify_exact(exact),
+                            freshness_for=received_freshness, on_committed=accept_committed,
+                            clock=actual_clock) as (app, runtime):
                         # A refused check in Portal cannot reach even the export,
                         # much less the guarded writer.
                         def must_not_export(*_):
@@ -455,16 +457,16 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                       haos_peer_transport.EnrollmentDelivery.NOT_SENT)
                         reject_portal_version = False
                         self.assertFalse(issued_in_portal)
-                        self.assertEqual(portal_account_pointer(accounts), portal_version)
+                        self.assertEqual(runtime.pointer(), portal_version)
                         with patch.object(journal, "recheck_inflight", return_value=False):
                             self.assertIs(journal.deliver_peer(local, admin, token, expected=selection, approval=approval),
                                           haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertFalse(issued_in_portal)
                         self.assertFalse(held)
-                        self.assertEqual(portal_account_pointer(accounts), portal_version)
+                        self.assertEqual(runtime.pointer(), portal_version)
                         self.assertIs(journal.deliver_peer(local, admin, token, expected=selection, approval=approval),
                                       haos_peer_transport.EnrollmentDelivery.RECEIVED)
-                        created_version = portal_account_pointer(accounts)
+                        created_version = runtime.pointer()
                         self.assertEqual(created_version.revision, portal_version.revision + 1)
 
                         def repeat(identity, pointer, _deadline):
@@ -474,14 +476,12 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
                         self.assertIs(haos_peer_transport.transfer_publisher_enrollment(repeat),
                                       haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
-                        self.assertEqual(portal_account_pointer(accounts), created_version)
-            self.assertEqual(len(issued_in_portal), 1)
-            draft = issued_in_portal[0]
-            self.assertFalse(held)
-            with open_haos_login(accounts, verify_desktop_decision=lambda d: (
-                    d == exact.decision and verify_exact(exact)), freshness_for=received_freshness,
-                    clock=actual_clock, gate=gate, read_desktop=journal.pointer) as (login, _):
-                self._exercise_haos_sign_in(login, draft, actual_clock)
+                        self.assertEqual(runtime.pointer(), created_version)
+                        self.assertEqual(len(issued_in_portal), 1)
+                        self.assertFalse(held)
+                        self._exercise_haos_sign_in(app, runtime, issued_in_portal[0], actual_clock)
+                        self.assertEqual(runtime.pointer().revision, created_version.revision + 1)
+            self.assertEqual(portal_account_pointer(accounts).revision, created_version.revision + 1)
 
         with patch.object(BetaDataVersion, "__call__", side_effect=[True, True, False]):
             with self.assertRaises(AccessDenied):
@@ -492,7 +492,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         with accounts.open() as db:
             self.assertEqual(db.execute("SELECT label FROM groups").fetchone(), ("TEST ambiguous",))
 
-    def _exercise_haos_sign_in(self, login, invitation, clock):
+    def _exercise_haos_sign_in(self, app, login, invitation, clock):
         import asyncio
         import json
         from test_portal_haos_smoke import request
@@ -504,7 +504,6 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
         with self.assertRaises(TypeError):
             create_haos_browser_login(SimpleNamespace(), bundle=b"export {};")
-        app = create_haos_browser_login(login, bundle=b"export {};")
         account_id, code = invitation.account_id, invitation.code
         start = publisher_start_link(login, invitation)
         self.assertNotIn(code, start)

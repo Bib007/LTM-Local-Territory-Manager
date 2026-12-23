@@ -66,7 +66,7 @@ def decode_publisher_enrollment(raw):
 
 
 def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment,
-                     freshness_for, deadline, clock=None):
+                     freshness_for, deadline, clock=None, _owned_db=None):
     """Use a trusted current Desktop receipt, not a browser or mTLS assertion.
 
     This operation is restricted to *new* ordinary publisher accounts. It
@@ -124,12 +124,12 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
         return token, cutoff
 
     code, cutoff = guarded_account_change(store, gate, read_desktop=read_desktop,
-                                           action=action, deadline=deadline, preflight=preflight)
+                                           action=action, deadline=deadline, preflight=preflight, _owned_db=_owned_db)
     require(now() < cutoff)
     return PublisherInvitation(BETA_ORIGIN, code, d.account_id)
 
 
-def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None):
+def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None, _owned_db=None):
     """Connect the private transport to the one-account guarded write.
 
     The transport supplies the independently checked Desktop version and
@@ -150,7 +150,7 @@ def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, cloc
         invitation = enroll_and_issue(store, gate, enrollment,
             read_desktop=lambda: desktop_pointer,
             verify_enrollment=lambda candidate: candidate == enrollment and recheck() is True,
-            freshness_for=freshness_for, deadline=deadline, clock=clock)
+            freshness_for=freshness_for, deadline=deadline, clock=clock, _owned_db=_owned_db)
         on_committed(invitation)
         return True
 

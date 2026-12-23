@@ -1,9 +1,11 @@
 """Role-owned Portal account commit coordination at the HAOS data boundary."""
+from contextlib import nullcontext
 import hmac
 import json
 
 from .access_policy import require
-from .haos_account_store import HAOSAccountStore
+from .haos_account_store import HAOSAccountStore, APPLICATION_ID, SCHEMA_VERSION
+from .storage import _slot_owned
 from .haos_version_gate import HAOSVersionGate, VersionPointer
 
 # Protected account state only. TEMP sessions and authentication rate counters
@@ -37,7 +39,7 @@ def portal_account_pointer(store):
         return _pointer(db)
 
 
-def guarded_account_change(store, gate, *, read_desktop, action, deadline, preflight=None):
+def guarded_account_change(store, gate, *, read_desktop, action, deadline, preflight=None, _owned_db=None):
     """Serialize a single account change; no success before the external commit.
 
     read_desktop is the existing trusted peer-journal observation, not an
@@ -56,7 +58,14 @@ def guarded_account_change(store, gate, *, read_desktop, action, deadline, prefl
         require(type(peer) is VersionPointer and peer.role == "desktop")
         return (peer, _pointer(db))
 
-    with store.open() as db:
+    if _owned_db is not None:
+        # The account runtime already holds this exact slot on this thread.
+        # Do not relax the interprocess lock or accept a secondary connection.
+        require(_slot_owned(store.folder) and not _owned_db.in_transaction
+                and _owned_db.execute("PRAGMA database_list").fetchone()[2] == str(store.path)
+                and _owned_db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
+                and _owned_db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION)
+    with (store.open() if _owned_db is None else nullcontext(_owned_db)) as db:
         if preflight is not None:
             # Expected denials must not leave the independent marker held.
             # The action revalidates the same authority after acquiring it.

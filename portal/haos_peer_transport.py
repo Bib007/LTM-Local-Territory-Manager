@@ -154,7 +154,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 accounts = HAOSAccountStore(registry)
 
                 def portal_pointer():
-                    return portal_account_pointer(accounts)
+                    return self.server.account_pointer() if self.server.account_pointer else portal_account_pointer(accounts)
 
                 current, desktop_pointer = _version_check(link, gate=gate, read_local=portal_pointer,
                     role="portal", authorize=authorize, deadline=deadline)
@@ -197,8 +197,9 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 
 
 @contextmanager
-def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None):
+def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None, account_pointer=None):
     """Optional private receiver must still use its own guarded transaction."""
+    require(account_pointer is None or callable(account_pointer))
     require(enrollment_received is None or callable(enrollment_received))
     require(enrollment_rechecked is None or callable(enrollment_rechecked) and enrollment_received is None)
     from . import haos_peer_registry
@@ -214,6 +215,7 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
         server.desktop_ip, server.registry = desktop, registry
         server.enrollment_received = enrollment_received
         server.enrollment_rechecked = enrollment_rechecked
+        server.account_pointer = account_pointer
         server.tls = server_context(**paths)
         server.local_pin = leaf.fingerprint(hashes.SHA256()).hex()
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1},

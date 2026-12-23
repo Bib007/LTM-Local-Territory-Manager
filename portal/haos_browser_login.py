@@ -1,4 +1,5 @@
 """HAOS Beta sign-in UI for the guarded account store, not the fixture login."""
+from contextlib import contextmanager
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
@@ -9,13 +10,15 @@ from .app import FRONTEND
 from .content_http import _install_checked_content_route
 from .content_profile import digest
 from .haos_login import _VersionedLogin
+from .haos_account_runtime import HAOSAccountRuntime, open_haos_account_runtime
 from .haos_publisher_invitation import PublisherInvitation
 from .public_beta_login import BETA_ORIGIN, _tunnel_socket_only
 from .session_security import SECURITY_HEADERS
 
 
 def _descriptor(login):
-    if type(login) is not _VersionedLogin or not hasattr(login, "_gate") or login._routes:
+    internal = login._login if type(login) is HAOSAccountRuntime else login
+    if type(internal) is not _VersionedLogin or not hasattr(internal, "_gate") or internal._routes:
         raise TypeError("An account-only, version-guarded HAOS transport is required")
     descriptor = login.descriptor()
     if descriptor.get("origin") != BETA_ORIGIN:
@@ -44,7 +47,7 @@ def create_haos_browser_login(login, *, bundle):
         response.headers.update(SECURITY_HEADERS)
         return response
 
-    _install_checked_content_route(app, login)
+    _install_checked_content_route(app, login, thread_safe=type(login) is HAOSAccountRuntime)
 
     @app.get("/")
     async def index():
@@ -78,3 +81,21 @@ def create_haos_browser_login(login, *, bundle):
         app.add_api_route("/" + name, route_for(name), methods=["GET"])
 
     return _tunnel_socket_only(app)
+
+
+@contextmanager
+def serve_haos_paired_sign_in(store, gate, *, bundle, read_desktop, verify_desktop_decision,
+                              freshness_for, on_committed, clock=None):
+    """Compose the isolated browser and peer surfaces into one account runtime.
+
+    Entry-point code must supply checked Desktop authority before exposing this
+    through its owned TLS socket. No ordinary preview or fallback is started.
+    """
+    from .haos_peer_transport import portal_transport_service
+
+    with open_haos_account_runtime(store, gate, read_desktop=read_desktop,
+            verify_desktop_decision=verify_desktop_decision, freshness_for=freshness_for,
+            on_committed=on_committed, clock=clock) as runtime:
+        app = create_haos_browser_login(runtime, bundle=bundle)
+        with portal_transport_service(enrollment_rechecked=runtime.receive, account_pointer=runtime.pointer):
+            yield app, runtime
