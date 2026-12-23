@@ -328,4 +328,11 @@ if __name__ == "__main__":
         cycle(sys.argv[1], sys.argv[2], work, verify_restart=len(sys.argv) == 5, paired=sys.argv[4:] == ["--paired-full"])
     except Exception as error:
         phase = "after-upgrade" if (work / "passkey-before").exists() else "before-upgrade"
-        raise SystemExit(f"Fictional Supervisor passkey test failed in {phase}: {type(error).__name__}.") from None
+        reason = str(error) if isinstance(error, RuntimeError) and str(error) in {
+            "private app login did not become ready", "private app login exited during startup",
+            "same start link, no new invitation", "same start link after restart without invitation",
+            "paired listener unavailable", "fixture login origin", "fixture app name",
+            "Desktop offer did not complete", "Desktop restart did not complete", "Desktop return did not complete",
+            "preserved start link without invitation",
+        } else type(error).__name__
+        raise SystemExit(f"Fictional Supervisor passkey test failed in {phase}: {reason}.") from None
