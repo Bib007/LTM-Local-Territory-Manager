@@ -15,7 +15,12 @@ nested_app=
 temp="$(mktemp -d)"
 name="ltm-supervisor-${GITHUB_RUN_ID:?}-$$"
 stage=
+passkey_browser=
 cleanup() {
+  if [[ -n $passkey_browser ]]; then
+    kill "$passkey_browser" 2>/dev/null || true
+    wait "$passkey_browser" 2>/dev/null || true
+  fi
   docker rm -f -v "$name" >/dev/null 2>&1 || true
   docker image rm "${portal_copy:-$name-portal:rehearsal}" "${desktop_copy:-$name-desktop:rehearsal}" >/dev/null 2>&1 || true
   rm -rf -- "$temp"
@@ -191,6 +196,13 @@ require_app_state() {
 }
 require_app_state 0.1.4
 echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
+python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" &
+passkey_browser=$!
+if ! wait_for 80 test -f "$temp/passkey-before"; then
+  echo 'Could not register the virtual passkey and take the fictional card in the old app.' >&2
+  exit 1
+fi
+echo 'Chromium registered one virtual passkey in the old installed Portal and took a fictional card.'
 ha apps stop "$app"
 echo 'Stopped the installed app; preparing the replacement Store sources.'
 replace_store_source() {
@@ -242,6 +254,10 @@ require_portal_home
 require_app_state "$wanted"
 [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
 printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"
+printf '%s\n' "$nested_app" > "$temp/start-after.tmp"
+mv -- "$temp/start-after.tmp" "$temp/start-after"
+wait "$passkey_browser"
+passkey_browser=
 
 # Continue in the same disposable Supervisor. Prove the exact Desktop package
 # update cannot open or change the legacy profile before approved rollback proof.
