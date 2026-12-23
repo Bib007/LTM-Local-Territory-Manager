@@ -57,7 +57,7 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
     version = PAIRED_VERSION if paired_connection else PUBLIC_VERSION if public_tunnel else VERSION
     if paired_connection and not public_tunnel:
         raise ValueError("The paired connection candidate requires the existing beta Portal identity")
-    top = LAUNCHER_FILES + (PUBLIC_FILES if public_tunnel else ()) + (V2_EXTRA if paired_connection else ())
+    top = LAUNCHER_FILES + (PUBLIC_FILES if public_tunnel else ()) + ((V2_EXTRA + ("scripts/ltm2_haos_paired_receiver.py",)) if paired_connection else ())
     prefixes = ("portal/", "scripts/", "shared/contracts/") + (("distrikt/app/",) if paired_connection else ())
     paths = [path for path in members(revision, top=top) if path.startswith(prefixes)]
     with tempfile.TemporaryDirectory(prefix="ltm-haos-device-work-", dir=output_parent) as work:

@@ -55,7 +55,7 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
         app.mkdir(mode=0o700)
         files = [f"distrikt/{name}" for name in (*PARTS, *FILES[1:])]
         files += [f"{CANDIDATE_DIR}/{name}" for name in ("run.sh", "upgrade_entry.py")]
-        extras = {path for path in members(commit, top=V2_EXTRA + ("portal/requirements.txt",))
+        extras = {path for path in members(commit, top=V2_EXTRA + ("portal/requirements.txt", "scripts/ltm2_haos_desktop_sync.py"))
                   if path.startswith(("portal/", "scripts/", "shared/contracts/"))} if paired_connection else set()
         archive = git("archive", "--format=tar", commit, *files, *sorted(extras))
         with tarfile.open(fileobj=io.BytesIO(archive)) as entries:

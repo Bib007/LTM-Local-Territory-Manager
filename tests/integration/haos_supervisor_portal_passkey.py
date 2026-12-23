@@ -71,14 +71,25 @@ print(json.dumps(cards[0]))
 LAUNCH = r"""
 from pathlib import Path
 import sys
-from portal.container.haos_public_beta_tunnel import _ephemeral_origin_identity
-from scripts.ltm2_public_beta_login import run
+import traceback
 config = Path(sys.argv[1])
-runtime = config / ("run-" + sys.argv[2])
-runtime.mkdir(mode=0o700)
-cert, key, roots = _ephemeral_origin_identity(runtime)
-run(enabled=True, bundle=Path('/opt/ltm/content.mjs').read_bytes(), runtime_directory=runtime,
-    beta_config=config, certificate=cert, key=key, ca_bundle=roots)
+phase = sys.argv[2]
+assert phase in ("before", "after", "restart")
+runtime = config / ("run-" + phase)
+try:
+    from portal.container.haos_public_beta_tunnel import _ephemeral_origin_identity
+    from scripts.ltm2_public_beta_login import run
+    runtime.mkdir(mode=0o700)
+    cert, key, roots = _ephemeral_origin_identity(runtime)
+    run(enabled=True, bundle=Path('/opt/ltm/content.mjs').read_bytes(), runtime_directory=runtime,
+        beta_config=config, certificate=cert, key=key, ca_bundle=roots)
+except Exception as error:
+    # Preserve only code locations, never arguments or the exception contents.
+    frames = [(Path(frame.filename).name, frame.lineno) for frame in traceback.extract_tb(error.__traceback__)]
+    details = " ".join(f"{name}:{line}" for name, line in frames[-5:])
+    (config / ("ci-origin-error-" + phase)).write_text(type(error).__name__ + " " + details)
+    raise SystemExit(1)
+
 """
 REQUEST = r"""
 import base64, json, socket, ssl, sys
@@ -145,7 +156,14 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
                 inner(app, "test", "-S", runtime + "/beta-origin.sock")
                 return runtime, profile
             except (subprocess.CalledProcessError, json.JSONDecodeError):
-                time.sleep(.25)
+                try:
+                    details = inner(app, "cat", config + "/ci-origin-error-" + phase).decode()
+                except subprocess.CalledProcessError:
+                    time.sleep(.25)
+                else:
+                    if re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z0-9._<>-]{1,60}:[0-9]+){1,5}", details):
+                        print(f"Portal origin startup failed ({phase}): {details}", flush=True)
+                    raise RuntimeError("private app login exited during startup") from None
         raise RuntimeError("private app login did not become ready")
 
     app = initial
