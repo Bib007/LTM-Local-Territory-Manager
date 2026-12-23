@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
+      - 'tests/integration/haos_supervisor_desktop_rollback.py'
 
 permissions:
   contents: read

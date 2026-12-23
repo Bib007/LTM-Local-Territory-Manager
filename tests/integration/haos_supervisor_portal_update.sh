@@ -249,6 +249,11 @@ desktop_mount() {
 # Supervisor may remove the container at stop. Identify its actual bind
 # while it is running; inspect only this app's data inside nested Docker.
 desktop_volume="$(desktop_mount)"
+legacy_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
+[[ $legacy_image =~ ^sha256:[0-9a-f]{64}$ ]]
+# Keep a private local reference even if Supervisor prunes the old app tag.
+rollback_image="ltm-ci-desktop-rollback:${GITHUB_RUN_ID}"
+docker exec "$name" docker image tag "$legacy_image" "$rollback_image"
 case "$desktop_volume" in
   "/mnt/supervisor/apps/data/$app"|"/mnt/supervisor/addons/data/$app") ;;
   *) echo 'Unexpected Desktop data mount in the isolated Supervisor.' >&2; exit 1 ;;
@@ -296,3 +301,28 @@ fi
 [[ $(desktop_mount) == "$desktop_volume" ]]
 [[ $(desktop_digest) == "$desktop_before" ]]
 echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
+
+
+# Read the stopped synthetic volume into a separate private folder; the old
+# image receives only this temporary copy, no HA network, API, or app mounts.
+rollback_dir="$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-desktop-rollback.XXXXXXXX)"
+[[ $rollback_dir =~ ^/mnt/supervisor/ltm-desktop-rollback[.][a-zA-Z0-9]{8}$ ]]
+docker cp tests/integration/haos_supervisor_desktop_rollback.py "$name:$rollback_dir/rehearse.py"
+docker exec "$name" bash -euo pipefail -c '
+  umask 077
+  source=$1/distrikt-beta
+  case_dir=$2
+  [[ -d $source && ! -L $source && -d $case_dir && ! -L $case_dir ]]
+  [[ -z $(find "$source" ! -type d ! -type f -print -quit) ]]
+  cp -a -- "$source" "$case_dir/cold"
+  cp -a -- "$case_dir/cold" "$case_dir/working"
+  cp -a -- "$case_dir/cold" "$case_dir/reopened"
+' bash "$desktop_volume" "$rollback_dir"
+[[ $(docker exec "$name" docker image inspect --format '{{.Id}}' "$rollback_image") == "$legacy_image" ]]
+docker exec "$name" docker run --rm --network none --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint python3 \
+  --env PYTHONPATH=/opt/distrikt/app --env PYTHONDONTWRITEBYTECODE=1 \
+  --mount "type=bind,src=$rollback_dir,dst=/rehearsal" "$rollback_image" \
+  -B /rehearsal/rehearse.py /rehearsal
+[[ $(desktop_digest) == "$desktop_before" ]]
+echo 'Verified the historical rollback on isolated copies; the installed fictional profile was not changed.'
