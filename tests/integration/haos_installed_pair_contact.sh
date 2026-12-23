@@ -3,6 +3,7 @@
 set -euo pipefail
 portal_image=${1:?Portal app image}
 desktop_image=${2:?Desktop app image}
+browser_image=${3:-}
 tag="ltm-app-peer-${GITHUB_RUN_ID:-local}-$$"
 work="$(mktemp -d)"
 network=
@@ -71,6 +72,14 @@ for _ in {1..40}; do
 done
 test "$ready" = 1
 
+if [[ -n $browser_image ]]; then
+  # The exact ingress fixture accepts only the Supervisor fixture IP. This
+  # Chromium adapter has that address on an internal network, no host port.
+  docker run --rm --network "$network" --ip 172.30.32.2 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --pids-limit 256 --mount "$volatile_mount" \
+    --mount "type=bind,source=$PWD/tests/integration/haos_desktop_operator_browser.py,target=/proof/operator-browser.py,readonly" \
+    --entrypoint python "$browser_image" /proof/operator-browser.py
+else
 docker run --rm -i --network "$network" --ip 172.30.32.2 "${opts[@]}" --user 10002:10002 \
   --entrypoint python "$desktop_image" - <<'PY'
 import json
@@ -117,6 +126,7 @@ for action, data in [("portal.setup.enable", {}), ("portal.setup.address", {"ori
 result, _ = request("/api/portal/connection-test", {}, csrf=csrf, cookie=cookie)
 assert result["result"]["transport"] == "fixture_quarantined", result["result"]["transport"]
 PY
+fi
 test "$(timeout 15 docker wait "$tag-p")" = 0
 docker logs "$tag-p" | grep -Fxq 'Private Portal peer trial ended. Synchronization remains disabled.'
 echo 'Exact Desktop and Portal HAOS entry points contacted each other using pinned identities. Data sync remained closed.'

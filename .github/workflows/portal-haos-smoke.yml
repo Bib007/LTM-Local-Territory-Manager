@@ -35,6 +35,8 @@ on:
       - 'scripts/ltm2_fictional_exporter_hello.py'
       - 'tests/integration/haos_peer_bridge.sh'
       - 'tests/integration/haos_installed_pair_contact.sh'
+      - 'tests/integration/haos_desktop_operator_browser.py'
+      - 'tests/integration/test_portal_haos_desktop_beta.py'
       - 'tests/integration/haos_installed_pair_roundtrip.sh'
       - 'tests/integration/test_portal_haos_peer_bridge.py'
       - 'tests/integration/haos_staged_desktop_first_offer.py'
@@ -705,7 +707,7 @@ jobs:
           docker rm -f "$app" "$app-desktop" >/dev/null
           docker network rm "$proof_network" >/dev/null
           proof_network=
-          bash tests/integration/haos_installed_pair_contact.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci
+          bash tests/integration/haos_installed_pair_contact.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci ltm-haos-browser-proof:ci
       - name: Build the ARM64 Portal app for the paired card test
         if: matrix.arch == 'arm64'
         shell: bash
