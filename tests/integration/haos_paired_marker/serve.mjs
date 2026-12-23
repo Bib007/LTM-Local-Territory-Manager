@@ -1,13 +1,12 @@
 /** Isolated HTTPS entrance to the real fictional version Worker. CI only. */
 import { readFile, lstat } from "node:fs/promises";
 import { createServer } from "node:https";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { DatabaseSync } from "node:sqlite";
+import gateway from "./beta-witness.mjs";
+import { initialize, markerOperation } from "./marker.mjs";
 
 const host = "ltm-beta-version.test", origin = `https://${host}`;
 const format = /^[0-9a-f]{64}$/;
-const root = fileURLToPath(new URL(".", import.meta.url));
 if (process.env.LTM_ISOLATED_HAOS_WITNESS !== "1" || process.argv.length !== 2)
   throw new Error("Isolated Supervisor witness only");
 
@@ -24,22 +23,55 @@ const keys = ["LTM_DESKTOP_TOKEN_SHA256","LTM_PORTAL_TOKEN_SHA256","LTM_PROVISIO
 if (Object.keys(bindings).length !== keys.length || keys.some(k => !format.test(bindings[k] ?? ""))
     || new Set(Object.values(bindings)).size !== keys.length)
   throw new Error("Invalid independent witness roles");
-const mf = new Miniflare({
-  ...convertV4MiniflareOptions({
-    host: "127.0.0.1", cf: false, modulesRoot: root,
-    modules: ["beta-witness.mjs", "worker.mjs", "marker.mjs"].map(
-      file => ({ type: "ESModule", path: join(root, file) })),
-    compatibilityDate: "2026-12-01", compatibilityFlags: ["nodejs_compat"],
-    durableObjects: { MARKER: { className: "BetaPairMarker", useSQLite: true } },
-    bindings: {...bindings, LTM_WITNESS_ENABLED: "1", LTM_WITNESS_HOST: host},
-  }), resourcePersistencePath: "/var/lib/marker",
-});
+// Use the very same gateway and atomic state transitions as the Worker.
+// Only Cloudflare's SQLite/storage API is adapted for the nested CI image.
+process.umask(0o077);
+const db = new DatabaseSync("/var/lib/marker/fixture.sqlite3");
+const storage = {
+  sql: { exec(query, ...values) {
+    const statement = db.prepare(query);
+    if (statement.columns().length) return { toArray: () => statement.all(...values) };
+    statement.run(...values);
+    return { toArray: () => [] };
+  } },
+  transactionSync(operation) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  },
+};
+initialize(storage.sql);
+const markerName = "haos-beta-pair-v1";
+const env = { ...bindings, LTM_WITNESS_ENABLED: "1", LTM_WITNESS_HOST: host,
+  MARKER: {
+    idFromName(name) {
+      if (name !== markerName) throw new Error("Unrecognized isolated marker");
+      return name;
+    },
+    get(name) {
+      if (name !== markerName) throw new Error("Unrecognized isolated marker");
+      return { async fetch(url, request) {
+        if (url !== "https://marker.invalid/fixture" || request.method !== "POST"
+            || typeof request.body !== "string" || request.body.length > 1024)
+          return Response.json({state:"invalid"}, {status:400});
+        return markerOperation(storage, JSON.parse(request.body));
+      } };
+    },
+  },
+};
+const dispatch = (url, options) => gateway.fetch(new Request(url, options), env);
 
 async function provisionOnce() {
   const provisioner = JSON.parse(await input("marker-provisioner.json"));
   if (provisioner.origin !== origin || !/^[A-Za-z0-9_-]{43}$/.test(provisioner.token))
     throw new Error("Invalid provisioner");
-  const reply = await mf.dispatchFetch(origin + "/v1/marker", {
+  const reply = await dispatch(origin + "/v1/marker", {
     method: "POST",
     headers: {"content-type": "application/json", authorization: `Bearer ${provisioner.token}`},
     body: await input("marker-provision.json", 1024),
@@ -80,7 +112,7 @@ try {
         chunks.push(chunk);
       }
       if (size !== Number(length)) return reply(400, "invalid");
-      const response = await mf.dispatchFetch(origin + "/v1/marker", {
+      const response = await dispatch(origin + "/v1/marker", {
         method: "POST", headers: {"content-type": "application/json",
           authorization: req.headers.authorization ?? ""}, body: Buffer.concat(chunks),
       });
@@ -105,5 +137,5 @@ try {
   });
   await new Promise(resolve => server.close(resolve));
 } finally {
-  await mf.dispose();
+  db.close();
 }

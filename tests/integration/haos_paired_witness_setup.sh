@@ -56,7 +56,12 @@ DOCKER
   # that origin own the paired listener instead of starting it twice.
   printf '\nENV LTM_SUPERVISOR_REHEARSAL_ORIGIN=1\n' >> "$portal_stage/Dockerfile"
   install -m 644 tests/integration/haos_paired_marker/{Dockerfile,serve.mjs} "$context/"
-  install -m 644 scripts/g41-fictional-marker/{package.json,package-lock.json,beta-witness.mjs,worker.mjs,marker.mjs} "$context/"
+  # Copy the real gateway byte for byte except its Cloudflare-only export.
+  local gateway=scripts/g41-fictional-marker/beta-witness.mjs
+  local adapter='export { FictionalPairMarker as BetaPairMarker } from "./worker.mjs";'
+  test "$(grep -Fxc "$adapter" "$gateway")" = 1
+  (umask 022; grep -Fxv "$adapter" "$gateway" > "$context/beta-witness.mjs")
+  install -m 644 scripts/g41-fictional-marker/marker.mjs "$context/"
   for target in marker-provision.json marker-role-digests.json marker-provisioner.json; do
     install -m 600 "$fixture/operator-only/$target" "$proof/secrets/"
   done
