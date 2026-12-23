@@ -248,8 +248,13 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
             if result.returncode:
                 # The fixture contains synthetic data, but log only traceback
                 # locations and exception class, never response bodies or tokens.
-                stderr = result.stderr.decode("utf-8", errors="replace")
-                for line in stderr.splitlines():
+                print(f"Desktop fixture exit: {result.returncode}; stdout bytes: {len(result.stdout)}; stderr bytes: {len(result.stderr)}", flush=True)
+                output = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace")
+                for marker in ("No such container", "is not running", "OCI runtime exec failed",
+                               "executable file not found", "permission denied", "Traceback"):
+                    if marker.lower() in output.lower():
+                        print("Desktop fixture diagnostic: " + marker, flush=True)
+                for line in output.splitlines():
                     frame = re.fullmatch(r'\s*File "([^"/]{1,60})", line ([0-9]+)(?:, in [a-zA-Z0-9_<>]+)?', line)
                     kind = re.fullmatch(r'([A-Za-z][A-Za-z0-9_.]*(?:Error|Exception))(?::.*)?', line)
                     if frame:
