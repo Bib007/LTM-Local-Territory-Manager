@@ -1,9 +1,20 @@
 # G41: paired marker fixture
 
-This is a local component of the fictional Desktop–Portal trial. It is not
-called by either application and grants no sync authority. It is not packaged,
-deployed, reachable through the Worker fetch handler, or tied to a Cloudflare
-account. There is intentionally no Wrangler deployment configuration.
+The default Worker is the local test fixture and has no external route.
+For the HAOS beta, `beta-witness.mjs` uses the same durable SQLite marker
+behind an explicitly enabled HTTPS endpoint. The checked-in configuration
+is disabled and specifies no Cloudflare route. It does not deploy anything.
+
+The two apps have separate access tokens; the operator provisions a new
+pair with a third token that is never placed in an app. Set distinct SHA-256
+digests as Worker secrets. Only the exact configured host and marker path
+are accepted. The Worker sees two revision/digest pairs and write tickets,
+not cards, names, credentials to Portal, or IB. The per-app Python adapter
+can verify or advance an existing marker but cannot provision/reset one.
+An approved marker is not pairing authority or permission to expose the
+beta. Portal and Desktop still need their normal authenticated lifecycle.
+The [free SQLite-backed Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+fit this small beta; confirm the account is on the Free plan before deployment.
 
 Use Node 24, then run `npm ci --ignore-scripts` and `npm test` in this folder.
 The workerd test uses a local SQLite-backed Durable Object binding. SQLite

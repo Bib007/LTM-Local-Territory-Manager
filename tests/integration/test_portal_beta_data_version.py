@@ -51,6 +51,25 @@ class BetaDataVersionTests(unittest.TestCase):
         self.assertFalse(self.client(fields))
         self.assertEqual(self.instance.request.call_count, 3)
 
+    def test_runtime_resume_uses_observed_revisions_and_does_not_provision(self):
+        from portal.access_policy import AccessDenied
+        from scripts.ltm2_fictional_pair_marker import resume_haos_beta_marker
+
+        desktop = {"guard_revision": 8, "kind": "desktop"}
+        portal = {"state": {"revision": 4}, "kind": "portal"}
+        approved = dict(desktop=desktop, portal=portal)
+        self.response.read.return_value = b'{"state":"verified"}'
+        marker = resume_haos_beta_marker(self.client, **approved)
+        self.assertTrue(marker.participant("desktop")("verify", None, desktop))
+        for call in self.instance.request.call_args_list:
+            payload = json.loads(call.kwargs["body"])
+            self.assertEqual(payload["op"], "verify")
+            self.assertEqual([payload["pair"][role]["revision"] for role in ("desktop", "portal")], [8, 4])
+        self.response.status = 409
+        with self.assertRaises(AccessDenied):
+            resume_haos_beta_marker(self.client, **approved)
+        self.assertEqual(self.instance.request.call_count, 3)
+
     def test_marker_credentials_stay_local_for_unrelated_operations(self):
         self.assertFalse(self.client(dict(op="provision", pair=PAIR)))
         self.assertFalse(self.client(dict(op="prepare", pair=PAIR, side="portal", ticket="a" * 32)))

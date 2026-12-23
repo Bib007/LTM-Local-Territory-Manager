@@ -76,6 +76,21 @@ def open_pair_marker(directory, *, independent_of):
         yield PairMarker(rpc)
 
 
+def resume_haos_beta_marker(client, *, desktop, portal):
+    """Use the role's fixed HTTPS client after acquiring both observed journals.
+
+    The caller must obtain the peer state through the existing authenticated
+    exchange and hold its writer guard. This only reopens a current marker;
+    it cannot provision a pair or turn contact into pairing authority.
+    """
+    from portal.beta_data_version import BetaDataVersion
+
+    require(type(client) is BetaDataVersion)
+    marker = PairMarker(client)
+    marker.resume(desktop, portal)
+    return marker
+
+
 class DesktopPipeMarker:
     """Desktop-only participant using an inherited fictional supervisor pipe."""
     def __init__(self, channel):
