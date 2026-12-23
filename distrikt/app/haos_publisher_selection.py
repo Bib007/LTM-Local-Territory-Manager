@@ -27,7 +27,7 @@ class PublisherSelection:
 
 
 @contextmanager
-def verified_selection(store, accounts, token, settings, request):
+def verified_selection(store, accounts, token, settings, request, *, extra_rights=frozenset()):
     """Use current local records and rights. Never grant a Portal account."""
     if (type(accounts) is not ProfileAccounts or accounts.root.resolve() != store.root.resolve()
             or type(settings) is not HAOSDeployment or settings.role != "desktop"):
@@ -38,7 +38,7 @@ def verified_selection(store, accounts, token, settings, request):
     if type(selected) is not str or not selected or len(selected) > 100:
         raise ValueError("Vælg en eksisterende forkynder.")
     with accounts.authorized_session(token) as admin, store.lock:
-        if admin["desk_only"] or not RIGHTS <= admin["permissions"]:
+        if admin["desk_only"] or not (RIGHTS | extra_rights) <= admin["permissions"]:
             raise PermissionError()
         config = store.get("settings", "config") or {}
         if config.get("portal_opt_in") is not True or config.get("portal_browser_origin") != BETA_ORIGIN:

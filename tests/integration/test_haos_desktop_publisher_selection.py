@@ -102,6 +102,16 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         self.assertNotIn(b"+4512345678", journal.path.read_bytes())
         self.assertNotIn(b"TEST Anna", journal.path.read_bytes())
 
+        from haos_card_offer import checked_card_offer_writer, inspect_card_offer
+        card_id = store.mutate("card.save", {"number":"F-01", "name":"TEST reservér"})["id"]
+
+        def inspect(selected_card=card_id, publisher_id=selected):
+            return inspect_card_offer(store, server.accounts, journal, token, card_id=selected_card,
+                                      publisher_id=publisher_id)
+
+        with self.assertRaises(AccessDenied):
+            inspect()  # A local draft must never authorize a projected recipient.
+
         marker = BetaDataVersion(settings.data_version_origin, "desktop", "a" * 43)
         gate = HAOSVersionGate(settings, marker, monotonic=lambda: 1.0)
         read_portal = lambda: VersionPointer("portal", 1, "b" * 64)
@@ -127,6 +137,30 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         self.assertEqual([request["op"] for request in operations], ["verify","prepare","finish","verify"])
         self.assertEqual(operations[-1]["pair"]["desktop"]["revision"], 2)
         self.assertNotIn("TEST", str(operations))
+        original_revision = store.revision
+        summary = inspect()
+        self.assertEqual((summary.card_id, summary.account_id, summary.publisher_id, summary.group_id),
+                         (card_id, confirmed.account_id, confirmed.publisher_id, confirmed.group_id))
+        self.assertEqual(summary.workspace_revision, original_revision)
+        self.assertEqual(store.revision, original_revision)
+        for paper_removed in (True, False, None):
+            with self.assertRaises(AccessDenied), checked_card_offer_writer(
+                    store, server.accounts, journal, token, publisher_id=selected,
+                    expected=summary, paper_removed=paper_removed):
+                self.fail("A plain Store cannot create a guarded reservation")
+        with self.assertRaises(ValueError):
+            inspect(publisher_id=ungrouped)
+        for flag in ("planned", "archived", "in_folder"):
+            flagged = store.mutate("card.save", {"number":"F-" + flag, "name":"TEST kort"})["id"]
+            with store.transaction():
+                record = store.get("cards", flagged)
+                record[flag] = True
+                store.put("cards", record)
+            with self.assertRaises(AccessDenied):
+                inspect(flagged)
+        with patch.object(store, "active_loan", return_value={"id":"TEST loan"}):
+            with self.assertRaises(AccessDenied):
+                inspect()
         # The same HTTP handler can hand the exact reviewed selection to the
         # guarded peer adapter. Only the transport boundaries are stubbed here.
         from portal.haos_peer_transport import EnrollmentDelivery
@@ -155,6 +189,8 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         store.mutate("publisher.save", {"id":selected, "name":"TEST Anna", "group":"TEST Syd"})
         with self.assertRaises(AccessDenied):
             journal.approve(store, server.accounts, token, expected=preview)
+        with self.assertRaises(AccessDenied):
+            inspect()
         moved = select_publisher(store, server.accounts, token, settings, {"publisher_id":selected})
         with self.assertRaises(AccessDenied):
             journal.approve(store, server.accounts, token, expected=moved)

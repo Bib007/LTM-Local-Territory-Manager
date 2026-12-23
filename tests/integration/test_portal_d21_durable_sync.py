@@ -342,6 +342,89 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     with self.assertRaises(AccessDenied):
                         operation()
 
+    def test_d66_c65_targeted_card_requires_exact_recipient_before_list_and_claim(self):
+        from portal.haos_targeted_reservation import (TargetedReservationBinding,
+            encode_recipient_binding, decode_recipient_binding)
+        from portal.targeted_card_delivery import TargetedRecipientChecks, verified_reservation_recipient
+
+        self.stage(self.digital, digital=True)
+        source = self.witness()
+        hello = self.sync_message("/v1/sync/hello", {"state":source.hello_state()})
+        self.deliver(source, hello)
+        data = source.snapshot["events"][1]["payload"]
+        account, publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?", (publisher,)).fetchone()
+        binding = dict((k, data[k]) for k in ("card_id", "generation", "handover_id",
+                                               "card_revision", "projection_revision"))
+        ids = dict(desktop_id=self.binding.desktop_id, installation_id=self.binding.portal_id,
+                   epoch_id=self.binding.epoch_id)
+        frame = TargetedReservationBinding(**ids, **binding, account_id=account, publisher_id=publisher,
+                                           group_id=group, authorization_revision=1)
+        raw = encode_recipient_binding(frame)
+        # Test-only handoff over the authenticated local peer socket. Normal
+        # D21 framing is unchanged; production must journal this separately.
+        from portal.haos_peer_transport import _read
+        from time import monotonic
+        self.client.sendall(raw)
+        from_peer = bytes(_read(self.server, len(raw), monotonic() + 2))
+        self.assertEqual(decode_recipient_binding(from_peer), frame)
+        for malformed in (raw + b" ", raw[:-1] + b',"name":"TEST"}',
+                          raw[:-1] + b',"generation":1}', raw.replace(b'"generation":1', b'"generation":true')):
+            with self.assertRaises((AccessDenied, ValueError)):
+                decode_recipient_binding(malformed)
+        with self.assertRaises(AccessDenied):
+            frame.match_grant(binding, **dict(ids, epoch_id=uid()))
+        with self.assertRaises(AccessDenied):
+            frame.match_grant(dict(binding, generation=binding["generation"]+1), **ids)
+        target = verified_reservation_recipient(decode_recipient_binding(from_peer), grant=binding,
+                                                freshness=source.freshness, **ids)
+        states = [None]
+        class TargetedFixture(TargetedRecipientChecks, IBChanges):
+            pass
+
+        def compose(db, accounts, witness, *, material=False):
+            return TargetedFixture(db, accounts, authority=witness, stream_id=self.pstream,
+                clock=self.inbox.clock, synthetic_ib_enabled=True, authoritative_snapshots=True,
+                recipient_for=lambda *_: states[0])
+
+        with patch.object(self.inbox, "_api", side_effect=compose):
+            original = self.snapshot_portal()
+            with self.assertRaises(AccessDenied):
+                self.deliver(source, self.exchange(source, 1, 3))
+            self.assertEqual(self.snapshot_portal(), original)
+            states[0] = target
+            self.deliver(source, self.exchange(source, 1, 3), adopt=True)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
+                FROM c64_reservation_recipients""").fetchall(), [(account,publisher,group,1)])
+        self.inbox = self.new_inbox()
+        with patch.object(self.inbox, "_api", side_effect=compose):
+            for invalid in (None, replace(target, generation=target.generation+1),
+                            replace(target, handover_id=uid()), replace(target, group_id=uid()),
+                            replace(target, authorization_revision=2),
+                            replace(target, freshness=replace(source.freshness, expires_at=self.inbox.clock()))):
+                states[0] = invalid
+                self.assertEqual(self.domain(source, "available"), {"cards":[]})
+                with self.assertRaises(AccessDenied):
+                    self.domain(source, "claim", evidence=self.claim_evidence(source,data))
+            other_account, other_publisher = self.accounts[1]
+            with closing(sqlite3.connect(self.path)) as db:
+                other_group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                          (other_publisher,)).fetchone()
+            states[0] = replace(target, account_id=other_account, publisher_id=other_publisher,
+                               group_id=other_group)
+            self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
+            states[0] = target
+            self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
+            with self.assertRaises(AccessDenied):
+                self.domain(source, "claim", index=1, evidence=self.claim_evidence(source,data))
+            self.assertEqual(len(self.domain(source, "available")["cards"]), 1)
+            evidence = self.claim_evidence(source,data)
+            claimed = self.domain(source, "claim", evidence=evidence)
+            self.assertEqual(self.domain(source, "claim", evidence=evidence), claimed)
+            self.assertEqual(self.domain(source, "available"), {"cards":[]})
+
     def test_first_sync_physical_update_freeze_projection_grant_and_exclusive_claim(self):
         self.stage(self.physical)
         source = self.witness()

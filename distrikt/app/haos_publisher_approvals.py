@@ -208,6 +208,26 @@ class DesktopPublisherApprovals:
 
         return transfer_publisher_enrollment(export, revalidate=revalidate)
 
+    @contextmanager
+    def checked_card_target(self, store, accounts, token, *, publisher_id):
+        """Read the selected publisher's existing private delivery identifiers.
+
+        This does not grant Portal access or reserve a card. The eventual
+        transfer must recheck the Portal account and the exact assignment in
+        its guarded transaction. A local draft or changed group is not enough.
+        """
+        with verified_selection(store, accounts, token, self.settings,
+                                {"publisher_id": publisher_id},
+                                extra_rights=frozenset(("cards.view", "loans.view", "loans.issue"))) as actual:
+            with self._open() as db:
+                row = db.execute("""SELECT p.account_id,p.publisher_id,p.group_id,p.group_name
+                    FROM people p WHERE p.local_id=? AND EXISTS (
+                        SELECT 1 FROM approvals a WHERE a.local_id=p.local_id AND a.guarded=1
+                    )""", (actual.publisher_id,)).fetchone()
+                require(row is not None and row[3] == actual.group)
+                from portal.access_policy import uuid
+                yield tuple(map(uuid, row[:3]))
+
     def current_for_delivery(self, store, accounts, token, *, expected, approval,
                              gate, read_portal, deadline):
         """Return only the current independently witnessed approval, for the peer.

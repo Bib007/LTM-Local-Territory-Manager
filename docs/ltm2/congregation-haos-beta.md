@@ -285,3 +285,19 @@ forbindelsen er ikke en konto- eller korttilladelse. Den lokale prøve
 viser, at en afvist genkontrol hverken opretter konto, udsteder kode
 eller holder den uafhængige version låst. Den beskyttede modtager er
 endnu ikke aktiveret i den normale installerede Portal.
+
+### Målrettet digital udlevering
+
+Skeln mellem **læg i den digitale pulje** og **udlevér til én valgt
+forkynder**. Det eksisterende A05 V2-`reservation.grant` binder kort,
+generation, handover og revisioner, men indeholder ikke en modtager.
+Desktop må derfor ikke bruge denne besked alene til en målrettet
+udlevering. Portal skal under samme verificerede reservation kunne
+binde én konto og håndhæve bindingen på både visning og modtagelse.
+
+Desktop har en lokal forhåndskontrol af kort, papirplacering og
+modtager. Den kan genkontrollere det eksakte udvalg under den
+eksisterende D20-transaktion, men opretter ikke selv en reservation.
+En almindelig lokal arbejdsmappe må ikke bruge den beskyttede
+skrivevej. Fortsæt med en versioneret modtagerbinding; tilføj ikke
+uventede felter til den eksisterende lukkede V2-kontrakt.
