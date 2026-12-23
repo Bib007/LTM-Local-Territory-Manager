@@ -142,7 +142,8 @@ echo 'Stopped the installed app; preparing the replacement Store sources.'
 replace_store_source() {
   # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
   # relying on /tmp surviving bootstrap or on a cross-mount rename.
-  local source=$1 repo_dir incoming
+  local source=$1 manifest=$2 repo_dir incoming
+  case "$manifest" in config.json|config.yaml) ;; *) return 64 ;; esac
   repo_dir=/mnt/supervisor/apps/local/ltm-test
   incoming="$repo_dir/.ltm-portal-ci-incoming"
   docker exec "$name" mkdir "$incoming"
@@ -151,16 +152,17 @@ replace_store_source() {
     current=$1/$2
     incoming=$3
     retired=$1/.ltm-portal-ci-retired
-    if [[ ! -f $current/config.json || ! -f $incoming/config.json || -e $retired ]]; then
+    manifest=$4
+    if [[ ! -f $current/$manifest || ! -f $incoming/$manifest || -e $retired ]]; then
       echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
       exit 1
     fi
     mv -T -- "$current" "$retired"
     mv -T -- "$incoming" "$current"
-    touch -- "$current/config.json"
+    touch -- "$current/$manifest"
     # Remove only disposable source files, never the installed app or its /data.
     rm -r -- "$retired"
-  ' bash "$repo_dir" "$slug" "$incoming"
+  ' bash "$repo_dir" "$slug" "$incoming" "$manifest"
   echo 'Replaced only the local Store sources; reloading the Store.'
   if ! ha store reload; then
     echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
@@ -169,7 +171,7 @@ replace_store_source() {
   fi
   echo 'Supervisor accepted Store reload; checking the offered version.'
 }
-replace_store_source "$stage"
+replace_store_source "$stage" config.json
 update_visible() {
   app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
     .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
@@ -264,7 +266,7 @@ desktop_digest() {
 }
 desktop_before="$(desktop_digest)"
 echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
-replace_store_source "$desktop_stage"
+replace_store_source "$desktop_stage" config.yaml
 if ! wait_for 45 update_visible 1.16.0-beta.10; then
   echo 'The local Store did not offer the exact staged Desktop update.' >&2
   app_info >&2 || true
