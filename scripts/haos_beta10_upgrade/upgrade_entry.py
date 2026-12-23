@@ -156,10 +156,33 @@ def pc_listener(volume):
     return bind, host.lower()
 
 
+
+def verify_ci_restart(root, revision):
+    """The immutable CI-only variant admits a fresh witnessed launch."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from haos_cold_restart_proof import BootChallenge, read_restart_signature
+
+    config = json.loads((STAGE / "ci-restart.json").read_text(encoding="ascii"))
+    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(config["public_key"]))
+    def observe():
+        return {"guard_revision": 2, "profile": "fictional-cold-restart", "files": inventory(root)}
+    boot = BootChallenge(revision, config["run"], observe())
+    print("fictional_ci_restart_challenge " + boot.message().hex(), flush=True)
+    response = read_restart_signature(sys.stdin.fileno(), deadline=boot._deadline)
+    if response is None:
+        raise ValueError("No current fictional authorization")
+    try:
+        boot.authorize(key, response, current_state=observe())
+    except InvalidSignature:
+        raise ValueError("Incorrect fictional authorization") from None
+    print("fictional_ci_restart_authorized", flush=True)
+
 def launch(volume, *, port=8788):
     revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
     bind, host = pc_listener(volume)
-    root = approved_profile(volume, revision)
+    is_ci_restart = (STAGE / "ci-restart.json").is_file() and not os.path.lexists(volume / RECEIPT)
+    root = volume / TRACK if is_ci_restart else approved_profile(volume, revision)
     sys.path.insert(0, str(STAGE / "app"))
     os.environ["LTM_CHANNEL"] = "beta"
     from server import acquire_lock, Server, VERSION as server_version
@@ -167,10 +190,19 @@ def launch(volume, *, port=8788):
 
     if server_version != VERSION:
         raise ValueError("Wrong staged Desktop version")
+    if is_ci_restart:
+        inspect(root, folder=True)
+        inspect(root / "app.lock")
+        sys.path.append(str(STAGE))
     lock = acquire_lock(root / "app.lock")
     if lock is None:
         raise ValueError("Fictional profile already open")
-    with closing(lock), closing(Store(root)) as store, Server((bind, port), store, access_host=host) as server:
+    with ExitStack() as lifetime:
+        lifetime.enter_context(closing(lock))
+        if is_ci_restart:
+            verify_ci_restart(root, revision)
+        store = lifetime.enter_context(closing(Store(root)))
+        server = lifetime.enter_context(Server((bind, port), store, access_host=host))
         server.update_checker.fetcher = lambda: []
         # No HA API, scheduled fetching or sharing worker. The opt-in F31
         # fixture uses its own journal, never this restored Beta profile.

@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -28,7 +29,15 @@ def git(*args):
     return subprocess.check_output(("git", *args), cwd=ROOT, timeout=40)
 
 
-def stage(commit, output, *, paired_connection=False, supervisor_offline=False):
+def stage(commit, output, *, paired_connection=False, supervisor_offline=False, ci_restart=None):
+    if ci_restart is not None:
+        run, public_key = ci_restart
+        if not (supervisor_offline and re.fullmatch(r"ci-[0-9]+", run)
+                and re.fullmatch(r"[a-f0-9]{64}", public_key)
+                and os.environ.get("GITHUB_ACTIONS") == "true"
+                and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                and os.environ.get("GITHUB_HEAD_REF") == "feature/ltm2-g41-fictional-pair-marker"):
+            raise ValueError("Restart authorization is limited to the isolated Supervisor CI fixture.")
     if supervisor_offline and not paired_connection:
         raise ValueError("Offline Supervisor mode requires the private paired fixture.")
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or git("rev-parse", commit).decode().strip() != commit:
@@ -79,6 +88,13 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False):
                 "schema:\n", "schema:\n  private_pc_browser: bool\n", 1)
         if supervisor_offline:
             (app / "supervisor-loopback-only").write_text("fictional CI fixture: no LAN listener\n", encoding="ascii")
+        if ci_restart is not None:
+            if re.search(r"^stdin:", config, re.M):
+                raise ValueError("Unexpected inherited stdin setting")
+            config += "\nstdin: true\n"
+            (app / "ci-restart.json").write_text(json.dumps({"run": run, "public_key": public_key}), encoding="ascii")
+            (app / "haos_cold_restart_proof.py").write_bytes(
+                git("show", commit + ":tests/integration/haos_cold_restart_proof.py"))
         (app / "config.yaml").write_text(config)
         (output / "repository.yaml").write_bytes(git("show", FROZEN + ":repository.yaml"))
         server = app / "app/server.py"
@@ -104,7 +120,8 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requireme
 COPY app ./distrikt/app
 ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
 """ if paired_connection else "") + (
-            "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + """
+            "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + (
+            "COPY ci-restart.json haos_cold_restart_proof.py ./\n" if ci_restart is not None else "") + """
 USER 10002:10002
 CMD ["/opt/distrikt/run.sh"]
 """)
@@ -138,6 +155,7 @@ if __name__ == "__main__":
                      help="Stage the local, provisioned, read-only peer check; never publish")
     cli.add_argument("--supervisor-offline", action="store_true",
                      help="Immutable loopback-only Desktop listener, for isolated Supervisor CI")
+    cli.add_argument("--ci-restart", nargs=2, metavar=("RUN", "PUBLIC_KEY"))
     opts = cli.parse_args()
     print(stage(opts.commit, opts.output, paired_connection=opts.paired_connection,
-                supervisor_offline=opts.supervisor_offline))
+                supervisor_offline=opts.supervisor_offline, ci_restart=opts.ci_restart))

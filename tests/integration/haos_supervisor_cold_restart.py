@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from haos_cold_restart_proof import DOMAIN
 import sys
 import tempfile
 from uuid import uuid4
@@ -14,7 +15,7 @@ from scripts.ltm2_fictional_pair_marker import open_pair_marker
 
 
 def main():
-    name, scratch, image, revision, run, inventory_file, prior_file = sys.argv[1:]
+    name, scratch, image, revision, run, inventory_file, prior_file, *native = sys.argv[1:]
     if (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT"),
             os.environ.get("GITHUB_HEAD_REF")) != ("true", "github-hosted", "feature/ltm2-g41-fictional-pair-marker"):
         return 64
@@ -25,7 +26,7 @@ def main():
     files = json.loads(Path(inventory_file).read_text())
     current = {"guard_revision": 2, "profile": "fictional-cold-restart", "files": files}
     prior = {**current, "guard_revision": 1, "files": json.loads(Path(prior_file).read_text())}
-    if prior["files"] == current["files"]:
+    if not native and prior["files"] == current["files"]:
         raise RuntimeError("The prior and current fictional snapshots must differ.")
     portal = {"state": {"revision": 1}, "profile": "fictional-cold-restart"}
     key = Ed25519PrivateKey.generate()
@@ -43,6 +44,21 @@ def main():
             ticket = str(uuid4())
             checkpoint("prepare", ticket, prior)
             checkpoint("finish", ticket, current)
+
+        if native:
+            key_path, challenge = native
+            boot = BootChallenge(revision, run, current)
+            raw = bytes.fromhex(challenge)
+            if not raw.startswith(DOMAIN):
+                raise ValueError("Wrong restart request domain")
+            boot.nonce = json.loads(raw[len(DOMAIN):])["nonce"]
+            if boot.message() != raw:
+                raise ValueError("The live challenge does not name the held stopped snapshot")
+            with witness() as marker:
+                marker.resume(current, portal)
+                signing_key = Ed25519PrivateKey.from_private_bytes(Path(key_path).read_bytes())
+                print(signing_key.sign(raw).hex(), flush=True)
+            return 0
 
         for snapshot, available, expected in (("current", True, (0, "verified stopped fictional profile\n")),
                                               ("current", False, (2, "")),

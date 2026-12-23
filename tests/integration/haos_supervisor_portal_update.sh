@@ -246,9 +246,22 @@ printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Loca
 # Continue in the same disposable Supervisor. Prove the exact Desktop package
 # update cannot open or change the legacy profile before approved rollback proof.
 
+# Make the temporary authorization key on the outer runner only. The
+# staged image receives the public half; neither app volume gets the key.
+restart_public="$(python3 - "$temp/restart-signing.key" <<'PYKEY'
+from pathlib import Path
+import sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+key = Ed25519PrivateKey.generate()
+with Path(sys.argv[1]).open("xb") as file:
+    file.write(key.private_bytes_raw())
+print(key.public_key().public_bytes_raw().hex())
+PYKEY
+)"
 desktop_stage="$(
   umask 022
   python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --supervisor-offline \
+    --ci-restart "ci-$GITHUB_RUN_ID" "$restart_public" \
     --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
 )/distrikt"
 [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
@@ -622,7 +635,7 @@ for fixture in haos_cold_restart_proof.py haos_supervisor_desktop_rollback.py; d
 done
 read_restart_inventory() {
   local snapshot=$1
-  [[ $snapshot == current || $snapshot == prior ]]
+  [[ $snapshot == current || $snapshot == prior || $snapshot == native ]]
   docker exec "$name" docker run --rm --network none --read-only --cap-drop ALL --user 10002:10002 \
     --security-opt no-new-privileges --entrypoint python3 \
     --mount "type=bind,src=$restart_work/tools,dst=/fixture-tools,readonly" \
@@ -639,3 +652,50 @@ PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_super
   "$temp/restart-inventory-current.json" "$temp/restart-inventory-prior.json"
 [[ $(desktop_digest) == "$upgraded_before_restart" ]]
 [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+
+# Finally exercise a new Supervisor start of the actual CI app. Sign only
+# the unmodified snapshot observed before this start, not a supplied hash.
+# The separate read-only worker above used its own distinguished snapshot.
+docker exec "$name" bash -euo pipefail -c '
+  cp -a -- "$1/distrikt-beta" "$2/native"
+' bash "$desktop_volume" "$restart_work"
+# Reuse the inventory reader with an exact additional allowlisted snapshot.
+read_restart_inventory native
+ha apps start "$app"
+restart_challenge() {
+  local candidate
+  for candidate in "app_$app" "addon_$app"; do
+    [[ $(docker exec "$name" docker inspect --format '{{.Image}} {{.State.Running}} {{.Config.OpenStdin}}' "$candidate" 2>/dev/null) == "$candidate_image true true" ]] || continue
+    challenge="$(docker exec "$name" docker logs "$candidate" 2>/dev/null |
+      sed -n 's/^fictional_ci_restart_challenge \([a-f0-9]\{1,1024\}\)$/\1/p' | tail -n 1)"
+    if [[ -n $challenge ]]; then nested_app=$candidate; return 0; fi
+  done
+  return 1
+}
+if ! wait_for 10 restart_challenge; then
+  echo 'No fresh restart challenge from the Supervisor-started test app.' >&2
+  report_app_startup
+  exit 1
+fi
+# Attach only to this proven nested, disposable app. Docker's signal proxy
+# stays off so a short attach cannot stop the Supervisor-managed process.
+# The signed frame is never passed in command arguments or written to disk.
+PYTHONPATH="$PWD:$PWD/tests/integration" python3 -P tests/integration/haos_supervisor_cold_restart.py \
+  "$name" "$restart_work" "$candidate_image" "$revision" "ci-$GITHUB_RUN_ID" \
+  "$temp/restart-inventory-native.json" "$temp/restart-inventory-prior.json" \
+  "$temp/restart-signing.key" "$challenge" |
+  {
+    set +e
+    timeout 4 docker exec -i "$name" docker attach --sig-proxy=false "$nested_app" >/dev/null
+    attach_result=$?
+    [[ $attach_result == 0 || $attach_result == 124 ]]
+  }
+if ! wait_for 15 desktop_ping; then
+  echo 'The Desktop app did not return after its fresh independently authorized Supervisor start.' >&2
+  report_app_startup
+  exit 1
+fi
+require_app_state 2.0.0-beta.1
+docker exec "$name" docker logs "$nested_app" 2>&1 | grep -Fxq 'fictional_ci_restart_authorized'
+docker exec "$name" bash -ec 'cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"' bash "$desktop_volume"
+echo 'Actual Supervisor restart succeeded using fresh independent authorization; the existing fictional login file was retained.'
