@@ -28,6 +28,8 @@ from .peer_listener import _validator
 from .peer_pairing import Binding, PairingRegistry
 from .reservations import Reservations, ClosingAckEvidence
 from .card_delivery import ProtectedCardDelivery
+from .targeted_sync import TargetedInboxMixin
+from .haos_targeted_reservation import decode_targeted_offer
 from .ib import IBChanges, OPS as IB_OPERATIONS
 from .access_policy import AccessPolicy
 from .domain_guard import _verified_scope, marked, require_domain
@@ -190,7 +192,7 @@ class _GuardedDomainAction:
         return self._result
 
 
-class SyntheticInbox:
+class SyntheticInbox(TargetedInboxMixin):
     """Exclusive B08 temporary fixture, not a configurable listener service.
 
     source is an explicitly trusted LOCAL synthetic evidence adapter. Its
@@ -198,7 +200,7 @@ class SyntheticInbox:
     original proof window. No source or proof is deserialized from a request.
     """
     def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls,
-                 synthetic_ib_enabled=False, fixture_marker=None, haos_fictional_slot=False):
+                 synthetic_ib_enabled=False, fixture_marker=None, haos_fictional_slot=False, trusted_recipient=None):
         self.path = Path(path)
         require(type(haos_fictional_slot) is bool
                 and os.name == "posix" and self.path.name == DB_NAME
@@ -220,6 +222,7 @@ class SyntheticInbox:
                     and self.path.parent.name.startswith("ltm-portal-b08-"))
         self._haos_fictional_slot = haos_fictional_slot
         self.registry, self.binding = registry,binding.checked()
+        self._init_targeted_intake(trusted_recipient)
         self.credential_id = uuid(credential_id)
         self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
         require(self.desktop_stream != self.portal_stream)
@@ -443,6 +446,7 @@ class SyntheticInbox:
                 message = parse_request(raw,endpoint=endpoint,binding=self.binding,
                     desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
                     desktop_committed=0 if endpoint.endswith("/hello") else state["watermark"],portal_high=portal_high)
+                self._check_incoming_context(db,message,source)
                 accepted = self._accepted_acks(db)
                 accepted_high = max(accepted,default=0)
                 if endpoint.endswith("/exchange"):
@@ -788,6 +792,8 @@ class SyntheticInbox:
         return result, checks
 
     def _api(self, db, accounts, source, *, material=False):
+        if self._trusted_recipient is not None:
+            return self._targeted_api(db,accounts,source)
         kwargs = dict(authority=source,stream_id=self.portal_stream,clock=self.clock)
         if self._synthetic_ib_enabled or db.execute("SELECT 1 FROM c65_projection_ib LIMIT 1").fetchone():
             return IBChanges(db,accounts,synthetic_ib_enabled=self._synthetic_ib_enabled,
@@ -802,6 +808,13 @@ class SyntheticInbox:
         Not returned by the wire listener. A synthetic test may transfer this
         proof out-of-band; it is not an independent production guard proof.
         """
+        return self._committed_receipt(request_raw,response_raw,connection=connection)
+
+    def committed_targeted_receipt(self, request_raw, response_raw, offer, *, connection):
+        require(callable(self._trusted_recipient) and type(offer) is bytes)
+        return self._committed_receipt(request_raw,response_raw,connection=connection,offer=offer)
+
+    def _committed_receipt(self, request_raw, response_raw, *, connection, offer=None):
         require(type(request_raw) is bytes and type(response_raw) is bytes)
         with _slot_lock(self.path.parent):
             self._live_transport(connection)
@@ -823,6 +836,19 @@ class SyntheticInbox:
                     require(db.execute("SELECT envelope_sha256,response FROM d21_requests WHERE request_id=?",
                         (request["request_id"],)).fetchone() == (_digest(request),response_raw))
                     batch,ack = request["body"]["batch"],response["result"]["ack"]
+                    if self._trusted_recipient is not None and any(
+                            event["event_type"] == "reservation.grant" for event in batch["events"]):
+                        require(offer is not None)
+                    if offer is not None:
+                        target,expected = decode_targeted_offer(offer)
+                        require(expected == batch and
+                                (target.desktop_id,target.installation_id,target.epoch_id)
+                                == self.binding.identity()[:3])
+                        recipient = db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
+                            FROM c64_reservation_recipients WHERE card_id=? AND generation=?""",
+                            (target.card_id,target.generation)).fetchone()
+                        require(recipient == (target.account_id,target.publisher_id,target.group_id,
+                                              target.authorization_revision))
                     prior = db.execute("SELECT batch_sha256,commit_id,ack FROM d21_batches WHERE first_sequence=? AND last_sequence=?",
                         (batch["from_sequence"],batch["to_sequence"])).fetchone()
                     require(prior == (_digest(batch),ack["commit_id"],_pack(ack)))
@@ -837,6 +863,8 @@ class SyntheticInbox:
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
                         request_sha256=_digest(request),response_sha256=_digest(response),
                         batch_sha256=_digest(batch),ack=ack,guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
+                    if offer is not None:
+                        witness["targeted_offer_sha256"] = hashlib.sha256(offer).hexdigest()
                     return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
                 finally:
                     db.rollback()

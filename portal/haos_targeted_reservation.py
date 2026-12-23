@@ -69,3 +69,58 @@ def decode_recipient_binding(raw):
     binding = TargetedReservationBinding(**{k:value[k] for k in _KEYS})
     require(encode_recipient_binding(binding) == raw)
     return binding
+
+
+_OFFER_KIND = "haos-beta-targeted-offer-1"
+_MAX_OFFER_BYTES = 8 * 1024 * 1024
+_EVENT_ORDER = ("reservation.freeze", "card.projection.upsert", "reservation.grant")
+_BATCH_IDENTITY = ("contract_version", "installation_id", "peer_id", "security_epoch_id", "stream_id")
+
+
+def _check_offer(binding, batch):
+    require(type(binding) is TargetedReservationBinding and type(batch) is dict
+            and batch.keys() == {*_BATCH_IDENTITY, "from_sequence", "to_sequence", "events"})
+    first, last = positive(batch["from_sequence"]), positive(batch["to_sequence"])
+    require(last == first + 2 and batch["contract_version"] == "2.0.0")
+    uuid(batch["stream_id"])
+    events = batch["events"]
+    require(type(events) is list and len(events) == len(_EVENT_ORDER))
+    for index, (event, name) in enumerate(zip(events, _EVENT_ORDER)):
+        require(type(event) is dict and event.get("event_type") == name
+                and positive(event.get("stream_sequence")) == first + index
+                and all(event.get(k) == batch[k] for k in _BATCH_IDENTITY)
+                and all(uuid(event.get(k)) == uuid(events[0].get(k)) for k in ("operation_id", "request_id")))
+    freeze, project, grant = [event.get("payload") for event in events]
+    require(type(freeze) is dict and type(project) is dict
+            and freeze.keys() == {"card_id","generation","handover_id","card_revision","paper_removed"}
+            and freeze["paper_removed"] is True and project.get("scope") == "digital_reservation")
+    binding.match_grant(grant, desktop_id=batch["installation_id"],
+                        installation_id=batch["peer_id"], epoch_id=batch["security_epoch_id"])
+    require(all(freeze[k] == grant[k] for k in freeze if k != "paper_removed")
+            and all(project.get(k) == grant[k] for k in _GRANT))
+
+
+def encode_targeted_offer(binding, batch):
+    """The recipient and the three committed events are one private message."""
+    import rfc8785
+
+    _check_offer(binding, batch)
+    raw = rfc8785.dumps({"kind":_OFFER_KIND, "recipient":json.loads(encode_recipient_binding(binding)),
+                         "batch":batch})
+    require(len(raw) <= _MAX_OFFER_BYTES)
+    return raw
+
+
+def decode_targeted_offer(raw):
+    """Check correlation only. Use existing D21 validation and witness before applying."""
+    require(type(raw) is bytes and 0 < len(raw) <= _MAX_OFFER_BYTES)
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    except RecursionError:
+        require(False)
+    require(type(value) is dict and value.keys() == {"kind", "recipient", "batch"}
+            and value["kind"] == _OFFER_KIND)
+    encoded = json.dumps(value["recipient"], sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    binding = decode_recipient_binding(encoded)
+    require(encode_targeted_offer(binding, value["batch"]) == raw)
+    return binding, value["batch"]

@@ -11,7 +11,7 @@ from store import Store
 CONTRACTS = Path(__file__).resolve().parents[1] / "shared/contracts/v1"
 
 
-def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None,
+def provision(store, cards, projected=(), *, identity=None, account_mappings=None, delivery=None, targeted=False,
               inbound=False, contract_version='1.0.0', reconciliation=False, ib_front=None,
               directory_groups=(), publisher_ids=None, ib_addresses=(), ib_entries=()):
     """Fictional provisioning only: real fixture loans + explicit account mapping."""
@@ -22,6 +22,10 @@ def provision(store, cards, projected=(), *, identity=None, account_mappings=Non
     if delivery is not None:
         store.db.executescript(D21_SCHEMA)
         store.db.execute("INSERT INTO main.d21_config VALUES(1,?,?)",delivery)
+    if targeted:
+        from desktop_outbox import TARGETED_SCHEMA
+        assert delivery is not None and contract_version == "2.0.0"
+        store.db.executescript(TARGETED_SCHEMA)
     if inbound:
         assert delivery is not None
         from desktop_inbox import D23_SCHEMA, D24_SCHEMA

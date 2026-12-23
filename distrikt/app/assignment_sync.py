@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 
 from desktop_outbox import (DesktopOutbox, SyntheticDeliveryEvidence, canonical, digest,
-                            delivery_config, delivery_high, elapsed, journal_batch, require)
+                            delivery_batch, delivery_config, delivery_high, elapsed, journal_batch, require, require_shared_range)
 
 if __package__:
     from .peer_binding import DesktopPeerStore
@@ -36,6 +36,7 @@ def read_synthetic_prefix(store, peer_store, connection, credential_id, *, limit
                  current["security_epoch_id"], current["contract_version"]) ==
                 (binding.desktop_id, binding.portal_id, binding.epoch_id, binding.contract_version))
         count = min(limit, current["stream_sequence"])
+        require_shared_range(outbox.db, 1, count)
         events = [json.loads(row[0]) for row in outbox.db.execute(
             "SELECT body FROM main.d20_events WHERE sequence<=? ORDER BY sequence", (count,))]
         require(len(events) == count and outbox.verify() == current)
@@ -49,7 +50,7 @@ def read_synthetic_prefix(store, peer_store, connection, credential_id, *, limit
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return batch
 
-def capture_synthetic_snapshot(store, peer_store, connection, credential_id):
+def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, targeted=None):
     """Out-of-band evidence for a synthetic integration fixture only.
 
     The caller receives a copy of the exact committed prefix and current
@@ -65,6 +66,11 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id):
         require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
                  current["contract_version"]) ==
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
+        if targeted is None:
+            require_shared_range(outbox.db, 1, current["stream_sequence"])
+        else:
+            # This explicit fixture proof covers a single complete targeted journal.
+            delivery_batch(outbox.db,current,1,current["stream_sequence"],targeted)
         events = [json.loads(row[0]) for row in outbox.db.execute(
             "SELECT body FROM main.d20_events ORDER BY sequence")]
         cards = [list(row) for row in outbox.db.execute(
@@ -101,6 +107,7 @@ class _SyntheticAttempt:
     window: object
     portal_stream: str
     witness_key: bytes
+    targeted: bytes | None
 
 
 def read_synthetic_batch(store,peer_store,connection,credential_id,*,limit=100):
@@ -121,8 +128,42 @@ def read_synthetic_batch(store,peer_store,connection,credential_id,*,limit=100):
     return batch
 
 
+def read_targeted_synthetic_offer(store, peer_store, connection, credential_id):
+    """Capture a single combined offer from the committed fixture journal.
+
+    As with read_synthetic_batch, this is only an export; the negotiated
+    sender must still obtain its separate independent version check and
+    verify Portal's durable receipt before marking anything delivered.
+    """
+    from desktop_outbox import targeted_offer
+
+    require(type(peer_store) is DesktopPeerStore)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    binding = peer_store.authorize_transport(connection, credential_id)
+    with outbox.lock:
+        require(outbox.active is None and not outbox.db.in_transaction)
+        current = outbox.verify()
+        require((current["installation_id"], current["peer_id"],
+                 current["security_epoch_id"], current["contract_version"])
+                == (binding.desktop_id, binding.portal_id, binding.epoch_id, binding.contract_version))
+        offer = targeted_offer(outbox.db, current, delivery_high(outbox.db)+1)
+        require(outbox.verify() == current)
+    require(peer_store.authorize_transport(connection, credential_id) == binding)
+    return offer
+
+
 def prepare_synthetic_exchange(store,peer_store,connection,credential_id,raw,*,witness_key):
     """Capture original local deadline and exact outbound bytes BEFORE send."""
+    return _prepare_exchange(store,peer_store,connection,credential_id,raw,witness_key=witness_key)
+
+
+def prepare_targeted_synthetic_exchange(store,peer_store,connection,credential_id,raw,offer,*,witness_key):
+    require(type(offer) is bytes)
+    return _prepare_exchange(store,peer_store,connection,credential_id,raw,witness_key=witness_key,targeted=offer)
+
+
+def _prepare_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None):
     require(type(peer_store) is DesktopPeerStore and type(raw) is bytes)
     wall,mono = time.time(),elapsed()
     start = peer_store.clock()
@@ -141,16 +182,23 @@ def prepare_synthetic_exchange(store,peer_store,connection,credential_id,raw,*,w
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         require(all(message[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version")))
         first,last = batch["from_sequence"],batch["to_sequence"]
-        require(batch == journal_batch(outbox.db,current,first,last))
+        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted)
+        require(batch == saved_batch)
         portal_stream,key_hash = delivery_config(outbox.db)
         require(type(witness_key) is bytes and len(witness_key) == 32
                 and hashlib.sha256(witness_key).hexdigest() == key_hash
                 and message["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0})
         high = delivery_high(outbox.db)
-        require(first == high+1 or outbox.db.execute("""SELECT 1 FROM main.d21_delivery
-            WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",(first,last,digest(batch))).fetchone() is not None)
+        if first == high+1:
+            if targeted is not None:
+                from desktop_outbox import targeted_offer
+                require(targeted == targeted_offer(outbox.db,current,first))
+        else:
+            require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
+                WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
+                (first,last,delivery_hash)).fetchone() is not None)
     peer_store.deadlines.check(window,peer_store.clock())
-    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key)
+    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted)
 
 
 def accept_synthetic_ack(attempt,response_raw,receipt):
@@ -181,9 +229,13 @@ def accept_synthetic_ack(attempt,response_raw,receipt):
     require(response["result"]["state"]["outbound"]["stream_id"] == attempt.portal_stream
             and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
             and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
-    require(witness.keys() == {"desktop_id","portal_id","epoch_id","contract_version","credential_id",
+    fields = {"desktop_id","portal_id","epoch_id","contract_version","credential_id",
             "desktop_pin","portal_pin","request_sha256","response_sha256","batch_sha256","ack",
             "guard_db_sha256","guard_revision"}
+    if attempt.targeted is not None:
+        fields.add("targeted_offer_sha256")
+        require(witness.get("targeted_offer_sha256") == hashlib.sha256(attempt.targeted).hexdigest())
+    require(witness.keys() == fields
             and (witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"],
                  witness["credential_id"],witness["desktop_pin"],witness["portal_pin"]) ==
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version,
@@ -194,7 +246,7 @@ def accept_synthetic_ack(attempt,response_raw,receipt):
             and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
     evidence = SyntheticDeliveryEvidence(attempt.request,response_raw,canonical(witness),signature,attempt.witness_key,
-                                         attempt.wall,attempt.mono,final_check)
+                                         attempt.wall,attempt.mono,final_check,attempt.targeted)
     with store.transaction():
         outbox.stage_delivery(evidence)
     final_check()

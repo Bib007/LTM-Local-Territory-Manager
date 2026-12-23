@@ -205,6 +205,7 @@ class SyntheticDeliveryEvidence:
     wall: float
     mono: float
     final_check: object
+    targeted: bytes | None = None
 
 
 def elapsed():
@@ -233,7 +234,29 @@ def delivery_high(db):
     return db.execute("SELECT coalesce(max(last_sequence),0) FROM main.d21_delivery").fetchone()[0]
 
 
-def journal_batch(db,current,first,last):
+TARGETED_SCHEMA = """CREATE TABLE main.d20_targeted_recipients (
+    first_sequence INTEGER PRIMARY KEY CHECK(first_sequence>0),
+    grant_sequence INTEGER NOT NULL UNIQUE CHECK(grant_sequence=first_sequence+2),
+    card_id TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation>0),
+    binding BLOB NOT NULL,
+    UNIQUE(card_id,generation)
+) STRICT;"""
+
+
+def targeted_enabled(db):
+    return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d20_targeted_recipients'").fetchone() is not None
+
+
+def require_shared_range(db, first, last):
+    # A legacy batch cannot be allowed to publish a targeted reservation
+    # without its binding, even if its freeze and grant fall in separate batches.
+    if targeted_enabled(db) and first <= last:
+        require(db.execute("""SELECT 1 FROM main.d20_targeted_recipients
+            WHERE first_sequence<=? AND grant_sequence>=? LIMIT 1""", (last, first)).fetchone() is None)
+
+
+def _journal_batch(db,current,first,last):
     require(type(first) is int and type(last) is int and 1 <= first <= last <= current["stream_sequence"]
             and last-first < 100)
     events = [json.loads(row[0]) for row in db.execute(
@@ -242,6 +265,52 @@ def journal_batch(db,current,first,last):
                 for seq,e in enumerate(events,first)))
     batch = {key:current[key] for key in ("contract_version","installation_id","peer_id","security_epoch_id","stream_id")}
     return dict(batch,from_sequence=first,to_sequence=last,events=events)
+
+
+
+def journal_batch(db,current,first,last):
+    require(type(first) is int and type(last) is int)
+    require_shared_range(db, first, last)
+    return _journal_batch(db,current,first,last)
+
+
+def _targeted_journal_offer(db,current,first,*,pending=False):
+    """Rebuild the exact historical offer, or insist it is still pending."""
+    from portal.haos_targeted_reservation import decode_recipient_binding, encode_targeted_offer
+
+    require(targeted_enabled(db) and type(first) is int)
+    if pending:
+        require(first == delivery_high(db)+1)
+    row = db.execute("""SELECT grant_sequence,card_id,generation,binding
+        FROM main.d20_targeted_recipients WHERE first_sequence=?""",(first,)).fetchone()
+    require(row is not None)
+    last, card, generation, raw = row
+    require(last == first+2)
+    recipient = decode_recipient_binding(raw)
+    require((card,generation) == (recipient.card_id,recipient.generation))
+    if pending:
+        card_state = db.execute("""SELECT ownership,card_revision,projection_revision FROM main.d20_cards
+            WHERE card_id=?""",(card,)).fetchone()
+        require(card_state is not None and tuple(card_state) ==
+                ("reserved",recipient.card_revision,recipient.projection_revision))
+    return encode_targeted_offer(recipient, _journal_batch(db,current,first,last))
+
+
+def targeted_offer(db,current,first):
+    return _targeted_journal_offer(db,current,first,pending=True)
+
+
+def delivery_batch(db,current,first,last,offer):
+    """Select the isolated targeted path without weakening the legacy reader."""
+    if offer is None:
+        batch = journal_batch(db,current,first,last)
+        return batch,digest(batch)
+    from portal.haos_targeted_reservation import decode_targeted_offer
+
+    require(type(offer) is bytes and offer == _targeted_journal_offer(db,current,first))
+    _,batch = decode_targeted_offer(offer)
+    require(batch["to_sequence"] == last)
+    return batch,hashlib.sha256(offer).hexdigest()
 
 
 def _delivery_ack(current,ack,last):
@@ -263,8 +332,11 @@ def verify_delivery(db,current):
         require(first == high+1 and type(witness) is str and len(witness) == 64
                 and all(c in "0123456789abcdef" for c in witness))
         ack = json.loads(raw)
-        require(canonical(ack).decode() == raw and commit_id == ack["commit_id"]
-                and digest(journal_batch(db,current,first,last)) == batch_hash)
+        require(canonical(ack).decode() == raw and commit_id == ack["commit_id"])
+        offer = (_targeted_journal_offer(db,current,first) if targeted_enabled(db)
+                 and db.execute("SELECT 1 FROM main.d20_targeted_recipients WHERE first_sequence=?",
+                                (first,)).fetchone() is not None else None)
+        require(delivery_batch(db,current,first,last,offer)[1] == batch_hash)
         _delivery_ack(current,ack,last)
         high = last
 
@@ -283,6 +355,10 @@ def verify_schema(db):
         if module == "main":
             expected.update(("d20_state","d20_events","d20_cards","d20_objects",
                              "d20_accounts","d20_commits"))
+            if targeted_enabled(db):
+                expected.add("d20_targeted_recipients")
+                sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name='d20_targeted_recipients'").fetchone()
+                require(sql is not None and tuple(sql) == (TARGETED_SCHEMA.rstrip(";").replace("main.d20_targeted_recipients", "d20_targeted_recipients"),))
             if has_delivery(db):
                 expected.update(("d21_delivery","d21_config"))
                 require(tuple(row[1] for row in db.execute("PRAGMA main.table_info(d21_config)")) ==
@@ -350,6 +426,11 @@ def registry_hash(db):
     if has_inbox(db):
         names += ("d23_inbox",)
     values = [rows(db,"main."+name) for name in names]
+    if targeted_enabled(db):
+        values.append(["targeted-reservations-1", *[
+            [first, last, card, generation, hashlib.sha256(raw).hexdigest()]
+            for first, last, card, generation, raw in rows(db, "main.d20_targeted_recipients")
+        ]])
     if has_inbox(db):
         from desktop_inbox import d24_enabled, D24_SCHEMA, ib_enabled
         if d24_enabled(db):
@@ -553,7 +634,7 @@ class DesktopOutbox:
                     if (ticket.phase == "persisting" and self.internal and database == "main"
                             and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits",
                                          "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin",
-                                         "d66_ib_entries", "d66_ib_scopes", "d66_ib_updates")):
+                                         "d66_ib_entries", "d66_ib_scopes", "d66_ib_updates", "d20_targeted_recipients")):
                         return ok
                     if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
                         return ok
@@ -595,6 +676,33 @@ class DesktopOutbox:
         self.external = observed
         self.last_verified = current
         return current
+
+    def targeted_delivery_status(self):
+        """Read only active reservations from the verified local Desktop journal."""
+        with self.lock:
+            self.assert_readable()
+            require(self.active is None and not self.db.in_transaction)
+            if not targeted_enabled(self.db) or not has_delivery(self.db):
+                return {}
+            from portal.haos_targeted_reservation import decode_recipient_binding
+
+            statuses = {}
+            for local_id,revision,projection,raw,received in self.db.execute("""
+                SELECT c.local_id,c.card_revision,c.projection_revision,r.binding,d.last_sequence IS NOT NULL
+                  FROM main.d20_targeted_recipients r
+                  JOIN main.d20_cards c ON c.card_id=r.card_id AND c.ownership='reserved'
+             LEFT JOIN main.d21_delivery d ON d.first_sequence=r.first_sequence
+                                          AND d.last_sequence=r.grant_sequence
+                 WHERE r.generation=(SELECT max(e.generation)
+                    FROM main.d20_targeted_recipients e WHERE e.card_id=r.card_id)
+                 ORDER BY r.first_sequence
+            """):
+                target = decode_recipient_binding(raw)
+                # A subsequent shared-pool reservation must not inherit the
+                # receipt from an older targeted generation of the same card.
+                if (revision,projection) == (target.card_revision,target.projection_revision):
+                    statuses[local_id] = "portal_received" if received else "awaiting_receipt"
+            return statuses
 
     def assert_readable(self):
         require(not self.poisoned)
@@ -671,6 +779,27 @@ class DesktopOutbox:
             ticket.assignment = (local_id, expected_revision, paper_removed,
                                  auth_revision, wall, mono)
             ticket._assignment_deadline()
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
+    def stage_targeted_assignment(self, store, candidate, *, expected_revision, paper_removed,
+                                  authorization_revision):
+        """Opt-in only. Bind the approved recipient within the existing freeze."""
+        from haos_card_offer import CardOfferCandidate
+        ticket = self.active
+        try:
+            require(store._desktop_outbox is self and store.db is self.db
+                    and type(candidate) is CardOfferCandidate and candidate.workspace_revision == store.revision
+                    and paper_removed is True and type(authorization_revision) is int
+                    and 0 < authorization_revision < 2**53 and targeted_enabled(self.db))
+            require(ticket is not None and ticket.previous["contract_version"] == "2.0.0")
+            require(self.db.execute("""SELECT publisher_id,account_id FROM main.d20_accounts
+                WHERE publisher_id=? AND account_id=?""", (candidate.publisher_id,candidate.account_id)).fetchone()
+                is not None)
+            self.stage_assignment(candidate.card_id, expected_revision=expected_revision, paper_removed=True)
+            ticket.targeted_recipient = (candidate, authorization_revision)
         except BaseException:
             if ticket is not None:
                 ticket.denied = True
@@ -798,6 +927,7 @@ class _Ticket:
         self.changes = {}
         self.retained = set()
         self.assignment = None
+        self.targeted_recipient = None
         self.reservation = None
         self.delivery = None
         self.inbound = None
@@ -1098,16 +1228,23 @@ class _Ticket:
                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
         ack_raw = canonical(ack).decode()
         first,last = batch["from_sequence"],batch["to_sequence"]
-        require(batch == journal_batch(self.db,current,first,last))
+        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted)
+        require(batch == saved_batch)
+        if proof.targeted is None:
+            require("targeted_offer_sha256" not in witness)
+        else:
+            require(witness.get("targeted_offer_sha256") == delivery_hash)
         _delivery_ack(current,ack,last)
         previous = self.db.execute("SELECT first_sequence,commit_id,batch_sha256,ack FROM main.d21_delivery WHERE last_sequence=?",
                                    (last,)).fetchone()
         if previous is not None:
-            require(tuple(previous) == (first,ack["commit_id"],digest(batch),ack_raw))
+            require(tuple(previous) == (first,ack["commit_id"],delivery_hash,ack_raw))
             return False
         require(first == delivery_high(self.db)+1)
+        if proof.targeted is not None:
+            require(proof.targeted == targeted_offer(self.db,current,first))
         self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
-            (last,first,ack["commit_id"],digest(batch),ack_raw,digest({"proof":witness,"signature":proof.signature})))
+            (last,first,ack["commit_id"],delivery_hash,ack_raw,digest({"proof":witness,"signature":proof.signature})))
         return True
 
     def _persist_assignment(self, current, *, assignment=None):
@@ -1176,7 +1313,20 @@ class _Ticket:
                 common.update(ib_entries=entries,ib_count=len(entries))
             self._append_event(current,"card.projection.upsert",
                 dict(common,scope="digital_reservation",generation=generation,handover_id=freeze["handover_id"]))
-            self._append_event(current,"reservation.grant",dict(binding,projection_revision=projection+1))
+            grant = dict(binding,projection_revision=projection+1)
+            self._append_event(current,"reservation.grant",grant)
+            if self.targeted_recipient is not None:
+                from portal.haos_targeted_reservation import TargetedReservationBinding, encode_recipient_binding
+
+                candidate, recipient_revision = self.targeted_recipient
+                require(candidate.card_id == local_id)
+                target = TargetedReservationBinding(current["installation_id"], current["peer_id"],
+                    current["security_epoch_id"], **grant, account_id=candidate.account_id,
+                    publisher_id=candidate.publisher_id, group_id=candidate.group_id,
+                    authorization_revision=recipient_revision)
+                last = current["stream_sequence"]
+                self.db.execute("INSERT INTO main.d20_targeted_recipients VALUES (?,?,?,?,?)",
+                                (last-2,last,card,generation,encode_recipient_binding(target)))
         else:
             require(type(auth_revision) is int and auth_revision > 0 and paper_removed is False
                     and len(loans) == 1 and old_loan is None and old_account is None)

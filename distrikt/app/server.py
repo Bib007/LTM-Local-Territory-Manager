@@ -155,6 +155,13 @@ class Server(ThreadingHTTPServer):
                 with self.accounts.authorized_session(profile_token) as user:
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
                     scoped['desk_cover']=cover_view(self.store,self.accounts,user)
+                    required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
+                    if (self.store._desktop_outbox is not None
+                            and not user['desk_only'] and required <= user['permissions']):
+                        statuses=self.store._desktop_outbox.targeted_delivery_status()
+                        visible={card['id'] for card in scoped.get('cards', [])}
+                        if statuses.keys() & visible:
+                            scoped['portal_card_delivery']={key:value for key,value in statuses.items() if key in visible}
                 return scoped
             from workflow_store import task_visible
             result['notes']=[note for note in result['notes'] if task_visible(note)]

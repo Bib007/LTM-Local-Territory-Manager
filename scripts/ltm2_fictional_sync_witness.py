@@ -27,12 +27,12 @@ class CommittedSource:
     """Original, immutable, local D20 commit witness; no DB/network callbacks."""
     @classmethod
     def capture(cls, *, store, desktop, connection, registry, binding, credential_id,
-                desktop_stream, portal_stream, accounts, ib_enabled=False):
+                desktop_stream, portal_stream, accounts, ib_enabled=False, targeted=None):
         """Capture a fixed proof from the existing Desktop store and live binding."""
         require(type(registry) is PairingRegistry and type(ib_enabled) is bool)
         start = registry.clock()
         window = registry.deadlines.capture(start, int(start) + 60)
-        snapshot = capture_synthetic_snapshot(store, desktop, connection, credential_id)
+        snapshot = capture_synthetic_snapshot(store, desktop, connection, credential_id,targeted=targeted)
         return cls(snapshot, window, registry=registry, binding=binding,
                    credential_id=credential_id, desktop_stream=desktop_stream,
                    portal_stream=portal_stream, accounts=accounts, ib_enabled=ib_enabled)

@@ -62,7 +62,7 @@ def digest(value):
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
         lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
-        self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_paired_v2_passkey_and_card_"))
+        self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_targeted_desktop", "test_d66_paired_v2_passkey_and_card_"))
         ib_updates = self._testMethodName.startswith(
             ("test_d66_c65_r2_", "test_d66_paired_v2_passkey_and_card_synthetic_ib_"))
         self.desktop_invite_fixture = self._testMethodName.startswith(
@@ -142,6 +142,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
                 inbound=lifecycle or self._testMethodName.startswith('test_d23_'),
                 contract_version=self.CONTRACT_VERSION,reconciliation=lifecycle,
+                targeted=self._testMethodName.startswith("test_d66_targeted_desktop"),
                 ib_front=static_pdf(b"BT /F1 14 Tf 30 40 Td (TEST-D66) Tj ET\n") if self.ib_enabled else None,
                 directory_groups=directory_groups,publisher_ids=publisher_ids,
                 ib_addresses=[(self.digital,self.ib_address,1,"TEST-D66 Address 1")] if ib_updates else (),
@@ -342,10 +343,125 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     with self.assertRaises(AccessDenied):
                         operation()
 
+    def test_d66_targeted_desktop_persists_recipient_and_blocks_legacy_export(self):
+        from haos_card_offer import CardOfferCandidate
+        from distrikt.app.assignment_sync import read_targeted_synthetic_offer
+        from portal.haos_peer_transport import _read
+        from time import monotonic
+        from portal.haos_targeted_reservation import (decode_recipient_binding, encode_targeted_offer,
+                                                       decode_targeted_offer)
+
+        account, publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?", (publisher,)).fetchone()
+        candidate = CardOfferCandidate(self.digital, account, publisher, group, self.store.revision)
+        with self.assertRaises((OutboxQuarantined,ValueError)), self.store.transaction():
+            self.store._desktop_outbox.stage_targeted_assignment(self.store, candidate,
+                expected_revision=1, paper_removed=False, authorization_revision=1)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM main.d20_targeted_recipients").fetchone()[0],0)
+        with self.store.transaction():
+            self.store._desktop_outbox.stage_targeted_assignment(self.store, candidate,
+                expected_revision=1, paper_removed=True, authorization_revision=1)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root, contract_version=self.CONTRACT_VERSION)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
+                                              (self.digital,)).fetchone()[0], "reserved")
+        first, last, raw = self.store.db.execute("""SELECT first_sequence,grant_sequence,binding
+            FROM main.d20_targeted_recipients""").fetchone()
+        self.assertEqual((first,last), (1,3))
+        recipient = decode_recipient_binding(raw)
+        self.assertEqual((recipient.account_id,recipient.publisher_id,recipient.group_id),
+                         (account,publisher,group))
+        message = read_targeted_synthetic_offer(self.store,self.desktop,self.client,self.credential)
+        self.client.sendall(message)
+        incoming = bytes(_read(self.server, len(message), monotonic()+2))
+        received, batch = decode_targeted_offer(incoming)
+        self.assertEqual(received, recipient)
+        self.assertEqual((batch["from_sequence"],batch["to_sequence"]), (first,last))
+        self.assertEqual([event["event_type"] for event in batch["events"]],
+                         ["reservation.freeze","card.projection.upsert","reservation.grant"])
+        with self.assertRaises((AccessDenied,ValueError)):
+            encode_targeted_offer(replace(received,generation=received.generation+1),batch)
+        changed = copy.deepcopy(batch)
+        changed["events"][1]["payload"]["card_id"] = uid()
+        with self.assertRaises(AccessDenied):
+            encode_targeted_offer(received,changed)
+        self.assertEqual(read_targeted_synthetic_offer(self.store,self.desktop,self.client,self.credential),message)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),0)
+        for limit in (1,3):
+            with self.assertRaises((OutboxQuarantined,ValueError)):
+                read_synthetic_batch(self.store,self.desktop,self.client,self.credential,limit=limit)
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            self.witness()  # A legacy proof snapshot cannot drop the recipient.
+        outbox = self.store._desktop_outbox
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            d20_guard.journal_batch(outbox.db,outbox.verify(),3,3)
+
+        from server import Server
+        with Server(("127.0.0.1",0),self.store) as desktop_ui:
+            self.assertNotIn("portal_card_delivery",desktop_ui.app_state())
+            accounts = desktop_ui.accounts
+            accounts.bootstrap("TEST Admin","TEST-Password-12345")
+            admin = accounts.login("TEST Admin","TEST-Password-12345","test-admin")
+            role = accounts.save_role(admin,"TEST Reader",["cards.view","loans.view"])
+            accounts.save_user(admin,"TEST Reader",[role],password="TEST-Password-54321")
+            reader = accounts.login("TEST Reader","TEST-Password-54321","test-reader")
+            self.assertEqual(desktop_ui.app_state(admin)["portal_card_delivery"],
+                             {self.digital:"awaiting_receipt"})
+            self.assertNotIn("portal_card_delivery",desktop_ui.app_state(reader))
+
+        from distrikt.app.assignment_sync import (accept_synthetic_ack,
+            prepare_synthetic_exchange, prepare_targeted_synthetic_exchange)
+        from portal.targeted_card_delivery import verified_reservation_recipient
+
+        source = CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+            registry=self.registry,binding=self.binding,credential_id=self.credential,
+            desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+            ib_enabled=self.ib_enabled,targeted=message)
+        ids = dict(desktop_id=self.binding.desktop_id,installation_id=self.binding.portal_id,
+                   epoch_id=self.binding.epoch_id)
+        target = verified_reservation_recipient(recipient,grant=batch["events"][-1]["payload"],
+                                                freshness=source.freshness,**ids)
+        self.inbox = SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,
+            self.pstream,witness_key=self.witness_key,tls=self.tls,
+            synthetic_ib_enabled=self.ib_enabled,trusted_recipient=lambda *_: target)
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        request = _pack(self.exchange(source,1,3))
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,request,
+                                       witness_key=self.witness_key)
+        attempt = prepare_targeted_synthetic_exchange(self.store,self.desktop,self.client,self.credential,
+                                                       request,message,witness_key=self.witness_key)
+        reply = self.inbox.receive_targeted(request,incoming,connection=self.server,source=source)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),0)  # Lost response is not a delivery.
+        self.assertEqual(self.inbox.receive_targeted(request,incoming,connection=self.server,source=source),reply)
+        with self.assertRaises(AccessDenied):
+            self.inbox.committed_receipt(request,reply,connection=self.server)
+        wrong = encode_targeted_offer(replace(recipient,account_id=uid()),batch)
+        with self.assertRaises(AccessDenied):
+            self.inbox.committed_targeted_receipt(request,reply,wrong,connection=self.server)
+        receipt = self.inbox.committed_targeted_receipt(request,reply,incoming,connection=self.server)
+        self.assertEqual(receipt["proof"]["targeted_offer_sha256"],hashlib.sha256(message).hexdigest())
+        self.server.sendall(reply)
+        response = self.read_exact(self.client,len(reply))
+        ack = accept_synthetic_ack(attempt,response,receipt)
+        self.assertEqual(ack["contiguous_sequence"],3)
+        self.assertEqual(accept_synthetic_ack(attempt,response,receipt),ack)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),3)
+        with Server(("127.0.0.1",0),self.store) as desktop_ui:
+            admin = desktop_ui.accounts.login("TEST Admin","TEST-Password-12345","test-reopened")
+            self.assertEqual(desktop_ui.app_state(admin)["portal_card_delivery"],
+                             {self.digital:"portal_received"})
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM main.d21_delivery").fetchone()[0],1)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
+                                              (self.digital,)).fetchone()[0],"reserved")
+
     def test_d66_c65_targeted_card_requires_exact_recipient_before_list_and_claim(self):
         from portal.haos_targeted_reservation import (TargetedReservationBinding,
-            encode_recipient_binding, decode_recipient_binding)
-        from portal.targeted_card_delivery import TargetedRecipientChecks, verified_reservation_recipient
+            encode_recipient_binding, decode_recipient_binding, encode_targeted_offer)
+        from portal.targeted_card_delivery import verified_reservation_recipient
 
         self.stage(self.digital, digital=True)
         source = self.witness()
@@ -380,50 +496,60 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         target = verified_reservation_recipient(decode_recipient_binding(from_peer), grant=binding,
                                                 freshness=source.freshness, **ids)
         states = [None]
-        class TargetedFixture(TargetedRecipientChecks, IBChanges):
-            pass
+        def new_receiver():
+            return SyntheticInbox(self.path,self.registry,self.binding,self.credential,
+                self.dstream,self.pstream,witness_key=self.witness_key,tls=self.tls,
+                synthetic_ib_enabled=True, trusted_recipient=lambda *_: states[0])
 
-        def compose(db, accounts, witness, *, material=False):
-            return TargetedFixture(db, accounts, authority=witness, stream_id=self.pstream,
-                clock=self.inbox.clock, synthetic_ib_enabled=True, authoritative_snapshots=True,
-                recipient_for=lambda *_: states[0])
-
-        with patch.object(self.inbox, "_api", side_effect=compose):
-            original = self.snapshot_portal()
-            with self.assertRaises(AccessDenied):
-                self.deliver(source, self.exchange(source, 1, 3))
-            self.assertEqual(self.snapshot_portal(), original)
-            states[0] = target
-            self.deliver(source, self.exchange(source, 1, 3), adopt=True)
+        self.inbox = new_receiver()
+        original = self.snapshot_portal()
+        exchange = self.exchange(source, 1, 3)
+        request = _pack(exchange)
+        offer = encode_targeted_offer(frame,exchange["body"]["batch"])
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive(request,endpoint=exchange["endpoint"],connection=self.server,source=source)
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive_targeted(request,offer,connection=self.server,source=source)
+        self.assertEqual(self.snapshot_portal(), original)
+        states[0] = target
+        changed = encode_targeted_offer(replace(frame,account_id=uid()),exchange["body"]["batch"])
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive_targeted(request,changed,connection=self.server,source=source)
+        self.client.sendall(offer)
+        wire = bytes(_read(self.server, len(offer), monotonic()+2))
+        ack = self.inbox.receive_targeted(request,wire,connection=self.server,source=source)
+        self.assertEqual(_load(ack)["result"]["ack"]["contiguous_sequence"],3)
+        self.inbox = new_receiver()
+        self.assertEqual(self.inbox.receive_targeted(request,wire,connection=self.server,source=source),ack)
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive_targeted(request,changed,connection=self.server,source=source)
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
                 FROM c64_reservation_recipients""").fetchall(), [(account,publisher,group,1)])
-        self.inbox = self.new_inbox()
-        with patch.object(self.inbox, "_api", side_effect=compose):
-            for invalid in (None, replace(target, generation=target.generation+1),
-                            replace(target, handover_id=uid()), replace(target, group_id=uid()),
-                            replace(target, authorization_revision=2),
-                            replace(target, freshness=replace(source.freshness, expires_at=self.inbox.clock()))):
-                states[0] = invalid
-                self.assertEqual(self.domain(source, "available"), {"cards":[]})
-                with self.assertRaises(AccessDenied):
-                    self.domain(source, "claim", evidence=self.claim_evidence(source,data))
-            other_account, other_publisher = self.accounts[1]
-            with closing(sqlite3.connect(self.path)) as db:
-                other_group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
-                                          (other_publisher,)).fetchone()
-            states[0] = replace(target, account_id=other_account, publisher_id=other_publisher,
-                               group_id=other_group)
-            self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
-            states[0] = target
-            self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
-            with self.assertRaises(AccessDenied):
-                self.domain(source, "claim", index=1, evidence=self.claim_evidence(source,data))
-            self.assertEqual(len(self.domain(source, "available")["cards"]), 1)
-            evidence = self.claim_evidence(source,data)
-            claimed = self.domain(source, "claim", evidence=evidence)
-            self.assertEqual(self.domain(source, "claim", evidence=evidence), claimed)
+        for invalid in (None, replace(target, generation=target.generation+1),
+                        replace(target, handover_id=uid()), replace(target, group_id=uid()),
+                        replace(target, authorization_revision=2),
+                        replace(target, freshness=replace(source.freshness, expires_at=self.inbox.clock()))):
+            states[0] = invalid
             self.assertEqual(self.domain(source, "available"), {"cards":[]})
+            with self.assertRaises(AccessDenied):
+                self.domain(source, "claim", evidence=self.claim_evidence(source,data))
+        other_account, other_publisher = self.accounts[1]
+        with closing(sqlite3.connect(self.path)) as db:
+            other_group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                      (other_publisher,)).fetchone()
+        states[0] = replace(target, account_id=other_account, publisher_id=other_publisher,
+                           group_id=other_group)
+        self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
+        states[0] = target
+        self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
+        with self.assertRaises(AccessDenied):
+            self.domain(source, "claim", index=1, evidence=self.claim_evidence(source,data))
+        self.assertEqual(len(self.domain(source, "available")["cards"]), 1)
+        evidence = self.claim_evidence(source,data)
+        claimed = self.domain(source, "claim", evidence=evidence)
+        self.assertEqual(self.domain(source, "claim", evidence=evidence), claimed)
+        self.assertEqual(self.domain(source, "available"), {"cards":[]})
 
     def test_first_sync_physical_update_freeze_projection_grant_and_exclusive_claim(self):
         self.stage(self.physical)
