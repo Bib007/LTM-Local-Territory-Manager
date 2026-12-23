@@ -510,7 +510,18 @@ desktop_copy="$name-desktop:rehearsal"
 docker exec "$name" docker image tag "$portal_image" "$portal_copy"
 docker exec "$name" docker image tag "$desktop_image" "$desktop_copy"
 timeout 180 docker exec "$name" docker image save "$portal_copy" "$desktop_copy" | timeout 180 docker image load
-[[ $(docker image inspect --format '{{.Id}}' "$portal_copy") == "$portal_image" ]]
-[[ $(docker image inspect --format '{{.Id}}' "$desktop_copy") == "$desktop_image" ]]
+verify_image_copy() {
+  local role=$1 copied=$2 expected=$3 loaded label
+  loaded="$(docker image inspect --format '{{.Id}}' "$copied")"
+  label="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$copied")"
+  printf '%s image: Supervisor=%s local=%s source=%s\n' "$role" "$expected" "$loaded" "$label"
+  if [[ $loaded != "$expected" || $label != "$revision" ]]; then
+    echo "The $role copy does not have the exact expected image ID and source label." >&2
+    return 1
+  fi
+}
+verify_image_copy Portal "$portal_copy" "$portal_image"
+verify_image_copy Desktop "$desktop_copy" "$desktop_image"
+printf 'Running the independently witnessed card round trip on the two verified local copies.\n'
 bash tests/integration/haos_installed_pair_roundtrip.sh "$portal_copy" "$desktop_copy" existing-channel
 echo 'The exact two Supervisor-installed image IDs passed the independently witnessed card round trip on a separate, internal network.'
