@@ -95,6 +95,11 @@ def send_committed_reviewed_card(connection, *, peers, credential_id, witness_ke
 
 
 def deliver_pending_reviewed_card(*, deadline):
+    """Send from the configured HAOS add-on address only."""
+    return _run_pending_exchange(send_committed_reviewed_card,deadline=deadline)
+
+
+def _run_pending_exchange(exchange, *, deadline):
     """Use only the configured add-on link, with a bounded relay budget."""
     import socket
     from concurrent.futures import ThreadPoolExecutor
@@ -124,7 +129,6 @@ def deliver_pending_reviewed_card(*, deadline):
                                 byte_budget=4*MAX_SYNC+512*1024)
             with peers.open_transport(current,**_paths(DESKTOP/"desktop-peer")) as link:
                 require(peers.authorize_transport(link,current) == initial)
-                result = send_committed_reviewed_card(link,peers=peers,credential_id=current,
-                                                      witness_key=key,deadline=deadline)
+                result = exchange(link,peers=peers,credential_id=current,witness_key=key,deadline=deadline)
             relay.result(timeout=max(.1,deadline-monotonic()))
     return result

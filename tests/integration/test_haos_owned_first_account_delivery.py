@@ -212,9 +212,10 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                                                fixture_marker=marker.participant("desktop"))) as reopened:
                         self.assertEqual(reopened._desktop_outbox.verify(), snapshot)
                         self.assertIsNone(reopened.active_loan(card))
-                        with paired_fixture_link(binding, credential, **material) as (peers, _, client, _):
-                            poll = prepare_portal_poll(reopened,peers,client,credential,request,witness_key=key)
-                            self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
+                        if not normal_front:
+                            with paired_fixture_link(binding, credential, **material) as (peers, _, client, _):
+                                poll = prepare_portal_poll(reopened,peers,client,credential,request,witness_key=key)
+                                self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
                         self.assertEqual(reopened._desktop_outbox.verify(),snapshot)
                         self.assertEqual(reopened.db.execute(
                             "SELECT count(DISTINCT local_loan_id),count(completion_id) FROM d23_inbox"
@@ -448,11 +449,70 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
             with self.assertRaises(AccessDenied):
                 poll_addressed_card_return(request,offer,**dict(kwargs,
                     read_live_scope=lambda:replace(scope,enabled=False),deadline=monotonic()+3))
-            raw, receipt = poll_addressed_card_return(request,offer,**kwargs,deadline=monotonic()+3)
-            # Lose the first response before Desktop adoption. The exact retry
-            # recovers the original guarded result without another Portal write.
-            self.assertEqual(poll_addressed_card_return(request,offer,**kwargs,deadline=monotonic()+3),
-                             (raw,receipt))
+            if normal_front:
+                from distrikt.app.haos_reviewed_card_return import _exchange_return
+                from portal.haos_card_delivery_transport import _receive_reviewed_card_frames
+                from portal.haos_card_journal import _negotiate_portal_card_journal
+                from portal.haos_card_startup import _REVIEWED_RETURN, _REQUEST
+                from portal.haos_peer_transport import _read
+                from scripts.ltm2_fictional_pair_marker import _negotiate_pointers
+                from contextlib import contextmanager
+
+                rounds = []
+                desktop_channel = BetaDataVersion(channel.origin,"desktop","d"*43,channel="cards")
+
+                def authorize():
+                    desktop.authorize_transport(client,credential)
+                    return binding
+
+                def compare(deadline):
+                    m = _negotiate_pointers(desktop_channel,client,authorize=authorize,
+                        local_journal=store._desktop_outbox.verify,deadline=deadline)
+                    store._desktop_outbox._fixture_marker = m.participant("desktop")
+                    rounds.append(m)
+                    return m
+
+                @contextmanager
+                def matched(selected):
+                    self.assertEqual(selected.account_id,scope.account_id)
+                    yield SimpleNamespace(current=lambda:scope,before_receipt=lambda:None)
+
+                def receive(deadline):
+                    self.assertEqual(_read(server,len(_REQUEST),deadline),_REVIEWED_RETURN)
+                    _negotiate_portal_card_journal(server,registry=registry,binding=binding,
+                        credential_id=credential,tls=tls,deadline=deadline)
+                    _receive_reviewed_card_frames(server,registry=registry,binding=binding,
+                        credential_id=credential,tls=tls,witness_key=key,deadline=deadline,
+                        pin_scope=matched,terminal_return=True)
+
+                def exchange(pool):
+                    deadline = monotonic()+5
+                    worker = pool.submit(receive,deadline)
+                    try:
+                        client.sendall(_REVIEWED_RETURN)
+                        compare(deadline)
+                        return _exchange_return(store,peers=desktop,connection=client,credential_id=credential,
+                            authorize=authorize,compare_versions=lambda:compare(deadline),
+                            witness_key=key,deadline=deadline)
+                    finally:
+                        worker.result(timeout=5)
+
+                with (patch("portal.haos_targeted_intake._negotiate_portal_card_journal",
+                            new=_negotiate_portal_card_journal),ThreadPoolExecutor(max_workers=1) as pool):
+                    ack = exchange(pool)
+                    saved = store._desktop_outbox.verify()
+                    self.assertEqual(exchange(pool),ack)
+                    self.assertEqual(store._desktop_outbox.verify(),saved)
+                raw = receipt = None
+                desktop_marker = PairMarker(marker._send,writer_role="desktop")
+                desktop_marker.resume_observed_pointers(rounds[-1]._pair)
+                store._desktop_outbox._fixture_marker = desktop_marker.participant("desktop")
+            else:
+                raw, receipt = poll_addressed_card_return(request,offer,**kwargs,deadline=monotonic()+3)
+                # Lose the first response before Desktop adoption. The exact retry
+                # recovers the original guarded result without another Portal write.
+                self.assertEqual(poll_addressed_card_return(request,offer,**kwargs,deadline=monotonic()+3),
+                                 (raw,receipt))
         with view._db() as db:
             returned = [_pack(json.loads(raw)) for (raw,) in db.execute(
                 "SELECT envelope FROM c64_outbox ORDER BY event_id")]
@@ -461,10 +521,11 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
             self.assertEqual(len(completed),1)
             self.assertIs(completed[0]["complete"],True)
             self.assertTrue(completed[0]["completion_date"])
-        desktop_marker = PairMarker(marker._send, writer_role="desktop")
-        desktop_marker.resume_observed_pointers(normal_marker._pair)
-        store._desktop_outbox._fixture_marker = desktop_marker.participant("desktop")
-        ack = adopt_portal_poll(poll,raw,receipt)
+        if not normal_front:
+            desktop_marker = PairMarker(marker._send, writer_role="desktop")
+            desktop_marker.resume_observed_pointers(normal_marker._pair)
+            store._desktop_outbox._fixture_marker = desktop_marker.participant("desktop")
+            ack = adopt_portal_poll(poll,raw,receipt)
         self.assertEqual(ack["contiguous_sequence"],2)
         self.assertIsNone(store.active_loan(card))
         rows = store.db.execute("SELECT local_loan_id,completion_id FROM d23_inbox ORDER BY sequence").fetchall()

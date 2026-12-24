@@ -65,7 +65,8 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
 
 
 def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
-                      owned_card_profile=False, pending_owned_card=False):
+                      owned_card_profile=False, pending_owned_card=False, terminal_return=False):
+    require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     binding = peer_store.authorize_transport(connection, credential_id)
@@ -110,6 +111,16 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
         owned = None
         if owned_card_profile:
             from datetime import datetime, timezone
+            if terminal_return:
+                require(len(inbound) <= 2)
+                for seq,raw,_ in inbound:
+                    saved = json.loads(raw)
+                    require(seq in (1,2) and saved["event_type"] == ("digital.claim","digital.return")[seq-1]
+                            and (saved["payload"]["card_id"],saved["payload"]["generation"])
+                                == (recipient.card_id,recipient.generation))
+                # This exchange proves only the outbound prefix. Never send
+                # imported Portal loan or completion records back to Portal.
+                inbound = []
 
             event = events[0]
             body = event["payload"]

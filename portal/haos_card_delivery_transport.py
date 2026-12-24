@@ -58,12 +58,12 @@ def receive_reviewed_card_frames(link, *, runtime, registry, binding, credential
 
 
 def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls, witness_key,
-                                  deadline, pin_scope):
-    """Read one offer, perform guarded intake, then publish the exact proof."""
+                                  deadline, pin_scope, terminal_return=False):
+    """Read one addressed offer; release only its matching committed receipt."""
     from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
     from .haos_targeted_reservation import decode_targeted_offer
 
-    require(callable(pin_scope) and monotonic() < deadline)
+    require(callable(pin_scope) and type(terminal_return) is bool and monotonic() < deadline)
     require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
                 credential_id=credential_id),binding=binding) == credential_id)
     offer = _frame(link,b"T",MAX_SYNC,deadline)
@@ -74,12 +74,25 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
     with pin_scope(target) as scope:
         initial = scope.current()
         witnessed_card_revision = read_card_account_revision(link,registry=registry,binding=binding,
-            credential_id=credential_id,tls=tls,scope=initial)
+            credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4 if terminal_return else 1)
         require(witnessed_card_revision == target.authorization_revision and scope.current() == initial)
         _frame(link,b"A",1,deadline,b"1")
-        response, proof = receive_reviewed_card(request,offer,snapshot,registry=registry,binding=binding,
-            credential_id=credential_id,tls=tls,connection=link,witness_key=witness_key,
-            witnessed_card_revision=witnessed_card_revision,read_live_scope=scope.current,deadline=deadline)
+        common = dict(registry=registry,binding=binding,credential_id=credential_id,tls=tls,
+            connection=link,witness_key=witness_key,witnessed_card_revision=witnessed_card_revision,
+            read_live_scope=scope.current,deadline=deadline)
+        if terminal_return:
+            from .haos_card_provision import read_card_slot
+            from .haos_card_source import ReviewedCardSource
+            from .haos_targeted_intake import poll_addressed_card_return
+
+            slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
+            source = ReviewedCardSource.from_offer(snapshot,offer,registry=registry,binding=binding,
+                credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=witnessed_card_revision)
+            response, proof = poll_addressed_card_return(request,offer,source=source,
+                desktop_state=source.snapshot["state"],delivered_account=source.snapshot["directory_delivery_commit"],
+                **common)
+        else:
+            response, proof = receive_reviewed_card(request,offer,snapshot,**common)
         _frame(link,b"E",MAX_SYNC,deadline,response)
         _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,
                                        tls=tls,deadline=deadline)
@@ -90,6 +103,17 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
         require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
                     credential_id=credential_id),binding=binding) == credential_id)
         _frame(link,b"R",16384,deadline,_pack(proof))
+
+
+def receive_reviewed_return_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
+                                   deadline):
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_reviewed_card_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_reviewed_card_frames(link,registry=registry,binding=binding,credential_id=credential_id,
+        tls=tls,witness_key=witness_key,deadline=deadline,terminal_return=True,
+        pin_scope=lambda target:pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
 
 
 def send_first_account_frames(link, *, evidence, request, compare_versions, authorize, deadline,
