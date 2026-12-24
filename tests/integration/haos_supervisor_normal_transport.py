@@ -89,6 +89,8 @@ class NormalInstalledTransport(InstalledOwnedPair):
                     rb"(?m)^(?:LTM-DESKTOP-CI (invitation-preview|invitation-receipt|publisher-access) unexpected-result|"
                     rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected))$",stderr)):
                 kind = next(value.decode("ascii") for value in step.groups() if value is not None)
+            elif b"Invitation handoff unavailable" in stderr:
+                kind = "InvitationHandoffUnavailable"
             elif b"Lageret findes allerede." in stderr:
                 kind = "ExistingStore"
             else:
@@ -519,17 +521,22 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
         raise ValueError("The normal Desktop operator did not select the fictional roster and card")
 
     def operator(action,publisher,**fields):
+        if action not in ("statistics-review","statistics","group","proposal-review","invite","ib-review"):
+            raise ValueError("Unexpected normal Desktop browser operation")
+        transport.checkpoint = "normal-operator-" + action
         packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
         raw=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
                               data=json.dumps(packet).encode(),timeout=60)
         return json.loads(raw.stdout)
 
     def invitation():
+        transport.checkpoint = "normal-portal-list-invitations"
         accounts = json.loads(transport.command(PORT,"python3","-m","portal.haos_invitation_handoff",
                                                 "--pending").stdout)
         if (type(accounts) is not list or len(accounts) != 1
                 or not re.fullmatch(r"[a-f0-9-]{36}",accounts[0])):
             raise ValueError("Expected one private normal Portal invitation")
+        transport.checkpoint = "normal-portal-take-invitation"
         return json.loads(transport.command(PORT,"python3","-m","portal.haos_invitation_handoff",
                                             "--take",accounts[0]).stdout)
 
@@ -538,6 +545,7 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
     from portal.content_profile import canonical
     approval = canonical(review)
     for role in (DESK,PORT):
+        transport.checkpoint = "normal-statistics-review-input-" + role
         transport._save_setup_input(role,"directory-statistics-review.json",approval)
     operator("statistics",chosen["staff"])
     from haos_normal_browser_journey import exercise_normal_staff_views
@@ -548,6 +556,7 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
     handoff=invitation()
 
     def issue(card_number):
+        transport.checkpoint = "normal-operator-issue-card"
         if card_number != number:
             raise ValueError("Wrong test card")
         packet = dict(action="issue", administrator=administrator,card=chosen["card"],publisher=chosen["publisher"])
@@ -556,6 +565,7 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
         return json.loads(result.stdout)["status"]
 
     def last_receipt(card_number):
+        transport.checkpoint = "normal-read-return-receipt"
         if card_number != number:
             raise ValueError("Wrong receipt card")
         until = monotonic()+20
