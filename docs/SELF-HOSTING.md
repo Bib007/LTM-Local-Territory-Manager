@@ -2,6 +2,8 @@
 
 Denne vejledning gælder Python-/serverpakkerne. Hvis en udgivelse tilbyder [DMG eller Setup.exe](NATIVE-INSTALLERS.md) til lokal brug på Mac eller Windows, følger Python med. ZIP-pakker og Linux kræver Python 3.9 eller nyere med sqlite3.
 
+> **LTM 2.0 (beta):** Brug Python 3.10 eller nyere med SQLite ved manuel installation. Home Assistant-pakken leverer selv Python.
+
 ## Hent og start
 
 Hent pakken til din platform fra [seneste Stable-udgivelse](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest), og pak hele ZIP-filen ud. Installér Home Assistant-versionen fra [repositoryet i Home Assistant](INSTALL.md#installation-fra-repository).

@@ -661,7 +661,13 @@ def acquire_lock(path):
         return stream
     except OSError:stream.close();return None
 
+def require_supported_python():
+    if sys.version_info < (3, 10):
+        raise RuntimeError('LTM 2.0 requires Python 3.10 or newer / kræver Python 3.10 eller nyere.')
+
+
 def main(argv=None):
+    require_supported_python()
     previous=os.environ.get('LTM_CHANNEL')
     if '-beta.' in VERSION:os.environ['LTM_CHANNEL']='beta'
     try:return _main(argv)

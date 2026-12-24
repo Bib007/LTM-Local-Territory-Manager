@@ -2,6 +2,8 @@
 
 Download the package for your platform from the [latest Stable release](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest) and extract the complete ZIP. The Python packages require Python 3.9 or newer with SQLite. If the release offers a [DMG or Setup.exe](NATIVE-INSTALLERS.md) for your Mac or Windows PC, that installer includes Python.
 
+> **LTM 2.0 (beta):** Manual installations require Python 3.10 or later with SQLite. The Home Assistant package supplies its own Python runtime.
+
 ## New installation
 
 Open the launcher in the **Distrikt** folder of the extracted app or server package.
