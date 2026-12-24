@@ -390,16 +390,20 @@ if packet["action"]=="prepare":
     expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-card")
     expect(packet["bootstrap"] in ("ci-fictional-beta10-only","ci-fictional-candidate-only"),
            "fictional-bootstrap-only")
+    stage("prepare-entered")
     expect(call("/api/login",{"password":packet["bootstrap"]}).get("ok") is True,"initial-login")
+    stage("bootstrap-login")
     csrf=csrf_token()
     expect(call("/api/profiles/activate",{"confirmation":"AKTIVÉR PROFILER","name":name,
                  "password":packet["administrator"]}).get("ok") is True,"profile-activation")
     expect(login().get("ok") is True,"profile-login")
     csrf=csrf_token()
+    stage("profiles-active")
     change("portal.setup.enable",{})
     change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
     publisher=change("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
     staff=change("publisher.save",{"name":"TEST-HAOS Leder","group":"TEST-NORD","group_role":"overseer"})["id"]
+    stage("publishers-saved")
     card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS normal card",
                  "kind":"By","temporary":False,
                  "addresses":[{"road":"TEST-HAOS Vej","numbers":"1","count":1,"type":"Hus"}]})["id"]
@@ -475,7 +479,41 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
                   number=number)
     transport.checkpoint = "normal-desktop-operator-setup"
     result = transport.command(DESK, "python3", "-c", _DESKTOP_OPERATOR, "8788",
-                               data=json.dumps(packet).encode(),timeout=90)
+                               data=json.dumps(packet).encode(),timeout=90,check=False)
+    if result.returncode:
+        # Docker transports can forward terminal diagnostics on either stream.
+        # Classify only named, fixed phases; never emit the streams or packet.
+        channels = (result.stdout or b"", result.stderr or b"")
+        phases = ("prepare-entered","bootstrap-login","profiles-active","publishers-saved",
+                  "card-saved","boundary-saved","preview-start","preview-verified",
+                  "invite-acknowledged","access-enabled")
+        reached = [phase for phase in phases if any(
+            b"LTM-NORMAL-STAGE "+phase.encode("ascii") in channel for channel in channels)]
+        labels = ("normal-test-card","fictional-bootstrap-only","initial-login","csrf",
+                  "profile-activation","profile-login","portal.setup.enable","portal.setup.address",
+                  "publisher.save","card.save","geo.boundary","invitation-preview","publisher-access")
+        known = [label for label in labels if any(
+            b"LTM-DESKTOP-CI "+label.encode("ascii")+b" unexpected-result" in channel
+            for channel in channels)]
+        mutations = re.findall(rb"LTM-NORMAL-MUTATION (enable-portal|save-portal-origin|"
+                               rb"create-publisher|create-staff|create-card|save-card-boundary) "
+                               rb"(http-[1-5][0-9]{2}|request-failed)",b"\n".join(channels))
+        if mutations:
+            known += ["/".join(item.decode("ascii") for item in mutations[-1])]
+        outcomes = re.findall(rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected)",
+                              b"\n".join(channels))
+        if outcomes:
+            known += [outcomes[-1].decode("ascii")]
+        faults = re.findall(rb"(?m)^(KeyError|IndexError|SyntaxError|NameError|AttributeError|TypeError|"
+                            rb"AssertionError|ImportError|ModuleNotFoundError|RuntimeError|ValueError|"
+                            rb"JSONDecodeError|OSError|TimeoutError)(?::|\r?$)", b"\n".join(channels))
+        if faults:
+            known += [faults[-1].decode("ascii")]
+        print(f"Normal installed Desktop setup: exit={result.returncode}, "
+              f"last={reached[-1] if reached else 'before-first-step'}, "
+              f"reason={','.join(known) if known else 'unclassified'}, "
+              f"stderr_present={bool(channels[1])}.",flush=True)
+        raise RuntimeError("The installed normal Desktop preparation did not complete")
     chosen = json.loads(result.stdout)
     if type(chosen) is not dict or set(chosen) != {"card", "publisher","staff"}:
         raise ValueError("The normal Desktop operator did not select the fictional roster and card")
