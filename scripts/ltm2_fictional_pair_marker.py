@@ -122,24 +122,67 @@ def negotiate_haos_beta_marker(role, connection, *, local_journal, authorize):
     credential, file, card, or approval. Both apps must independently verify
     the exact pair; a matched marker never authorizes other operations.
     """
-    from portal.beta_data_version import BetaDataVersion, _pointer as valid_pointer
+    from portal.beta_data_version import BetaDataVersion
 
     require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
             and role in _HAOS_ROLE_PRIVATE_CONFIG)
     client = BetaDataVersion.from_haos_file(_HAOS_ROLE_PRIVATE_CONFIG[role], role=role)
-    require(client is not None)
+    require(client is not None and client.channel == "account")
+    return _negotiate_pointers(client, connection, local_journal=local_journal, authorize=authorize)
+
+
+def negotiate_congregation_card_marker(role, connection, *, local_journal, authorize, deadline):
+    """Check the card journals only, over an already authorized normal HAOS peer.
+
+    The caller owns the locked journal and must recheck the same authenticated
+    V2 connection on every invocation of authorize. This never provisions,
+    adopts a journal, or authorizes a card operation.
+    """
+    from portal.beta_data_version import BetaDataVersion
+    from portal.contract_version import V2
+    from portal.haos_deployment import HAOSDeployment, isolated_owned_login_image
+    from portal.haos_pair_setup import DESKTOP, PORTAL
+    from portal.peer_pairing import Binding
+
+    roots = {"desktop": DESKTOP, "portal": PORTAL}
+    require(type(role) is str and role in roots and not isolated_owned_login_image()
+            and type(deadline) in (float, int) and monotonic() < deadline)
+    settings = HAOSDeployment.load(roots[role], role=role)
+    client = BetaDataVersion.from_haos_file(roots[role], role=role, channel="cards")
+    require(settings is not None and client is not None and client.channel == "cards"
+            and client.role == role and settings.data_version_origin == client.origin)
+    binding = authorize()
+    require(type(binding) is Binding and binding.checked().contract_version == V2
+            and binding.desktop_id == settings.installation)
+
+    def recheck():
+        require(monotonic() < deadline and authorize() == binding)
+
+    return _negotiate_pointers(client, connection, local_journal=local_journal,
+                               authorize=recheck, deadline=deadline)
+
+
+def _negotiate_pointers(client, connection, *, local_journal, authorize, deadline=None):
+    from portal.beta_data_version import _pointer as valid_pointer
+
+    role = client.role
     other = "portal" if role == "desktop" else "desktop"
     authorize()
     own = _pointer(role, local_journal())
     require(valid_pointer(own))
-    payload = _pack({"purpose": "haos-beta-data-version", "side": role, "pointer": own})
-    prefix = b"LTMG41\x01"
-    deadline = monotonic() + 2
+    if client.channel == "cards":
+        purpose, prefix = "haos-beta-card-version", b"LTMG41\x02"
+    else:
+        purpose, prefix = "haos-beta-data-version", b"LTMG41\x01"
+    payload = _pack({"purpose": purpose, "side": role, "pointer": own})
+    transport_deadline = monotonic() + 2
+    if deadline is not None:
+        transport_deadline = min(transport_deadline, deadline)
 
     def read_exact(count):
         result = bytearray()
         while len(result) < count:
-            remaining = deadline - monotonic()
+            remaining = transport_deadline - monotonic()
             require(remaining > 0)
             connection.settimeout(remaining)
             part = connection.recv(count - len(result))
@@ -147,7 +190,9 @@ def negotiate_haos_beta_marker(role, connection, *, local_journal, authorize):
             result.extend(part)
         return bytes(result)
 
-    connection.settimeout(deadline - monotonic())
+    remaining = transport_deadline - monotonic()
+    require(remaining > 0)
+    connection.settimeout(remaining)
     connection.sendall(prefix + len(payload).to_bytes(2, "big") + payload)
     require(read_exact(len(prefix)) == prefix)
     size = int.from_bytes(read_exact(2), "big")
@@ -156,7 +201,7 @@ def negotiate_haos_beta_marker(role, connection, *, local_journal, authorize):
     peer = json.loads(frame)
     require(type(peer) is dict and _pack(peer) == frame
             and peer.keys() == {"purpose", "side", "pointer"}
-            and peer["purpose"] == "haos-beta-data-version" and peer["side"] == other
+            and peer["purpose"] == purpose and peer["side"] == other
             and valid_pointer(peer["pointer"]))
     authorize()
     require(_pointer(role, local_journal()) == own)
@@ -166,7 +211,6 @@ def negotiate_haos_beta_marker(role, connection, *, local_journal, authorize):
     authorize()
     require(_pointer(role, local_journal()) == own)
     return marker
-
 
 class DesktopPipeMarker:
     """Desktop-only participant using an inherited fictional supervisor pipe."""
