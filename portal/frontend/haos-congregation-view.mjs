@@ -76,7 +76,13 @@ export function mountHAOSCongregationView(root,{send,language='da',group,statist
             view.append(proposalRoot);
             proposal=mountNormalPublisherProposal(proposalRoot,{send,language});
           }
-        } else stats=mountCongregationStats(view);
+        } else {
+          // A subview hides its root when disposed. Keep that state local
+          // to statistics so it cannot hide the next group view.
+          const statsRoot=doc.createElement('section');
+          view.append(statsRoot);
+          stats=mountCongregationStats(statsRoot);
+        }
         paint();
       }
     }
