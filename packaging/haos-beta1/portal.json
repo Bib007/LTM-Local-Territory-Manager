@@ -250,6 +250,7 @@
     "ltm_portal_fixture_preview/portal/config.py": "portal/config.py",
     "ltm_portal_fixture_preview/portal/congregation_view_routes.py": "portal/congregation_view_routes.py",
     "ltm_portal_fixture_preview/portal/container/haos_device_preview.py": "portal/container/haos_device_preview.py",
+    "ltm_portal_fixture_preview/portal/container/haos_preview.py": "portal/container/haos_preview.py",
     "ltm_portal_fixture_preview/portal/container/haos_public_beta_tunnel.py": "portal/container/haos_public_beta_tunnel.py",
     "ltm_portal_fixture_preview/portal/content_http.py": "portal/content_http.py",
     "ltm_portal_fixture_preview/portal/content_profile.py": "portal/content_profile.py",
