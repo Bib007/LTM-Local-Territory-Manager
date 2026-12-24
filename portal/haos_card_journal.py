@@ -1,0 +1,118 @@
+"""Normal HAOS Portal's read-only admission to its provisioned card journal."""
+from contextlib import closing, contextmanager
+import os
+import sqlite3
+
+from .access_policy import require, uuid
+from .assignment_inbox import _mark, _read_guard
+from .contract_version import V2, fixture_contract
+from .peer_pairing import Binding, PairingRegistry
+from .peer_tls import BoundPortalTLS
+from .storage import DB_NAME, _check_files, _existing_header, _scripts, _slot_lock, _validate
+from .sync_identity import journal_peer
+
+
+@contextmanager
+def _open_portal_card_snapshot(registry, binding):
+    """Read the fixed app-owned slot; never create, migrate, or adopt a journal."""
+    from .haos_deployment import isolated_owned_login_image
+    from .haos_pair_setup import PORTAL
+
+    require(not isolated_owned_login_image() and type(registry) is PairingRegistry
+            and type(binding) is Binding and binding.checked().contract_version == V2)
+    folder = PORTAL / "card-journal"
+    path = folder / DB_NAME
+    require(registry.path == path)
+    # Check before obtaining a slot lock so a missing journal is not staged.
+    _check_files(path, startup=True)
+    with _slot_lock(folder):
+        _check_files(path, startup=True)
+        _existing_header(path)
+        pending = folder / ".d21-pending.json"
+        guard = folder / ".d21-guard.json"
+        require(not os.path.lexists(pending))
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                     isolation_level=None, timeout=1)) as db:
+            db.execute("PRAGMA query_only=ON")
+            require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete")
+            db.execute("BEGIN")
+            try:
+                require(fixture_contract(db) == V2)
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                require(version >= 21)
+                _validate(db, _scripts(V2), version)
+                registry._require_root(db)
+                require(registry._peer(db) == binding.identity() and journal_peer(db) == binding.desktop_id)
+
+                def current():
+                    require(db.in_transaction and not os.path.lexists(pending))
+                    observed = _mark(db)
+                    require(observed == _read_guard(guard))
+                    state = observed["state"]
+                    require((state["desktop_id"], state["portal_id"], state["epoch_id"]) == binding.identity()[:3])
+                    # The locked snapshot may supply a revision/digest, not a
+                    # browser response or permission to apply card events.
+                    return observed
+
+                current()
+                yield db, current
+            finally:
+                db.rollback()
+
+
+def verify_portal_card_journal(connection, *, registry, binding, credential_id, tls, deadline):
+    """Normal private receiver admission before applying any card request.
+
+    Return only the independently compared local revision. The next operation
+    must re-acquire its writer lock and recheck all authority; this is not a
+    write permit and does not expose a card or authorize an account.
+    """
+    from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
+
+    require(type(tls) is BoundPortalTLS)
+    uuid(credential_id)
+    with _open_portal_card_snapshot(registry, binding) as (db, current):
+        def authorize():
+            local_pin = tls.local_pin(connection, binding=binding, credential_id=credential_id,
+                                      registry_now=registry.clock())
+            require(registry._transport_binding_locked(db, connection, local_pin=local_pin,
+                                                        binding=binding) == credential_id)
+            return binding
+
+        negotiate_congregation_card_marker("portal", connection, local_journal=current,
+                                            authorize=authorize, deadline=deadline)
+        return current()["state"]["revision"]
+
+
+def verify_desktop_card_journal(connection, *, store, authorize_transport, deadline):
+    """Compare the live Desktop outbox without installing a write authority."""
+    from .haos_deployment import isolated_owned_login_image
+    from .haos_pair_setup import DESKTOP
+    from .storage import _private, _safe_ancestors
+    from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
+
+    folder = DESKTOP / "card-journal"
+    require(not isolated_owned_login_image() and callable(authorize_transport)
+            and store.root == folder)
+    _safe_ancestors(folder)
+    _private(folder, directory=True)
+    outbox = store._desktop_outbox
+    require(outbox is not None and outbox.root == folder and outbox.db is store.db)
+    with store.lock, outbox.lock:
+        binding = authorize_transport(connection)
+        require(type(binding) is Binding and binding.checked().contract_version == V2)
+
+        def authorize():
+            require(authorize_transport(connection) == binding)
+            return binding
+
+        def current():
+            require(outbox.active is None and not outbox.db.in_transaction)
+            state = outbox.verify()
+            require((state["installation_id"], state["peer_id"], state["security_epoch_id"],
+                     state["contract_version"]) == binding.identity())
+            return state
+
+        negotiate_congregation_card_marker("desktop", connection, local_journal=current,
+                                            authorize=authorize, deadline=deadline)
+        return current()["guard_revision"]
