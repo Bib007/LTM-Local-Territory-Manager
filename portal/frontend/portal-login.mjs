@@ -188,7 +188,7 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, showAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal))
@@ -198,7 +198,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
       || (mountIbCases !== null && (typeof mountIbCases !== 'function' || !mountIbList))
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
-      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof returnOnly !== 'boolean' || typeof showAvailable !== 'boolean' || typeof showClaim !== 'boolean' || (showClaim && !showAvailable) || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof returnOnly !== 'boolean' || typeof reviewOnReturn !== 'boolean' || (reviewOnReturn && (!returnOnly || !showActions)) || typeof showAvailable !== 'boolean' || typeof showClaim !== 'boolean' || (showClaim && !showAvailable) || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -916,7 +916,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     actionRefresh.disabled=!!(mineRead||mapRead||actionRead||availableRead);
     actionQuestion.textContent=actionDraft?(t[actionDraft.kind]+' · '+actionDraft.row.number):'';
     actionDescription.textContent=actionDraft?t[actionDraft.kind+'Intro']:'';
-    actionComplete.parentElement.hidden=returnOnly || actionDraft?.kind!=='return';
+    actionComplete.parentElement.hidden=(returnOnly && !reviewOnReturn) || actionDraft?.kind!=='return';
     actionComplete.disabled=!!actionRead;
     actionConfirm.textContent=t[actionDraft?.kind==='return'?'confirmReturn':'confirmRetain'];
     actionConfirm.disabled=actionCancel.disabled=!!actionRead;
@@ -925,7 +925,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function clearActions() {
     actionVersion++;
     actionDraft=null;actionMessage='';
-    if(actions) {actionComplete.checked=true;paintActions();}
+    if(actions) {actionComplete.checked=!returnOnly;paintActions();}
   }
   function prepareAction(row,kind) {
     if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
@@ -938,7 +938,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     const current=client,version=++actionVersion,{row,kind}=actionDraft;
     const live=()=>!disposed&&client===current&&version===actionVersion&&stage==='confirmed';
     const body={...row.binding,idempotency_key:crypto.randomUUID()};
-    if(kind==='return') body.complete=!returnOnly && actionComplete.checked;
+    if(kind==='return') body.complete=(!returnOnly || reviewOnReturn) && actionComplete.checked;
     const request=Promise.resolve().then(()=>current.send(kind==='return'?'loans.return':'loans.retain',body));
     actionRead=request;paintActions();
     let refresh=false;

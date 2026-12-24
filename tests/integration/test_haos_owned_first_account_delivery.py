@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 from ssl import PEM_cert_to_DER_cert
@@ -44,7 +45,10 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
     def test_normal_portal_writer_saves_addressed_card_and_desktop_adopts_receipt(self):
         self._exercise(use_private_wiring=False, normal_targeted=True)
 
-    def _exercise(self, *, use_private_wiring, normal_targeted=False):
+    def test_normal_publisher_opens_map_front_and_returns_with_completed_review(self):
+        self._exercise(use_private_wiring=False, normal_targeted=True, normal_review=True)
+
+    def _exercise(self, *, use_private_wiring, normal_targeted=False, normal_review=False):
         desk, portal, epoch, account, publisher, group, first, second = (str(uuid4()) for _ in range(8))
         with disposable_certificates() as cert, TemporaryDirectory(prefix="ltm-haos-owned-card-") as root, \
                 TemporaryDirectory(prefix="ltm-portal-b08-",dir="/tmp") as work, TemporaryDirectory() as witness:
@@ -175,6 +179,11 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                                 scoped.clear()
                         accept_synthetic_ack(prepared,response,receipt)
                         self.assertEqual(delivery_high(store.db),4)
+                        if normal_review:
+                            marker = self._normal_card_actions(
+                                store,inbox,scope,marker,desktop,client,server,tls,credential,key,
+                                receipt["proof"]["ack"]["commit_id"])
+                            store._desktop_outbox._fixture_marker = marker.participant("desktop")
                 with closing(open_fixture(workspace,contract_version="2.0.0",
                                           fixture_marker=marker.participant("desktop"))) as reopened:
                     self.assertEqual(delivery_high(reopened.db),4)
@@ -245,8 +254,81 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         # rather than try to apply its receipt on the stale pre-delivery view.
         desktop_marker = PairMarker(marker._send, writer_role="desktop")
         desktop_marker.resume_observed_pointers(normal_marker._pair)
-        return SimpleNamespace(_db=readback, guard=journal / inbox.guard.name), response, receipt, desktop_marker
+        return SimpleNamespace(_db=readback, guard=journal / inbox.guard.name, binding=binding, registry=registry,
+                               first=inbox.desktop_stream, second=inbox.portal_stream), response, receipt, desktop_marker
 
+
+    def _normal_card_actions(self, store, view, scope, marker, desktop, client, server, tls,
+                             credential, key, delivered_commit):
+        from datetime import datetime, timezone
+        from time import monotonic
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from distrikt.app.assignment_sync import read_acknowledged_owned_card_fixture
+        from portal import haos_pair_setup
+        from portal.access_policy import AccessDenied, Session
+        from portal.beta_data_version import BetaDataVersion
+        from portal.content_transport import VerifiedEnvelope
+        from portal.haos_targeted_intake import use_addressed_card
+        from scripts.ltm2_fictional_pair_marker import PairMarker
+
+        offer = read_acknowledged_owned_card_fixture(store,desktop,client,credential)
+        snapshot = capture_synthetic_snapshot(store,desktop,client,credential,targeted=offer,owned_card_profile=True)
+        binding, registry = view.binding, view.registry
+        evidence_view = SimpleNamespace(binding=binding,registry=registry,credential_id=credential,
+            desktop_stream=view.first,portal_stream=view.second,_haos_fictional_slot=True,
+            _synthetic_ib_enabled=False,_trusted_recipient=lambda *_:None)
+        session = Session(scope.account_id,scope.publisher_id,scope.installation_id,scope.epoch_id,2,"authenticated")
+        channel = BetaDataVersion("https://ltm-beta-cards-version.test", "portal", "p"*43, channel="cards")
+        normal_marker = PairMarker(channel, writer_role="portal")
+        with patch.object(BetaDataVersion, "__call__", lambda _, packet: marker._send(packet)), \
+                patch.object(haos_pair_setup, "PORTAL", registry.path.parent.parent), \
+                patch("portal.haos_targeted_intake._negotiate_portal_card_journal", return_value=(normal_marker,2)):
+            normal_marker.resume_observed_pointers(marker._pair)
+            for name in ("cards.claim","cards.detail","cards.s12","loans.return"):
+                source,target,_,_ = verified_owned_targeted_source(
+                    _pack(snapshot),offer,evidence_view,account_scope=scope)
+                body = {k:getattr(target,k) for k in ("card_id","generation","card_revision","projection_revision")}
+                if name == "cards.claim":
+                    body["idempotency_key"] = str(uuid4())
+                else:
+                    body.update({k:loan[k] for k in ("loan_id","loan_revision","cycle_revision")})
+                    body["auth_revision"] = session.auth_revision
+                if name == "loans.return":
+                    body.update(idempotency_key=str(uuid4()),complete=True)
+                payload = _pack(body)
+                original = VerifiedEnvelope(name,payload,sha256(payload).hexdigest(),
+                    *(str(uuid4()) for _ in range(5)), binding.portal_id,binding.epoch_id,
+                    str(uuid4()),session.auth_revision,"https://betaportal.localterritorymanager.com",
+                    *(str(uuid4()) for _ in range(3)),int(datetime.now(timezone.utc).timestamp()),
+                    int(source.check().timestamp()),"a"*64,"2.0.0")
+                args = dict(registry=registry,binding=binding,credential_id=credential,tls=tls,connection=server,
+                    witness_key=key,source=source,desktop_state=snapshot["state"],delivered_account=delivered_commit,
+                    read_live_scope=lambda:scope,session=session,envelope=original,deadline=monotonic()+3)
+                # Reauthorization is explicit and happens before any read or write.
+                if name == "cards.detail":
+                    with self.assertRaises(AccessDenied):
+                        use_addressed_card(offer,reauthorize_browser=lambda *_:None,**args)
+                result = use_addressed_card(offer,reauthorize_browser=lambda *_:source.check(),**args)
+                if name == "cards.claim":
+                    loan = result
+                elif name == "cards.detail":
+                    self.assertTrue(result["boundary_simplified"])
+                elif name == "cards.s12":
+                    self.assertTrue(result["s12_front"]["content_b64"])
+                else:
+                    self.assertTrue(result["closed"])
+        with view._db() as db:
+            returned = [_pack(json.loads(raw)) for (raw,) in db.execute(
+                "SELECT envelope FROM c64_outbox ORDER BY event_id")]
+            completed = [json.loads(raw)["payload"] for raw in returned
+                         if json.loads(raw)["event_type"] == "digital.return"]
+            self.assertEqual(len(completed),1)
+            self.assertIs(completed[0]["complete"],True)
+            self.assertTrue(completed[0]["completion_date"])
+        desktop_marker = PairMarker(marker._send, writer_role="desktop")
+        desktop_marker.resume_observed_pointers(normal_marker._pair)
+        return desktop_marker
 
     def _wire_stage(self, store, inbox, account, scoped, marker, desktop, client, server,
                     credential, key, *, targeted):

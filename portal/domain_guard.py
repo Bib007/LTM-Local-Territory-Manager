@@ -49,7 +49,8 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
         # The normal app may use this transaction only for its private,
         # recipient-bound intake. No general local domain or offline path.
         require(type(inbox) is _CongregationIntake and connection is not None
-                and inbox._incoming_offer.get() is not None)
+                and (inbox._incoming_offer.get() is not None
+                     or inbox._normal_card_action.get() in ("claim", "detail", "s12", "return")))
     main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
     guard,pending = inbox.guard,inbox.pending
     require(db.in_transaction and getattr(_local,"scope",None) is None
