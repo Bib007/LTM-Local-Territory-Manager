@@ -427,8 +427,11 @@ def prepare_desktop_directory_receipts(*, directory, binding, approve_fictional)
     require(approve_fictional is True and not isolated_owned_login_image()
             and type(binding) is Binding and binding.checked().contract_version == V2
             and Path(directory) == DESKTOP / "directory-journal")
+    directory = Path(directory)
+    # The slot must not exist yet; validate its parent before creating it.
+    _safe_ancestors(directory.parent)
+    directory.mkdir(mode=0o700, exist_ok=False)
     _safe_ancestors(directory)
-    Path(directory).mkdir(mode=0o700, exist_ok=False)
     _private(directory, directory=True)
     path = Path(directory) / "proposals.sqlite3"
     _create_file(path)
