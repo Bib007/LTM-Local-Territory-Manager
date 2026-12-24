@@ -67,13 +67,21 @@ class HAOSAccountRuntime:
                 and result.role in ({"publisher"} if publisher_ib else GROUP_ROLES))
 
         def observed():
-            require(not self._login._db.in_transaction)
-            return _pointer(self._login._db),AccountAdministration(self._login._db).state(account_id)
+            db = self._login._db
+            require(not db.in_transaction)
+            # Read the guarded account state and its pointer in the same
+            # snapshot. AccountAdministration refuses reads outside a transaction.
+            db.execute("BEGIN")
+            try:
+                return _pointer(db),AccountAdministration(db).state(account_id)
+            finally:
+                db.rollback()
 
         def current():
             require(monotonic() < deadline)
             version,state = self._invoke(observed)
-            require(version == before and state is not None and state.enabled is True and state.local_deny is False
+            require(monotonic() < deadline and version == before and state is not None
+                    and state.enabled is True and state.local_deny is False
                     and (state.account_id,state.publisher_id,state.group_id,state.revision,state.role)
                         == (result.account_id,result.publisher_id,result.group_id,result.revision,result.role))
             return result
