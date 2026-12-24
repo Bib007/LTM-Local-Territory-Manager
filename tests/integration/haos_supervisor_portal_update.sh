@@ -3,7 +3,7 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
@@ -14,7 +14,7 @@ if [[ $fresh_profile == --paired-targeted ]]; then
      $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
-elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop ]]; then
+elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
      $(git log -1 --format=%s) == "[supervisor-ci] ${fresh_profile#--} "* ]] || exit 64
 else
@@ -367,6 +367,40 @@ cold="$(
 )"
 require_app_state 0.1.4
 echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
+if [[ $fresh_profile == --existing-portal ]]; then
+  portal_config_mount() {
+    docker exec "$name" docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/config") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$nested_app"
+  }
+  original_portal_config="$(portal_config_mount)"
+  [[ ${original_portal_config##*/} == "$app" ]]
+  python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" --existing-portal
+  ha apps stop "$app"
+  portal_legacy_digest() {
+    docker exec "$name" bash -euo pipefail -c '
+      cd "$1/public-beta/fictional-login-v1"
+      test -f portal.sqlite3
+      test -z "$(find . -mindepth 1 ! -type f -print -quit)"
+      find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
+      test ! -e "$1/ltm-deployment/portal-accounts/account-store.sqlite3"
+    ' bash "$original_portal_config"
+  }
+  legacy_before="$(portal_legacy_digest)"
+  # A separate runner-owned cold copy is read-only to the checker; no database
+  # or credential contents are printed or carried to a different account.
+  mkdir -p "$temp/portal-before/public-beta"
+  docker cp "$name:$original_portal_config/public-beta/fictional-login-v1" "$temp/portal-before/public-beta/"
+  verdict="$(PYTHONPATH=. python3 - "$temp/portal-before" <<'PY'
+import json
+from pathlib import Path
+import sys
+from portal.haos_passkey_upgrade_check import check_fictional_portal_upgrade
+
+print(json.dumps(check_fictional_portal_upgrade(Path(sys.argv[1]))))
+PY
+)"
+  jq -e '.status == "legacy_key_not_paired" and .legacy_key_present and (.paired_key_present | not) and (.previous_start_link_verified | not)' <<<"$verdict" >/dev/null
+  echo 'Stopped Portal copy: the existing 0.1.4 passkey belongs only to the legacy preview.'
+else
 python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" $fresh_profile &
 passkey_browser=$!
 if ! wait_for 80 test -f "$temp/passkey-before"; then
@@ -382,6 +416,7 @@ if [[ -n $paired_full ]]; then
 fi
 ha apps stop "$app"
 echo 'Stopped the installed app; preparing the replacement Store sources.'
+fi
 fi
 replace_store_source() {
   # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
@@ -433,6 +468,31 @@ require_portal_home
 require_app_state "$wanted"
 [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
 printf 'Supervisor updated %s to %s in place; fictional app file unchanged. Local developer Store only.\n' "$app" "$wanted"
+if [[ $fresh_profile == --existing-portal ]]; then
+  portal_health() {
+    timeout 10 docker exec "$name" docker exec --user 10001:10001 "$nested_app" python3 -c '
+import json
+from urllib.request import urlopen
+with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
+    value=json.load(reply)
+assert value["status"]=="ok" and value["synthetic_only"] is True
+'
+  }
+  wait_for 25 portal_health || { report_app_startup; exit 1; }
+  observed_portal_config="$(portal_config_mount)"
+  observed_legacy="$(portal_legacy_digest)"
+  [[ $observed_portal_config == "$original_portal_config" && $observed_legacy == "$legacy_before" ]]
+  ha apps restart "$app"
+  require_portal_home
+  require_app_state "$wanted"
+  wait_for 25 portal_health || { report_app_startup; exit 1; }
+  observed_portal_config="$(portal_config_mount)"
+  observed_legacy="$(portal_legacy_digest)"
+  [[ $observed_portal_config == "$original_portal_config" && $observed_legacy == "$legacy_before" ]]
+  [[ $(docker exec "$name" docker exec --user 10001:10001 "$nested_app" sha256sum /data/ltm2-private-home/ci-supervisor-fixture) == "$cold" ]]
+  echo 'Normal Portal 0.1.6 upgraded and restarted on the same fictional 0.1.4 app identity and volumes. Legacy passkey files preserved; no paired credential, paired login, card journey or release was tested.'
+  exit 0
+fi
 printf '%s\n' "$nested_app" > "$temp/start-after.tmp"
 mv -- "$temp/start-after.tmp" "$temp/start-after"
 if [[ -n $fresh_profile ]]; then

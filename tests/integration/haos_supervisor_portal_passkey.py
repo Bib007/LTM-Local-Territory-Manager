@@ -138,13 +138,13 @@ def require(condition, label):
         raise RuntimeError(label)
 
 
-def cycle(outer, initial, work, *, verify_restart=False, paired=False):
+def cycle(outer, initial, work, *, verify_restart=False, paired=False, legacy_only=False):
     from playwright.sync_api import sync_playwright
 
     require(bool(re.fullmatch(r"ltm-supervisor-\d+-\d+", outer)), "fixture supervisor name")
     require(bool(re.fullmatch(APP, initial)), "fixture app name")
 
-    config = "/config/public-beta" if paired else "/config/ci-passkey"
+    config = "/config/public-beta" if paired or legacy_only else "/config/ci-passkey"
 
     def inner(app, *args, root=False, detached=False, payload=None):
         require(bool(re.fullmatch(APP, app)), "fixture app name")
@@ -217,6 +217,10 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
         page.get_by_role("button", name="Verify invitation").click()
         page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
         page.get_by_role("button", name="Continue on this device").click()
+        if legacy_only:
+            page.get_by_role("button", name="Sign out of the test", exact=True).wait_for()
+            print("Fictional passkey registered on installed Portal 0.1.4.", flush=True)
+            return
         page.get_by_role("button", name="Load available territories").click()
         page.get_by_role("button", name="Take territory · Territory TEST-001", exact=True).click()
         page.get_by_role("button", name="Confirm assignment", exact=True).click()
@@ -353,14 +357,19 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False):
 
 
 if __name__ == "__main__":
-    if ((len(sys.argv) != 4 and sys.argv[4:] not in (["--fresh-profile"], ["--paired-full"])) or os.environ.get("GITHUB_ACTIONS") != "true" or
-            os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or
-            os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or
-            os.environ.get("GITHUB_HEAD_REF") != "feature/ltm2-g41-fictional-pair-marker"):
+    flags = sys.argv[4:]
+    legacy_only = flags == ["--existing-portal"]
+    branch = "feature/ltm2-haos-congregation-beta" if legacy_only else "feature/ltm2-g41-fictional-pair-marker"
+    if (len(sys.argv) < 4 or flags not in ([], ["--fresh-profile"], ["--paired-full"], ["--existing-portal"])
+            or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+            or os.environ.get("GITHUB_HEAD_REF") != branch):
         raise SystemExit(64)
     work = Path(sys.argv[3])
     try:
-        cycle(sys.argv[1], sys.argv[2], work, verify_restart=len(sys.argv) == 5, paired=sys.argv[4:] == ["--paired-full"])
+        cycle(sys.argv[1], sys.argv[2], work, verify_restart=bool(flags) and not legacy_only,
+              paired=flags == ["--paired-full"], legacy_only=legacy_only)
     except Exception as error:
         phase = "after-upgrade" if (work / "passkey-before").exists() else "before-upgrade"
         reason = str(error) if isinstance(error, RuntimeError) and str(error) in {
