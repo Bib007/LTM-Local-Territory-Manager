@@ -372,10 +372,10 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
             thread.join()
 
 
-def _relay(listener, desktop, portal, deadline):
+def _relay(listener, desktop, portal, deadline, *, port=PORT):
     listener.settimeout(3)
     accepted, _ = listener.accept()
-    with accepted, socket.create_connection((portal, PORT), timeout=3,
+    with accepted, socket.create_connection((portal, port), timeout=3,
                                              source_address=(desktop, 0)) as remote:
         peers = {accepted: remote, remote: accepted}
         budget = 128 * 1024

@@ -416,6 +416,19 @@ def launch(volume, *, port=8788, options=None):
                         server.haos_invitation_at_startup = ("verified" if
                             read_verified_enrollment_pointer() is not None else "unverified")
 
+                    if not isolated_owned_login_image():
+                        from sqlite3 import Error as SQLiteError
+                        from portal.haos_card_startup import probe_desktop_card_startup
+
+                        try:
+                            status = probe_desktop_card_startup()
+                        except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                            print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.", flush=True)
+                        else:
+                            if status == "verified_baseline":
+                                print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",
+                                      flush=True)
+
             server.haos_transport_at_startup = "checking"
             threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()
         elif not paired and not congregation_transport and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():

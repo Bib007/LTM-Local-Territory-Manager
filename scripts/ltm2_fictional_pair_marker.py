@@ -131,7 +131,8 @@ def negotiate_haos_beta_marker(role, connection, *, local_journal, authorize):
     return _negotiate_pointers(client, connection, local_journal=local_journal, authorize=authorize)
 
 
-def negotiate_congregation_card_marker(role, connection, *, local_journal, authorize, deadline):
+def negotiate_congregation_card_marker(role, connection, *, local_journal=None, local_pointer=None,
+                                      authorize, deadline):
     """Check the card journals only, over an already authorized normal HAOS peer.
 
     The caller owns the locked journal and must recheck the same authenticated
@@ -159,16 +160,20 @@ def negotiate_congregation_card_marker(role, connection, *, local_journal, autho
         require(monotonic() < deadline and authorize() == binding)
 
     return _negotiate_pointers(client, connection, local_journal=local_journal,
-                               authorize=recheck, deadline=deadline)
+                               local_pointer=local_pointer, authorize=recheck, deadline=deadline)
 
 
-def _negotiate_pointers(client, connection, *, local_journal, authorize, deadline=None):
+def _negotiate_pointers(client, connection, *, local_journal, authorize, deadline=None, local_pointer=None):
     from portal.beta_data_version import _pointer as valid_pointer
 
     role = client.role
     other = "portal" if role == "desktop" else "desktop"
+    require((callable(local_journal) and local_pointer is None) or
+            (client.channel == "cards" and local_journal is None and callable(local_pointer)))
+    if local_pointer is None:
+        local_pointer = lambda: _pointer(role, local_journal())
     authorize()
-    own = _pointer(role, local_journal())
+    own = local_pointer()
     require(valid_pointer(own))
     if client.channel == "cards":
         purpose, prefix = "haos-beta-card-version", b"LTMG41\x02"
@@ -204,12 +209,12 @@ def _negotiate_pointers(client, connection, *, local_journal, authorize, deadlin
             and peer["purpose"] == purpose and peer["side"] == other
             and valid_pointer(peer["pointer"]))
     authorize()
-    require(_pointer(role, local_journal()) == own)
+    require(local_pointer() == own)
     marker = PairMarker(client, writer_role=role)
     marker.resume_observed_pointers({role: own, other: peer["pointer"]})
     # Cloud verification must not extend or replace the live paired session.
     authorize()
-    require(_pointer(role, local_journal()) == own)
+    require(local_pointer() == own)
     return marker
 
 class DesktopPipeMarker:

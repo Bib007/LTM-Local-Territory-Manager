@@ -398,6 +398,16 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                         lifetime.enter_context(open_owned_origin(runtime))
                 state.peer_listener_started = True
                 state.pair_help = None
+                # A missing card slot or witness must not stop the established
+                # account listener or the guarded Portal login.
+                if not isolated_owned_login_image():
+                    from sqlite3 import Error as SQLiteError
+                    from .haos_card_startup import serve_portal_card_startup
+
+                    try:
+                        state.card_startup = lifetime.enter_context(serve_portal_card_startup())
+                    except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                        state.card_startup = "unverified"
                 stopped.wait()
         except (ValueError, OSError, TypeError, RuntimeError, SubprocessError):
             if paired and open_owned_accounts is not None:

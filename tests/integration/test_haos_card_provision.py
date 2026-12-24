@@ -70,6 +70,12 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
         self.assertTrue(all(not list((root / "card-journal").iterdir()) for root in self.roots.values()))
 
     def test_signed_v2_pair_seals_empty_slots_and_recovers_exact_pointers(self):
+        self._signed_v2(startup=False)
+
+    def test_normal_paired_startup_checks_both_baselines_and_witness(self):
+        self._signed_v2(startup=True)
+
+    def _signed_v2(self, *, startup):
         from concurrent.futures import ThreadPoolExecutor
         from dataclasses import replace
         from hashlib import sha256
@@ -77,8 +83,9 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
         import socket
         from ssl import PEM_cert_to_DER_cert
 
+        from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
+        from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry, HAOSDesktopPeerRegistry
         from distrikt.app.peer_binding import LocalBinding, PeerDenied, admin_message, sign_pairing_proof
         from portal.haos_card_activation import (initialize_portal_card_baseline, pair_empty_portal_card_slot,
                                                  read_desktop_card_baseline, read_portal_card_baseline)
@@ -92,6 +99,42 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                                     for role in ("desktop","portal"))
         binding = replace(self.binding,desktop_pin=sha256(desktop_leaf).hexdigest(),
                           portal_pin=sha256(portal_leaf).hexdigest())
+        if startup:
+            from portal.haos_peer_registry import HAOSPortalPeerRegistry
+            from portal.haos_pair_setup import _save
+            from portal.peer_pairing import admin_root_message, sign_local_proof
+
+            for role,root in self.roots.items():
+                self.enterContext(patch(f"{'portal' if role=='portal' else 'distrikt.app'}.haos_peer_registry.DEPLOYMENT_ROOT",root))
+                if role == "desktop":
+                    HAOSDesktopPeerRegistry.initialize_local_admin()
+                else:
+                    (root/"portal-peer").mkdir(mode=0o700)
+                for target,source in (("app.pem",role+"_cert"),("app.key",role+"_key"),("ca.pem","peer_ca")):
+                    _save(root/(role+"-peer")/target,cert[source].read_bytes())
+            key = Ed25519PrivateKey.generate()
+            public = key.public_key()
+            _save(self.roots["portal"]/"portal-peer"/"admin.pub",public.public_bytes(
+                serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+            accounts = HAOSPortalPeerRegistry.from_owned_admin_key()
+            portal_id,epoch_id = accounts.initialize()
+            binding = replace(binding,portal_id=portal_id,epoch_id=epoch_id)
+            account_bind = replace(binding,contract_version="1.0.0")
+            nonce,deadline = accounts.prepare_admin()
+            accounts.provision_admin(portal_id,epoch_id,nonce=nonce,deadline=deadline,
+                signature=key.sign(admin_root_message(portal_id,epoch_id,nonce,deadline,public)))
+            nonce,deadline = accounts.prepare_admin()
+            certs = dict(desktop_certificate=desktop_leaf,portal_certificate=portal_leaf)
+            c,code = accounts.issue(account_bind,nonce=nonce,deadline=deadline,
+                signature=key.sign(portal_admin_message("pair",nonce,deadline,account_bind)),**certs)
+            account_credential = accounts.redeem(c,code,account_bind,**certs,
+                desktop_proof=sign_pairing_proof(key_file=cert["desktop_key"],challenge_id=c,code=code,**vars(account_bind)),
+                portal_proof=sign_local_proof(cert["portal_key"],c,code,account_bind))
+            ap = HAOSDesktopPeerRegistry()
+            local_account = LocalBinding(**vars(account_bind),credential_id=account_credential,port=9245)
+            nonce,deadline = ap.prepare_admin()
+            ap.provision(local_account,nonce=nonce,deadline=deadline,
+                signature=hmac.digest(ap._key(),admin_message("pair",local_account,nonce,deadline),"sha256"))
         workspace = prepare_empty_card_journal("desktop",**dict(self.opts,binding=binding))
         slot = prepare_empty_card_journal("portal",**dict(self.opts,binding=binding))
         desktop_root = self.roots["desktop"]
@@ -111,6 +154,7 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
         HAOSDesktopCardPeerRegistry.initialize_local_admin()
         peers = HAOSDesktopCardPeerRegistry()
         with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             listener.bind(("127.0.0.1",0))
             listener.listen(1)
             listener.settimeout(4)
@@ -152,16 +196,63 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                     self.assertEqual(set(desktop),set(portal))
                     self.assertNotEqual(portal,desktop)
                     self.assertEqual((workspace/"workspace"/"indstillinger.sqlite3").read_bytes(),original)
-                    nonce,deadline = reopened.prepare_admin()
-                    signature = approval.sign(portal_admin_message("revoke",nonce,deadline,binding,credential))
-                    reopened.revoke(binding,credential,nonce=nonce,deadline=deadline,signature=signature)
+                    if not startup:
+                        nonce,deadline = reopened.prepare_admin()
+                        signature = approval.sign(portal_admin_message("revoke",nonce,deadline,binding,credential))
+                        reopened.revoke(binding,credential,nonce=nonce,deadline=deadline,signature=signature)
+                        with self.assertRaises(AccessDenied):
+                            read_portal_card_baseline(server,**dict(portal_inputs,registry=reopened))
+        if startup:
+            import json
+            from types import SimpleNamespace
+            from time import monotonic, sleep
+            from portal.beta_data_version import BetaDataVersion
+            from portal.haos_card_startup import probe_desktop_card_startup
+
+            _save(self.roots["portal"]/"portal-card-admin.pub",approval.public_key().public_bytes(
+                serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+            roles = {"desktop": "d"*43, "portal": "p"*43}
+            for role,root in self.roots.items():
+                _save(root/"beta-card-data-version.json",
+                      json.dumps(dict(role=role,origin="https://witness.example.test",token=roles[role])).encode())
+            expected = {"desktop":desktop,"portal":portal}
+            observed = set()
+            available = True
+
+            def check(marker, packet):
+                self.assertEqual(marker.channel,"cards")
+                self.assertEqual(marker._token,roles[marker.role])
+                self.assertEqual(packet,{"op":"verify","pair":expected})
+                observed.add(marker.role)
+                return available
+
+            with socket.socket() as port:
+                port.bind(("127.0.0.2",0))
+                number = port.getsockname()[1]
+            with (patch("portal.haos_card_startup._CARD_PORT",number),
+                  patch("portal.haos_card_startup._addresses",return_value=("127.0.0.3","127.0.0.2")),
+                  patch("portal.haos_pair_setup.pair_from_options",return_value="existing"),
+                  patch("portal.haos_peer_transport.portal_transport_service",
+                        side_effect=lambda:closing(SimpleNamespace(close=lambda:None))),
+                  patch.object(BetaDataVersion,"__call__",check)):
+                state = SimpleNamespace(peer_listener_started=False,pair_help=None)
+                with haos_pair_setup.serve_portal_pairing({},state):
+                    end = monotonic()+4
+                    while getattr(state,"card_startup",None) != "listening" and monotonic() < end:
+                        sleep(.025)
+                    self.assertTrue(state.peer_listener_started)
+                    self.assertEqual(state.card_startup,"listening")
+                    self.assertEqual(probe_desktop_card_startup(),"verified_baseline")
+                    self.assertEqual(observed,{"portal","desktop"})
+                    available = False
                     with self.assertRaises(AccessDenied):
-                        read_portal_card_baseline(server,**dict(portal_inputs,registry=reopened))
+                        probe_desktop_card_startup()
+                    self.assertTrue(state.peer_listener_started)
         with closing(sqlite3.connect((slot/DB_NAME).as_uri()+"?mode=ro",uri=True)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0],0)
         self.assertEqual([(r/"existing-data").read_bytes() for r in self.roots.values()],
                          [b"untouched",b"untouched"])
-        self.assertFalse((desktop_root/"desktop-peer").exists())
+        self.assertEqual((desktop_root/"desktop-peer").exists(),startup)
 
 
 if __name__ == "__main__":

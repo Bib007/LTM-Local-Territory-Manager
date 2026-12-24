@@ -241,6 +241,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             process = peer_process = paired_receiver = ci_worker = None
             peers = ExitStack()
             app.state.peer_listener_started = False
+            app.state.card_startup = "not_configured"
             app.state.pair_help = None
             try:
                 child = None
@@ -314,6 +315,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             result["deployment_setup"] = preparation_state(Path("/config/ltm-deployment"), role="portal")
         if congregation_transport:
             result["peer_listener_started"] = app.state.peer_listener_started
+            result["card_startup"] = app.state.card_startup
         return JSONResponse(result, status_code=200 if ok else 503)
 
     @app.get("/")
