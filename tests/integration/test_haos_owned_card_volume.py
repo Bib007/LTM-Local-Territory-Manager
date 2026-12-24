@@ -48,6 +48,33 @@ class OwnedCardVolumeTests(unittest.TestCase):
                                      [(Path(folder), expected[0]) for folder in expected[1]])
                     prepare.reset_mock()
 
+    def test_normal_workspace_stays_under_role_owned_deployment_and_never_uses_fixture(self):
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            desktop = folder / "desktop"
+            portal = folder / "portal"
+            for root in (desktop, portal):
+                root.mkdir(mode=0o700)
+            with patch.object(setup, "DESKTOP", desktop), patch.object(setup, "PORTAL", portal), \
+                    patch.object(setup.os, "geteuid", return_value=0), \
+                    patch.object(setup, "isolated_owned_login_image", return_value=True) as isolated:
+                self.assertIsNone(setup.prepare_card_workspace("portal"))
+                self.assertFalse((portal / "card-journal").exists())
+                isolated.return_value = False
+                # A non-app-owned deployment root is rejected before any mkdir.
+                with self.assertRaises(AccessDenied):
+                    setup.prepare_card_workspace("portal")
+                self.assertFalse((portal / "card-journal").exists())
+                with patch.object(Path, "lstat", autospec=True) as stat_path, \
+                        patch.object(setup, "_prepare_owned_card_directory") as prepare, \
+                        patch.object(setup, "_safe_ancestors"):
+                    for (role, root, uid) in (("desktop", desktop, 10002), ("portal", portal, 10001)):
+                        from types import SimpleNamespace
+                        stat_path.return_value = SimpleNamespace(st_mode=0o700, st_uid=uid, st_gid=uid)
+                        self.assertEqual(setup.prepare_card_workspace(role), root / "card-journal")
+                        prepare.assert_called_once_with(root / "card-journal", uid)
+                        prepare.reset_mock()
+
     def test_existing_dir_is_preserved_and_unsafe_layout_rejected(self):
         with TemporaryDirectory() as work:
             root = Path(work)

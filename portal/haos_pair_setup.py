@@ -79,6 +79,22 @@ def prepare_owned_card_dirs(role):
         _prepare_owned_card_directory(Path(path), uid)
 
 
+def prepare_card_workspace(role):
+    """Prepare a separate normal-beta journal directory, never import or open a store."""
+    roots = {"desktop": (DESKTOP, 10002), "portal": (PORTAL, 10001)}
+    require(os.geteuid() == 0 and role in roots)
+    if isolated_owned_login_image():
+        return None  # The fixture has its own existing independent layout.
+    root, uid = roots[role]
+    # The parent was created by the pairing launcher, not a caller path.
+    _safe_ancestors(root)
+    info = root.lstat()
+    require(stat.S_IMODE(info.st_mode) == 0o700 and (info.st_uid, info.st_gid) == (uid, uid))
+    journal = root / "card-journal"
+    _prepare_owned_card_directory(journal, uid)
+    return journal
+
+
 def _save(path, data):
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "wb") as file:

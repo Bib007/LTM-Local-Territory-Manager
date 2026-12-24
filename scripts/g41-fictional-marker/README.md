@@ -13,6 +13,16 @@ not cards, names, credentials to Portal, or IB. The per-app Python adapter
 can verify or advance an existing marker but cannot provision/reset one.
 An approved marker is not pairing authority or permission to expose the
 beta. Portal and Desktop still need their normal authenticated lifecycle.
+
+The existing account pair remains at `/v1/marker`. A separately opted-in card
+pair uses `/v1/card-marker` on the same origin, with its own fixed durable
+state and separate `LTM_CARD_{DESKTOP,PORTAL,PROVISIONER}_TOKEN_SHA256` Worker
+secrets. The endpoint stays disabled without `LTM_CARD_WITNESS_ENABLED=1`,
+and refuses requests if either credential set is invalid or any token is
+shared. Each app keeps its card token in its private
+`beta-card-data-version.json`, with no fallback to the account credentials.
+Both channels accept only version metadata; neither accepts card or account
+records. No deployed Worker is changed by building or running these tests.
 The [free SQLite-backed Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 fit this small beta; confirm the account is on the Free plan before deployment.
 

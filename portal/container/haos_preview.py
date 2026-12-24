@@ -458,10 +458,11 @@ if __name__ == "__main__":
     initialize_private_home(rehearsal=rehearsal)
     pairing_options = None
     if congregation_transport:
-        from portal.haos_pair_setup import prepare_directory, prepare_owned_card_dirs
+        from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
         pairing_options = _supervisor_options(Path("/data/options.json"))
         prepare_directory(Path("/config/ltm-deployment"), ID)
         prepare_owned_card_dirs("portal")
+        prepare_card_workspace("portal")
     os.setgroups([])
     os.setgid(ID)
     os.setuid(ID)

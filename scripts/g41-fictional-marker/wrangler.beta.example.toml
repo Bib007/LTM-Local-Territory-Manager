@@ -8,6 +8,7 @@ preview_urls = false
 
 [vars]
 LTM_WITNESS_ENABLED = "0"
+LTM_CARD_WITNESS_ENABLED = "0"
 LTM_WITNESS_HOST = "witness.invalid"
 
 [[durable_objects.bindings]]

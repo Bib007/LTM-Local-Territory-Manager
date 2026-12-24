@@ -15,7 +15,10 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _TICKET = re.compile(r"[0-9a-f]{32}")
 _SIDES = {"portal", "desktop"}
 _EXPECTED = {"verify": "verified", "prepare": "held", "finish": "committed"}
-_PATH = "/v1/marker"
+_CHANNELS = {
+    "account": ("beta-data-version.json", "/v1/marker"),
+    "cards": ("beta-card-data-version.json", "/v1/card-marker"),
+}
 
 
 def _pointer(value):
@@ -39,8 +42,11 @@ class BetaDataVersion:
     _token: str = field(repr=False)
     _tls: ssl.SSLContext = field(init=False, repr=False, compare=False)
     _host: str = field(init=False, repr=False)
+    channel: str = field(default="account", kw_only=True)
 
     def __post_init__(self):
+        if type(self.channel) is not str or self.channel not in _CHANNELS:
+            raise ValueError("Invalid beta version channel")
         origin = urlsplit(self.origin)
         host = origin.hostname or ""
         if self.origin != f"https://{host}" or len(host) > 253 or not _HOST.fullmatch(host):
@@ -53,7 +59,7 @@ class BetaDataVersion:
         object.__setattr__(self, "_tls", ssl.create_default_context())
 
     @classmethod
-    def from_haos_file(cls, directory, *, role):
+    def from_haos_file(cls, directory, *, role, channel="account"):
         """Read only this app's private operator configuration, if present.
 
         Configuration is deliberately not a HA ingress, browser input, or
@@ -62,12 +68,12 @@ class BetaDataVersion:
         """
         from portal.storage import _safe_ancestors
 
-        if role not in _SIDES:
-            raise ValueError("Invalid beta role")
+        if role not in _SIDES or type(channel) is not str or channel not in _CHANNELS:
+            raise ValueError("Invalid beta role or version channel")
         directory = Path(directory)
         _safe_ancestors(directory)
         try:
-            fd = os.open(directory / "beta-data-version.json",
+            fd = os.open(directory / _CHANNELS[channel][0],
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
             return None
@@ -92,7 +98,7 @@ class BetaDataVersion:
         if (type(config) is not dict or config.keys() != {"origin", "role", "token"}
                 or config["role"] != role or type(config["origin"]) is not str):
             raise ValueError("Wrong beta data-version configuration for this app")
-        return cls(config["origin"], role, config["token"])
+        return cls(config["origin"], role, config["token"], channel=channel)
 
     def __call__(self, request):
         if type(request) is not dict:
@@ -112,7 +118,7 @@ class BetaDataVersion:
         body = json.dumps(request, separators=(",", ":"), ensure_ascii=True).encode("ascii")
         connection = HTTPSConnection(self._host, 443, timeout=3, context=self._tls)
         try:
-            connection.request("POST", _PATH, body=body, headers={
+            connection.request("POST", _CHANNELS[self.channel][1], body=body, headers={
                 "Authorization": "Bearer " + self._token,
                 "Content-Type": "application/json",
                 "Accept": "application/json",

@@ -242,9 +242,10 @@ def _prepare_fresh_boot(volume):
     options = _supervisor_options(volume)
     if options.get("congregation_peer_transport") is True:
         _paired_import_root()
-        from portal.haos_pair_setup import prepare_directory, prepare_owned_card_dirs
+        from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
         prepare_directory(volume / "ltm-deployment", UID)
         prepare_owned_card_dirs("desktop")
+        prepare_card_workspace("desktop")
     base = volume / FRESH_PROFILE
     try:
         base.mkdir(mode=0o700)

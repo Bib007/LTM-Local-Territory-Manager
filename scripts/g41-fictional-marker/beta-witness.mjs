@@ -29,10 +29,17 @@ async function readJSON(request) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
 }
 
-function caller(request, env) {
-  const expected = ROLES.map((role) => env[`LTM_${role.toUpperCase()}_TOKEN_SHA256`]);
-  if (expected.some((value) => typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) ||
-      new Set(expected).size !== ROLES.length) return null;
+const ACCOUNT = { prefix: "LTM_", marker: "haos-beta-pair-v1" };
+const CARDS = { prefix: "LTM_CARD_", marker: "haos-beta-cards-v1" };
+
+function hashes(env, channel) {
+  const values = ROLES.map((role) => env[`${channel.prefix}${role.toUpperCase()}_TOKEN_SHA256`]);
+  return values.every((value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) &&
+    new Set(values).size === ROLES.length ? values : null;
+}
+
+function caller(request, expected) {
+  if (!expected) return null;
   const supplied = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!supplied) return null;
   const hash = createHash("sha256").update(supplied, "ascii").digest();
@@ -45,10 +52,22 @@ export default {
     const url = new URL(request.url);
     if (env.LTM_WITNESS_ENABLED !== "1" || typeof env.LTM_WITNESS_HOST !== "string" ||
         url.protocol !== "https:" || url.host !== env.LTM_WITNESS_HOST ||
-        url.pathname !== "/v1/marker" || url.search || request.method !== "POST") {
+        url.search || request.method !== "POST") {
       return reply(404, "not_found");
     }
-    const role = caller(request, env);
+    const isCards = url.pathname === "/v1/card-marker";
+    if (url.pathname !== "/v1/marker" && (!isCards || env.LTM_CARD_WITNESS_ENABLED !== "1")) {
+      return reply(404, "not_found");
+    }
+    const accountHashes = hashes(env, ACCOUNT);
+    const cardHashes = isCards ? hashes(env, CARDS) : null;
+    // The card channel has a separate enrollment ceremony. An incomplete
+    // configuration or any shared credential must never enable it.
+    if (isCards && (!accountHashes || !cardHashes || cardHashes.some((v) => accountHashes.includes(v)))) {
+      return reply(401, "denied");
+    }
+    const channel = isCards ? CARDS : ACCOUNT;
+    const role = caller(request, isCards ? cardHashes : accountHashes);
     if (!role) return reply(401, "denied");
     if (request.headers.get("content-type") !== "application/json") return reply(400, "invalid");
     let data;
@@ -60,8 +79,8 @@ export default {
       return reply(403, "denied");
     }
 
-    // One pair per independent beta deployment, with no reset or caller-selected namespace.
-    const marker = env.MARKER.get(env.MARKER.idFromName("haos-beta-pair-v1"));
+    // Two fixed journals. No requester can supply a namespace or reset one.
+    const marker = env.MARKER.get(env.MARKER.idFromName(channel.marker));
     const result = await marker.fetch("https://marker.invalid/fixture", {
       method: "POST", body: JSON.stringify(data),
     });

@@ -34,9 +34,9 @@ class HAOSVersionGate:
         self._ticks = monotonic
 
     @classmethod
-    def load(cls, root, *, role):
+    def load(cls, root, *, role, channel="account"):
         settings = HAOSDeployment.load(root, role=role)
-        marker = BetaDataVersion.from_haos_file(root, role=role)
+        marker = BetaDataVersion.from_haos_file(root, role=role, channel=channel)
         require(settings is not None and marker is not None)
         return cls(settings, marker)
 

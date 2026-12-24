@@ -97,6 +97,30 @@ class BetaDataVersionTests(unittest.TestCase):
                 BetaDataVersion.from_haos_file(folder, role="desktop")
             self.connection.assert_not_called()
 
+    def test_card_channel_never_falls_back_to_account_file_or_endpoint(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            account = folder / "beta-data-version.json"
+            account.write_text(json.dumps({"origin": self.client.origin,
+                                           "role": self.client.role, "token": self.key}))
+            account.chmod(0o600)
+            self.assertIsNone(BetaDataVersion.from_haos_file(folder, role="desktop", channel="cards"))
+            config = folder / "beta-card-data-version.json"
+            config.write_text(json.dumps({"origin": self.client.origin,
+                                          "role": self.client.role, "token": "C" * 43}))
+            config.chmod(0o600)
+            client = BetaDataVersion.from_haos_file(folder, role="desktop", channel="cards")
+            self.connection.assert_not_called()
+            self.response.read.return_value = b'{"state":"verified"}'
+            request = dict(op="verify", pair=PAIR)
+            self.assertTrue(client(request))
+            args, options = self.instance.request.call_args
+            self.assertEqual(args, ("POST", "/v1/card-marker"))
+            self.assertEqual(json.loads(options["body"]), request)
+            self.assertEqual(options["headers"]["Authorization"], "Bearer " + "C" * 43)
+            with self.assertRaises(ValueError):
+                BetaDataVersion.from_haos_file(folder, role="desktop", channel="/other")
+
     def test_a_wrong_role_write_never_disturbs_the_current_marker(self):
         from portal.access_policy import AccessDenied
         from scripts.ltm2_fictional_pair_marker import resume_haos_beta_marker
