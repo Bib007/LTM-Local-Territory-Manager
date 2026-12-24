@@ -1,0 +1,130 @@
+"""Normal Portal read adapter for one independently verified addressed card."""
+from datetime import datetime, timezone
+from time import monotonic
+
+from .access_policy import Session, require
+from .card_assignments import _pack
+from .card_delivery import ProtectedCardDelivery
+from .content_transport import ProtectedResult, VerifiedEnvelope
+from .contract_version import V1
+from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
+from .haos_card_provision import read_card_slot
+from .haos_card_source import ReviewedCardSource
+from .haos_targeted_reservation import decode_targeted_offer
+from .haos_targeted_intake import _CongregationIntake
+from .targeted_card_delivery import verified_reservation_recipient
+
+_OPERATIONS = {"cards.available":"available","cards.mine":"mine","cards.detail":"detail","cards.s12":"s12"}
+
+
+class _ReviewedBrowserRead:
+    """Keeps both the original V1 browser envelope and the independent V2 scope."""
+    def __init__(self, *, inbox, source, target, connection, read_scope, deadline, initial, front):
+        self._inbox,self._source,self._target,self._connection = inbox,source,target,connection
+        self._read_scope,self._deadline,self._initial,self._front = read_scope,deadline,initial,front
+
+    def _publication_check(self):
+        require(monotonic() < self._deadline and self._read_scope() == self._initial)
+        self._source.check()
+        self._inbox._live_transport(self._connection)
+
+    def browser_read(self, session, evidence):
+        initial,target = self._initial,self._target
+        require(type(session) is Session and session.kind == "authenticated" and
+                (session.account_id,session.publisher_id,session.installation_id,session.epoch_id,session.auth_revision)
+                    == (initial.account_id,initial.publisher_id,initial.installation_id,initial.epoch_id,
+                        initial.revision)
+                and type(evidence) is VerifiedEnvelope and evidence.contract_version == V1
+                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
+                    == (session.installation_id,session.epoch_id,session.auth_revision)
+                and evidence.operation in _OPERATIONS)
+        from hashlib import sha256
+        from .haos_deployment import BETA_ORIGIN
+
+        require(evidence.origin == BETA_ORIGIN and sha256(evidence.body).hexdigest() == evidence.payload_sha256)
+        cutoff = min(self._source.check(),datetime.fromtimestamp(evidence.expires_at,timezone.utc),
+                     datetime.fromisoformat(self._source.snapshot["events"][0]["payload"]["expires_at"].replace("Z","+00:00")))
+        browser_action = _OPERATIONS[evidence.operation]
+        if browser_action in ("available","mine"):
+            require(evidence.body == b"{}")
+            requested = None
+        else:
+            requested = ProtectedCardDelivery._body(evidence.body)
+        # Bind the server-local database query to the actual committed D66
+        # revision. This is not a new browser session or a V2 re-sign.
+        paired = Session(session.account_id,session.publisher_id,session.installation_id,session.epoch_id,
+                         target.authorization_revision,"authenticated")
+
+        def check_live():
+            require(monotonic() < self._deadline and self._read_scope() == initial
+                    and datetime.now(timezone.utc) < cutoff)
+            return min(cutoff,self._source.check())
+
+        def read():
+            check_live()
+            operation = "available" if browser_action == "available" else "mine"
+            one = self._inbox.publisher_card_action(operation,connection=self._connection,source=self._source,
+                                                   session=paired,evidence=None,recheck=check_live)
+            key = "cards" if operation == "available" else "assignments"
+            rows = one[key]
+            require(len(rows) <= 1 and all((r["card_id"],r["generation"],r["card_revision"],
+                    r["projection_revision"])==(target.card_id,target.generation,target.card_revision,
+                                                target.projection_revision) for r in rows))
+            if operation == "mine":
+                require(all(r["loan_type"] == "digital" and r["auth_revision"] == paired.auth_revision for r in rows))
+                rows = [dict(r,auth_revision=session.auth_revision) for r in rows]
+            if requested is None:
+                return {key:rows}
+            require(len(rows) == 1 and all(rows[0].get(k)==v for k,v in requested.items()))
+            # The front-only proof came from the acknowledged Desktop
+            # projection, not an arbitrary attached file or another loan.
+            material = self._front
+            if browser_action == "s12":
+                return {**requested,"s12_front":material["s12_front"].copy()}
+            base = material["base"]
+            return {**requested,**{k:rows[0][k] for k in ("number","name","area","visit_count",
+                "last_completed_date","issued_date","cycle_start","loan_type")},
+                "boundary_simplified":base["boundary_simplified"],"addresses":[],"street_lines":[]}
+
+        result = read()
+
+        def final():
+            require(read() == result)
+            return check_live()
+
+        return ProtectedResult(result,final)
+
+
+def open_reviewed_browser_read(snapshot, offer, *, registry, binding, credential_id, tls, connection,
+                               witness_key, read_live_scope, deadline):
+    """Build a bounded read under the original peer transport and current card witness."""
+    require(callable(read_live_scope) and type(deadline) in (float,int) and monotonic() < deadline)
+    initial = read_live_scope()
+    target,batch = decode_targeted_offer(offer)
+    revision = read_card_account_revision(connection,registry=registry,binding=binding,
+        credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4)
+    slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
+    source = ReviewedCardSource.from_offer(snapshot,offer,registry=registry,binding=binding,
+        credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=revision)
+    target.match_current_scope(initial,card_pair=binding,witnessed_card_revision=revision)
+    marker,_ = _negotiate_portal_card_journal(connection,registry=registry,binding=binding,
+                                               credential_id=credential_id,tls=tls,deadline=deadline)
+    recipient = verified_reservation_recipient(target,grant=batch["events"][-1]["payload"],
+        desktop_id=binding.desktop_id,installation_id=binding.portal_id,epoch_id=binding.epoch_id,
+        freshness=source.freshness)
+    grant = (target.card_id,target.generation,target.handover_id,target.card_revision,target.projection_revision)
+
+    def recipient_for(candidate,*keys):
+        require(candidate is source and keys == grant and read_live_scope() == initial and monotonic() < deadline)
+        source.check()
+        return recipient
+
+    inbox = _CongregationIntake(registry=registry,binding=binding,credential_id=credential_id,
+        slot=slot,tls=tls,witness_key=witness_key,marker=marker,trusted_recipient=recipient_for)
+    with marker.desktop_offer(source.snapshot["state"]):
+        require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
+            stream_id=slot["desktop_stream"],watermark=4,
+            delivery_commit=source.snapshot["directory_delivery_commit"],connection=connection))
+    front = source.snapshot["events"][2]["payload"]["card"]
+    return _ReviewedBrowserRead(inbox=inbox,source=source,target=target,connection=connection,
+        read_scope=read_live_scope,deadline=deadline,initial=initial,front=front)

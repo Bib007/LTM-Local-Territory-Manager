@@ -64,6 +64,38 @@ class _VersionedLogin(_HAOSLoginTransport):
         self._live_scope = None
         self._owned_card_lease = None
         self._owned_card_view = None
+        self._reviewed_card_lease = None
+        self._reviewed_card_reader = None
+
+    def _bind_reviewed_card_reads(self, lease):
+        from .haos_deployment import isolated_owned_login_image
+        from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+        from .haos_reviewed_browser_read import _OPERATIONS
+        from .card_delivery import ProtectedCardDelivery
+
+        require(not self._fictional_session and not isolated_owned_login_image()
+                and self._scope_broker is not None and self._reviewed_card_lease is None
+                and not self._routes and type(lease) is HAOSReviewedBrowserLease)
+        self._reviewed_card_lease = lease
+
+        def route(operation):
+            def validate(raw):
+                if operation in ("cards.available","cards.mine"):
+                    return raw == b"{}"
+                ProtectedCardDelivery._body(raw)
+                return True
+
+            def read(policy,session,evidence):
+                require(self._reviewed_card_reader is not None)
+                return self._reviewed_card_reader.browser_read(session,evidence)
+
+            return Route(validate,read,read)
+
+        self._routes.update({operation:route(operation) for operation in _OPERATIONS})
+
+    def _uses_reviewed_reads(self, operation):
+        return self._reviewed_card_lease is not None and operation in (
+            "cards.available","cards.mine","cards.detail","cards.s12")
 
     def _bind_isolated_card_reads(self, lease):
         """Install the closed three-operation read whitelist, never card writes."""
@@ -161,7 +193,8 @@ class _VersionedLogin(_HAOSLoginTransport):
                                    (ctx.session_id,)).fetchone()
         elif m["operation"] in ("session.rotate","session.logout"):
             return uuid(ctx.account_id)
-        elif self._owned_card_lease is not None and self._uses_owned_card_lease(m["operation"]):
+        elif self._uses_reviewed_reads(m["operation"]) or (
+                self._owned_card_lease is not None and self._uses_owned_card_lease(m["operation"])):
             require(ctx.kind == "authenticated")
             return uuid(ctx.account_id)
         else:
@@ -213,7 +246,11 @@ class _VersionedLogin(_HAOSLoginTransport):
         before = self._pair()
         self._gate.verify_current(self._pair, deadline=self._deadline)
         require(before == self._pair())
-        if self._uses_owned_card_lease(m["operation"]):
+        if self._uses_reviewed_reads(m["operation"]):
+            require(ctx.kind == "authenticated")
+            self._reviewed_card_reader = self._request_lifetime.enter_context(
+                self._reviewed_card_lease.provide(self._require_live_scope()[0],self._deadline))
+        elif self._uses_owned_card_lease(m["operation"]):
             require(self._owned_card_lease is not None and ctx.kind == "authenticated")
             subject = self._owned_card_subject()
             leased = self._request_lifetime.enter_context(
@@ -247,6 +284,13 @@ class _VersionedLogin(_HAOSLoginTransport):
                     reply = super().exchange(origin,token,compact,peer=peer)
                     # Keep both the account proof and the card lease live
                     # through the original response sealing and checks.
+                    if self._reviewed_card_reader is not None and reply.status == 200:
+                        try:
+                            self._gate.verify_current(self._pair,deadline=self._deadline)
+                            self._reviewed_card_reader._publication_check()
+                            self._require_live_scope()
+                        except (AccessDenied,OSError,ValueError):
+                            return Reply(503,"UNAVAILABLE")
                     if self._owned_card_view is not None and reply.status == 200:
                         try:
                             self._gate.verify_current(self._pair,deadline=self._deadline)
@@ -271,12 +315,13 @@ class _VersionedLogin(_HAOSLoginTransport):
             finally:
                 self._live_scope = None
                 self._owned_card_view = None
+                self._reviewed_card_reader = None
                 self._request_lifetime = None
 
 
 @contextmanager
 def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshness_for, clock=None,
-                    gate=None,read_desktop=None,scope_broker=None,fictional_session=False,_card_lease=None,_card_actions=False):
+                    gate=None,read_desktop=None,scope_broker=None,fictional_session=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None):
     """Use the beta RP and fixed account slot with trusted live authority.
 
     Dependencies are local service interfaces, never browser inputs. A
@@ -287,6 +332,7 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
             and callable(freshness_for))
     require(type(fictional_session) is bool and (not fictional_session or scope_broker is not None))
     require(_card_lease is None or (gate is not None and fictional_session))
+    require(reviewed_read_lease is None or (not fictional_session and scope_broker is not None and gate is not None))
     require(type(_card_actions) is bool and (not _card_actions or _card_lease is not None))
     if scope_broker is not None:
         from .haos_access_scope_broker import HAOSAccessScopeBroker
@@ -306,6 +352,8 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
                             invitations=invitations, clock=clock)
         if gate is not None:
             transport.bind_version(gate,read_desktop,scope_broker,fictional_session=fictional_session)
+            if reviewed_read_lease is not None:
+                transport._bind_reviewed_card_reads(reviewed_read_lease)
             if _card_lease is not None:
                 transport._bind_isolated_card_reads(_card_lease)
                 if _card_actions:

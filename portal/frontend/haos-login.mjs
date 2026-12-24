@@ -1,5 +1,6 @@
 import {createContentClient} from '/device-content.mjs';
 import {mountPortalLogin} from '/portal-login.mjs';
+import {renderS12Front} from '/s12-front.mjs';
 
 const root = document.querySelector('#portal-login');
 const help = document.querySelector('#login-help');
@@ -30,10 +31,12 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
     const makeClient = () => createContentClient(descriptor, fingerprint);
     // Never use a pin reported by the endpoint itself.
     (await makeClient()).discard();
-    const protectedCards = root.hasAttribute('data-owned-card-reads');
+    const reviewedCards = root.hasAttribute('data-reviewed-card-reads');
+    const protectedCards = reviewedCards || root.hasAttribute('data-owned-card-reads');
     const testActions = protectedCards && root.hasAttribute('data-owned-card-actions');
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
-      showMap:protectedCards,showClaim:testActions,showActions:testActions,returnOnly:testActions,createReadyClient: async () => {
+      showMap:protectedCards,showClaim:testActions,showActions:testActions,returnOnly:testActions,
+      renderS12:reviewedCards ? renderS12Front : null,createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;

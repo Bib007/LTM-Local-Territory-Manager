@@ -608,6 +608,28 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
             check_reviewed_card_scope(revoke=False)
 
+            # Normal origin mounts only the four reviewed read operations.
+            # It must not advertise claim, return, or any of the fixture routes.
+            with patch("portal.haos_card_startup._card_marker_configured",return_value=True):
+                with open_existing_haos_beta_login() as runtime:
+                    import asyncio
+
+                    self.assertEqual(set(runtime._login._routes),
+                                     {"cards.available","cards.mine","cards.detail","cards.s12"})
+                    normal_app = create_haos_browser_login(runtime,bundle=b"export {};")
+                    async def browser_surface():
+                        import httpx
+                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=normal_app,client=None),
+                                                     base_url=BETA_ORIGIN) as http:
+                            entry = await http.get("/")
+                            front = await http.get("/s12-front.mjs")
+                            return entry,front
+                    entry,front = asyncio.run(browser_surface())
+                    self.assertEqual(entry.status_code,200)
+                    self.assertIn(b"data-reviewed-card-reads",entry.content)
+                    self.assertNotIn(b"data-owned-card-actions",entry.content)
+                    self.assertEqual(front.status_code,200)
+
             with patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")):
                 with patch.object(haos_peer_transport,"PORT",fixture.free_port()):
                     credential = _FictionalAuthenticator()

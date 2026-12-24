@@ -78,9 +78,10 @@ def run_existing_channel_fixture(capsule, action, **data):
 
 
 @contextmanager
-def serve_desktop_scope_queries(answer,ready,lock,*,interval=1):
+def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None):
     """Bounded local worker for an explicitly paired Desktop, not a login itself."""
-    if type(interval) not in (int,float) or not 0 < interval <= 5:
+    if (type(interval) not in (int,float) or not 0 < interval <= 5
+            or (after_answer is not None and not callable(after_answer))):
         raise ValueError("Invalid account-scope worker interval")
     stop = threading.Event()
 
@@ -93,7 +94,13 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1):
                 held = True
                 # The paired Portal claims a single live request or declines.
                 # Never persist an answer, and never retry a prior request.
-                answer()
+                result = answer()
+                lock.release()
+                held = False
+                if after_answer is not None and result == "verified":
+                    # Card lease uses a different authenticated link. Never
+                    # hold the account-worker lock while the browser reads.
+                    after_answer()
             except (OSError,ValueError,RuntimeError):
                 if stop.wait(interval):
                     return
@@ -403,8 +410,16 @@ def launch(volume, *, port=8788, options=None):
                         and settings.get("portal_browser_origin") == BETA_ORIGIN
                         and (deployment_root / "beta-data-version.json").is_file())
 
+            follow_card_read = None
+            if (not isolated_owned_login_image() and
+                    (deployment_root/"beta-card-data-version.json").is_file()):
+                from time import monotonic
+                from haos_reviewed_browser_peer import supply_pending_card_read
+
+                follow_card_read = lambda:supply_pending_card_read(deadline=monotonic()+3)
             scope_work = lambda: serve_desktop_scope_queries(
-                lambda:answer_portal_access_once(store),ready_for_scope,server.portal_probe_lock)
+                lambda:answer_portal_access_once(store),ready_for_scope,server.portal_probe_lock,
+                after_answer=follow_card_read)
 
             def observe_peer():
                 with server.portal_probe_lock:

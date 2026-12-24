@@ -392,9 +392,10 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         session = Session(scope.account_id,scope.publisher_id,scope.installation_id,scope.epoch_id,2,"authenticated")
         channel = BetaDataVersion("https://ltm-beta-cards-version.test", "portal", "p"*43, channel="cards")
         normal_marker = PairMarker(channel, writer_role="portal")
-        with patch.object(BetaDataVersion, "__call__", lambda _, packet: marker._send(packet)), \
-                patch.object(haos_pair_setup, "PORTAL", registry.path.parent.parent), \
-                patch("portal.haos_targeted_intake._negotiate_portal_card_journal", return_value=(normal_marker,2)):
+        with (patch.object(BetaDataVersion,"__call__",lambda _,packet:marker._send(packet)),
+              patch.object(haos_pair_setup,"PORTAL",registry.path.parent.parent),
+              patch("portal.haos_reviewed_browser_read._negotiate_portal_card_journal",return_value=(normal_marker,2)),
+              patch("portal.haos_targeted_intake._negotiate_portal_card_journal",return_value=(normal_marker,2))):
             normal_marker.resume_observed_pointers(marker._pair)
             for name in ("cards.claim","cards.detail","cards.s12","loans.return"):
                 if normal_front:
@@ -430,6 +431,46 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                 if name == "cards.detail":
                     with self.assertRaises(AccessDenied):
                         use_addressed_card(offer,reauthorize_browser=lambda *_:None,**args)
+                if normal_front and name in ("cards.claim","cards.detail","cards.s12"):
+                    from portal.haos_reviewed_browser_read import open_reviewed_browser_read
+
+                    login = replace(session,auth_revision=scope.revision)
+                    browser = open_reviewed_browser_read(_pack(snapshot),offer,registry=registry,binding=binding,
+                        credential_id=credential,tls=tls,connection=server,witness_key=key,
+                        read_live_scope=lambda:scope,deadline=monotonic()+3)
+                    chosen = "cards.available" if name == "cards.claim" else name
+                    body_read = b"{}" if name == "cards.claim" else _pack(dict(body,auth_revision=scope.revision))
+                    read_intent = replace(original,operation=chosen,body=body_read,
+                        payload_sha256=sha256(body_read).hexdigest(),contract_version="1.0.0",
+                        auth_revision=scope.revision)
+                    with self.assertRaises(AccessDenied):
+                        browser.browser_read(replace(login,account_id=str(uuid4())),read_intent)
+                    from portal.haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+
+                    lease = HAOSReviewedBrowserLease()
+                    limit = monotonic()+2
+
+                    def read_through_lease():
+                        with lease.provide(scope,limit) as admitted:
+                            result = admitted.browser_read(login,read_intent)
+                            self.assertTrue(result.final_check())
+                            return result
+
+                    with ThreadPoolExecutor(max_workers=1) as jobs:
+                        pending = jobs.submit(read_through_lease)
+                        with lease.claim(limit) as claim:
+                            observed,serve,_ = claim
+                            self.assertEqual(observed(),scope)
+                            serve(browser)
+                        read = pending.result(timeout=2)
+                    if chosen == "cards.available":
+                        self.assertEqual(read.result["cards"][0]["card_id"],target.card_id)
+                    elif chosen == "cards.detail":
+                        self.assertTrue(read.result["boundary_simplified"])
+                        self.assertEqual(read.result["addresses"],[])
+                    else:
+                        self.assertTrue(read.result["s12_front"]["content_b64"])
+
                 result = use_addressed_card(offer,reauthorize_browser=lambda *_:source.check(),**args)
                 if name == "cards.claim":
                     loan = result

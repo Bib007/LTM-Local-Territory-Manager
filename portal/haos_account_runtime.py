@@ -68,7 +68,7 @@ class HAOSAccountRuntime:
 @contextmanager
 def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decision,
                               freshness_for,on_committed=None,clock=None,scope_broker=None,fictional_session=False,
-                              issuance_scope_only=False,_card_lease=None,_card_actions=False):
+                              issuance_scope_only=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None):
     """Keep TEMP sessions and durable account writes on the same owned connection.
 
     Missing authority is not replaced with the enrollment message, the TLS
@@ -82,7 +82,7 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
             login, _ = stack.enter_context(open_haos_login(store, gate=gate, read_desktop=read_desktop,
                 verify_desktop_decision=verify_desktop_decision,freshness_for=freshness_for,clock=clock,
                 scope_broker=scope_broker,fictional_session=fictional_session,_card_lease=_card_lease,
-                _card_actions=_card_actions))
+                _card_actions=_card_actions,reviewed_read_lease=reviewed_read_lease))
             receiver = None if on_committed is None else guarded_publisher_receiver(
                 store,gate,freshness_for=freshness_for,on_committed=on_committed,clock=clock,_owned_db=login._db,
                 issuance_scope_only=issuance_scope_only)
@@ -150,6 +150,14 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
     store = HAOSAccountStore(peers)
     gate = HAOSVersionGate.load(store.folder.parent,role="portal")
     broker = HAOSAccessScopeBroker()
+    from .haos_card_startup import _card_marker_configured
+    from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+
+    try:
+        use_cards = not fictional_session and _card_marker_configured(store.folder.parent,"portal")
+    except (OSError,ValueError,TypeError):
+        use_cards = False  # A card configuration error must not break account login.
+    reviewed_read_lease = HAOSReviewedBrowserLease() if use_cards else None
 
     def unavailable(*_):
         raise PermissionError("The live paired account check is required")
@@ -159,7 +167,7 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
                 verify_desktop_decision=unavailable,freshness_for=unavailable,
                 scope_broker=broker,fictional_session=fictional_session,on_committed=sink,
                 issuance_scope_only=sink is not None,_card_lease=_isolated_card_lease,
-                _card_actions=_isolated_card_actions) as runtime:
+                _card_actions=_isolated_card_actions,reviewed_read_lease=reviewed_read_lease) as runtime:
             yield runtime
     finally:
         broker.close()

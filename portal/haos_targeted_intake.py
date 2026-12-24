@@ -113,7 +113,7 @@ class _CongregationIntake(SyntheticInbox):
             self._return_check.reset(token)
 
     def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
-        require(operation in ("claim", "detail", "s12", "return") and callable(recheck)
+        require(operation in ("available", "mine", "claim", "detail", "s12", "return") and callable(recheck)
                 and self._normal_card_action.get() is None and connection is not None)
         token = self._normal_card_action.set(operation)
         try:

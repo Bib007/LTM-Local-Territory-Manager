@@ -28,6 +28,7 @@ _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
+_BROWSER_READ = b"LTM-CARD-BROWSER--1"
 _ADMITTED = "verified_baseline"
 
 
@@ -100,6 +101,37 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 return binding
 
             inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
+            if request == _BROWSER_READ:
+                from .card_delivery import MAX_SYNC
+                from .haos_card_delivery_transport import _frame
+                from .haos_card_journal import _negotiate_portal_card_journal
+                from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+                from .haos_reviewed_browser_read import open_reviewed_browser_read
+
+                lease = getattr(getattr(server.runtime,"_login",None),"_reviewed_card_lease",None)
+                if type(lease) is not HAOSReviewedBrowserLease:
+                    link.sendall(b"0")
+                    return
+                with lease.claim(deadline) as approved:
+                    if approved is None:
+                        link.sendall(b"0")
+                        return
+                    scope,serve,deadline = approved
+                    authorize()
+                    key_file = server.registry.path.parent.parent / "card-startup-receipt.key"
+                    with open(private_key_path(key_file),"rb") as file:
+                        key = file.read(33)
+                    require(len(key) == 32)
+                    link.sendall(b"1")
+                    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    offer = _frame(link,b"T",MAX_SYNC,deadline)
+                    snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+                    reader = open_reviewed_browser_read(snapshot,offer,connection=link,witness_key=key,
+                        read_live_scope=scope,deadline=deadline,**inputs)
+                    serve(reader)
+                    authorize()
+                    link.sendall(b"1")
+                return
             if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN):
                 from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
                                                             receive_reviewed_return_frames)

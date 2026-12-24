@@ -21,6 +21,14 @@ def _internal(login):
     if type(value) is not _VersionedLogin or not hasattr(value,"_gate"):
         raise TypeError("A version-guarded HAOS transport is required")
     selected = frozenset(value._routes)
+    if value._reviewed_card_lease is not None:
+        from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+        from .haos_reviewed_browser_read import _OPERATIONS
+
+        if (type(value._reviewed_card_lease) is not HAOSReviewedBrowserLease or value._fictional_session
+                or selected != frozenset(_OPERATIONS) or value._owned_card_lease is not None):
+            raise TypeError("Unexpected routes on the reviewed HAOS card transport")
+        return value
     if selected:
         allowed = _OWNED_CARD_READS
         if selected & _OWNED_CARD_ACTIONS:
@@ -58,7 +66,8 @@ def create_haos_browser_login(login, *, bundle):
     """Mount only on the owned tunnel socket; no startup, cards or account lookup."""
     descriptor = _descriptor(login)
     routes = _internal(login)._routes
-    attrs = "data-owned-card-reads" if routes else ""
+    reviewed = _internal(login)._reviewed_card_lease is not None
+    attrs = "data-reviewed-card-reads" if reviewed else ("data-owned-card-reads" if routes else "")
     if _OWNED_CARD_ACTIONS <= routes.keys():
         attrs += " data-owned-card-actions"
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
@@ -96,7 +105,7 @@ def create_haos_browser_login(login, *, bundle):
     async def content_bundle():
         return Response(bundle, media_type="text/javascript")
 
-    for name in ("portal.css", "haos-login.mjs", "portal-login.mjs", "passkey.mjs"):
+    for name in ("portal.css", "haos-login.mjs", "portal-login.mjs", "passkey.mjs", "s12-front.mjs"):
         def route_for(asset):
             async def asset_route():
                 media = "text/css" if asset.endswith(".css") else "text/javascript"
