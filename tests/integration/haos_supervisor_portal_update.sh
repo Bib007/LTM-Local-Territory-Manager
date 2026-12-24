@@ -861,7 +861,7 @@ require_app_state "$wanted"
 if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
   kept_access() {
     docker exec "$name" cmp -s "$desktop_volume/distrikt-beta/access.json" "$rollback_dir/cold/access.json" || return 1
-    docker exec "$name" docker exec --user 10002:10002 "$nested_app" python3 -c "
+    docker exec "$name" docker exec --user 10002:10002 --env PYTHONPATH=/opt/distrikt/app "$nested_app" python3 -c "
 from pathlib import Path
 from access import Access
 if not Access(Path('/data/distrikt-beta')).verify('ci-fictional-beta10-only'):
