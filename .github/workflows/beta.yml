@@ -230,11 +230,11 @@ jobs:
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
           out="$RUNNER_TEMP/ltm2-haos-preparation"
           mkdir "$out"
-          python -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --commit "$GITHUB_SHA" --output "$out/desktop"
+          python -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --paired-existing-profile --commit "$GITHUB_SHA" --output "$out/desktop"
           portal_stage="$(python -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection --bundle "$bundle" --expected-revision "$GITHUB_SHA" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
           cp -a "$(dirname "$portal_stage")" "$out/portal"
           # Both builders are rehearsal-only. Never promote these outputs.
-          jq -e --arg sha "$GITHUB_SHA" '.source_revision == $sha and .slug == "distrikt_beta" and .version == "2.0.0-beta.1" and .fictional_only == true and .publishable == false' "$out/desktop/offline-stage.json"
+          jq -e --arg sha "$GITHUB_SHA" '.source_revision == $sha and .slug == "distrikt_beta" and .version == "2.0.0-beta.1" and .paired_existing_fictional_profile == true and .uses_beta10_data == true and .fictional_only == true and .publishable == false' "$out/desktop/offline-stage.json"
           jq -e --arg sha "$GITHUB_SHA" '.source_revision == $sha and .app_slug == "ltm_portal_fixture_preview" and .version == "0.1.6" and .fictional_only == true and .publishable == false' "$out/portal/ltm_portal_fixture_preview/stage.json"
           tar -C "$out" -czf "$RUNNER_TEMP/LTM-Desktop-2.0.0-beta.1-HAOS-preparation.tar.gz" desktop
           tar -C "$out" -czf "$RUNNER_TEMP/LTM-Portal-0.1.6-HAOS-preparation.tar.gz" portal
