@@ -90,9 +90,11 @@ class NormalInstalledTransport(InstalledOwnedPair):
                     rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected))$",stderr)):
                 kind = next(value.decode("ascii") for value in step.groups() if value is not None)
             elif (status := re.search(
-                    rb"(?m)^LTM-DESKTOP-CI (/api/portal/(?:directory-publish|directory-proposal|fictional-ib-review)|normal-directory-delivery) "
+                    rb"(?m)^LTM-DESKTOP-CI (/api/portal/(?:directory-publish|directory-proposal|fictional-ib-review|card-preview|card-issue)|normal-directory-delivery|card-receipt) "
                     rb"(http-[1-5][0-9]{2}|request-failed|unexpected-result)\r?$", stderr)):
                 kind = "/".join(value.decode("ascii") for value in status.groups())
+            elif (issue := re.search(rb"(?m)^LTM-NORMAL-CARD-ISSUE (not_sent|receipt_unknown|unexpected)$",stderr)):
+                kind = issue[1].decode("ascii")
             elif b"Invitation handoff unavailable" in stderr:
                 kind = "InvitationHandoffUnavailable"
             elif b"Lageret findes allerede." in stderr:
@@ -466,7 +468,11 @@ else:
     expect(action=="issue","normal-test-issue")
     confirmation=call("/api/portal/card-preview",{"card_id":packet["card"],"publisher_id":packet["publisher"]})
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
-    expect(result=={"status":"received"},"card-receipt")
+    if result != {"status":"received"}:
+        state=result.get("status")
+        if state not in ("not_sent","receipt_unknown"):
+            state="unexpected"
+        raise SystemExit(f"LTM-NORMAL-CARD-ISSUE {state}")
     print(json.dumps({"status":"received"},separators=(",",":")))
 """
 
