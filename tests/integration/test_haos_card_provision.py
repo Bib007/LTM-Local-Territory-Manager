@@ -184,19 +184,19 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                     self.assertFalse((slot/".d21-pending.json").exists())
                     original = (workspace/"workspace"/"indstillinger.sqlite3").read_bytes()
                     desktop = read_desktop_card_baseline(client,**desktop_inputs)
-                    portal = initialize_portal_card_baseline(server,receipt_key=self.opts["receipt_key"],**portal_inputs)
-                    with self.assertRaises(AccessDenied):
-                        initialize_portal_card_baseline(server,receipt_key=self.opts["receipt_key"],**portal_inputs)
-                    with self.assertRaises(AccessDenied):
-                        read_portal_card_baseline(server,**dict(portal_inputs,credential_id=str(uuid4())))
-                    reopened = PairingRegistry(registry.path,admin_public_key=approval.public_key(),deadlines=DeadlineBook())
-                    self.assertEqual(read_portal_card_baseline(server,**dict(portal_inputs,registry=reopened)),portal)
-                    self.assertEqual(read_desktop_card_baseline(client,**desktop_inputs),desktop)
-                    self.assertEqual(set(portal),{"revision","digest"})
-                    self.assertEqual(set(desktop),set(portal))
-                    self.assertNotEqual(portal,desktop)
                     self.assertEqual((workspace/"workspace"/"indstillinger.sqlite3").read_bytes(),original)
                     if not startup:
+                        portal = initialize_portal_card_baseline(server,receipt_key=self.opts["receipt_key"],**portal_inputs)
+                        with self.assertRaises(AccessDenied):
+                            initialize_portal_card_baseline(server,receipt_key=self.opts["receipt_key"],**portal_inputs)
+                        with self.assertRaises(AccessDenied):
+                            read_portal_card_baseline(server,**dict(portal_inputs,credential_id=str(uuid4())))
+                        reopened = PairingRegistry(registry.path,admin_public_key=approval.public_key(),deadlines=DeadlineBook())
+                        self.assertEqual(read_portal_card_baseline(server,**dict(portal_inputs,registry=reopened)),portal)
+                        self.assertEqual(read_desktop_card_baseline(client,**desktop_inputs),desktop)
+                        self.assertEqual(set(portal),{"revision","digest"})
+                        self.assertEqual(set(desktop),set(portal))
+                        self.assertNotEqual(portal,desktop)
                         nonce,deadline = reopened.prepare_admin()
                         signature = approval.sign(portal_admin_message("revoke",nonce,deadline,binding,credential))
                         reopened.revoke(binding,credential,nonce=nonce,deadline=deadline,signature=signature)
@@ -215,14 +215,20 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
             for role,root in self.roots.items():
                 _save(root/"beta-card-data-version.json",
                       json.dumps(dict(role=role,origin="https://witness.example.test",token=roles[role])).encode())
-            expected = {"desktop":desktop,"portal":portal}
+            expected = {"desktop":desktop}
+            guard = slot/".d21-guard.json"
+            secret = self.roots["portal"]/"card-startup-receipt.key"
+            self.assertFalse(guard.exists())
             observed = set()
             available = True
 
             def check(marker, packet):
                 self.assertEqual(marker.channel,"cards")
                 self.assertEqual(marker._token,roles[marker.role])
-                self.assertEqual(packet,{"op":"verify","pair":expected})
+                from portal.assignment_inbox import _read_guard
+                from portal.card_assignments import _pack
+                self.assertEqual(packet,{"op":"verify","pair":{**expected,
+                    "portal":{"revision":1,"digest":sha256(_pack(_read_guard(guard))).hexdigest()}}})
                 observed.add(marker.role)
                 return available
 
@@ -242,7 +248,16 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                         sleep(.025)
                     self.assertTrue(state.peer_listener_started)
                     self.assertEqual(state.card_startup,"listening")
+                    with self.assertRaises((AccessDenied,OSError)):
+                        probe_desktop_card_startup()
+                    self.assertFalse(guard.exists())
+                    self.assertTrue(state.peer_listener_started)
+                    _save(secret,self.opts["receipt_key"])
                     self.assertEqual(probe_desktop_card_startup(),"verified_baseline")
+                    initial_guard = guard.read_bytes()
+                    secret.unlink()
+                    self.assertEqual(probe_desktop_card_startup(),"verified_baseline")
+                    self.assertEqual(guard.read_bytes(),initial_guard)
                     self.assertEqual(observed,{"portal","desktop"})
                     available = False
                     with self.assertRaises(AccessDenied):

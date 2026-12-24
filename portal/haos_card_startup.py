@@ -1,6 +1,7 @@
-"""Private, read-only HAOS card readiness after normal account pairing."""
+"""Private HAOS card baseline setup and checks after normal account pairing."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import os
 import socket
 import socketserver
 import sqlite3
@@ -13,12 +14,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from .access_policy import emergency_stopped, require
 from .beta_data_version import BetaDataVersion
 from .contract_version import V2
-from .haos_card_activation import read_desktop_card_baseline, read_portal_card_baseline
+from .haos_card_activation import (initialize_portal_card_baseline, read_desktop_card_baseline,
+                                   read_portal_card_baseline)
 from .haos_deployment import isolated_owned_login_image
 from .haos_pair_cli import desktop_module
 from .haos_peer_transport import _addresses, _paths, _read, _relay
 from .peer_pairing import Binding, PairingRegistry
-from .peer_tls import BoundPortalTLS
+from .peer_tls import BoundPortalTLS, private_key_path
 from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
 
 _CARD_PORT = 9247
@@ -94,16 +96,26 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 server.tls.local_pin(link,binding=binding,credential_id=credential)
                 return binding
 
+            inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
+            if not os.path.lexists(server.registry.path.with_name(".d21-guard.json")):
+                # The operator installs this technical key locally alongside
+                # the card configuration. It is not a browser access key.
+                # Seal only an unused V2 journal on the already signed pair;
+                # missing/restored history is never rebuilt by startup.
+                authorize()
+                secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+                with open(private_key_path(secret),"rb") as file:
+                    initialize_portal_card_baseline(link,receipt_key=file.read(33),**inputs)
+                authorize()
             negotiate_congregation_card_marker("portal",link,authorize=authorize,deadline=deadline,
-                local_pointer=lambda:read_portal_card_baseline(link,tls=server.tls,
-                    registry=server.registry,binding=binding,credential_id=credential))
+                local_pointer=lambda:read_portal_card_baseline(link,**inputs))
             authorize()
             link.sendall(_VERIFIED)
 
 
 @contextmanager
 def serve_portal_card_startup():
-    """Expose just the checked empty baseline, not a sync or browser route."""
+    """Expose only first initialization/check of the empty card baseline."""
     from .haos_pair_setup import PORTAL
     from .haos_peer_registry import HAOSPortalPeerRegistry
 
