@@ -99,7 +99,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
         self.request.settimeout(2)
         with server.tls.wrap(self.request,binding=binding,credential_id=credential) as link:
             deadline = monotonic()+6
-            request = _read(link,len(_REQUEST),deadline)
+            # The framed reader accumulates into a bytearray. Normalize
+            # this fixed-size opcode before using it as a dispatch key.
+            request = bytes(_read(link,len(_REQUEST),deadline))
 
             def authorize():
                 require(monotonic() < deadline and server.pair() == (binding,credential))
