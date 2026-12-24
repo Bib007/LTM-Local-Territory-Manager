@@ -180,10 +180,24 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                         accept_synthetic_ack(prepared,response,receipt)
                         self.assertEqual(delivery_high(store.db),4)
                         if normal_review:
-                            marker = self._normal_card_actions(
+                            marker, poll_result = self._normal_card_actions(
                                 store,inbox,scope,marker,desktop,client,server,tls,credential,key,
-                                receipt["proof"]["ack"]["commit_id"])
-                            store._desktop_outbox._fixture_marker = marker.participant("desktop")
+                                receipt["proof"]["ack"]["commit_id"],card=card)
+                if normal_review:
+                    from desktop_inbox import adopt_portal_poll, prepare_portal_poll
+
+                    request, raw, receipt, ack, snapshot = poll_result
+                    with closing(open_fixture(workspace, contract_version="2.0.0",
+                                               fixture_marker=marker.participant("desktop"))) as reopened:
+                        self.assertEqual(reopened._desktop_outbox.verify(), snapshot)
+                        self.assertIsNone(reopened.active_loan(card))
+                        with paired_fixture_link(binding, credential, **material) as (peers, _, client, _):
+                            poll = prepare_portal_poll(reopened,peers,client,credential,request,witness_key=key)
+                            self.assertEqual(adopt_portal_poll(poll,raw,receipt),ack)
+                        self.assertEqual(reopened._desktop_outbox.verify(),snapshot)
+                        self.assertEqual(reopened.db.execute(
+                            "SELECT count(DISTINCT local_loan_id),count(completion_id) FROM d23_inbox"
+                        ).fetchone()[:],(1,1))
                 with closing(open_fixture(workspace,contract_version="2.0.0",
                                           fixture_marker=marker.participant("desktop"))) as reopened:
                     self.assertEqual(delivery_high(reopened.db),4)
@@ -259,7 +273,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
 
 
     def _normal_card_actions(self, store, view, scope, marker, desktop, client, server, tls,
-                             credential, key, delivered_commit):
+                             credential, key, delivered_commit, *, card):
         from datetime import datetime, timezone
         from time import monotonic
         from types import SimpleNamespace
@@ -269,7 +283,10 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         from portal.access_policy import AccessDenied, Session
         from portal.beta_data_version import BetaDataVersion
         from portal.content_transport import VerifiedEnvelope
-        from portal.haos_targeted_intake import use_addressed_card
+        from dataclasses import replace
+        from desktop_inbox import adopt_portal_poll, prepare_portal_poll
+        from portal.haos_targeted_intake import poll_addressed_card_return, use_addressed_card
+        from scripts.ltm2_v2_peer_process_probe import _message
         from scripts.ltm2_fictional_pair_marker import PairMarker
 
         offer = read_acknowledged_owned_card_fixture(store,desktop,client,credential)
@@ -318,6 +335,21 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                     self.assertTrue(result["s12_front"]["content_b64"])
                 else:
                     self.assertTrue(result["closed"])
+            body = {"receive_after":{"stream_id":view.second,"sequence":0},"max_events":2}
+            message = _message(binding, snapshot, view.second)
+            request = _pack(dict(message, endpoint="/v1/sync/exchange", body=body,
+                                 payload_sha256=sha256(_pack(body)).hexdigest()))
+            poll = prepare_portal_poll(store,desktop,client,credential,request,witness_key=key)
+            kwargs = {k:v for k,v in args.items() if k not in ("session","envelope","deadline")}
+            kwargs["witnessed_card_revision"] = session.auth_revision
+            with self.assertRaises(AccessDenied):
+                poll_addressed_card_return(request,offer,**dict(kwargs,
+                    read_live_scope=lambda:replace(scope,enabled=False),deadline=monotonic()+3))
+            raw, receipt = poll_addressed_card_return(request,offer,**kwargs,deadline=monotonic()+3)
+            # Lose the first response before Desktop adoption. The exact retry
+            # recovers the original guarded result without another Portal write.
+            self.assertEqual(poll_addressed_card_return(request,offer,**kwargs,deadline=monotonic()+3),
+                             (raw,receipt))
         with view._db() as db:
             returned = [_pack(json.loads(raw)) for (raw,) in db.execute(
                 "SELECT envelope FROM c64_outbox ORDER BY event_id")]
@@ -328,7 +360,17 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
             self.assertTrue(completed[0]["completion_date"])
         desktop_marker = PairMarker(marker._send, writer_role="desktop")
         desktop_marker.resume_observed_pointers(normal_marker._pair)
-        return desktop_marker
+        store._desktop_outbox._fixture_marker = desktop_marker.participant("desktop")
+        ack = adopt_portal_poll(poll,raw,receipt)
+        self.assertEqual(ack["contiguous_sequence"],2)
+        self.assertIsNone(store.active_loan(card))
+        rows = store.db.execute("SELECT local_loan_id,completion_id FROM d23_inbox ORDER BY sequence").fetchall()
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[0][0],rows[1][0])
+        self.assertEqual(rows[1][1],completed[0]["completion_id"])
+        self.assertEqual(tuple(store.db.execute(
+            "SELECT ownership FROM d20_cards WHERE local_id=?",(card,)).fetchone()),("reserved",))
+        return desktop_marker, (request, raw, receipt, ack, store._desktop_outbox.verify())
 
     def _wire_stage(self, store, inbox, account, scoped, marker, desktop, client, server,
                     credential, key, *, targeted):

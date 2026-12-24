@@ -2,6 +2,7 @@
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from hashlib import sha256
+import json
 from time import monotonic
 
 from .access_policy import require
@@ -33,13 +34,45 @@ class _CongregationIntake(SyntheticInbox):
                 and callable(trusted_recipient))
         self._haos_fictional_slot = False
         self._normal_card_action = ContextVar("ltm_normal_card_action", default=None)
+        self._return_check = ContextVar("ltm_normal_return_check", default=None)
         self._initialize(registry, binding, credential_id, slot["desktop_stream"], slot["portal_stream"],
                          tls=tls, witness_key=witness_key, synthetic_ib_enabled=False,
                          fixture_marker=marker.participant("portal"), trusted_recipient=trusted_recipient)
 
     def receive(self, raw, *, endpoint, connection, source):
-        require(endpoint == "/v1/sync/exchange" and self._incoming_offer.get() is not None)
+        require(endpoint == "/v1/sync/exchange" and
+                (self._incoming_offer.get() is not None or self._return_check.get() is not None))
         return super().receive(raw, endpoint=endpoint, connection=connection, source=source)
+
+    def _proof(self, source, window):
+        check = self._return_check.get()
+        if check is not None:
+            check()
+        return super()._proof(source, window)
+
+    def returned_card_poll(self, request, *, connection, source, scope, recheck):
+        from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
+
+        require(self._return_check.get() is None and self._incoming_offer.get() is None
+                and type(request) is bytes and 0 < len(request) <= 8192)
+        message = json.loads(request)
+        require(type(message) is dict and _pack(message) == request)
+        body = message.get("body")
+        require(type(body) is dict and body.keys() == {"receive_after","max_events"}
+                and body["receive_after"] == {"stream_id":self.portal_stream,"sequence":0}
+                and type(body["max_events"]) is int and 2 <= body["max_events"] <= 3)
+        token = self._return_check.set(recheck)
+        try:
+            recheck()
+            events = _verify_terminal_return(self, source, owned_scope=scope)
+            response = self.receive(request, endpoint="/v1/sync/exchange", connection=connection, source=source)
+            require(json.loads(response).get("result", {}).get("batch", {}).get("events") == events)
+            recheck()
+            receipt = self.committed_poll_receipt(request, response, connection=connection)
+            recheck()
+            return response, receipt
+        finally:
+            self._return_check.reset(token)
 
     def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
         require(operation in ("claim", "detail", "s12", "return") and callable(recheck)
@@ -209,3 +242,43 @@ def use_addressed_card(offer, *, registry, binding, credential_id, tls, connecti
             stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account, connection=connection))
         return inbox.publisher_card_action(operation, connection=connection, source=source,
                                             session=session, evidence=envelope, recheck=recheck)
+
+def poll_addressed_card_return(request, offer, *, registry, binding, credential_id, tls, connection,
+                               witness_key, source, desktop_state, delivered_account, read_live_scope,
+                               witnessed_card_revision, deadline):
+    """Export the exact witnessed claim and return; never release paper ownership."""
+    from .haos_peer_transport import VerifiedDesktopScope
+
+    require(callable(read_live_scope) and type(deadline) in (float, int) and monotonic() < deadline)
+    scope = read_live_scope()
+    target, batch = decode_targeted_offer(offer)
+    require(type(scope) is VerifiedDesktopScope and source._registry is registry
+            and source.binding == binding and source.credential_id == credential_id
+            and desktop_state == source.snapshot["state"]
+            and desktop_state["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest()
+            and len(source.snapshot["events"]) == 4 and batch["events"] == source.snapshot["events"][1:]
+            and (batch["from_sequence"], batch["to_sequence"]) == (2, 4))
+    target.match_current_scope(scope, card_pair=binding, witnessed_card_revision=witnessed_card_revision)
+    recipient = verified_reservation_recipient(target, grant=batch["events"][-1]["payload"],
+        desktop_id=binding.desktop_id, installation_id=binding.portal_id, epoch_id=binding.epoch_id,
+        freshness=source.freshness)
+    grant_keys = (target.card_id,target.generation,target.handover_id,target.card_revision,target.projection_revision)
+
+    def recheck():
+        require(monotonic() < deadline and read_live_scope() == scope)
+        source.check()
+
+    def current_recipient(candidate, *keys):
+        require(candidate is source and keys == grant_keys)
+        recheck()
+        return recipient
+
+    marker, _ = _negotiate_portal_card_journal(connection, registry=registry, binding=binding,
+                                               credential_id=credential_id, tls=tls, deadline=deadline)
+    slot = read_card_slot(registry.path.parent, role="portal", binding=binding)
+    inbox = _CongregationIntake(registry=registry, binding=binding, credential_id=credential_id,
+        slot=slot, tls=tls, witness_key=witness_key, marker=marker, trusted_recipient=current_recipient)
+    with marker.desktop_offer(desktop_state):
+        require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
+            stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account, connection=connection))
+        return inbox.returned_card_poll(request, connection=connection, source=source, scope=scope, recheck=recheck)

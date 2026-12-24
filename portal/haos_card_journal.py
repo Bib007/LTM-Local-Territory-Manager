@@ -63,7 +63,7 @@ def _open_portal_card_snapshot(registry, binding):
                 db.rollback()
 
 
-def verify_portal_card_journal(connection, *, registry, binding, credential_id, tls, deadline):
+def _negotiate_portal_card_journal(connection, *, registry, binding, credential_id, tls, deadline):
     """Normal private receiver admission before applying any card request.
 
     Return only the independently compared local revision. The next operation
@@ -82,9 +82,16 @@ def verify_portal_card_journal(connection, *, registry, binding, credential_id, 
                                                         binding=binding) == credential_id)
             return binding
 
-        negotiate_congregation_card_marker("portal", connection, local_journal=current,
-                                            authorize=authorize, deadline=deadline)
-        return current()["state"]["revision"]
+        marker = negotiate_congregation_card_marker("portal", connection, local_journal=current,
+                                                      authorize=authorize, deadline=deadline)
+        return marker, current()["state"]["revision"]
+
+
+def verify_portal_card_journal(connection, *, registry, binding, credential_id, tls, deadline):
+    """Return only the compared revision, not a witness or a write permit."""
+    _, revision = _negotiate_portal_card_journal(connection, registry=registry, binding=binding,
+                                                credential_id=credential_id, tls=tls, deadline=deadline)
+    return revision
 
 
 def verify_desktop_card_journal(connection, *, store, authorize_transport, deadline):
