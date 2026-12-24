@@ -385,6 +385,7 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
             with ExitStack() as lifetime:
                 if stopped.is_set():
                     return
+                runtime = None
                 if open_owned_accounts is None:
                     lifetime.enter_context(portal_transport_service())
                 else:
@@ -405,7 +406,7 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                     from .haos_card_startup import serve_portal_card_startup
 
                     try:
-                        state.card_startup = lifetime.enter_context(serve_portal_card_startup())
+                        state.card_startup = lifetime.enter_context(serve_portal_card_startup(runtime=runtime))
                     except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
                         state.card_startup = "unverified"
                 stopped.wait()

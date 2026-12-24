@@ -25,6 +25,7 @@ from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
 
 _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
+_ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _ADMITTED = "verified_baseline"
 
 
@@ -89,7 +90,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
         self.request.settimeout(2)
         with server.tls.wrap(self.request,binding=binding,credential_id=credential) as link:
             deadline = monotonic()+6
-            require(_read(link,len(_REQUEST),deadline) == _REQUEST)
+            request = _read(link,len(_REQUEST),deadline)
 
             def authorize():
                 require(monotonic() < deadline and server.pair() == (binding,credential))
@@ -97,6 +98,20 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 return binding
 
             inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
+            if request == _ACCOUNT:
+                from .haos_card_delivery_transport import receive_first_account_frames
+
+                require(server.runtime is not None)
+                authorize()
+                secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+                with open(private_key_path(secret),"rb") as file:
+                    key = file.read(33)
+                require(len(key) == 32)
+                receive_first_account_frames(link,runtime=server.runtime,witness_key=key,
+                                             deadline=deadline,**inputs)
+                authorize()
+                return
+            require(request == _REQUEST)
             if not os.path.lexists(server.registry.path.with_name(".d21-guard.json")):
                 # The operator installs this technical key locally alongside
                 # the card configuration. It is not a browser access key.
@@ -114,8 +129,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
 
 
 @contextmanager
-def serve_portal_card_startup():
-    """Expose only first initialization/check of the empty card baseline."""
+def serve_portal_card_startup(*, runtime=None):
+    """Expose baseline checks and the bounded private first-account exchange."""
     from .haos_pair_setup import PORTAL
     from .haos_peer_registry import HAOSPortalPeerRegistry
 
@@ -137,6 +152,7 @@ def serve_portal_card_startup():
     desktop, portal = _addresses()
     with _CardServer((portal,_CARD_PORT),_CardCheck) as server:
         server.desktop_ip, server.registry, server.pair = desktop, registry, pair
+        server.runtime = runtime
         server.tls = BoundPortalTLS(**_paths(PORTAL/"portal-peer"))
         thread = Thread(target=server.serve_forever,kwargs={"poll_interval":0.1},
                         name="ltm-haos-card-startup",daemon=True)

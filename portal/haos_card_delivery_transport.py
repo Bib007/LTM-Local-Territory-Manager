@@ -90,3 +90,68 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
         require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
                     credential_id=credential_id),binding=binding) == credential_id)
         _frame(link,b"R",16384,deadline,_pack(proof))
+
+
+def send_first_account_frames(link, *, evidence, request, compare_versions, authorize, deadline):
+    """Send only the bounded initial D66 event over the authenticated card port."""
+    from .haos_card_account_intake import _MAX_EVIDENCE
+    from .haos_card_startup import _ACCOUNT
+
+    require(callable(compare_versions) and callable(authorize) and monotonic() < deadline)
+    authorize()
+    link.settimeout(deadline-monotonic())
+    link.sendall(_ACCOUNT)
+    _frame(link,b"O",_MAX_EVIDENCE,deadline,evidence)
+    _frame(link,b"Q",_MAX_EVIDENCE,deadline,request)
+    require(_frame(link,b"A",1,deadline) == b"1")
+    compare_versions()
+    response = _frame(link,b"E",_MAX_EVIDENCE,deadline)
+    compare_versions()
+    receipt = _frame(link,b"R",_MAX_EVIDENCE,deadline)
+    proof = json.loads(receipt,object_pairs_hook=_unique)
+    require(type(proof) is dict and _pack(proof) == receipt and proof.keys() == {"proof","signature"})
+    authorize()
+    require(monotonic() < deadline)
+    return response,proof
+
+
+def receive_first_account_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
+                                 deadline):
+    """Use the installed account runtime and the existing paired card listener."""
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_card_account_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_first_account_frames(link,registry=registry,binding=binding,credential_id=credential_id,
+        tls=tls,witness_key=witness_key,deadline=deadline,
+        pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
+def _receive_first_account_frames(link, *, registry, binding, credential_id, tls, witness_key,
+                                   deadline, pin_scope):
+    """Verify paired identity, and release a durable receipt only after recheck."""
+    from .haos_card_account_intake import _MAX_EVIDENCE, _account_source, _receive_first_card_account
+    from .haos_card_journal import _negotiate_portal_card_journal
+
+    def authorize():
+        require(monotonic() < deadline and registry.transport_binding(link,
+            local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),
+            binding=binding) == credential_id)
+
+    authorize()
+    raw = _frame(link,b"O",_MAX_EVIDENCE,deadline)
+    request = _frame(link,b"Q",_MAX_EVIDENCE,deadline)
+    snapshot,event,target = _account_source(raw,binding)
+    with pin_scope(target) as scope:
+        initial = scope.current()
+        _frame(link,b"A",1,deadline,b"1")
+        response, proof = _receive_first_card_account(request,snapshot,event,target,scope,registry=registry,
+            binding=binding,credential_id=credential_id,tls=tls,connection=link,witness_key=witness_key,
+            deadline=deadline)
+        _frame(link,b"E",_MAX_EVIDENCE,deadline,response)
+        _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,
+                                       tls=tls,deadline=deadline)
+        scope.before_receipt()
+        require(scope.current() == initial)
+        authorize()
+        _frame(link,b"R",_MAX_EVIDENCE,deadline,_pack(proof))

@@ -1,6 +1,6 @@
 """Normal empty Portal admits one real D66 commit on the paired card transport."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -24,9 +24,11 @@ from portal.haos_card_activation import initialize_portal_card_baseline
 from portal.beta_data_version import BetaDataVersion
 from portal.card_assignments import _pack
 from portal.haos_card_account_intake import _account_source, _receive_first_card_account
+from portal.haos_card_delivery_transport import _receive_first_account_frames, send_first_account_frames
+from portal.haos_card_startup import _ACCOUNT, _REQUEST
 from portal.haos_card_provision import _portal_base, _slot_metadata, _write_slot
 from portal.haos_deployment import BETA_ORIGIN, HAOSDeployment
-from portal.haos_peer_transport import VerifiedDesktopScope
+from portal.haos_peer_transport import VerifiedDesktopScope, _read
 from portal.haos_version_gate import VersionPointer
 from portal.peer_pairing import Binding, sign_local_proof
 from portal.storage import DB_NAME
@@ -107,12 +109,23 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 "SELECT count(*) FROM b12_credentials",
                                 "SELECT watermark,revision FROM d21_state"))
 
+                    checked = []
+
+                    def authorize():
+                        self.assertEqual(desktop.authorize_transport(client,cred).identity()[:4],binding.identity())
+                        return binding
+
                     def sender(deadline):
-                        def authorize():
-                            self.assertEqual(desktop.authorize_transport(client,cred).identity()[:4],binding.identity())
-                            return binding
-                        return negotiate_congregation_card_marker("desktop",client,authorize=authorize,
-                            deadline=deadline,local_journal=store._desktop_outbox.verify)
+                        def compare():
+                            return negotiate_congregation_card_marker("desktop",client,authorize=authorize,
+                                deadline=deadline,local_journal=store._desktop_outbox.verify)
+                        return send_first_account_frames(client,evidence=evidence,request=request,
+                            compare_versions=compare,authorize=authorize,deadline=deadline)
+
+                    @contextmanager
+                    def pin_for(receiver):
+                        self.assertEqual(receiver,recipient)
+                        yield SimpleNamespace(current=lambda:scope,before_receipt=lambda:checked.append(receiver))
 
                     with patch.object(haos_pair_setup,"DESKTOP",desk_root),                             patch.object(haos_pair_setup,"PORTAL",portal_root),                             patch.object(BetaDataVersion,"__call__",lambda _,packet:marker._send(packet)),                             ThreadPoolExecutor(max_workers=1) as pool:
                         before = examine()
@@ -126,10 +139,10 @@ class CardAccountIntakeTests(unittest.TestCase):
                         for _ in range(2):
                             end = monotonic()+5
                             waiting = pool.submit(sender,end)
-                            try:
-                                receipts.append(_receive_first_card_account(request,snapshot,event,recipient,
-                                    SimpleNamespace(current=lambda:scope),**args,deadline=end))
-                            finally:
-                                waiting.result(timeout=5)
+                            self.assertEqual(_read(server,len(_REQUEST),end),_ACCOUNT)
+                            delargs = {k:v for k,v in args.items() if k != "connection"}
+                            _receive_first_account_frames(server,pin_scope=pin_for,**delargs,deadline=end)
+                            receipts.append(waiting.result(timeout=5))
+                        self.assertEqual(checked,[recipient,recipient])
                         self.assertEqual(receipts[0],receipts[1])
                         self.assertEqual(examine(), ([(account,publisher,2,1)],[(publisher,group)],[(0,)],[(1,2)]))
