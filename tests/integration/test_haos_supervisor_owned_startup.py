@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-from haos_supervisor_owned_startup import DESK, PORT, PINS, SETUP_READY, VERSION_READY, InstalledOwnedPair
+from haos_supervisor_owned_startup import DESK, PORT, PINS, SETUP_READY, VERSION_READY, DESKTOP_HTTP_READY, InstalledOwnedPair
 
 
 class InstalledOwnedStartupTests(unittest.TestCase):
@@ -31,11 +31,12 @@ class InstalledOwnedStartupTests(unittest.TestCase):
             self.assertEqual(pair.pair(tokens),"test-credential")
         self.assertEqual([entry[:2] for entry in events],
             [("options",PORT),("restart",PORT),("observed",PORT),("options",DESK),
-             ("restart",DESK),("observed",DESK),("options",DESK)])
+             ("restart",DESK),("observed",DESK),("options",DESK),("observed",DESK)])
         self.assertEqual(events[2][2],SETUP_READY)
         self.assertEqual(events[5][2],VERSION_READY)
         self.assertEqual(events[3][2]["version_setup_key"],tokens["provisioner"])
         self.assertNotIn("version_setup_key",events[6][2])
+        self.assertEqual(events[7][2],DESKTOP_HTTP_READY)
 
     def test_shared_witness_keys_rejected_before_touching_apps(self):
         pair = object.__new__(InstalledOwnedPair)
@@ -227,3 +228,11 @@ class InstalledOwnedStartupTests(unittest.TestCase):
         missing.arm(post_number=1)
         with self.assertRaises(ValueError):
             missing.request("POST","/v1/content",lambda: "failed")
+
+    def test_only_fixed_desktop_diagnostics_leave_the_runner(self):
+        from haos_supervisor_owned_startup import safe_desktop_ci_report
+
+        known = "LTM-DESKTOP-CI /api/portal/fixture-owned-card-scope http-403"
+        self.assertEqual(safe_desktop_ci_report(known.encode()+b"\nother traceback fixture-code"),known)
+        self.assertIsNone(safe_desktop_ci_report(b"LTM-DESKTOP-CI /api/token/fixture-value http-400"))
+        self.assertIsNone(safe_desktop_ci_report(known.encode()+b" raw-marker-here"))

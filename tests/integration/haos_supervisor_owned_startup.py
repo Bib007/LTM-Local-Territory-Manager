@@ -41,6 +41,13 @@ VERSION_READY = """
 from portal.haos_peer_transport import read_verified_portal_pointer
 assert read_verified_portal_pointer() is not None
 """
+
+DESKTOP_HTTP_READY = """
+import json
+from urllib.request import build_opener, ProxyHandler
+with build_opener(ProxyHandler({})).open("http://127.0.0.1:8788/api/ping", timeout=2) as reply:
+    assert reply.status == 200 and json.load(reply)["version"] == "2.0.0-beta.1"
+"""
 REGISTRY = {
     DESK: """
 from distrikt.app.haos_peer_registry import HAOSDesktopPeerRegistry
@@ -64,6 +71,7 @@ import json
 import re
 import sys
 from secrets import token_urlsafe
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8788
@@ -79,15 +87,26 @@ def call(path, body=None, raw=False):
     if body is not None:
         headers["Content-Type"] = "application/json"
     req = Request(base+path,data=None if body is None else json.dumps(body).encode(),headers=headers)
-    with client.open(req,timeout=18) as response:
-        assert response.status == 200 and response.url == base+path
-        payload = response.read(2_000_001)
-        assert len(payload) <= 2_000_000
-        return payload if raw else json.loads(payload)
+    try:
+        with client.open(req,timeout=18) as response:
+            assert response.status == 200 and response.url == base+path
+            payload = response.read(2_000_001)
+            assert len(payload) <= 2_000_000
+            return payload if raw else json.loads(payload)
+    except HTTPError as error:
+        raise SystemExit(f"LTM-DESKTOP-CI {path} http-{error.code}") from None
+    except (URLError, TimeoutError, ValueError, AssertionError):
+        raise SystemExit(f"LTM-DESKTOP-CI {path} request-failed") from None
+
+def expect(value, label):
+    if not value:
+        raise SystemExit(f"LTM-DESKTOP-CI {label} unexpected-result")
 
 def csrf_token():
     doc = call("/",raw=True)
-    return re.search(rb'<meta name="app-token" content="([a-zA-Z0-9_-]+)">',doc)[1].decode()
+    token = re.search(rb'<meta name="app-token" content="([a-zA-Z0-9_-]+)">',doc)
+    expect(token,"csrf")
+    return token[1].decode()
 
 """
 
@@ -102,31 +121,35 @@ if mode in ("card-scope", "read-scope"):
     assert re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7",password)
 if mode == "read-scope":
     assert isinstance(data["publisher"],str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",data["publisher"])
-    assert call("/api/login",{"name":name,"password":password}).get("ok") is True
+    expect(call("/api/login",{"name":name,"password":password}).get("ok") is True,"profile-login")
     csrf = csrf_token()
     print(json.dumps(call("/api/portal/fixture-owned-card-scope",{"publisher_id":data["publisher"]}),
                      separators=(",",":")))
     sys.exit(0)
 assert mode in ("invitation","card-scope")
-assert call("/api/login",{"password":"ci-fictional-candidate-only"}).get("ok") is True
+expect(call("/api/login",{"password":"ci-fictional-candidate-only"}).get("ok") is True,"initial-login")
 csrf = csrf_token()
-assert call("/api/profiles/activate",{"confirmation":"AKTIVÉR PROFILER","name":name,"password":password}).get("ok") is True
-assert call("/api/login",{"name":name,"password":password}).get("ok") is True
+expect(call("/api/profiles/activate",{"confirmation":"AKTIVÉR PROFILER","name":name,"password":password}).get("ok") is True,
+       "activate-profile")
+expect(call("/api/login",{"name":name,"password":password}).get("ok") is True,"profile-login")
 csrf = csrf_token()
 
 def change(action,data):
     snapshot = call("/api/state")["profile"]["snapshot"]
     receipt = call("/api/mutate",{"action":action,"data":data,"profile_snapshot":snapshot})
-    assert receipt["ok"] is True
+    expect(receipt.get("ok") is True,action)
     return receipt["result"]
 
 change("portal.setup.enable",{})
 change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
 publisher = change("publisher.save",{"name":"TEST HAOS Helene","group":"TEST NORD"})["id"]
 review = call("/api/portal/publisher-preview",{"publisher_id":publisher})
-assert review["publisher_id"] == publisher and review["delivery"] is True and review["access_action"] is True
-assert call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]}) == {"status":"received"}
-assert call("/api/portal/publisher-access",{"publisher_id":publisher,"enabled":True}) == {"status":"enabled"}
+expect(review.get("publisher_id") == publisher and review.get("delivery") is True
+       and review.get("access_action") is True,"invitation-preview")
+expect(call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]}) == {"status":"received"},
+       "invitation-confirm")
+expect(call("/api/portal/publisher-access",{"publisher_id":publisher,"enabled":True}) == {"status":"enabled"},
+       "publisher-access")
 if len(sys.argv) > 2 and sys.argv[2] == "card-scope":
     scope = call("/api/portal/fixture-owned-card-scope",{"publisher_id":publisher})
     print(json.dumps({"scope":scope,"publisher":publisher},separators=(",",":")))
@@ -350,6 +373,23 @@ def approved_card_scope(raw, *, account, pins):
     return VerifiedDesktopScope(**record,binding=binding,desktop_pointer=pointer)
 
 
+def safe_desktop_ci_report(stderr):
+    """Report only fixed route/phase names and response classes; never raw stderr."""
+    if type(stderr) is not bytes:
+        return None
+    fixed = {"csrf","initial-login","activate-profile","profile-login","portal.setup.enable",
+             "portal.setup.address","publisher.save","invitation-preview","invitation-confirm","publisher-access",
+             "/", "/api/login","/api/profiles/activate","/api/state","/api/mutate",
+             "/api/portal/publisher-preview","/api/portal/publisher-confirm",
+             "/api/portal/publisher-access","/api/portal/fixture-owned-card-scope"}
+    for line in stderr.decode("ascii",errors="replace").splitlines():
+        parts = line.split(" ")
+        if (len(parts) == 3 and parts[0] == "LTM-DESKTOP-CI" and parts[1] in fixed
+                and re.fullmatch(r"http-[1-5][0-9]{2}|request-failed|unexpected-result",parts[2])):
+            return line
+    return None
+
+
 class InstalledOwnedPair:
     def __init__(self,outer):
         if (os.environ.get("GITHUB_ACTIONS"),os.environ.get("RUNNER_ENVIRONMENT"),
@@ -376,8 +416,14 @@ class InstalledOwnedPair:
 
     def command(self,role,*args,data=None,check=True,timeout=18):
         uid = UIDS[role]
-        return self.run("docker","exec","-i","--user",f"{uid}:{uid}",self.app(role),*args,
-                        data=data,check=check,timeout=timeout)
+        try:
+            return self.run("docker","exec","-i","--user",f"{uid}:{uid}",self.app(role),*args,
+                            data=data,check=check,timeout=timeout)
+        except subprocess.CalledProcessError as error:
+            report = safe_desktop_ci_report(error.stderr)
+            if role == DESK and report is not None:
+                print(report,file=sys.stderr,flush=True)
+            raise
 
     def options(self,role,options):
         result = self.run("docker","exec","-i","hassio_cli","sh","-ec",'''
@@ -454,6 +500,7 @@ wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
         confirmed = self.paired_credential()
         self.await_result(DESK,VERSION_READY)
         self.options(DESK,desktop)
+        self.await_result(DESK,DESKTOP_HTTP_READY,seconds=25)
         return confirmed
 
     def approved_invitation_and_card_scope(self):
