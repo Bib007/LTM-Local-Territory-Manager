@@ -26,6 +26,7 @@ from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
 _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
+_REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _ADMITTED = "verified_baseline"
 
 
@@ -98,8 +99,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 return binding
 
             inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
-            if request == _ACCOUNT:
-                from .haos_card_delivery_transport import receive_first_account_frames
+            if request in (_ACCOUNT,_REVIEWED_CARD):
+                from .haos_card_delivery_transport import receive_first_account_frames, receive_reviewed_card_frames
                 from .haos_card_journal import _negotiate_portal_card_journal
 
                 require(server.runtime is not None)
@@ -111,8 +112,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 # Compare the version before the Desktop transmits any
                 # account material. This also rejects restored journals.
                 _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
-                receive_first_account_frames(link,runtime=server.runtime,witness_key=key,
-                                             deadline=deadline,**inputs)
+                receive = receive_first_account_frames if request == _ACCOUNT else receive_reviewed_card_frames
+                receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
                 authorize()
                 return
             require(request == _REQUEST)

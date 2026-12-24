@@ -372,14 +372,15 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
             thread.join()
 
 
-def _relay(listener, desktop, portal, deadline, *, port=None):
+def _relay(listener, desktop, portal, deadline, *, port=None, byte_budget=128 * 1024):
+    require(type(byte_budget) is int and 0 < byte_budget <= 40 * 1024 * 1024)
     port = PORT if port is None else port
     listener.settimeout(3)
     accepted, _ = listener.accept()
     with accepted, socket.create_connection((portal, port), timeout=3,
                                              source_address=(desktop, 0)) as remote:
         peers = {accepted: remote, remote: accepted}
-        budget = 128 * 1024
+        budget = byte_budget
         while peers:
             remaining = deadline - monotonic()
             require(remaining > 0)

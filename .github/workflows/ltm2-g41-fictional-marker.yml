@@ -16,6 +16,9 @@ on:
       - 'tests/integration/test_portal_d21_durable_sync.py'
       - 'tests/integration/test_haos_card_account_intake.py'
       - 'portal/haos_card_account_intake.py'
+      - 'portal/haos_card_delivery_transport.py'
+      - 'distrikt/app/haos_reviewed_card_sender.py'
+      - 'tests/integration/test_haos_owned_first_account_delivery.py'
       - '.github/workflows/ltm2-g41-fictional-marker.yml'
 
 permissions:
@@ -66,3 +69,4 @@ jobs:
           python -m unittest discover -s tests/integration -p 'test_portal_v2_fictional_runner.py' -v
           python -m unittest discover -s tests/integration -p 'test_portal_haos_peer_bridge.py' -v
           python -m unittest discover -s tests/integration -p 'test_haos_card_account_intake.py' -v
+          python -m unittest discover -s tests/integration -p 'test_haos_owned_first_account_delivery.py' -k reviewed_map -v

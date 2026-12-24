@@ -49,7 +49,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         self._exercise(use_private_wiring=False, normal_targeted=True, normal_review=True)
 
     def test_normal_reviewed_map_and_s12_cross_the_guarded_journals(self):
-        self._exercise(use_private_wiring=False,normal_targeted=True,normal_front=True)
+        self._exercise(use_private_wiring=False,normal_targeted=True,normal_front=True,normal_review=True)
 
     def _exercise(self, *, use_private_wiring, normal_targeted=False, normal_review=False, normal_front=False):
         desk, portal, epoch, account, publisher, group, first, second = (str(uuid4()) for _ in range(8))
@@ -171,7 +171,9 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                                 inbox, root=Path(root), marker=marker, tls=tls, connection=server,
                                 scope=scope, binding=binding, credential=credential, key=key,
                                 request=request, offer=offer, snapshot=snapshot, packed=packed, normal_front=normal_front,
-                                desktop_link=client, desktop_peers=desktop)
+                                desktop_link=client, desktop_peers=desktop, store=store)
+                            if normal_front:
+                                prepared = inbox.desktop_attempt
                             store._desktop_outbox._fixture_marker = marker.participant("desktop")
                         else:
                             with marker.desktop_offer(snapshot["state"]):
@@ -192,12 +194,16 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                                     self.assertEqual(received.result(timeout=6),(request,response))
                                 receipt = inbox.committed_targeted_receipt(request,response,offer,connection=server)
                                 scoped.clear()
-                        accept_synthetic_ack(prepared,response,receipt)
+                        if normal_front:
+                            from assignment_sync import _accept_committed_ack
+                            _accept_committed_ack(prepared,response,receipt,recheck=inbox.desktop_recheck)
+                        else:
+                            accept_synthetic_ack(prepared,response,receipt)
                         self.assertEqual(delivery_high(store.db),4)
                         if normal_review:
                             marker, poll_result = self._normal_card_actions(
                                 store,inbox,scope,marker,desktop,client,server,tls,credential,key,
-                                receipt["proof"]["ack"]["commit_id"],card=card)
+                                receipt["proof"]["ack"]["commit_id"],card=card,normal_front=normal_front)
                 if normal_review:
                     from desktop_inbox import adopt_portal_poll, prepare_portal_poll
 
@@ -231,7 +237,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
 
     def _normal_card_write(self, inbox, *, root, marker, tls, connection, scope, binding,
                            credential, key, request, offer, snapshot, packed, normal_front,
-                           desktop_link, desktop_peers):
+                           desktop_link, desktop_peers, store):
         from contextlib import ExitStack, contextmanager
         from time import monotonic
         from types import SimpleNamespace
@@ -263,6 +269,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                                                             account_scope=scope, pending_delivery=True)
         client = BetaDataVersion("https://ltm-beta-cards-version.test", "portal", "p"*43, channel="cards")
         normal_marker = PairMarker(client, writer_role="portal")
+        attempted = recheck = None
         with ExitStack() as context:
             context.enter_context(patch.object(BetaDataVersion,"__call__",lambda _,packet:marker._send(packet)))
             context.enter_context(patch.object(haos_pair_setup,"PORTAL",deployment))
@@ -289,7 +296,11 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                 self.assertNotIn(b"PRIVATE-NOTES",packed)
                 with self.assertRaises(AccessDenied):
                     receive_reviewed_card(request,offer,packed,read_live_scope=lambda:replace(scope,enabled=False),**args)
-                from portal.haos_card_delivery_transport import _receive_reviewed_card_frames, send_reviewed_card_frames
+                from distrikt.app.haos_reviewed_card_sender import _exchange_reviewed_card
+                from portal.haos_card_delivery_transport import _receive_reviewed_card_frames
+                from portal.haos_card_journal import _negotiate_portal_card_journal
+                from portal.haos_card_startup import _REVIEWED_CARD, _REQUEST
+                from portal.haos_peer_transport import _read
                 card_channel = BetaDataVersion(client.origin,"desktop","d"*43,channel="cards")
                 comparisons = []
 
@@ -298,8 +309,18 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                     return binding
 
                 def compare():
-                    comparisons.append(_negotiate_pointers(card_channel,desktop_link,authorize=authorize,
-                        local_journal=lambda:snapshot["state"],deadline=args["deadline"]))
+                    observed = _negotiate_pointers(card_channel,desktop_link,authorize=authorize,
+                        local_journal=store._desktop_outbox.verify,deadline=args["deadline"])
+                    comparisons.append(observed)
+                    return observed
+
+                def receive():
+                    deadline = args["deadline"]
+                    self.assertEqual(_read(connection,len(_REQUEST),deadline),_REVIEWED_CARD)
+                    _negotiate_portal_card_journal(connection,registry=registry,binding=binding,
+                        credential_id=credential,tls=tls,deadline=deadline)
+                    return _receive_reviewed_card_frames(connection,pin_scope=test_scope,
+                        **{k:v for k,v in args.items() if k not in ("connection","witnessed_card_revision")})
 
                 @contextmanager
                 def test_scope(target):
@@ -307,19 +328,20 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                     yield SimpleNamespace(current=lambda:scope,before_receipt=lambda:None)
 
                 with ThreadPoolExecutor(max_workers=1) as pool:
-                    incoming = pool.submit(_receive_reviewed_card_frames,connection,pin_scope=test_scope,
-                                           **{k:v for k,v in args.items()
-                                              if k not in ("connection","witnessed_card_revision")})
+                    incoming = pool.submit(receive)
                     try:
-                        response, receipt = send_reviewed_card_frames(desktop_link,offer=offer,snapshot=packed,
-                            request=request,compare_versions=compare,authorize=authorize,deadline=args["deadline"])
+                        desktop_link.sendall(_REVIEWED_CARD)
+                        compare()
+                        attempted,response,receipt,recheck = _exchange_reviewed_card(store,peers=desktop_peers,
+                            connection=desktop_link,credential_id=credential,authorize=authorize,
+                            compare_versions=compare,witness_key=key,deadline=args["deadline"])
                     except BaseException:
                         incoming.result(timeout=2)
                         raise
                     incoming.result(timeout=2)
-                self.assertEqual(len(comparisons),2)
-                self.assertGreater(comparisons[1]._pair["portal"]["revision"],
-                                   comparisons[0]._pair["portal"]["revision"])
+                self.assertEqual(len(comparisons),3)
+                self.assertGreater(comparisons[2]._pair["portal"]["revision"],
+                                   comparisons[1]._pair["portal"]["revision"])
             else:
                 args.update(source=source,desktop_state=snapshot["state"])
                 with self.assertRaises(AccessDenied):
@@ -339,11 +361,12 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         desktop_marker = PairMarker(marker._send, writer_role="desktop")
         desktop_marker.resume_observed_pointers(comparisons[-1]._pair if normal_front else normal_marker._pair)
         return SimpleNamespace(_db=readback, guard=journal / inbox.guard.name, binding=binding, registry=registry,
-                               first=inbox.desktop_stream, second=inbox.portal_stream), response, receipt, desktop_marker
+                               first=inbox.desktop_stream, second=inbox.portal_stream, desktop_attempt=attempted,
+                               desktop_recheck=recheck), response, receipt, desktop_marker
 
 
     def _normal_card_actions(self, store, view, scope, marker, desktop, client, server, tls,
-                             credential, key, delivered_commit, *, card):
+                             credential, key, delivered_commit, *, card, normal_front=False):
         from datetime import datetime, timezone
         from time import monotonic
         from types import SimpleNamespace
@@ -373,8 +396,18 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                 patch("portal.haos_targeted_intake._negotiate_portal_card_journal", return_value=(normal_marker,2)):
             normal_marker.resume_observed_pointers(marker._pair)
             for name in ("cards.claim","cards.detail","cards.s12","loans.return"):
-                source,target,_,_ = verified_owned_targeted_source(
-                    _pack(snapshot),offer,evidence_view,account_scope=scope)
+                if normal_front:
+                    from portal.haos_card_provision import read_card_slot
+                    from portal.haos_card_source import ReviewedCardSource
+                    from portal.haos_targeted_reservation import decode_targeted_offer
+
+                    target,_ = decode_targeted_offer(offer)
+                    slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
+                    source = ReviewedCardSource.from_offer(_pack(snapshot),offer,registry=registry,binding=binding,
+                        credential_id=credential,slot=slot,scope=scope,witnessed_revision=session.auth_revision)
+                else:
+                    source,target,_,_ = verified_owned_targeted_source(
+                        _pack(snapshot),offer,evidence_view,account_scope=scope)
                 body = {k:getattr(target,k) for k in ("card_id","generation","card_revision","projection_revision")}
                 if name == "cards.claim":
                     body["idempotency_key"] = str(uuid4())
