@@ -214,7 +214,7 @@ class InstalledOwnedStartupTests(unittest.TestCase):
             return "fictional result"
 
         probe = OwnedCardBrowserProbe(desktop_reader)
-        probe.arm(post_number=2)
+        probe.arm(phase="mine-after-login",post_number=2)
         probe.request("GET","/haos-sign-in",lambda: "descriptor")
         with self.assertRaises(ValueError):
             probe.check_used()
@@ -225,9 +225,9 @@ class InstalledOwnedStartupTests(unittest.TestCase):
         probe.check_used()
 
         missing = OwnedCardBrowserProbe(lambda:False)
-        missing.arm(post_number=1)
-        with self.assertRaises(ValueError):
-            missing.request("POST","/v1/content",lambda: "failed")
+        missing.arm(phase="claim",post_number=1,reads=2)
+        with self.assertRaisesRegex(ValueError,r"No Desktop lease for claim, 2 reads left, Portal HTTP 503"):
+            missing.request("POST","/v1/content",lambda: (503,{},"never log the response"))
 
     def test_only_fixed_desktop_diagnostics_leave_the_runner(self):
         from haos_supervisor_owned_startup import safe_desktop_ci_report

@@ -180,7 +180,11 @@ def read_scope():
 
 import time
 scope = parse(data["scope"])
-deadline = time.monotonic()+3
+# The Portal exchange may admit this operation at any point in its
+# five-second request window, after checking the live account and version
+# pair. The driver previously stopped seeking the lease before that window
+# closed. Retry only an explicit "no pending lease", never a mutation.
+deadline = time.monotonic()+6
 while True:
     result = do_installed_owned_card_step(scope=scope,read_current_scope=read_scope,
                                          card=data["card"],person=data["person"],operation=data["operation"])
@@ -701,15 +705,19 @@ wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
 class OwnedCardBrowserProbe:
     """Supply one witnessed Desktop read for the explicitly expected browser POST."""
 
+    PHASES = {"mine-after-login", "available", "claim", "mine-after-restart", "return"}
+
     def __init__(self, desktop_read=None):
         self.desktop_read = desktop_read
         self._remaining = 0
         self._reads = 0
+        self._phase = None
 
-    def arm(self, *, post_number, reads=1):
+    def arm(self, *, phase, post_number, reads=1):
         if (not callable(self.desktop_read) or self._remaining or self._reads
-                or post_number not in (1,2) or reads not in (1,2)):
+                or phase not in self.PHASES or post_number not in (1,2) or reads not in (1,2)):
             raise ValueError("Unexpected browser card-read schedule")
+        self._phase = phase
         self._remaining, self._reads = post_number, reads
 
     def request(self, method, path, send):
@@ -726,7 +734,8 @@ class OwnedCardBrowserProbe:
                     except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
                         raise ValueError("Desktop did not complete the witnessed browser card request") from None
                     if witnessed is not True:
-                        raise ValueError("Desktop did not confirm the browser card request")
+                        raise ValueError(
+                            f"No Desktop lease for {self._phase}, {self._reads} reads left, Portal HTTP {browser[0]}")
                     self._reads -= 1
                     self._remaining = 1 if self._reads else 0
                     return browser
@@ -766,7 +775,15 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
             return
         headers = req.all_headers().items()
         payload = b64encode(req.post_data_buffer or b"").decode()
-        status,headers,body = probe.request(req.method,path,lambda:pair.request(runtime,req.method,path,headers,payload))
+        try:
+            status,headers,body = probe.request(req.method,path,lambda:pair.request(runtime,req.method,path,headers,payload))
+        except ValueError as error:
+            # Print only the fixed phase and status added by this driver,
+            # never Playwright request details or encrypted bodies.
+            if re.fullmatch(r"No Desktop lease for [a-z-]+, [12] reads left, Portal HTTP [1-5][0-9]{2}",str(error)):
+                print(str(error),flush=True)
+            route.abort()
+            return
         route.fulfill(status=status,headers=headers,body=b64decode(body,validate=True))
 
     def english(page):
@@ -776,7 +793,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
     def confirm_and_close(page, *, after_restart=False):
         if desktop_read is not None:
             # First POST completes WebAuthn. Second loads My territories using that key.
-            probe.arm(post_number=2)
+            probe.arm(phase="mine-after-restart" if after_restart else "mine-after-login",post_number=2)
         page.get_by_role("button",name="Continue on this device",exact=True).click()
         if desktop_read is None:
             page.get_by_text("Sign-in confirmed. This test does not display territory data.",exact=True).wait_for()
@@ -789,12 +806,12 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
             if not after_restart:
                 empty.wait_for()
                 probe.check_used()
-                probe.arm(post_number=1)
+                probe.arm(phase="available",post_number=1)
                 page.get_by_role("button",name="Load available territories",exact=True).click()
                 page.locator("[data-available-list]").get_by_text(f"{territory} · {OWNED_CARD_NAME}",exact=True).wait_for()
                 probe.check_used()
                 page.get_by_role("button",name=f"Take territory · {territory}",exact=True).click()
-                probe.arm(post_number=1,reads=2)  # Mutation followed by the automatic refresh.
+                probe.arm(phase="claim",post_number=1,reads=2)  # Mutation followed by the automatic refresh.
                 page.get_by_role("button",name="Confirm assignment",exact=True).click()
                 page.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
                 return_button.wait_for()
@@ -803,7 +820,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
                 return_button.wait_for()
                 probe.check_used()
                 return_button.click()
-                probe.arm(post_number=1,reads=2)
+                probe.arm(phase="return",post_number=1,reads=2)
                 page.get_by_role("button",name="Confirm return",exact=True).click()
                 page.get_by_text("The return is saved in Portal. Desktop sync happens separately.",exact=True).wait_for()
                 empty.wait_for()
