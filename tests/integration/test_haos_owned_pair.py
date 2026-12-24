@@ -658,11 +658,13 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                         sleep(.01)
                                 login_test.result(timeout=2)
                                 self.assertEqual(checked,allowed)
-                    with open_existing_haos_beta_login(fictional_session=True) as runtime:
+                    # Exercise the normal runtime: real per-request peer
+                    # checks must allow time for a human between requests.
+                    with open_existing_haos_beta_login() as runtime:
                         descriptor = runtime.descriptor()
                         check_login(runtime,relogin=False)
                         self.assertEqual(runtime.pointer().revision,created_version.revision+2)
-                    with open_existing_haos_beta_login(fictional_session=True) as runtime:
+                    with open_existing_haos_beta_login() as runtime:
                         self.assertEqual(runtime.descriptor(),descriptor)
                         check_login(runtime,relogin=True)
                         self.assertEqual(runtime.pointer().revision,created_version.revision+3)

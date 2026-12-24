@@ -22,6 +22,9 @@ from .storage import _slot_owned
 BETA_RP = urlsplit(BETA_ORIGIN).hostname
 # A04 §6: explicit synthetic test parameter, not a deployment default.
 _FICTIONAL_SESSION_CEILING = timedelta(hours=24)
+# A parked browser context carries no Desktop authority. It is rechecked over
+# the private peer connection for every operation and never survives restart.
+_HAOS_BROWSER_CONTEXT_CEILING = timedelta(minutes=10)
 _OWNED_CARD_READS = frozenset(("cards.available","cards.mine","cards.detail"))
 _OWNED_CARD_ACTIONS = frozenset(("cards.claim","loans.return"))
 
@@ -175,18 +178,25 @@ class _VersionedLogin(_HAOSLoginTransport):
         return scope.invitation == invitation
 
     def _scope_freshness(self, state, installation, epoch):
-        decision,issued,until,_ = self._require_live_scope()
+        decision,issued,_,_ = self._require_live_scope()
         if (state.account_id,state.publisher_id,state.group_id,state.revision,state.role,
                 installation,epoch,state.enabled,state.local_deny) != (
                     decision.account_id,decision.publisher_id,decision.group_id,decision.revision,
                     "publisher",decision.installation_id,decision.epoch_id,True,False):
             return None
-        # In the isolated evaluation only, retain the B11/C13 browser
-        # context for their existing caps rather than expiring it at the
-        # end of the network round. This is not a cached grant: every later
-        # operation must establish its own scope; B62 still checks the short
-        # operation deadline before commit/publication. No skew assertion.
-        context_until = issued+_FICTIONAL_SESSION_CEILING if self._fictional_session else until
+        # B11 stores this bound on the browser context, not on the current
+        # Desktop decision. Using the transport deadline here consumes an
+        # invitation but expires the browser before a person can use a
+        # passkey. Do not retain, renew or extend the peer proof: _open_live_scope
+        # requires a new one for each operation, and its original deadline
+        # still caps domain work, commit and reply publication.
+        ceiling = (_FICTIONAL_SESSION_CEILING if self._fictional_session
+                   else _HAOS_BROWSER_CONTEXT_CEILING)
+        context_until = issued + ceiling
+        if decision.invitation is not None:
+            # Never outlive the exact expiry carried in the original Desktop
+            # invitation. B11 also retains this bound across later steps.
+            context_until = min(context_until, datetime.fromtimestamp(decision.invitation.expires, timezone.utc))
         return Freshness(installation,epoch,issued,context_until,True)
 
     def _select_scope_account(self, m, ctx):
