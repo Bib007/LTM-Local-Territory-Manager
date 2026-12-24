@@ -77,6 +77,10 @@ class NormalInstalledTransport(InstalledOwnedPair):
                                     rb"create-publisher|create-staff|create-card|save-card-boundary) "
                                     rb"(http-[1-5][0-9]{2}|request-failed)$",stderr)):
                 kind = "/".join(value.decode("ascii") for value in step.groups())
+            elif (step := re.search(
+                    rb"(?m)^(?:LTM-DESKTOP-CI (invitation-preview|invitation-receipt|publisher-access) unexpected-result|"
+                    rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected))$",stderr)):
+                kind = next(value.decode("ascii") for value in step.groups() if value is not None)
             elif b"Lageret findes allerede." in stderr:
                 kind = "ExistingStore"
             else:
@@ -358,8 +362,12 @@ def change(action,data):
 def invite(publisher):
     review=call("/api/portal/publisher-preview",{"publisher_id":publisher})
     expect(review.get("publisher_id")==publisher and review.get("access_action") is True,"invitation-preview")
-    expect(call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]})==
-           {"status":"received"},"invitation-receipt")
+    answer=call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]})
+    if answer != {"status":"received"}:
+        state=answer.get("status")
+        if state not in ("saved_locally","not_sent","receipt_unknown"):
+            state="unexpected"
+        raise SystemExit(f"LTM-NORMAL-INVITATION {state}")
     expect(call("/api/portal/publisher-access",{"publisher_id":publisher,"enabled":True})==
            {"status":"enabled"},"publisher-access")
 
