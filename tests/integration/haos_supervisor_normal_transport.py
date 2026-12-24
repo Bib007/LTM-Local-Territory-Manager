@@ -89,6 +89,10 @@ class NormalInstalledTransport(InstalledOwnedPair):
                     rb"(?m)^(?:LTM-DESKTOP-CI (invitation-preview|invitation-receipt|publisher-access) unexpected-result|"
                     rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected))$",stderr)):
                 kind = next(value.decode("ascii") for value in step.groups() if value is not None)
+            elif (status := re.search(
+                    rb"(?m)^LTM-DESKTOP-CI (/api/portal/directory-publish|normal-directory-delivery) "
+                    rb"(http-[1-5][0-9]{2}|request-failed|unexpected-result)\r?$", stderr)):
+                kind = "/".join(value.decode("ascii") for value in status.groups())
             elif b"Invitation handoff unavailable" in stderr:
                 kind = "InvitationHandoffUnavailable"
             elif b"Lageret findes allerede." in stderr:
