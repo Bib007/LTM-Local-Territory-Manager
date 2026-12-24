@@ -65,9 +65,17 @@ class NormalInstalledTransport(InstalledOwnedPair):
         except subprocess.CalledProcessError as error:
             # Never log commands, option bodies, stdout, or raw stderr.
             stderr = error.stderr or b""
+            prefix = re.findall(
+                rb"(?m)^LTM-NORMAL-STAGE (card-saved|boundary-saved|preview-start|"
+                rb"preview-verified|invite-acknowledged|access-enabled)$",stderr,
+            )
+            if prefix:
+                print("Normal installed Desktop reached: "+prefix[-1].decode("ascii")+".",flush=True)
             names = re.findall(
                 rb"(?m)^(ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|"
-                rb"AssertionError|ValueError|TypeError|OSError|RuntimeError)(?::|$)", stderr,
+                rb"AssertionError|ValueError|TypeError|OSError|RuntimeError|KeyError|IndexError|"
+                rb"NameError|AttributeError|JSONDecodeError|BrokenPipeError|ConnectionResetError|"
+                rb"SSLError|SSLCertVerificationError)(?::|$)", stderr,
             )
             if names:
                 kind = names[-1].decode("ascii")
@@ -359,17 +367,24 @@ def change(action,data):
     expect(receipt.get("ok") is True,action)
     return receipt["result"]
 
+def stage(name):
+    print("LTM-NORMAL-STAGE "+name,file=sys.stderr,flush=True)
+
 def invite(publisher):
+    stage("preview-start")
     review=call("/api/portal/publisher-preview",{"publisher_id":publisher})
     expect(review.get("publisher_id")==publisher and review.get("access_action") is True,"invitation-preview")
+    stage("preview-verified")
     answer=call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]})
     if answer != {"status":"received"}:
         state=answer.get("status")
         if state not in ("saved_locally","not_sent","receipt_unknown"):
             state="unexpected"
         raise SystemExit(f"LTM-NORMAL-INVITATION {state}")
+    stage("invite-acknowledged")
     expect(call("/api/portal/publisher-access",{"publisher_id":publisher,"enabled":True})==
            {"status":"enabled"},"publisher-access")
+    stage("access-enabled")
 
 if packet["action"]=="prepare":
     expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-card")
@@ -388,8 +403,10 @@ if packet["action"]=="prepare":
     card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS normal card",
                  "kind":"By","temporary":False,
                  "addresses":[{"road":"TEST-HAOS Vej","numbers":"1","count":1,"type":"Hus"}]})["id"]
+    stage("card-saved")
     change("geo.boundary",{"card_id":card,
         "polygon":[[9.75,55.55],[9.755,55.55],[9.755,55.555],[9.75,55.555],[9.75,55.55]]})
+    stage("boundary-saved")
     invite(staff)
     print(json.dumps({"card":card,"publisher":publisher,"staff":staff},separators=(",",":")))
 else:
