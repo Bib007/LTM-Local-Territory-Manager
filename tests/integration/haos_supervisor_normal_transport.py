@@ -523,7 +523,11 @@ def main():
     if (any(type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{43}",value)
             for value in all_tokens) or len(set(all_tokens)) != 9):
         raise SystemExit("Normal witness roles must be isolated across all three channels")
-    transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca)
+    try:
+        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca)
+    except Exception:
+        print(f"Normal installed setup stopped at: {transport.checkpoint}.", flush=True)
+        raise
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
             args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
