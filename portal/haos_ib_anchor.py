@@ -255,5 +255,8 @@ def verify_active_portal_anchor(anchor, *, registry,binding,scope,card_marker,au
                 (anchor["loan_id"],anchor["card_id"],anchor["account_id"],anchor["publisher_id"],
                  anchor["generation"],anchor["card_revision"],recipient[6])).fetchone()==(1,))
         require(db.execute("SELECT envelope_sha256 FROM d21_inbox WHERE sequence=3").fetchone()
-                == (anchor["source_sha256"],) and current() == mark and authorize() == binding)
+                == (anchor["source_sha256"],) and current() == mark)
+    # The live pair lookup opens the same card slot. Recheck it only
+    # after releasing the read snapshot; do not recurse into its lock.
+    require(authorize() == binding)
     return True
