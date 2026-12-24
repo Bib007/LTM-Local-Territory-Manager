@@ -90,7 +90,7 @@ class NormalInstalledTransport(InstalledOwnedPair):
                     rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected))$",stderr)):
                 kind = next(value.decode("ascii") for value in step.groups() if value is not None)
             elif (status := re.search(
-                    rb"(?m)^LTM-DESKTOP-CI (/api/portal/directory-publish|normal-directory-delivery) "
+                    rb"(?m)^LTM-DESKTOP-CI (/api/portal/(?:directory-publish|directory-proposal|fictional-ib-review)|normal-directory-delivery) "
                     rb"(http-[1-5][0-9]{2}|request-failed|unexpected-result)\r?$", stderr)):
                 kind = "/".join(value.decode("ascii") for value in status.groups())
             elif b"Invitation handoff unavailable" in stderr:
