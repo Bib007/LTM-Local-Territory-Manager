@@ -46,6 +46,11 @@ def main(args=None):
     actions.add_parser("prepare-first-login")
     actions.add_parser("initialize-desktop")
     actions.add_parser("initialize-desktop-approvals")
+    card = actions.add_parser("prepare-card-journal", allow_abbrev=False)
+    card.add_argument("--role", choices=("desktop", "portal"), required=True)
+    card.add_argument("--desktop-stream", required=True)
+    card.add_argument("--portal-stream", required=True)
+    card.add_argument("--receipt-key-file", required=True, type=Path)
     peer = actions.add_parser("initialize-peer")
     peer.add_argument("--admin-key", required=True, type=Path)
     portal_pair = actions.add_parser("pair-portal")
@@ -56,6 +61,15 @@ def main(args=None):
         action.add_argument("--portal-pin", required=True)
     request = parser.parse_args(args)
     try:
+        if request.command == "prepare-card-journal":
+            from .haos_card_provision import prepare_configured_card_journal
+
+            with open(private_key_path(request.receipt_key_file), "rb") as source:
+                key = source.read(33)
+            prepare_configured_card_journal(request.role, desktop_stream=request.desktop_stream,
+                portal_stream=request.portal_stream, receipt_key=key)
+            print("Det tomme kortlager og kvitteringsnøglen er gemt. V2-parring er ikke udført.")
+            return 0
         if request.command == "initialize-desktop-approvals":
             from haos_publisher_approvals import DesktopPublisherApprovals
             from haos_peer_registry import DEPLOYMENT_ROOT

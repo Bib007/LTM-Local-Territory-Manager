@@ -164,3 +164,41 @@ def prepare_empty_card_journal(role, *, binding, desktop_stream, portal_stream, 
             finally:
                 os.close(fd)
     return destination
+
+def prepare_configured_card_journal(role, *, desktop_stream, portal_stream, receipt_key):
+    """Prepare a fresh V2 slot and receipt key under the already signed V1 pair.
+
+    Run separately as each app's local service user with the same operator
+    inputs. An occupied slot or key is never repaired or overwritten here.
+    Pairing the V2 slots and provisioning the witness are separate actions.
+    """
+    from dataclasses import replace
+    from .haos_card_startup import _current_portal_binding
+    from .haos_pair_cli import desktop_module
+    from .haos_pair_setup import DESKTOP, PORTAL, _save
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+
+    require(role in ("desktop", "portal") and not isolated_owned_login_image()
+            and type(receipt_key) is bytes and len(receipt_key) == 32)
+    root = DESKTOP if role == "desktop" else PORTAL
+    _safe_ancestors(root)
+    _private(root, directory=True)
+    key_path = root / "card-startup-receipt.key"
+    require(not os.path.lexists(key_path))
+    if role == "desktop":
+        peers = desktop_module("haos_peer_registry").HAOSDesktopPeerRegistry()
+        saved = peers.binding(peers.transport_credential())
+        account = Binding(*(getattr(saved, field) for field in Binding.__dataclass_fields__)).checked()
+    else:
+        account, _ = _current_portal_binding(HAOSPortalPeerRegistry.from_owned_admin_key())
+    require(account.contract_version == "1.0.0")
+
+    binding = replace(account, contract_version=V2)
+    folder = prepare_empty_card_journal(role, binding=binding, desktop_stream=desktop_stream,
+                                        portal_stream=portal_stream, receipt_key=receipt_key)
+    # A failure here leaves an occupied, not-ready slot. Never regenerate the
+    # key independently of its journal digest or replace a different key.
+    _save(key_path, receipt_key)
+    require(read_card_slot(folder, role=role, binding=binding)["witness_key_sha256"]
+            == sha256(receipt_key).hexdigest())
+    return folder

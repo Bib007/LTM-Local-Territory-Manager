@@ -138,8 +138,29 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
             nonce,deadline = ap.prepare_admin()
             ap.provision(local_account,nonce=nonce,deadline=deadline,
                 signature=hmac.digest(ap._key(),admin_message("pair",local_account,nonce,deadline),"sha256"))
-        workspace = prepare_empty_card_journal("desktop",**dict(self.opts,binding=binding))
-        slot = prepare_empty_card_journal("portal",**dict(self.opts,binding=binding))
+        if startup:
+            from contextlib import redirect_stderr, redirect_stdout
+            from io import StringIO
+            from portal.haos_setup import main as setup
+
+            inputs = self.roots["portal"].parent / "operator-receipt.key"
+            with inputs.open("xb") as file:
+                inputs.chmod(0o600)
+                file.write(self.opts["receipt_key"])
+            for role, root in self.roots.items():
+                args = ["prepare-card-journal", "--role", role,
+                        "--desktop-stream", self.opts["desktop_stream"],
+                        "--portal-stream", self.opts["portal_stream"], "--receipt-key-file", str(inputs)]
+                self.assertEqual(setup(args), 0)
+                receipt_file = root / "card-startup-receipt.key"
+                self.assertEqual(receipt_file.read_bytes(), self.opts["receipt_key"])
+                with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                    self.assertEqual(setup(args), 2)
+                self.assertEqual(receipt_file.read_bytes(), self.opts["receipt_key"])
+            workspace, slot = (self.roots[role] / "card-journal" for role in ("desktop", "portal"))
+        else:
+            workspace = prepare_empty_card_journal("desktop",**dict(self.opts,binding=binding))
+            slot = prepare_empty_card_journal("portal",**dict(self.opts,binding=binding))
         desktop_root = self.roots["desktop"]
         self.enterContext(patch("distrikt.app.haos_peer_registry.DEPLOYMENT_ROOT",desktop_root))
         approval = Ed25519PrivateKey.generate()
@@ -254,11 +275,16 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                         sleep(.025)
                     self.assertTrue(state.peer_listener_started)
                     self.assertEqual(state.card_startup,"listening")
-                    with self.assertRaises((AccessDenied,OSError)):
-                        probe_desktop_card_startup()
-                    self.assertFalse(guard.exists())
-                    self.assertTrue(state.peer_listener_started)
-                    _save(secret,self.opts["receipt_key"])
+                    operator_copy = secret.with_name("operator-held.key")
+                    secret.rename(operator_copy)
+                    try:
+                        with self.assertRaises((AccessDenied,OSError)):
+                            probe_desktop_card_startup()
+                        self.assertFalse(guard.exists())
+                        self.assertTrue(state.peer_listener_started)
+                    finally:
+                        operator_copy.rename(secret)
+                    self.assertEqual(secret.read_bytes(), self.opts["receipt_key"])
                     self.assertEqual(probe_desktop_card_startup(),"verified_baseline")
                     initial_guard = guard.read_bytes()
                     secret.unlink()
