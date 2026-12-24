@@ -45,6 +45,41 @@ class Issuance(unittest.TestCase):
         self.d = decision(self)
         self.inv = Invitations(self.db,self.auth,verify_admin=lambda d: True,clock=self.clock)
 
+    def test_normal_haos_redemption_keeps_the_exact_issued_staff_decision(self):
+        from portal.haos_deployment import BETA_ORIGIN, HAOSDeployment
+        from portal.haos_publisher_invitation import HAOSPublisherInvitations
+
+        account, publisher = (fixture_id(k, 2) for k in ("account", "publisher"))
+        with self.db:
+            self.db.execute("BEGIN")
+            self.auth.apply(AccountCommand("create", account, publisher, 0, 1))
+            self.auth.apply(AccountCommand("snapshot", account, publisher, 1, 1,
+                                           role="group_overseer", group_id=self.g, enabled=True))
+        staff = replace(self.d, account_id=account, publisher_id=publisher)
+        settings = HAOSDeployment(str(uuid4()), "portal", BETA_ORIGIN, "https://version.example.test")
+        live = {staff, self.d}
+        normal = HAOSPublisherInvitations(settings, self.auth, clock=self.clock,
+            verify_desktop_decision=live.__contains__, _allow_fictional_staff_redemption=True)
+        publisher_only = HAOSPublisherInvitations(settings, self.auth, clock=self.clock,
+            verify_desktop_decision=live.__contains__)
+        with self.assertRaises(AccessDenied):
+            normal.issue(staff)
+        staff_issuer = HAOSPublisherInvitations(settings, self.auth, clock=self.clock,
+            verify_desktop_decision=live.__contains__, _enrollment_role="group_overseer")
+        staff_issuer.issue(staff)
+
+        self.db.execute("BEGIN")
+        try:
+            self.assertGreater(normal._redeemer._authorize(staff), self.clock())
+            self.assertGreater(normal._redeemer._authorize(self.d), self.clock())
+            with self.assertRaises(AccessDenied):
+                publisher_only._issuer._authorize(staff)
+            live.remove(staff)
+            with self.assertRaises(AccessDenied):
+                normal._redeemer._authorize(staff)
+        finally:
+            self.db.rollback()
+
     def test_denials(self):
         for verifier in (None, lambda d: False, lambda d: 1):
             with self.assertRaises(AccessDenied):

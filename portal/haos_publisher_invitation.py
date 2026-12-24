@@ -26,22 +26,36 @@ class HAOSPublisherInvitations:
     transaction; a Portal browser session or transport check is insufficient.
     """
 
-    def __init__(self, settings, authority, *, verify_desktop_decision, clock=None, _enrollment_role="publisher"):
+    def __init__(self, settings, authority, *, verify_desktop_decision, clock=None, _enrollment_role="publisher",
+                 _allow_fictional_staff_redemption=False):
         require(type(settings) is HAOSDeployment and settings.role == "portal"
                 and settings.browser_origin == BETA_ORIGIN
                 and callable(verify_desktop_decision))
-        require(_enrollment_role in (GROUP_ROLES | {"publisher"}))
+        require(_enrollment_role in (GROUP_ROLES | {"publisher"})
+                and type(_allow_fictional_staff_redemption) is bool)
         self._enrollment_role = _enrollment_role
         self._authority = authority
         self._verify_desktop_decision = verify_desktop_decision
         self._issuer = Invitations(authority._db, authority, verify_admin=self._authorize, clock=clock)
+        self._redeemer = self._issuer
+        if _allow_fictional_staff_redemption:
+            # Issuance remains pinned to one approved role. The shared normal
+            # login may consume an already-issued staff invitation only after
+            # the same exact Desktop decision and current role are rechecked.
+            def authorize_redeem(decision):
+                return self._authorize_roles(decision, GROUP_ROLES | {"publisher"})
+
+            self._redeemer = Invitations(authority._db, authority, verify_admin=authorize_redeem, clock=clock)
 
     def _authorize(self, decision):
+        return self._authorize_roles(decision, {self._enrollment_role})
+
+    def _authorize_roles(self, decision, roles):
         require(self._authority._db.in_transaction)
         if self._verify_desktop_decision(decision) is not True:
             return False
         state = self._authority.authorization(decision.account_id)
-        return (state is not None and state.role == self._enrollment_role
+        return (state is not None and state.role in roles
                 and state.publisher_id == decision.publisher_id
                 and state.revision == decision.revision)
 

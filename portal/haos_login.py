@@ -413,7 +413,8 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
                                         fictional_staff=reviewed_read_lease is not None)
         invitations = HAOSPublisherInvitations(account_store.peers.deployment, authority,
                                                verify_desktop_decision=verify_desktop_decision,
-                                               clock=clock)
+                                               clock=clock,
+                                               _allow_fictional_staff_redemption=reviewed_read_lease is not None)
         require((gate is None) == (read_desktop is None))
         factory = _HAOSLoginTransport if gate is None else _VersionedLogin
         transport = factory(account_store, db, authority, keys=keys,
