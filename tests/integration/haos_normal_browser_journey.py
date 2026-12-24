@@ -75,19 +75,25 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         })["credentials"]]
 
     page.route("**/*", private_only)
+    phase = "browser-entry"
     try:
+        phase = "card-open-invitation"
         visit()
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
+        phase = "card-verify-invitation"
         page.get_by_role("button", name="Verify invitation", exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        phase = "card-enroll-passkey"
         confirm()
         credential = keys()
         if len(credential) != 1:
             raise ValueError("Expected one new fictional passkey")
+        phase = "card-desktop-issue"
         if issue_card_in_desktop(card_number) != "received":
             raise ValueError("Desktop did not confirm the original delivery")
         began = monotonic()
+        phase = "card-list-and-claim"
         page.get_by_role("button", name="Load available territories", exact=True).click()
         name = f"Territory {card_number}"
         page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
@@ -96,34 +102,41 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
 
         page.goto("about:blank")
         context.clear_cookies()
+        phase = "card-restart-both-apps"
         restart_apps()
         # One deliberate wait proves that the first, short receipt/authority
         # window isn't being passed off as normal continued account access.
         sleep(max(0, 65 - (monotonic()-began)))
         visit()
+        phase = "card-relogin"
         page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
         confirm()
         if keys() != credential:
             raise ValueError("The restarted app did not use the same passkey")
+        phase = "card-map-and-s12"
         page.get_by_role("button", name=f"View map · {name}", exact=True).click()
         page.locator("[data-map-body]").wait_for()
         page.get_by_role("button", name="Show S-12 front", exact=True).click()
         page.locator("#portal-s12-front canvas").wait_for()
         page.get_by_role("button",name="Show S-12 back",exact=True).click()
         page.locator("#portal-s12-back").get_by_text("Fiktiv Testvej 1",exact=True).wait_for()
+        phase = "card-s12-back-and-ib"
         page.get_by_role("button",name="Show approved addresses",exact=True).click()
         page.locator("[data-map-ib] input[type=date]").fill("2026-12-02")
         page.get_by_role("button",name="Request date change",exact=True).click()
         page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
+        phase = "card-desktop-review-ib"
         reviewed=review_ib()["case"]
         if reviewed is None or reviewed["status"]!="pending_admin" or reviewed["card_number"]!=card_number:
             raise ValueError("Desktop did not retrieve the exact fictional IB case")
         resolved=review_ib(decision={"case_id":reviewed["case_id"],"digest":reviewed["digest"],"status":"approved"})["case"]
         if resolved is None or (resolved["case_id"],resolved["status"])!=(reviewed["case_id"],"approved"):
             raise ValueError("Desktop did not verify Portal's fictional IB decision receipt")
+        phase = "card-read-ib-decision"
         page.get_by_role("button",name="Load my case status",exact=True).click()
         page.locator("[data-map-ib-cases]").get_by_text("Approved",exact=False).wait_for()
         page.locator("[data-map-close]").click()
+        phase = "card-return-and-desktop-receipt"
         page.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
         page.get_by_label("Mark as completed", exact=True).check()
         page.get_by_role("button", name="Confirm return", exact=True).click()
@@ -136,6 +149,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         return {"same_passkey": True, "claim": True, "reviewed_return": True, "desktop_receipts": 1, "fictional_ib":True}
     except Exception as error:
         # Never log Playwright's URLs, rendered data, or invocation arguments.
+        print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         raise RuntimeError(f"Normal installed card journey did not complete: {type(error).__name__}") from None
     finally:
         page.close()
@@ -164,25 +178,35 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         route.fulfill(status=status,headers=headers,body=body)
 
     page.route("**/*",private_only)
+    phase = "browser-entry"
     try:
+        phase = "staff-open-invitation"
         page.goto(invitation["link"])
         page.locator("#language").select_option("en")
         page.get_by_role("button",name="I have an invitation",exact=True).click()
         page.get_by_label("Invitation code",exact=True).fill(invitation["code"])
+        phase = "staff-verify-invitation"
         page.get_by_role("button",name="Verify invitation",exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.",exact=True).wait_for()
+        phase = "staff-enroll-passkey"
         page.get_by_role("button",name="Continue on this device",exact=True).click()
         page.locator("#portal-login[data-auth-state=confirmed][data-reviewed-proposals]").wait_for()
+        phase = "staff-open-congregation"
         page.get_by_role("button",name="Group and statistics",exact=True).click()
+        phase = "staff-read-statistics"
         page.get_by_role("button",name="Congregation statistics",exact=True).click()
         page.locator("#portal-congregation dl").wait_for()
+        phase = "staff-desktop-publish-group"
         publish_group()
+        phase = "staff-read-own-roster"
         page.get_by_role("button",name="My group",exact=True).click()
         page.get_by_text("TEST-HAOS Helene",exact=True).wait_for()
         page.get_by_label("Name",exact=True).fill("TEST-HAOS Forslag")
         page.get_by_label("Short reason",exact=True).fill("Fictional normal HAOS proposal")
+        phase = "staff-submit-proposal"
         page.get_by_role("button",name="Save proposal",exact=True).click()
         page.get_by_text("Saved in Portal. Waiting for Desktop.",exact=True).wait_for()
+        phase = "staff-desktop-review-proposal"
         saved=review()["proposal"]
         if saved is None or saved["status"]!="stored_in_desktop":
             raise ValueError("The exact normal proposal did not reach Desktop")
@@ -190,9 +214,11 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
                                  "outcome":"processed_in_desktop"})["proposal"]
         if decided is None or (decided["proposal_id"],decided["status"])!=(saved["proposal_id"],"processed_in_desktop"):
             raise ValueError("Normal proposal decision was not witnessed by Portal")
+        phase = "staff-read-proposal-receipt"
         page.get_by_role("button",name="Check receipt",exact=True).click()
         page.get_by_text(re.compile("Processed.*Desktop")).wait_for()
     except Exception as error:
+        print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         raise RuntimeError(f"Normal installed staff journey did not complete: {type(error).__name__}") from None
     finally:
         page.close()
