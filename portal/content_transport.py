@@ -765,14 +765,15 @@ class ContentTransport:
             except (p.Denied, AccessDenied, RateLimited, OSError):
                 return response
         except (p.Denied, AccessDenied, RateLimited) as error:
-            if (evidence is not None and evidence.operation == "auth.invitation.verify"
+            if (evidence is not None and evidence.operation in ("auth.invitation.verify","groups.mine")
                     and getattr(self,"_reviewed_card_lease",None) is not None):
                 # The normal fictional HAOS service keeps the exact server
                 # checkpoint, not a traceback, account, URL, code or payload.
                 allowed_modules = {"haos_login.py","haos_access_scope_broker.py","haos_version_gate.py",
                     "haos_publisher_invitation.py","invitations.py","passkey_auth.py",
                     "content_transport.py","session_security.py","access_policy.py","account_administration.py",
-                    "content_profile.py","domain_guard.py"}
+                    "content_profile.py","domain_guard.py","haos_congregation_views.py",
+                    "haos_directory_portal.py","congregation_view_routes.py","storage.py"}
                 trace = error.__traceback__
                 checkpoint = None
                 while trace is not None:
@@ -781,7 +782,7 @@ class ContentTransport:
                         checkpoint = f"{name}:{trace.tb_lineno}"
                     trace = trace.tb_next
                 if checkpoint is not None:
-                    print(f"LTM-INVITATION-CHECKPOINT {checkpoint}",flush=True)
+                    print(f"LTM-PORTAL-CHECKPOINT {evidence.operation} {checkpoint}",flush=True)
             # No recipient available on unverified/malformed input. If the
             # request was authenticated to a live B11 binding, encrypt even denial.
             try:

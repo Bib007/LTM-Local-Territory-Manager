@@ -223,6 +223,16 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         page.get_by_text(re.compile("Processed.*Desktop")).wait_for()
     except Exception as error:
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
+        if phase == "staff-read-own-roster":
+            panel=page.locator("#portal-congregation")
+            if panel.get_by_text("The group overview is unavailable.",exact=True).count():
+                print("Normal staff roster: unavailable",flush=True)
+            elif panel.get_by_text("There are no members in this group.",exact=True).count():
+                print("Normal staff roster: empty",flush=True)
+            elif panel.locator(".group-roster-members strong").count():
+                print("Normal staff roster: rendered without the expected fictional member",flush=True)
+            else:
+                print("Normal staff roster: not rendered",flush=True)
         # Only known request categories and statuses, no URL or reply body.
         print("Normal staff browser exchanges: " +
               ", ".join(f"{route}={status}" for route,status in exchanges),flush=True)

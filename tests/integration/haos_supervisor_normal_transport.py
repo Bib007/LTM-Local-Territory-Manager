@@ -567,7 +567,7 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
                                     publish_group=lambda:operator("group",chosen["staff"]),
                                     review=lambda **fields:operator("proposal-review",chosen["staff"],**fields))
     except RuntimeError:
-        allowed = re.compile(rb"(?m)^LTM-INVITATION-CHECKPOINT [a-z_]+\.py:[1-9][0-9]{0,4}$")
+        allowed = re.compile(rb"(?m)^LTM-PORTAL-CHECKPOINT (?:auth\.invitation\.verify|groups\.mine) [a-z_]+\.py:[1-9][0-9]{0,4}$")
         result = transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
         reports = allowed.findall(result.stdout + b"\n" + result.stderr)
         if reports:
