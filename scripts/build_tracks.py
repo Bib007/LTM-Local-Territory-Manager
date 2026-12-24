@@ -40,7 +40,7 @@ def _start_here(track):
     return (f'# Local Territory Manager — {title}\n\n'
             f'This is the {platform} {purpose} package from the common LTM version. '
             f'Open `Distrikt/{launcher}{suffix}` after extracting the complete ZIP. '
-            'It uses Python 3.9+ and is not yet a native DMG or EXE installer. '
+            'It uses Python 3.10+ and is not yet a native DMG or EXE installer. '
             'Your data and account backups stay outside this program folder.\n').encode()
 
 def _desktop_entries(track,source):

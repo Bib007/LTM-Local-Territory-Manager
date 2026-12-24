@@ -2,6 +2,8 @@
 
 [Project website](https://localterritorymanager.com) · [Fictional browser demo](https://bib007.github.io/LTM-Local-Territory-Manager/)
 
+> **LTM 2.0 (beta):** ZIP packages and manual installations require Python 3.10 or later. This does not change the LTM 1.16 Stable requirements.
+
 ## Local computer or private server
 
 Download the package for your platform from the [latest Stable release](https://github.com/Bib007/LTM-Local-Territory-Manager/releases/latest). App and server ZIP packages require Python 3.9 or newer. If the release offers a [DMG or Setup.exe](NATIVE-INSTALLERS.md), that installer includes Python. For a private server or Linux, see [Self-hosting](SELF-HOSTING.en.md). Stop LTM before updating and keep its existing data folder.
