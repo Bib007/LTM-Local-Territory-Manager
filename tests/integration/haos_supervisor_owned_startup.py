@@ -791,10 +791,15 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         page.locator("#language").select_option("en")
 
     def confirm_and_close(page, *, after_restart=False):
+        continue_button = page.get_by_role("button",name="Continue on this device",exact=True)
         if desktop_read is not None:
+            # Let the login preparation finish before counting POSTs. On re-login
+            # the preceding click can still be fetching auth.options. The button
+            # is only visible after the challenge is ready.
+            continue_button.wait_for(state="visible")
             # First POST completes WebAuthn. Second loads My territories using that key.
             probe.arm(phase="mine-after-restart" if after_restart else "mine-after-login",post_number=2)
-        page.get_by_role("button",name="Continue on this device",exact=True).click()
+        continue_button.click()
         if desktop_read is None:
             page.get_by_text("Sign-in confirmed. This test does not display territory data.",exact=True).wait_for()
         else:
