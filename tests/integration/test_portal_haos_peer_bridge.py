@@ -679,7 +679,8 @@ class PrivateBridgeTests(TestCase):
         expected = dict(previous, version=stage_haos_device_preview.PAIRED_VERSION,
             options=dict(previous["options"], congregation_peer_transport=False),
             schema=dict(previous["schema"], congregation_peer_transport="bool",
-                        peer_fingerprint="str?", version_origin="str?", version_token="password?"))
+                        peer_fingerprint="str?", version_origin="str?", version_token="password?",
+                        card_version_token="password?"))
         self.assertEqual(candidate, expected)
         self.assertGreater(tuple(map(int, candidate["version"].split("."))),
                            tuple(map(int, previous["version"].split("."))))
