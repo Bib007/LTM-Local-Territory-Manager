@@ -34,6 +34,7 @@ class _CongregationIntake(SyntheticInbox):
                 and callable(trusted_recipient))
         self._haos_fictional_slot = False
         self._normal_card_action = ContextVar("ltm_normal_card_action", default=None)
+        self._first_account = ContextVar("ltm_first_card_account", default=None)
         self._return_check = ContextVar("ltm_normal_return_check", default=None)
         self._initialize(registry, binding, credential_id, slot["desktop_stream"], slot["portal_stream"],
                          tls=tls, witness_key=witness_key, synthetic_ib_enabled=False,
@@ -41,14 +42,51 @@ class _CongregationIntake(SyntheticInbox):
 
     def receive(self, raw, *, endpoint, connection, source):
         require(endpoint == "/v1/sync/exchange" and
-                (self._incoming_offer.get() is not None or self._return_check.get() is not None))
+                (self._incoming_offer.get() is not None or self._return_check.get() is not None
+                 or self._first_account.get() is not None))
         return super().receive(raw, endpoint=endpoint, connection=connection, source=source)
 
     def _proof(self, source, window):
+        account = self._first_account.get()
+        if account is not None:
+            return min(account[2](),super()._proof(source,window))
         check = self._return_check.get()
         if check is not None:
             check()
         return super()._proof(source, window)
+
+    def _check_incoming_context(self, db, message, source):
+        super()._check_incoming_context(db,message,source)
+        account = self._first_account.get()
+        if account is not None:
+            require(message["body"] == {"batch":account[0],"max_events":1,
+                         "receive_after":{"stream_id":self.portal_stream,"sequence":0}}
+                    and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+                        in ((0,),(1,)))
+
+    def _apply_batch(self, db, api, batch, state, commit_id, checks):
+        account = self._first_account.get()
+        if account is not None:
+            expected, seed, check = account
+            require(batch == expected and state["watermark"] in (0,1))
+            checks.append(check)
+            if state["watermark"] == 0:
+                seed(db)
+        return super()._apply_batch(db,api,batch,state,commit_id,checks)
+
+    def first_card_account(self, request, batch, *, connection, source, seed, recheck):
+        require(self._first_account.get() is None and self._incoming_offer.get() is None
+                and self._return_check.get() is None and connection is not None)
+        token = self._first_account.set((batch,seed,recheck))
+        try:
+            recheck()
+            response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+            recheck()
+            receipt = self._committed_receipt(request,response,connection=connection)
+            recheck()
+            return response,receipt
+        finally:
+            self._first_account.reset(token)
 
     def returned_card_poll(self, request, *, connection, source, scope, recheck):
         from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
