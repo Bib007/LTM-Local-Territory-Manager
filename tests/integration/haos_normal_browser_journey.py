@@ -4,6 +4,7 @@ The calling Supervisor harness supplies an in-app Unix TLS bridge and normal
 Desktop UI operator; this helper does not start apps, seed a login, publish
 an origin, or accept a fixture login as equivalent evidence.
 """
+from contextlib import contextmanager
 import re
 from re import fullmatch
 from time import monotonic, sleep
@@ -19,9 +20,9 @@ _GET = frozenset(("/", "/haos-sign-in", "/device-content.mjs", "/haos-login.mjs"
 
 
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
-                                issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib):
+                                issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib, check_other_account):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
-    if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib))):
+    if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
         raise ValueError("Expected the protected Portal operator handoff")
@@ -93,12 +94,20 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         if issue_card_in_desktop(card_number) != "received":
             raise ValueError("Desktop did not confirm the original delivery")
         began = monotonic()
+        phase = "card-deny-other-account"
+        check_other_account(card_number)
         phase = "card-list-and-claim"
         page.get_by_role("button", name="Load available territories", exact=True).click()
         name = f"Territory {card_number}"
         page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
         page.get_by_role("button", name="Confirm assignment", exact=True).click()
         page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
+
+        phase = "card-claimed-not-available-again"
+        page.get_by_role("button", name="Refresh available territories", exact=True).click()
+        page.get_by_text("No digital territories are available.", exact=True).wait_for()
+        if page.get_by_role("button", name=f"Take territory · {name}", exact=True).count():
+            raise ValueError("An already claimed territory became available again")
 
         page.goto("about:blank")
         context.clear_cookies()
@@ -146,7 +155,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         if (type(receipt) is not dict or set(receipt) != {"card", "receipts", "completions"}
                 or receipt != {"card": card_number, "receipts": 1, "completions": 1}):
             raise ValueError("Desktop has not confirmed exactly one durable return and completion")
-        return {"same_passkey": True, "claim": True, "reviewed_return": True, "desktop_receipts": 1, "fictional_ib":True}
+        return {"same_passkey": True, "claim": True, "reviewed_return": True, "desktop_receipts": 1, "fictional_ib":True,
+                "other_account_denied":True,"repeat_claim_unavailable":True}
     except Exception as error:
         # Never log Playwright's URLs, rendered data, or invocation arguments.
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
@@ -154,6 +164,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
     finally:
         page.close()
 
+@contextmanager
 def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review):
     """Normal group staff signs in, sees only their group, and checks a real receipt."""
     exchanges = []
@@ -227,6 +238,19 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         phase = "staff-read-proposal-receipt"
         page.get_by_role("button",name="Check receipt",exact=True).click()
         page.get_by_text(re.compile("Processed.*Desktop")).wait_for()
+
+        def check_other_account(card_number):
+            if not fullmatch(r"TEST-[A-Z0-9-]{1,32}",card_number):
+                raise ValueError("Expected the fictional reserved card")
+            page.get_by_role("button",name="Back to territories",exact=True).click()
+            page.get_by_role("button",name="Load available territories",exact=True).click()
+            outcome=page.locator("[data-available-status]").get_by_text(
+                re.compile(r"^(No digital territories are available\.|Available territories could not be loaded securely\.)$"))
+            outcome.wait_for()
+            if page.locator("[data-available-list]").get_by_text(f"Territory {card_number}",exact=False).count():
+                raise ValueError("A different authenticated account saw the reserved card")
+
+        yield check_other_account
     except Exception as error:
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         if phase == "staff-read-own-roster":

@@ -899,6 +899,8 @@ if not Access(Path('/data/distrikt-beta')).verify('ci-fictional-beta10-only'):
     require_app_state 0.1.6
     PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
        "$name" "$revision" "$temp/normal-witness"
+    # Record the exact successfully rehearsed normal archives, no publication.
+    (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.1-HAOS.tar.gz LTM-Portal-0.1.6-HAOS.tar.gz)
     exit 0
   fi
   ha apps restart "$app"

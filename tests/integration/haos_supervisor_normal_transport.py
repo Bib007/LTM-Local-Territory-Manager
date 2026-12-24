@@ -487,6 +487,30 @@ else:
         if "decision" in packet:request["decision"]=packet["decision"]
         print(json.dumps(call(endpoint,request)))
         raise SystemExit(0)
+    if action=="paper-offline":
+        from datetime import date
+        saved=call("/api/state")
+        expect(any(card["id"]==packet["card"] and str(card["number"]).startswith("TEST-")
+                   for card in saved["cards"]),"offline-fictional-reserved-card")
+        borrower=packet["publisher"]
+        today=date.today().isoformat()
+        issue={"publisher_id":borrower,"date":today,"from_box":True}
+        try:
+            change("loan.issue",dict(issue,card_id=packet["card"]))
+        except SystemExit as error:
+            expect(str(error)=="LTM-DESKTOP-CI /api/mutate http-400","offline-reserved-paper-denied")
+        else:
+            raise SystemExit("LTM-DESKTOP-CI offline-reserved-paper-denied unexpected-result")
+        paper=change("card.save",{"number":"TEST-HAOS-PAPER","name":"TEST-HAOS paper card",
+                                 "kind":"By","temporary":True})["id"]
+        loan=change("loan.issue",dict(issue,card_id=paper))["id"]
+        after=call("/api/state")
+        expect(not any(row["card_id"]==packet["card"] and not row.get("returned") for row in after["loans"]),
+               "offline-reserved-paper-no-loan")
+        expect(sum(row["id"]==loan and row["card_id"]==paper and not row.get("returned")
+                   for row in after["loans"])==1,"offline-ordinary-paper-issued")
+        print(json.dumps({"paper_without_portal":True}))
+        raise SystemExit(0)
     expect(action=="issue","normal-test-issue")
     confirmation=call("/api/portal/card-preview",{"card_id":packet["card"],"publisher_id":packet["publisher"]})
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
@@ -499,7 +523,7 @@ else:
 """
 
 
-def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
+def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01"):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -604,60 +628,78 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
             if reports:
                 print(reports[-1].decode("ascii"),flush=True)
         raise
+    from contextlib import ExitStack
     from haos_normal_browser_journey import exercise_normal_staff_views
-    try:
-        exercise_normal_staff_views(context,private_response=response,invitation=staff_handoff,
-                                    publish_group=lambda:operator("group",chosen["staff"]),
-                                    review=lambda **fields:operator("proposal-review",chosen["staff"],**fields))
-    except RuntimeError:
-        allowed = re.compile(rb"(?m)^LTM-PORTAL-CHECKPOINT (?:auth\.invitation\.verify|groups\.mine) [a-z_]+\.py:[1-9][0-9]{0,4}$")
-        result = transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
-        reports = allowed.findall(result.stdout + b"\n" + result.stderr)
-        if reports:
-            print(reports[-1].decode("ascii"),flush=True)
-        raise
-    operator("invite",chosen["publisher"])
-    handoff=invitation()
-
-    def issue(card_number):
-        transport.checkpoint = "normal-operator-issue-card"
-        if card_number != number:
-            raise ValueError("Wrong test card")
-        packet = dict(action="issue", administrator=administrator,card=chosen["card"],publisher=chosen["publisher"])
+    with ExitStack() as lifetime:
         try:
-            result = transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
-                                       data=json.dumps(packet).encode(),timeout=60)
-        except subprocess.CalledProcessError:
-            allowed = re.compile(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT "
-                rb"(?:desktop (?:availability|version-settings|account-pointer|card-delivery|card-receipt)"
-                rb"|portal (?:version-marker|receive-and-recheck))"
-                rb"(?: (?:haos_|desktop_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$")
-            for role in (DESK,PORT):
-                logs = transport.run("docker","logs","--tail","45",transport.app(role),check=False)
-                matches = allowed.findall(logs.stdout + b"\n" + logs.stderr)
-                if matches:
-                    print(matches[-1].decode("ascii"),flush=True)
+            check_other_account=lifetime.enter_context(exercise_normal_staff_views(
+                staff_context,private_response=response,invitation=staff_handoff,
+                publish_group=lambda:operator("group",chosen["staff"]),
+                review=lambda **fields:operator("proposal-review",chosen["staff"],**fields)))
+        except RuntimeError:
+            allowed = re.compile(rb"(?m)^LTM-PORTAL-CHECKPOINT (?:auth\.invitation\.verify|groups\.mine) [a-z_]+\.py:[1-9][0-9]{0,4}$")
+            result = transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
+            reports = allowed.findall(result.stdout + b"\n" + result.stderr)
+            if reports:
+                print(reports[-1].decode("ascii"),flush=True)
             raise
-        return json.loads(result.stdout)["status"]
+        operator("invite",chosen["publisher"])
+        handoff=invitation()
 
-    def last_receipt(card_number):
-        transport.checkpoint = "normal-read-return-receipt"
-        if card_number != number:
-            raise ValueError("Wrong receipt card")
-        until = monotonic()+20
-        while monotonic()<until:
-            result = transport.command(DESK,"python3","-m","portal.haos_setup","card-return-receipt",
-                                       "--card-number",number,check=False)
-            if result.returncode == 0:
-                value = json.loads(result.stdout)
-                if value == {"card":number,"receipts":1,"completions":1}:
-                    return value
-            sleep(.25)  # Only read again. Never repeat claim, return or receipt import.
-        raise ValueError("Desktop did not confirm the original normal return")
+        def issue(card_number):
+            transport.checkpoint = "normal-operator-issue-card"
+            if card_number != number:
+                raise ValueError("Wrong test card")
+            packet = dict(action="issue", administrator=administrator,card=chosen["card"],publisher=chosen["publisher"])
+            try:
+                result = transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                                           data=json.dumps(packet).encode(),timeout=60)
+            except subprocess.CalledProcessError:
+                allowed = re.compile(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT "
+                    rb"(?:desktop (?:availability|version-settings|account-pointer|card-delivery|card-receipt)"
+                    rb"|portal (?:version-marker|receive-and-recheck))"
+                    rb"(?: (?:haos_|desktop_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$")
+                for role in (DESK,PORT):
+                    logs = transport.run("docker","logs","--tail","45",transport.app(role),check=False)
+                    matches = allowed.findall(logs.stdout + b"\n" + logs.stderr)
+                    if matches:
+                        print(matches[-1].decode("ascii"),flush=True)
+                raise
+            return json.loads(result.stdout)["status"]
 
-    return run_normal_browser_journey(context, private_response=response, invitation=handoff,
-        card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
-        read_desktop_receipt=last_receipt, review_ib=lambda **fields:operator("ib-review",chosen["publisher"],**fields))
+        def last_receipt(card_number):
+            transport.checkpoint = "normal-read-return-receipt"
+            if card_number != number:
+                raise ValueError("Wrong receipt card")
+            until = monotonic()+20
+            while monotonic()<until:
+                result = transport.command(DESK,"python3","-m","portal.haos_setup","card-return-receipt",
+                                           "--card-number",number,check=False)
+                if result.returncode == 0:
+                    value = json.loads(result.stdout)
+                    if value == {"card":number,"receipts":1,"completions":1}:
+                        return value
+                sleep(.25)  # Only read again. Never repeat claim, return or receipt import.
+            raise ValueError("Desktop did not confirm the original normal return")
+
+        result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
+            card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
+            read_desktop_receipt=last_receipt,review_ib=lambda **fields:operator("ib-review",chosen["publisher"],**fields),
+            check_other_account=check_other_account)
+
+
+    # Finish on the already upgraded disposable Desktop, with Portal stopped.
+    transport.checkpoint="paper-without-portal"
+    transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
+    stopped=json.loads(transport.run("ha","apps","info","local_"+SLUGS[PORT],"--raw-json").stdout)
+    if (stopped.get("data") or {}).get("state") != "stopped":
+        raise RuntimeError("The disposable Portal is not stopped")
+    paper=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",timeout=60,
+        data=json.dumps(dict(action="paper-offline",administrator=administrator,
+                             card=chosen["card"],publisher=chosen["publisher"])).encode())
+    if json.loads(paper.stdout)!={"paper_without_portal":True}:
+        raise RuntimeError("The installed Desktop did not verify paper offline")
+    return dict(result,paper_without_portal=True)
 
 
 def main():
@@ -694,12 +736,15 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
             args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
-        with browser.new_context(service_workers="block") as context:
-            result = run_installed_journey(transport,context)
+        with browser.new_context(service_workers="block") as context, \
+             browser.new_context(service_workers="block") as staff_context:
+            result = run_installed_journey(transport,context,staff_context)
         browser.close()
-    if result != {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True}:
+    if result != {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
+                  "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}:
         raise RuntimeError("The installed normal journey did not complete")
     print("Normal installed Portal used the same key after restart and Desktop recorded exactly one return.")
+    print("Normal installed check passed for wrong account, repeat reservation and guarded paper loans with Portal stopped.")
 
 
 if __name__ == "__main__":
