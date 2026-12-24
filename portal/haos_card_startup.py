@@ -100,6 +100,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
             inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
             if request == _ACCOUNT:
                 from .haos_card_delivery_transport import receive_first_account_frames
+                from .haos_card_journal import _negotiate_portal_card_journal
 
                 require(server.runtime is not None)
                 authorize()
@@ -107,6 +108,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 with open(private_key_path(secret),"rb") as file:
                     key = file.read(33)
                 require(len(key) == 32)
+                # Compare the version before the Desktop transmits any
+                # account material. This also rejects restored journals.
+                _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
                 receive_first_account_frames(link,runtime=server.runtime,witness_key=key,
                                              deadline=deadline,**inputs)
                 authorize()

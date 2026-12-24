@@ -60,6 +60,12 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
     require(type(peer_store) is DesktopPeerStore and type(owned_card_profile) is bool
             and type(pending_owned_card) is bool and (not pending_owned_card or owned_card_profile)
             and (not owned_card_profile or type(targeted) is bytes))
+    return _capture_snapshot(store,peer_store,connection,credential_id,targeted=targeted,
+        owned_card_profile=owned_card_profile,pending_owned_card=pending_owned_card)
+
+
+def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
+                      owned_card_profile=False, pending_owned_card=False):
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     binding = peer_store.authorize_transport(connection, credential_id)
@@ -223,6 +229,12 @@ def prepare_targeted_synthetic_exchange(store,peer_store,connection,credential_i
 
 def _prepare_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None):
     require(type(peer_store) is DesktopPeerStore and type(raw) is bytes)
+    return _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,
+                                       witness_key=witness_key,targeted=targeted)
+
+
+def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None):
+    require(type(raw) is bytes)
     wall,mono = time.time(),elapsed()
     start = peer_store.clock()
     window = peer_store.deadlines.capture(start,int(start)+60)
@@ -267,6 +279,12 @@ def accept_synthetic_ack(attempt,response_raw,receipt):
     field, not a G41 verifier, and cannot activate a product installation.
     """
     require(type(attempt) is _SyntheticAttempt and type(response_raw) is bytes and type(receipt) is dict and receipt.keys() == {"proof","signature"})
+    return _accept_committed_ack(attempt,response_raw,receipt)
+
+
+def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
+    require(type(attempt) is _SyntheticAttempt and type(response_raw) is bytes
+            and type(receipt) is dict and receipt.keys() == {"proof","signature"})
     witness,signature = receipt["proof"],receipt["signature"]
     require(type(witness) is dict and type(signature) is str
             and hmac.compare_digest(hmac.digest(attempt.witness_key,canonical(witness),"sha256").hex(),signature))
@@ -274,6 +292,8 @@ def accept_synthetic_ack(attempt,response_raw,receipt):
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     def final_check():
+        if recheck is not None:
+            recheck()
         peers.deadlines.check(attempt.window,peers.clock())
         require(peers.authorize_transport(socket,binding.credential_id) == binding)
         peers.deadlines.check(attempt.window,peers.clock())

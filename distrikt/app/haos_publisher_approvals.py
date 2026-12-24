@@ -338,7 +338,7 @@ class DesktopPublisherApprovals:
         return transfer_publisher_enrollment(export, revalidate=revalidate)
 
     @contextmanager
-    def _checked_card_target(self, store, accounts, token, publisher_id):
+    def _checked_card_target(self, store, accounts, token, publisher_id, *, selection=False):
         """Hold profile, person, and approval journal stable until the caller exits."""
         from portal.access_policy import uuid
 
@@ -351,7 +351,8 @@ class DesktopPublisherApprovals:
                         SELECT 1 FROM approvals a WHERE a.local_id=p.local_id AND a.guarded=1)
                     """, (actual.publisher_id,)).fetchone()
                 require(row is not None and row[3] == actual.group)
-                yield tuple(map(uuid,row[:3])),db
+                ids = tuple(map(uuid,row[:3]))
+                yield (ids,db,actual) if selection else (ids,db)
 
     @contextmanager
     def checked_card_target(self, store, accounts, token, *, publisher_id):
@@ -367,10 +368,17 @@ class DesktopPublisherApprovals:
         The trusted peer service obtains the Portal pointer before taking locks.
         No assertion from browser input, and no use of the invitation as access.
         """
+        with self._checked_live_card_selection(store,accounts,token,publisher_id=publisher_id,
+                gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (recipient,recheck,_):
+            yield recipient,recheck
+
+    @contextmanager
+    def _checked_live_card_selection(self, store, accounts, token, *, publisher_id,
+                                     gate, portal_pointer, deadline):
         require(type(gate) is HAOSVersionGate and type(portal_pointer) is VersionPointer
                 and portal_pointer.role == "portal")
         gate.require_role("desktop")
-        with self._checked_card_target(store,accounts,token,publisher_id) as (target,db):
+        with self._checked_card_target(store,accounts,token,publisher_id,selection=True) as (target,db,selection):
             require(self._access_table(db))
             row = db.execute("""SELECT revision,enabled FROM portal_access a
                 JOIN people p USING(local_id) WHERE p.local_id=? AND p.account_id=?""",
@@ -383,7 +391,7 @@ class DesktopPublisherApprovals:
                 require(self._pointer(db) == bound)
 
             recheck()
-            yield PublisherAccess(*target,row[0],True),recheck
+            yield PublisherAccess(*target,row[0],True),recheck,selection
 
     def current_for_delivery(self, store, accounts, token, *, expected, approval,
                              gate, read_portal, deadline):

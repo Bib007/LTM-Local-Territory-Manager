@@ -649,6 +649,10 @@ class DesktopOutbox:
                                          "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin",
                                          "d66_ib_entries", "d66_ib_scopes", "d66_ib_updates", "d20_targeted_recipients")):
                         return ok
+                    if (ticket.phase == "persisting" and self.internal and database == "main"
+                            and action == sqlite3.SQLITE_INSERT and ticket.first_card_account is not None
+                            and arg1 in ("d20_accounts","d66_directory_groups")):
+                        return ok
                     if ticket.phase == "domain" and database in RECORD_MODULES and arg1 == "records":
                         return ok
                 self.active.denied = True
@@ -837,6 +841,30 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
+    def _stage_first_haos_account(self, account):
+        from haos_card_authorization import _InitialCardAccount
+        from portal.haos_deployment import isolated_owned_login_image
+        from portal.haos_pair_setup import DESKTOP
+
+        ticket = self.active
+        try:
+            require(type(account) is _InitialCardAccount and account.checked() == account
+                    and self.root == DESKTOP/"card-journal"/"workspace" and not isolated_owned_login_image()
+                    and self._fixture_marker is not None and ticket is not None
+                    and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
+                    and self.db.in_transaction and not ticket.denied and not ticket.changes
+                    and ticket.first_card_account is ticket.assignment is ticket.directory is ticket.delivery
+                        is ticket.inbound is ticket.reservation is None
+                    and (ticket.previous["guard_revision"],ticket.previous["stream_sequence"]) == (1,0)
+                    and all(self.db.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone() is None
+                            for table in ("main.d20_cards","main.d20_accounts","main.d66_directory_groups",
+                                          "main.d66_directory_admin","publishers.records")))
+            ticket.first_card_account = account
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def stage_delivery(self, evidence):
         """Narrow local synthetic ACK adoption; never an ownership transition."""
         ticket = self.active
@@ -971,6 +999,7 @@ class _Ticket:
         self.ib_decision = None
         self.ib_scope = None
         self.directory = None
+        self.first_card_account = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -1077,6 +1106,14 @@ class _Ticket:
 
     def _persist(self, current):
         changed = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1]}
+        account = self.first_card_account
+        if account is not None:
+            key = ("publishers",account.local_id)
+            require(set(changed) == {key} and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is self.ib_decision is None)
+            old,new = changed[key]
+            require(old is None and new is not None and new[2:] == [None,None]
+                    and json.loads(new[1]) == {"id":account.local_id,"group":account.group})
         # A same-day retain is not distinguishable from a no-op loan row update.
         # The existing Store loan.finish path records that exact operation.
         completed = self.retained
@@ -1094,7 +1131,16 @@ class _Ticket:
             self.db.execute("""INSERT INTO main.d20_objects VALUES(?,?,?,?,?)
                 ON CONFLICT(module,local_id) DO UPDATE SET revision=revision+1,
                 cycle_revision=cycle_revision+?""",
-                (module, ident, external or new_uuid(), 1, int(module == "loans"), int(cycle)))
+                (module, ident, account.access.publisher_id if account is not None else (external or new_uuid()),
+                 1, int(module == "loans"), int(cycle)))
+        if account is not None:
+            self.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",
+                            (account.local_id,account.access.publisher_id,account.access.account_id))
+            self.db.execute("INSERT INTO main.d66_directory_groups VALUES(?,?,?)",
+                            (account.access.group_id,account.group,365))
+            self._append_event(current,"authorization.snapshot",account.payload())
+            require(self.db.execute("""INSERT INTO main.d66_directory_admin
+                SELECT event_id,? FROM main.d20_events WHERE sequence=1""",(account.actor,)).rowcount == 1)
         # Apply the explicit retain cycle exactly once, independently of
         # whether the serialized loan row itself changed.
         for ident in completed:
@@ -1220,6 +1266,8 @@ class _Ticket:
                 verify_release_commands(self.db)
 
     def _assignment_deadline(self):
+        if self.first_card_account is not None:
+            self.first_card_account.checked()
         if self.inbound is not None:
             require(not self.owner.internal and self.db.in_transaction and not self.denied)
             self.inbound.poll.final_check()

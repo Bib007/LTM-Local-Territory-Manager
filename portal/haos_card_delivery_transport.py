@@ -92,15 +92,18 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
         _frame(link,b"R",16384,deadline,_pack(proof))
 
 
-def send_first_account_frames(link, *, evidence, request, compare_versions, authorize, deadline):
+def send_first_account_frames(link, *, evidence, request, compare_versions, authorize, deadline,
+                               header_sent=False):
     """Send only the bounded initial D66 event over the authenticated card port."""
     from .haos_card_account_intake import _MAX_EVIDENCE
     from .haos_card_startup import _ACCOUNT
 
     require(callable(compare_versions) and callable(authorize) and monotonic() < deadline)
     authorize()
-    link.settimeout(deadline-monotonic())
-    link.sendall(_ACCOUNT)
+    require(type(header_sent) is bool)
+    if not header_sent:
+        link.settimeout(deadline-monotonic())
+        link.sendall(_ACCOUNT)
     _frame(link,b"O",_MAX_EVIDENCE,deadline,evidence)
     _frame(link,b"Q",_MAX_EVIDENCE,deadline,request)
     require(_frame(link,b"A",1,deadline) == b"1")

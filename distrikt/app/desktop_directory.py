@@ -99,7 +99,7 @@ class DeliveredAccountScope:
     delivered_commit_id: str
 
 
-def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, role, revision=None, now=None):
+def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, role, revision=None, now=None, _normal_haos=False):
     """Read the exact current, acknowledged D66 account snapshot.
 
     Compare against current Desktop records to refuse stale access before
@@ -107,6 +107,11 @@ def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, r
     separately authenticate the peer, challenge and independent version, and
     validate Portal's adopted state; this function cannot confer access.
     """
+    require(type(_normal_haos) is bool)
+    if _normal_haos:
+        from portal.haos_pair_setup import DESKTOP
+        require(store.root == DESKTOP/"card-journal"/"workspace"
+                and getattr(store,"_haos_card_exchange",None) is not None)
     for ident in (account_id,publisher_id,group_id):
         checked_uuid(ident)
     require(role in ("publisher","group_assistant","group_overseer")
@@ -127,7 +132,7 @@ def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, r
         require(mapping is not None)
         person = store.get("publishers",mapping[0])
         require(person is not None and person.get("group") == mapping[1]
-                and person.get("name","").startswith("TEST-"))
+                and (_normal_haos or person.get("name","").startswith("TEST-")))
         local_role = {"assistant":"group_assistant","overseer":"group_overseer"}.get(person.get("group_role"),"publisher")
         require(local_role == role)
         row = db.execute("""SELECT e.sequence,e.body,admin.actor_id FROM main.d20_events e

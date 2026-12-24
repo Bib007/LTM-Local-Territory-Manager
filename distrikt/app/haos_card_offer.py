@@ -86,8 +86,11 @@ def reserve_reviewed_card_offer(store, accounts, journal, token, *, publisher_id
         require(outbox is not None and targeted_enabled(store.db))
         card_revision = _eligible_card(store,expected.card_id)
         require(type(card_revision) is int and card_revision > 0)
+        # Card journal grants have their own revisions; compare the exact
+        # acknowledged grant, not the revision counter of Portal login.
         scope = read_delivered_account_scope(store,account_id=target[0],publisher_id=target[1],
-                                             group_id=target[2],role="publisher",revision=recipient.revision)
+            group_id=target[2],role="publisher",revision=None if _normal_haos else recipient.revision,
+            _normal_haos=_normal_haos)
         document = json.loads(scope.event)["payload"]
         expires = datetime.fromisoformat(document["expires_at"].replace("Z","+00:00"))
         recheck()

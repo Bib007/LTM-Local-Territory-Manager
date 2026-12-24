@@ -82,21 +82,31 @@ def _open_haos_desktop_card_store(connection, *, peers, credential_id, deadline)
             return state
 
         with store.lock:
-            marker = negotiate_congregation_card_marker("desktop",connection,local_journal=current,
-                                                         authorize=authorize,deadline=deadline)
-            writer = marker.participant("desktop")
-
-            def verified_marker(operation,commit,state):
+            def compare_versions():
                 authorize()
-                require(read_card_slot(folder,role="desktop",binding=binding) == metadata)
-                result = writer(operation,commit,state)
-                authorize()
-                return result
+                marker = negotiate_congregation_card_marker("desktop",connection,local_journal=current,
+                                                             authorize=authorize,deadline=deadline)
+                writer = marker.participant("desktop")
 
-            # Keep the guard installed for all subsequent journal operations.
-            outbox._fixture_marker = verified_marker
-            yield store
-            authorize()
+                def verified_marker(operation,commit,state):
+                    authorize()
+                    require(read_card_slot(folder,role="desktop",binding=binding) == metadata)
+                    result = writer(operation,commit,state)
+                    authorize()
+                    return result
+
+                # Refresh this after a durable Portal write before a Desktop
+                # receipt commit; never keep using its earlier Portal pointer.
+                outbox._fixture_marker = verified_marker
+                return marker
+
+            initial = compare_versions()
+            store._haos_card_exchange = (connection,peers,credential_id,authorize,compare_versions,initial)
+            try:
+                yield store
+                authorize()
+            finally:
+                store._haos_card_exchange = None
     finally:
         if store._d20_instance is not None:
             store.close()
