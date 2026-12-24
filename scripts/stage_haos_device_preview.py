@@ -94,8 +94,6 @@ def stage(bundle, *, expected_revision, expected_bundle_sha256, output_parent=No
             repository = preview.git("show", f"{PUBLIC_BASE}:repository.yaml")
             manifest["options"]["congregation_peer_transport"] = False
             manifest["schema"]["congregation_peer_transport"] = "bool"
-            manifest["options"]["paired_local_origin"] = False
-            manifest["schema"]["paired_local_origin"] = "bool"
             manifest["schema"].update(peer_fingerprint="str?", version_origin="str?", version_token="password?",
                                       card_version_token="password?")
         for path in paths:

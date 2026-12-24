@@ -293,7 +293,6 @@
     "distrikt/portal/frontend/portal.css": "portal/frontend/portal.css",
     "distrikt/portal/frontend/portal.js": "portal/frontend/portal.js",
     "distrikt/portal/frontend/protected-ib-list.mjs": "portal/frontend/protected-ib-list.mjs",
-    "distrikt/portal/frontend/ib-case-summary.mjs": "portal/frontend/ib-case-summary.mjs",
     "distrikt/portal/frontend/s12-front.mjs": "portal/frontend/s12-front.mjs",
     "distrikt/portal/haos_access_scope_broker.py": "portal/haos_access_scope_broker.py",
     "distrikt/portal/haos_account_runtime.py": "portal/haos_account_runtime.py",

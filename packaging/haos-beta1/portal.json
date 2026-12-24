@@ -290,7 +290,6 @@
     "ltm_portal_fixture_preview/portal/frontend/portal.css": "portal/frontend/portal.css",
     "ltm_portal_fixture_preview/portal/frontend/portal.js": "portal/frontend/portal.js",
     "ltm_portal_fixture_preview/portal/frontend/protected-ib-list.mjs": "portal/frontend/protected-ib-list.mjs",
-    "ltm_portal_fixture_preview/portal/frontend/ib-case-summary.mjs": "portal/frontend/ib-case-summary.mjs",
     "ltm_portal_fixture_preview/portal/frontend/s12-front.mjs": "portal/frontend/s12-front.mjs",
     "ltm_portal_fixture_preview/portal/haos_access_scope_broker.py": "portal/haos_access_scope_broker.py",
     "ltm_portal_fixture_preview/portal/haos_account_runtime.py": "portal/haos_account_runtime.py",
