@@ -1,0 +1,86 @@
+"""D21 transaction-local C-domain fence, not application authorization."""
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import threading
+
+_local = threading.local()
+
+
+def marked(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 19:
+        if db.execute("SELECT 1 FROM d21_state LIMIT 1").fetchone() is not None:
+            return True
+    main = next((row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"),"")
+    return bool(main and any(os.path.lexists(Path(main).with_name(name))
+                            for name in (".d21-guard.json",".d21-pending.json")))
+
+
+def require_domain(db):
+    from .access_policy import require
+    if marked(db):
+        from .storage import _slot_owned
+        scope = getattr(_local,"scope",None)
+        require(db.in_transaction and scope is not None and scope[0] is db
+                and _slot_owned(scope[1]))
+
+
+def require_sync_domain(db):
+    from .access_policy import require
+    require(marked(db))
+    require_domain(db)
+    require(getattr(_local,"scope",None)[2] is True)
+
+
+@contextmanager
+def _verified_scope(db, inbox, connection, source, window, original, old, commit_id=None):
+    """Private dispatcher seam; no caller-provided capability or callback.
+
+    The exact database, writer lock, local guard, TLS binding and original
+    witness must all agree inside BEGIN IMMEDIATE. No adapter/connection is
+    exposed by the dispatcher. Trust boundary is the local Python process.
+    """
+    from .access_policy import require
+    from .assignment_inbox import SyntheticInbox, _mark, _read_guard
+    from .storage import _slot_owned
+    if type(inbox) is not SyntheticInbox:
+        from .haos_targeted_intake import _CongregationIntake
+
+        # The normal app may use this transaction only for its private,
+        # recipient-bound operations or the exact terminal return poll.
+        # No general local domain or offline path.
+        require(type(inbox) is _CongregationIntake and connection is not None
+                and (inbox._incoming_offer.get() is not None
+                     or inbox._normal_card_action.get() in ("available", "mine", "claim", "detail", "s12", "return")
+                     # Only closed normal congregation actions may enter.
+                     # The dedicated trusted adapter pins the source after
+                     # verifying the live V1 request and signed V2 pair.
+                     or ((view := inbox._normal_congregation_view.get()) is not None
+                         and view[1] is source
+                         and ((commit_id is None and view[0] in (
+                             "group_mine", "congregation_statistics", "publisher_proposal_read"))
+                              or (commit_id is not None and view[0] == "publisher_proposal_write")))
+                     or (commit_id is not None and (inbox._return_check.get() is not None
+                         or inbox._first_account.get() is not None))))
+    main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
+    guard,pending = inbox.guard,inbox.pending
+    require(db.in_transaction and getattr(_local,"scope",None) is None
+            and Path(main) == inbox.path and _slot_owned(inbox.path.parent)
+            and old.get("status") == "committed" and old == _mark(db))
+    def guard_check():
+        require(db.in_transaction and _slot_owned(inbox.path.parent))
+        if commit_id is None:
+            require(not os.path.lexists(pending) and _read_guard(guard) == old)
+        else:
+            require(_read_guard(pending) == {"status":"pending","next_commit_id":commit_id}
+                    and _read_guard(guard) == {"status":"pending","previous":old,"next_commit_id":commit_id})
+    guard_check()
+    inbox._domain_transport(db,connection,source)
+    inbox._proof(source,window)
+    require(inbox.clock() < original and old == _mark(db))
+    _local.scope = (db,inbox.path.parent,connection is not None)
+    try:
+        yield
+        guard_check()
+    finally:
+        _local.scope = None

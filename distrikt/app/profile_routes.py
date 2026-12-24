@@ -82,6 +82,33 @@ class ProfileRuntime:
     def state(self,token,raw):
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
+            setup=result.get('settings',{}).get('portal_setup')
+            inbox = getattr(self.server, 'fixture_proposal_inbox', None)
+            if setup and callable(inbox):
+                result['settings']['fixture_proposal_inbox'] = inbox()
+                decisions=getattr(self.server,'fixture_proposal_decisions',None)
+                if decisions is not None:
+                    result['settings']['fixture_proposal_review']=decisions.list(token)
+            if (setup and setup['state']=='setup' and callable(self.server.haos_publisher_preview)
+                    and setup.get('origin') == 'https://betaportal.localterritorymanager.com'
+                    and 'publishers.view' in user['permissions']):
+                setup['can_preview_publisher']=True
+                ready=getattr(self.server,'haos_card_offer_available',None)
+                if callable(ready) and ready() and {
+                        'cards.view','loans.view','loans.issue'} <= set(user['permissions']):
+                    setup['can_issue_beta_card']=True
+            if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
+                setup['can_test_connection']=True
+                previous=self.server.portal_last_probe
+                if previous:
+                    actor, generation, origin, provider, setup_generation, observed, result_status=previous
+                    age=time.monotonic()-observed
+                    if (actor==user['id'] and generation==user['revision']
+                            and origin==setup['origin'] and provider is self.server.portal_transport_probe
+                            and setup_generation==raw['settings'].get('portal_setup_generation',0)
+                            and 0 <= age < 300):
+                        setup['last_probe']=result_status
+                        setup['last_probe_remaining_ms']=int((300-age)*1000)
             from workflow_store import task_visible
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])
@@ -178,6 +205,54 @@ class ProfileRoutes:
         except PermissionError:
             self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
             if not handed:yield False
+
+    def _portal_probe_input(self):
+        store=self.server.store
+        if not self.server.profiles.enabled or not self.profile_user:
+            raise PermissionError()
+        mutation(self.profile_user,'portal.setup.test',{},store)
+        config=store.get('settings','config') or {}
+        return (self.profile_user['id'],config.get('portal_opt_in') is True,
+                config.get('portal_browser_origin',''),self.server.portal_transport_probe,
+                config.get('portal_setup_generation',0))
+
+    def prepare_portal_probe(self,data):
+        if type(data) is not dict or data:
+            raise ValueError('Ugyldige data.')
+        with self.server.store.lock:
+            request=self._portal_probe_input()
+        if not request[1] or request[3] is None:
+            return self.send({'ok':True,'result':{'transport':'unavailable'}})
+        self.portal_probe_work=request
+
+    def finish_portal_probe(self):
+        request=self.portal_probe_work
+        self.portal_probe_work=None
+        lock=self.server.portal_probe_lock
+        if not lock.acquire(blocking=False):
+            return self.send({'ok':True,'result':{'transport':'busy'}})
+        try:
+            # The probe does not run with the account or Desktop Store lock held.
+            try:observation=request[3]()
+            except OSError:observation=False
+            transport='verified' if observation is True else 'unverified'
+            if type(observation) is str and observation in ('verified','unverified','unreachable','fixture_quarantined'):
+                transport=observation
+            with self.profile_scope(post=True) as permitted:
+                if not permitted or not self.allowed(token=True):return
+                with self.server.store.lock:
+                    current=self._portal_probe_input()
+                    unchanged=current[:3]==request[:3] and current[3] is request[3] and current[4]==request[4]
+                    self.server.portal_last_probe=(
+                        request[0],self.server.accounts.generation,request[2],request[3],request[4],
+                        time.monotonic(),transport) if unchanged else None
+                    self.preview_authorization=self.server.accounts.generation
+            if unchanged:
+                self.send({'ok':True,'result':{'transport':transport}})
+            else:
+                self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
+        finally:lock.release()
 
     def prepare_geo_preview(self,data):
         # Called inside the normal authenticated request scope. No transaction,

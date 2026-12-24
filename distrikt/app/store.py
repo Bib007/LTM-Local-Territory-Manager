@@ -6,7 +6,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from geo_store import GeoStore, address_key
@@ -16,6 +16,7 @@ from followup_store import FollowupStore
 from setup_store import SetupStore
 from ui_errors import UIError
 from territory_numbers import TerritoryNumbering, internal_code
+from desktop_outbox import guard_path, OutboxQuarantined
 
 MODULES = {'settings': 'indstillinger', 'cards': 'kort', 'publishers': 'forkyndere',
            'loans': 'udleveringer', 'completions': 'gennemgange', 'ib': 'ib',
@@ -64,12 +65,17 @@ def split_fingerprint(card, limit):
 
 
 class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,FollowupStore):
-    def __init__(self, root):
-        self.geo_generation=0
-        self.workflow_init()
-        self._geo_card_before=None
-        self._known_record_changes=0
-        self.root = Path(root).expanduser().resolve()
+    def __init__(self, root, *, _d20_test_contracts=None, _d20_fixture_marker=None):
+        self._initialize(root)
+        if _d20_test_contracts is not None:
+            self._open_d20_fixture(_d20_test_contracts, _d20_fixture_marker)
+            return
+        if _d20_fixture_marker is not None:
+            raise OutboxQuarantined("The external marker requires an explicit fictional Desktop store")
+        # No production activation until the complete D20/G41 path is reviewed.
+        guard = guard_path(self.root)
+        if guard.exists() or guard.is_symlink():
+            raise OutboxQuarantined('Guarded Desktop startup is not enabled')
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.root, 0o700)
         for filename in MODULES.values():
@@ -79,6 +85,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 try:
                     version = probe.execute('PRAGMA user_version').fetchone()[0]
                     tables = probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    if any(t[0].startswith(('d20_','d21_')) for t in tables):
+                        raise OutboxQuarantined('Guarded Desktop startup is not enabled')
                     if version != 1 or not any(t[0] == 'records' for t in tables):
                         raise RuntimeError('Ukendt databaseformat: ' + filename + '. Data er ikke ændret.')
                 finally:
@@ -116,6 +124,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             from geography import card_street_rows
             from territory_helper_import import grouped_import_addresses
             for c in self.all('cards'):
+                if c.get('haos_portal_hold') is not None:
+                    continue
                 if c.get('geo_addresses'):
                     rows=card_street_rows(c,self.get('settings','config'))
                     if rows!=c.get('addresses'):
@@ -133,19 +143,111 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     'history_years': DEFAULT_HISTORY_YEARS, 'schema': 1})
         self.purge_expired()
 
+    def _initialize(self, root):
+        self.geo_generation=0
+        self.workflow_init()
+        self._geo_card_before=None
+        self._known_record_changes=0
+        self.root = Path(root).expanduser().resolve()
+        self._desktop_outbox = None
+        self._d20_instance = None
+        self._d20_failed = False
+
+    def _open_d20_fixture(self, contracts, marker):
+        """Explicit test-only opening of an existing guarded fixture."""
+        self._open_sealed_d20(contracts, marker)
+
+    def _open_sealed_d20(self, contracts, marker):
+        """Common sealed journal opener; callers admit their own fixed slot."""
+        from desktop_outbox import DesktopOutbox, acquire_instance, read_guard, require
+        self.lock = threading.RLock()
+        self._d20_instance = acquire_instance(self.root)
+        try:
+            require(read_guard(guard_path(self.root)).get("status") == "committed")
+            for filename in MODULES.values():
+                path = self.root / (filename + '.sqlite3')
+                require(path.is_file() and not path.is_symlink())
+            main = self.root / (MODULES['settings'] + '.sqlite3')
+            self.db = sqlite3.connect(main.as_uri() + '?mode=rw', uri=True,
+                                      check_same_thread=False, cached_statements=0)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute('PRAGMA busy_timeout=10000')
+            for module, filename in MODULES.items():
+                alias = 'main' if module == 'settings' else module
+                path = self.root / (filename + '.sqlite3')
+                if alias != 'main':
+                    self.db.execute('ATTACH DATABASE ? AS ' + alias, (path.as_uri()+'?mode=rw',))
+                require(self.db.execute('PRAGMA '+alias+'.user_version').fetchone()[0] == 1)
+                require(self.db.execute('PRAGMA '+alias+'.journal_mode').fetchone()[0] == 'delete')
+                self.db.execute('PRAGMA '+alias+'.synchronous=FULL')
+                self.db.execute('PRAGMA '+alias+'.secure_delete=ON')
+            self.db.execute("SELECT json_extract('{}', '$.id')").fetchone()
+            self._sqlite_json = True
+            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker)
+            current = self._desktop_outbox.verify()
+            if marker is not None:
+                require(marker("verify", None, dict(current)) is True)
+        except BaseException:
+            self.close()
+            raise
+
+    def _assert_access(self):
+        if self._d20_failed:
+            raise OutboxQuarantined('Desktop outbox quarantined')
+        if self._desktop_outbox:
+            with self.lock:
+                try:
+                    self._desktop_outbox.assert_readable()
+                except BaseException:
+                    # An invalid live ticket must unwind via Store rollback;
+                    # closing its connection here would discard that proof.
+                    if self._desktop_outbox.active is None or self._desktop_outbox.poisoned:
+                        self._quarantine_d20()
+                    raise
+
+    def _quarantine_d20(self):
+        self._d20_failed = True
+        self._geo_cache = self._info_cache = self._boundary_report_cache = None
+        self._undo = None
+        self._setup_previews.clear()
+        self.revision = uuid.uuid4().hex
+        self.close()
+
     @contextmanager
     def transaction(self):
         with self.lock:
+            self._assert_access()
+            try:
+                with self._transaction():
+                    yield
+            except BaseException:
+                if self._desktop_outbox and self._desktop_outbox.poisoned:
+                    self._quarantine_d20()
+                raise
+
+    @contextmanager
+    def _transaction(self):
+        with self.lock, (self._desktop_outbox.writer() if self._desktop_outbox else nullcontext()) as outbox:
             before=self.db.total_changes
             self._dirty_modules=set()
             # Capture just the original card rows touched by this transaction.
             # Every other SQL write is checked against the known rowcount below.
             self._geo_card_before={}
             self._known_record_changes=0
-            self.db.execute('BEGIN IMMEDIATE')
+            # Preserve the existing unguarded BEGIN boundary. Only guarded
+            # startup needs the ticket's rollback proof if BEGIN itself fails.
+            if outbox is None:
+                self.db.execute('BEGIN IMMEDIATE')
             try:
+                if outbox is not None:
+                    outbox._begin()
                 yield
-                self.db.commit()
+                if outbox is None:
+                    self.db.commit()
+                else:
+                    outbox.before_commit()
+                    outbox._commit()
+                    outbox.after_commit()
                 if self.db.total_changes!=before:
                     self.revision=uuid.uuid4().hex
                     # Keep an immutable geo_state snapshot for non-geographic card
@@ -166,8 +268,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                             or self._dirty_modules.intersection({'geo','ignored','ib'})
                             or ('cards' in self._dirty_modules and not self._boundary_cards_unchanged())):
                         self._boundary_report_cache=None
-            except Exception:
-                self.db.rollback()
+            except BaseException:
+                if outbox is None:
+                    self.db.rollback()
+                elif not outbox.finished:
+                    outbox._rollback()
                 raise
             finally:
                 self._geo_card_before=None
@@ -217,7 +322,18 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         except Exception:
             return False
 
+    def _check_paper_handoff(self, card_id):
+        """Do not edit or issue paper for a card committed to the beta handoff."""
+        if not card_id:
+            return
+        saved = self.get("cards",card_id,deleted=True)
+        witness = getattr(self,"_haos_paper_fence",None)
+        if (saved and saved.get("haos_portal_hold") is not None) or (witness is not None and witness(card_id)):
+            raise ValueError("Kortet er spærret for papirudlån, mens Portal har det.")
+
     def _track_record_write(self,module,ident):
+        if module == "cards":
+            self._check_paper_handoff(ident)
         # Reuse the workflow preimage when available; also support direct
         # Store.transaction() calls where workflow tracking is disabled.
         self.workflow_track(module,ident)
@@ -253,18 +369,24 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                                 (json.dumps(item,ensure_ascii=False),row['id']))
 
     def all(self, module, deleted=False):
-        sql = 'SELECT * FROM ' + self.alias(module) + '.records WHERE deleted_at IS ' + ('NOT NULL' if deleted else 'NULL')
-        rows = self.db.execute(sql).fetchall()
-        return [dict(json.loads(r['payload']), **({'_deleted_at': r['deleted_at'], '_batch': r['batch']} if deleted else {})) for r in rows]
+        with self.lock:
+            self._assert_access()
+            sql = 'SELECT * FROM ' + self.alias(module) + '.records WHERE deleted_at IS ' + ('NOT NULL' if deleted else 'NULL')
+            rows = self.db.execute(sql).fetchall()
+            return [dict(json.loads(r['payload']), **({'_deleted_at': r['deleted_at'], '_batch': r['batch']} if deleted else {})) for r in rows]
 
     def get(self, module, ident, deleted=False):
-        row = self.db.execute('SELECT * FROM ' + self.record_table(module) + ' WHERE id=?', (ident,)).fetchone()
-        if row and (deleted or not row['deleted_at']):
-            return json.loads(row['payload'])
-        return None
+        with self.lock:
+            self._assert_access()
+            row = self.db.execute('SELECT * FROM ' + self.record_table(module) + ' WHERE id=?', (ident,)).fetchone()
+            if row and (deleted or not row['deleted_at']):
+                return json.loads(row['payload'])
+            return None
 
     def put(self, module, item):
+        self._assert_access()
         if module=='loans' and item.get('card_id') and not item.get('returned'):
+            self._check_paper_handoff(item['card_id'])
             card=self.get('cards',item['card_id'])
             if card and card.get('planned'):
                 raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
@@ -282,14 +404,16 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         return item
 
     def active_loan(self, card_id):
-        if self._sqlite_json:
-            row=self.db.execute(
-                'SELECT payload FROM '+self.record_table('loans')+
-                " WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=?"
-                " AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0) LIMIT 1",
-                (card_id,)).fetchone()
-            return json.loads(row['payload']) if row else None
-        return next((l for l in self.all('loans') if l['card_id'] == card_id and not l.get('returned')), None)
+        with self.lock:
+            self._assert_access()
+            if self._sqlite_json:
+                row=self.db.execute(
+                    'SELECT payload FROM '+self.record_table('loans')+
+                    " WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=?"
+                    " AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0) LIMIT 1",
+                    (card_id,)).fetchone()
+                return json.loads(row['payload']) if row else None
+            return next((l for l in self.all('loans') if l['card_id'] == card_id and not l.get('returned')), None)
 
     def overlapping_loans(self, loan):
         from history_loans import overlaps
@@ -442,6 +566,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         return sorted(groups.values(), key=lambda r: r['at'], reverse=True)
 
     def mark_deleted(self, module, ident, batch, stamp):
+        self._assert_access()
         self._dirty_modules.add(module)
         self._track_record_write(module,ident)
         cursor=self.db.execute('UPDATE ' + self.alias(module) + '.records SET deleted_at=?,batch=? WHERE id=? AND deleted_at IS NULL', (stamp, batch, ident))
@@ -473,6 +598,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 previous_note=self.get('notes',data.get('id')) if note_action else None
                 if not task_visible(previous_note,review.actor if review else None):
                     raise PermissionError('Du har ikke rettighed til denne handling.')
+                if action in ('portal.setup.enable', 'portal.setup.disable', 'portal.setup.address') and not (review and review.actor):
+                    raise PermissionError('Kun en administrator med brugerprofil kan aktivere Portal.')
                 if review:data=review.prepare(self,action,data)
                 if action == 'followup.ignore':
                     # Identity is trusted only from the authenticated profile session.
@@ -543,7 +670,19 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         elif changed:self._undo=None
         return result
 
-    def _mutate(self, action, data, *, geographic=False, ib_address_only=False):
+    def _mutate(self, action, data, *, geographic=False, ib_address_only=False, portal_return=None, portal_calendar=False):
+        if portal_return is not None and action != 'loan.finish':
+            raise OutboxQuarantined('Portal return requires loan.finish')
+        if portal_calendar and action not in ('loan.issue','loan.finish'):
+            raise OutboxQuarantined('Invalid Portal calendar operation')
+        def loan_day(value):
+            if not portal_calendar:
+                return valid_day(value)
+            from zoneinfo import ZoneInfo
+            result = valid_day(value,future=True)
+            if result != value or result > datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat():
+                raise OutboxQuarantined('Invalid Portal business date')
+            return result
         # Domain boundary also applies in shared-login mode and to direct Store calls.
         # Never allow generic note actions to change a system IB review.
         if (action in ('note.save','note.resolve','note.task','note.complete','note.reply.delete','note.reply.read')
@@ -704,6 +843,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     issue_data['publisher_id'] = self.require('loans', result['id'])['publisher_id']
                 return {'id': results[0], 'ids': results}
             c = self.require('cards', data['card_id'])
+            self._check_paper_handoff(c['id'])
             if c.get('archived'):raise ValueError('Kortet er arkiveret efter sammenlægning.')
             if c.get('planned'):raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
             if self.active_loan(c['id']):
@@ -720,7 +860,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if not publisher:
                     ident = self._mutate('publisher.save', {'name': name})['id']
                     publisher = self.require('publishers', ident)
-            day = valid_day(data.get('date'))
+            day = loan_day(data.get('date'))
             initial = bool(data.get('initial', False))
             if not initial and config.get('folder_enabled', True) is not False and not c['in_folder'] and data.get('from_box') is not True:
                 raise ValueError('Læg kortet i mappen først, eller vælg registrering af et eksisterende udlån.')
@@ -801,13 +941,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             self.put('notes',item)
             return {'id':item['id']}
         if action == 'loan.reminder.add':
-            from calendar import monthrange
+            from loan_calendar import review_deadline
             loan=self.require('loans',data.get('id'))
             if loan.get('returned') or loan.get('cycle_start')!=data.get('cycle_start') or loan.get('publisher_id')!=data.get('publisher_id'):
                 raise ValueError('Udleveringen er ændret. Opdater oversigten.')
-            start=date.fromisoformat(loan['cycle_start'])
-            year,month=divmod(start.year*12+start.month-1+4,12)
-            threshold=date(year,month+1,min(start.day,monthrange(year,month+1)[1]))
+            threshold=review_deadline(loan['cycle_start'])
             if threshold>=date.today():raise ValueError('Kortet er ikke udleveret for længe.')
             card=self.require('cards',loan['card_id'])
             if card.get('archived') or card.get('planned'):raise ValueError('Vælg et aktivt kort.')
@@ -821,7 +959,24 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             if loan.get('returned'):
                 raise ValueError('Kortet er allerede afleveret.')
             c = self.require('cards', loan['card_id'])
-            day = valid_day(data.get('date'))
+            # Only the private authenticated inbox can supply separate closure
+            # and completion dates. Public paper actions retain their single day.
+            if portal_return is None:
+                day = loan_day(data.get('date'))
+                completion_day = day
+            else:
+                from zoneinfo import ZoneInfo
+                service_today = datetime.now(ZoneInfo('Europe/Copenhagen')).date().isoformat()
+                day = valid_day(portal_return[0], future=True)
+                completion_day = (valid_day(portal_return[1], future=True)
+                                  if portal_return[1] is not None else None)
+                if (day != portal_return[0] or day != data.get('date') or day > service_today
+                        or data.get('retain') is not False
+                        or type(data.get('complete')) is not bool
+                        or data['complete'] != (completion_day is not None)
+                        or (completion_day is not None and not
+                            loan['cycle_start'] <= completion_day <= day)):
+                    raise OutboxQuarantined('Invalid authoritative Portal return dates')
             if day < loan['cycle_start']:
                 raise ValueError('Datoen skal være efter udlevering / seneste gennemgang.')
             note=clean_text(data.get('note'),1000)
@@ -834,16 +989,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 raise ValueError('IB-opfølgning kan kun oprettes ved indlevering.')
             if retain and not complete:
                 raise ValueError('En ny gennemgang kan kun starte efter en afsluttet gennemgang.')
-            if complete:
-                self.create_completion(c, day, loan['id'])
+            completion = self.create_completion(c, completion_day, loan['id']) if complete else None
             if retain:
                 loan['cycle_start'] = day
                 loan.pop('reminder_count',None)
             else:
                 loan['returned'] = day
+                # Explicit final-cycle linkage. Missing key means legacy history;
+                # null means an intentional return without completion.
+                loan['return_completion_id'] = completion['id'] if completion else None
+                if portal_return is not None:
+                    loan['return_date_independent'] = True
                 c['in_folder'] = False
                 self.put('cards', c)
             self.put('loans', loan)
+            if retain and self._desktop_outbox:
+                self._desktop_outbox.active.retained.add(loan['id'])
             if note:self.put('notes',{'id':new_id(),'card_id':c['id'],'loan_id':loan['id'],'date':day,'text':note,'created':now('microseconds'),'resolved':False})
             if revise_ib:
                 # Written atomically with the return; the loan ID is the deduplication key.
@@ -967,6 +1128,34 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             config['split_suggestion_ignored']=ignored
             self.put('settings',config)
             return {}
+        if action in ('portal.setup.enable', 'portal.setup.disable'):
+            if type(data) is not dict or data:
+                raise ValueError('Portal-aktivering tager ingen opsætningsdata.')
+            config = dict(self.require('settings', 'config'))
+            enabled = action == 'portal.setup.enable'
+            if (config.get('portal_opt_in') is True) != enabled:
+                config['portal_opt_in'] = enabled
+                config['portal_setup_generation'] = config.get('portal_setup_generation', 0) + 1
+                self.put('settings', config)
+            # Pause only the local setup/probe. Do not clear the address,
+            # modify peer or reservation state, or infer connection rights.
+            return {'state': 'setup' if enabled else 'disabled'}
+        if action == 'portal.setup.address':
+            from portal_setup import browser_origin
+            config = dict(self.require('settings', 'config'))
+            if config.get('portal_opt_in') is not True:
+                raise ValueError('Aktivér Portal før opsætning.')
+            if type(data) is not dict or set(data) != {'origin'}:
+                raise ValueError('Angiv en HTTPS-adresse til Portal uden sti eller login.')
+            # This is presentation configuration only. It is never dialed.
+            origin = browser_origin(data['origin'])
+            if config.get('portal_browser_origin') != origin:
+                config['portal_browser_origin'] = origin
+                # A switch away and back still invalidates the previously
+                # observed configuration and any unfinished connection check.
+                config['portal_setup_generation'] = config.get('portal_setup_generation', 0) + 1
+                self.put('settings', config)
+            return {'state': 'setup', 'origin': origin}
         if action == 'settings.save':
             c = dict(self.require('settings', 'config'))
             if 'address_provider' in data:
@@ -1444,4 +1633,10 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             return d.replace(year=year, day=28).isoformat()
 
     def close(self):
-        self.db.close()
+        try:
+            if getattr(self, 'db', None) is not None:
+                self.db.close()
+        finally:
+            if self._d20_instance is not None:
+                os.close(self._d20_instance)
+                self._d20_instance = None

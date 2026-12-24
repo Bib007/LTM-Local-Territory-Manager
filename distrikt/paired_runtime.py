@@ -1,0 +1,648 @@
+"""One-shot private CI launcher; understands only the exact frozen fake input."""
+from contextlib import closing, contextmanager, ExitStack
+from hashlib import sha256
+from ipaddress import ip_address, ip_network
+import json
+import os
+import re
+from pathlib import Path
+import signal
+import stat
+import subprocess
+import sys
+import threading
+
+BETA10 = "188bc0d6fe06d0f57c3c76773da1f2433ae828c5"
+VERSION = "2.0.0-beta.1"
+TRACK = "distrikt-beta"
+STAGE = Path(__file__).resolve().parent
+RECEIPT = "fictional-beta10-proof.json"
+FRESH_PROFILE = "ltm-2.0-beta-fictional"
+FRESH_STAGE = "fresh-fictional-profile"
+PAIRED_EXISTING_STAGE = "paired-existing-fictional-profile"
+FRESH_MARK = {"profile": FRESH_PROFILE, "schema": 1}
+UID = GID = 10002
+
+
+def inspect(path, *, folder=False):
+    mode = path.lstat()
+    correct = stat.S_ISDIR(mode.st_mode) if folder else stat.S_ISREG(mode.st_mode) and mode.st_nlink == 1
+    if not correct or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
+        raise ValueError("Owned private fictional rehearsal files are required")
+
+
+def inventory(root):
+    inspect(root, folder=True)
+    found = {}
+    for entry in root.iterdir():
+        inspect(entry)
+        with entry.open("rb") as stream:
+            found[entry.name] = sha256(stream.read()).hexdigest()
+    return found
+
+
+def approved_profile(volume, revision, *, consume=True):
+    # Reject any missing receipt, wrong candidate, dirty input, or unverified
+    # historical backup before importing/initializing Store or acquiring a lock.
+    # This local attestation is CI scaffolding, not production admission.
+    if not stat.S_ISDIR(volume.lstat().st_mode):
+        raise ValueError("The private volume must be a real directory")
+    receipt_file = volume / RECEIPT
+    backup = volume / "fictional-beta10-backup.zip"
+    inspect(receipt_file)
+    inspect(backup)
+    receipt = json.loads(receipt_file.read_text())
+    root = volume / TRACK
+    if (set(receipt) != {"private_fictional", "source", "candidate", "profile", "backup_sha256", "rollback"}
+            or receipt["private_fictional"] is not True or receipt["rollback"] != "beta10-identical-record-digest"
+            or receipt["source"] != BETA10 or receipt["candidate"] != revision
+            or sha256(backup.read_bytes()).hexdigest() != receipt["backup_sha256"]
+            or inventory(root) != receipt["profile"]):
+        raise ValueError("The private upgrade/rollback proof is missing or no longer exact")
+    # Consume before launching. A real retry requires a freshly verified copy.
+    if consume:
+        receipt_file.unlink()
+    return root
+
+
+def _write_once(path, payload):
+    """Private fsynced activation; never replace an existing admission."""
+    fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as target:
+        target.write(payload)
+        target.flush()
+        os.fsync(target.fileno())
+    parent = os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def paired_existing_profile(volume, revision):
+    """Reopen only a witnessed fictional copy of the exact prior Beta volume."""
+    from secrets import token_hex
+
+    if not re.fullmatch(r"[a-f0-9]{40}",revision):
+        raise ValueError("An exact candidate is required")
+    root, deployment = volume/TRACK, volume/"ltm-deployment"
+    inspect(root,folder=True)
+    inspect(deployment,folder=True)
+    backup, activation = volume/"fictional-beta10-backup.zip", deployment/"paired-existing-profile.json"
+    sentinel = root/".ltm-beta1-fictional-profile"
+    inspect(backup)
+    with backup.open("rb") as stream:
+        backup_sha = hashlib_file(stream)
+    expected = {"profile":TRACK,"source":BETA10,"candidate":revision,"backup_sha256":backup_sha}
+    if not os.path.lexists(activation):
+        if os.path.lexists(sentinel):
+            raise ValueError("An earlier paired admission is incomplete")
+        if approved_profile(volume,revision,consume=False) != root:
+            raise ValueError("Unexpected Beta profile")
+        identity = token_hex(32)
+        _write_once(sentinel,(identity+"\n").encode("ascii"))
+        _write_once(activation,json.dumps(dict(expected,profile_identity=identity),
+                                           sort_keys=True).encode("ascii"))
+        (volume/RECEIPT).unlink()
+    inspect(activation)
+    inspect(sentinel)
+    with activation.open("rb") as source:
+        raw = source.read(2049)
+    with sentinel.open("rb") as source:
+        marker = source.read(66)
+    saved = json.loads(raw)
+    if (len(raw)>2048 or type(saved) is not dict or saved.keys()!=expected.keys()|{"profile_identity"}
+            or any(saved[k]!=v for k,v in expected.items())
+            or not re.fullmatch(r"[a-f0-9]{64}\n",marker.decode("ascii"))
+            or saved["profile_identity"]!=marker.decode("ascii").strip()):
+        raise ValueError("The exact existing fictional Beta admission could not be verified")
+    return root
+
+
+def hashlib_file(stream):
+    digest = sha256()
+    for chunk in iter(lambda:stream.read(1024*1024),b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run_existing_channel_fixture(capsule, action, **data):
+    """Use only the separate fictional peer journal, never the upgraded profile."""
+    if (os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1"
+            or Path(capsule).name != "ltm-desktop-peer-fictional-beta1"):
+        raise ValueError("An explicit existing-channel fixture build and capsule are required")
+    inspect(Path(capsule), folder=True)
+    from scripts.ltm2_haos_peer_bridge import desktop_first_offer, desktop_return_poll
+    operations = {"offer": desktop_first_offer, "return": desktop_return_poll}
+    if action not in operations:
+        raise ValueError("Unknown private Desktop action")
+    return operations[action](capsule, channel=True, **data)
+
+
+
+@contextmanager
+def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None):
+    """Bounded local worker for an explicitly paired Desktop, not a login itself."""
+    if (type(interval) not in (int,float) or not 0 < interval <= 5
+            or (after_answer is not None and not callable(after_answer))):
+        raise ValueError("Invalid account-scope worker interval")
+    from concurrent.futures import ThreadPoolExecutor
+
+    stop = threading.Event()
+
+    def follow():
+        try:
+            after_answer()
+        except (OSError,ValueError,RuntimeError):
+            # A different verified card operation may already own the
+            # private card socket. Never block or retry the account lookup.
+            pass
+
+    def work(card_worker):
+        pending = None
+        while not stop.wait(interval):
+            held = False
+            try:
+                if not ready() or not lock.acquire(blocking=False):
+                    continue
+                held = True
+                # The paired Portal claims a single live request or declines.
+                # Never persist an answer, and never retry a prior request.
+                result = answer()
+                lock.release()
+                held = False
+                if card_worker is not None and result == "verified" and (pending is None or pending.done()):
+                    # The card exchange can need another live V1 answer
+                    # before releasing its receipt. No card read may delay
+                    # the only account worker, even when it fails to bind.
+                    pending = card_worker.submit(follow)
+            except (OSError,ValueError,RuntimeError):
+                if stop.wait(interval):
+                    return
+            finally:
+                if held:
+                    lock.release()
+
+    with ExitStack() as tasks:
+        card_worker = (tasks.enter_context(ThreadPoolExecutor(max_workers=1,thread_name_prefix="ltm-card-read"))
+                       if after_answer is not None else None)
+        thread = threading.Thread(target=work,args=(card_worker,),daemon=True,name="ltm-desktop-account-scope")
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=8)
+
+
+@contextmanager
+def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
+    """Allow a provisioned Desktop to find a Portal that boots later.
+
+    The explicit authenticated HELLO remains a contact observation only.
+    No successful result is injected into an administrator session or used
+    as authority for journal writes.
+    """
+    stop = threading.Event()
+
+    def work():
+        for delay in delays:
+            if stop.wait(delay):
+                return
+            if not lock.acquire(blocking=False):
+                continue
+            try:
+                observation = probe()
+            except OSError:
+                continue
+            finally:
+                lock.release()
+            if observation == "fixture_quarantined":
+                if confirmed is not None and not stop.is_set():
+                    confirmed()
+                return
+
+    thread = threading.Thread(target=work, daemon=True, name="fictional-beta-peer-contact")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=12)
+
+
+def _pc_bind():
+    # Resolve the app's own narrow Supervisor network identity, never a
+    # browser-supplied host, the public interface or a wildcard.
+    from scripts.ltm2_haos_peer_bridge import _address, CHANNEL_DESKTOP
+    return _address(CHANNEL_DESKTOP)
+
+
+def _supervisor_options(volume):
+    try:
+        fd = os.open(volume / "options.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o022:
+            raise ValueError("Invalid owned Supervisor options")
+        raw = file.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Invalid owned Supervisor options")
+    options = json.loads(raw)
+    if type(options) is not dict:
+        raise ValueError("Invalid owned Supervisor options")
+    return options
+
+
+def pc_listener(volume, *, options=None):
+    """Retain the old explicit LAN host, with its stored Beta credentials."""
+    # The explicitly loopback-only CI image has no browser opt-in and
+    # never requests Supervisor's private options file (written 0600).
+    # All other builds retain the strict options-file validation below.
+    if (STAGE / "supervisor-loopback-only").is_file() or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1":
+        return "127.0.0.1", "127.0.0.1"
+    if options is None:
+        options = _supervisor_options(volume)
+    enabled = options.get("private_pc_browser", False)
+    if type(enabled) is not bool:
+        raise ValueError("PC rehearsal requires a Supervisor boolean")
+    if not enabled:
+        return "127.0.0.1", "127.0.0.1"
+    host = options.get("access_host")
+    if type(host) is not str or len(host) > 253:
+        raise ValueError("An existing LAN host is required")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+local", host):
+            raise ValueError("Use the existing local HA host") from None
+    else:
+        if address.version != 4 or not any(address in ip_network(net) for net in
+                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            raise ValueError("Use the existing private HA IPv4 address")
+    bind = _pc_bind()
+    return bind, host.lower()
+
+
+
+def verify_ci_restart(root, revision):
+    """The immutable CI-only variant admits a fresh witnessed launch."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from haos_cold_restart_proof import BootChallenge, read_restart_signature
+
+    config = json.loads((STAGE / "ci-restart.json").read_text(encoding="ascii"))
+    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(config["public_key"]))
+    def observe():
+        return {"guard_revision": 2, "profile": "fictional-cold-restart", "files": inventory(root)}
+    boot = BootChallenge(revision, config["run"], observe())
+    print("fictional_ci_restart_challenge " + boot.message().hex(), flush=True)
+    response = read_restart_signature(sys.stdin.fileno(), deadline=boot._deadline)
+    if response is None:
+        raise ValueError("No current fictional authorization")
+    try:
+        boot.authorize(key, response, current_state=observe())
+    except InvalidSignature:
+        raise ValueError("Incorrect fictional authorization") from None
+    print("fictional_ci_restart_authorized", flush=True)
+
+def _paired_import_root():
+    # The shipped launcher uses Python -I, so it never honors PYTHONPATH.
+    # Load only the immutable packaged modules beside this launch file.
+    if os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1":
+        root = str(STAGE)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+
+
+def _prepare_fresh_boot(volume):
+    """Create only the dedicated fictional directory; never inspect Beta10."""
+    os.umask(0o077)
+    if os.geteuid() != 0 or not stat.S_ISDIR(volume.lstat().st_mode):
+        raise ValueError("The fictional package requires the app-owned Supervisor volume")
+    options = _supervisor_options(volume)
+    if options.get("congregation_peer_transport") is True:
+        _paired_import_root()
+        from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
+        prepare_directory(volume / "ltm-deployment", UID)
+        prepare_owned_card_dirs("desktop")
+        prepare_card_workspace("desktop")
+    base = volume / FRESH_PROFILE
+    try:
+        base.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        os.chown(base, UID, GID, follow_symlinks=False)
+    info = base.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid) != (UID, GID)
+            or info.st_mode & 0o077):
+        raise ValueError("The existing fictional workspace is not an owned directory")
+    os.setgroups([])
+    os.setgid(GID)
+    os.setuid(UID)
+    if os.geteuid() != UID or os.getegid() != GID or os.getgroups():
+        raise ValueError("Desktop must run without root or supplementary groups")
+    return options
+
+
+def _prepare_paired_existing_boot(volume):
+    os.umask(0o077)
+    if os.geteuid()!=0 or not stat.S_ISDIR(volume.lstat().st_mode):
+        raise ValueError("The paired test requires its own Supervisor volume")
+    options = _supervisor_options(volume)
+    if options.get("congregation_peer_transport") is not True:
+        raise ValueError("Enable the normal paired runtime in the fictional test configuration")
+    _paired_import_root()
+    from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
+    prepare_directory(volume/"ltm-deployment",UID)
+    prepare_owned_card_dirs("desktop")
+    prepare_card_workspace("desktop")
+    os.setgroups([])
+    os.setgid(GID)
+    os.setuid(UID)
+    if os.geteuid()!=UID or os.getegid()!=GID or os.getgroups():
+        raise ValueError("Desktop must run without root or supplementary groups")
+    return options
+
+
+@contextmanager
+def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
+    """An explicit 2.0 fictional profile, independent of the legacy app state."""
+    base = volume / FRESH_PROFILE
+    inspect(base, folder=True)
+    workspace = base / "workspace"
+    profile = base / "profile.json"
+    with ExitStack() as lifetime:
+        lock_path = base / "startup.lock"
+        if os.path.lexists(lock_path):
+            inspect(lock_path)
+        lock = lock_factory(lock_path)
+        if lock is None:
+            raise ValueError("The fictional workspace is already open")
+        lifetime.enter_context(closing(lock))
+        if not os.path.lexists(workspace) and not os.path.lexists(profile):
+            if paired:
+                raise ValueError("The paired fictional workspace must be provisioned offline")
+            if {entry.name for entry in base.iterdir()} != {"startup.lock"}:
+                raise ValueError("Unexpected content; no fictional profile opened")
+            workspace.mkdir(mode=0o700)
+            new = True
+        else:
+            inspect(workspace, folder=True)
+            inspect(profile)
+            if json.loads(profile.read_text()) != FRESH_MARK:
+                raise ValueError("Unknown fictional profile format")
+            for folder, directories, files in os.walk(workspace, followlinks=False):
+                for name in directories:
+                    inspect(Path(folder) / name, folder=True)
+                for name in files:
+                    inspect(Path(folder) / name)
+            new = False
+        store = lifetime.enter_context(closing(store_factory(workspace)))
+        if new:
+            from access import write_private
+            store.mutate("settings.save", {"external_data_enabled": False})
+            for number in range(1, 4):
+                store.mutate("card.save", {"number": f"TEST-{number}", "name": f"Fiktivt distrikt {number}",
+                                           "kind": "By", "temporary": True})
+            store.mutate("publisher.save", {"name": "Fiktiv forkynder", "group": "Fiktiv gruppe"})
+            write_private(profile, FRESH_MARK)
+        yield store
+
+
+def launch(volume, *, port=8788, options=None, normal_private_beta=False):
+    _paired_import_root()
+    fresh_profile = (STAGE / FRESH_STAGE).is_file()
+    same_profile = normal_private_beta or (STAGE / PAIRED_EXISTING_STAGE).is_file()
+    if normal_private_beta and any((STAGE / name).exists() for name in
+            (FRESH_STAGE, PAIRED_EXISTING_STAGE, "ci-owned-login", "ci-local-peer",
+             "ci-restart.json", "supervisor-loopback-only")):
+        raise ValueError("A normal private Beta has no rehearsal options")
+
+    if same_profile and (fresh_profile or options is None or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE")!="1"
+                         or (STAGE/"ci-restart.json").is_file() or (STAGE/"ci-owned-login").is_file()):
+        raise ValueError("Use only the normal paired fictional upgrade package")
+    if fresh_profile and (options is None or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1"):
+        raise ValueError("Use the explicit fictional HAOS bootstrap")
+    revision = (STAGE / "source-commit.txt").read_text(encoding="ascii").strip()
+    bind, host = pc_listener(volume, options=options)
+    is_ci_restart = (not fresh_profile and (STAGE / "ci-restart.json").is_file()
+                     and not os.path.lexists(volume / RECEIPT))
+    root = (None if fresh_profile else volume/TRACK if same_profile or is_ci_restart
+            else approved_profile(volume,revision))
+    sys.path.insert(0, str(STAGE / "app"))
+    os.environ["LTM_CHANNEL"] = "beta"
+    from server import acquire_lock, Server, VERSION as server_version
+    from store import Store
+
+    if server_version != VERSION:
+        raise ValueError("Wrong staged Desktop version")
+    if is_ci_restart:
+        inspect(root, folder=True)
+        inspect(root / "app.lock")
+    with ExitStack() as lifetime:
+        capsule = volume / "ltm-desktop-peer-fictional-beta1"
+        paired = fresh_profile and os.path.lexists(capsule / "haos-sync.json")
+        congregation_transport = ((fresh_profile or same_profile) and options.get("congregation_peer_transport") is True
+                                  and not is_ci_restart)
+        if congregation_transport and paired:
+            raise ValueError("Do not combine congregation and fictional peer transport")
+        if fresh_profile:
+            credential = options.get("password")
+            if type(credential) is not str or not 12 <= len(credential) <= 1024:
+                raise ValueError("Set the fictional Desktop password in the HAOS configuration")
+            store_factory = Store
+            if paired:
+                from scripts.ltm2_haos_desktop_sync import open_paired_workspace
+                store_factory = open_paired_workspace
+            store = lifetime.enter_context(_fresh_workspace(volume, store_factory, acquire_lock, paired=paired))
+        else:
+            credential = None
+            if same_profile:
+                admission = volume/"ltm-deployment"/"existing-profile.lock"
+                if os.path.lexists(admission):
+                    inspect(admission)
+                held = acquire_lock(admission)
+                if held is None:
+                    raise ValueError("The same-app upgrade is already running")
+                lifetime.enter_context(closing(held))
+                if paired_existing_profile(volume,revision) != root:
+                    raise ValueError("Unexpected admitted profile")
+            lock = acquire_lock(root / "app.lock")
+            if lock is None:
+                raise ValueError("Fictional profile already open")
+            lifetime.enter_context(closing(lock))
+            if is_ci_restart:
+                verify_ci_restart(root, revision)
+            store = lifetime.enter_context(closing(Store(root)))
+            if same_profile:
+                store._haos_approved_existing_profile = True
+        sync = None
+        if fresh_profile or same_profile:
+            from haos_normal_desktop_issue import bind_fictional_paper_fence
+            bind_fictional_paper_fence(store, volume / "ltm-deployment")
+        if paired:
+            from scripts.ltm2_haos_desktop_sync import DesktopFictionalSync
+            sync = DesktopFictionalSync(store)
+        server = lifetime.enter_context(Server((bind, port), store, access_host=host, password=credential,
+                                               fictional_haos_sync=sync))
+        if fresh_profile or same_profile:
+            from portal.haos_deployment import preparation_state
+            server.haos_deployment_state = lambda: preparation_state(volume / "ltm-deployment", role="desktop")
+        server.update_checker.fetcher = lambda: []
+        # No HA API, scheduled fetching or sharing worker. The opt-in F31
+        # fixture uses its own journal, never this restored Beta profile.
+        if paired:
+            if not server.access or server.profiles.enabled:
+                raise ValueError("Use the existing private password-only fictional HAOS workspace")
+            lifetime.enter_context(sync.browser_lease_worker())
+        elif congregation_transport:
+            from portal.haos_pair_setup import pair_from_options
+            try:
+                pairing = pair_from_options("desktop", options)
+            except (ValueError, OSError, TypeError, RuntimeError):
+                print("Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. "
+                      "Bevar eksisterende opsætning.", flush=True)
+                pairing = "failed"
+            if pairing == "paired":
+                print("Desktop har gemt parringen. Forbindelsen kontrolleres nu.", flush=True)
+        scope_work = None
+        if congregation_transport and pairing in ("existing", "paired"):
+            from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,
+                                                    probe_portal_transport,read_verified_enrollment_pointer)
+            from portal.haos_deployment import BETA_ORIGIN
+            server.portal_transport_probe = probe_portal_transport
+            from haos_publisher_selection import bind_haos_publisher_selection
+            deployment_root = volume / "ltm-deployment"
+            bind_haos_publisher_selection(server, deployment_root)
+            from portal.haos_deployment import isolated_owned_login_image
+            if isolated_owned_login_image():
+                from scripts.ltm2_haos_desktop_sync import bind_owned_card_scope_export
+                bind_owned_card_scope_export(server,deployment_root)
+            else:
+                from haos_normal_desktop_issue import bind_fictional_card_issue
+                bind_fictional_card_issue(server,deployment_root)
+                if normal_private_beta:
+                    from haos_directory_projection import bind_normal_directory_publication
+                    bind_normal_directory_publication(server,deployment_root)
+
+            def ready_for_scope():
+                with store.lock:
+                    settings = store.get("settings","config") or {}
+                return (server.profiles.enabled
+                        and settings.get("portal_opt_in") is True
+                        and settings.get("portal_browser_origin") == BETA_ORIGIN
+                        and (deployment_root / "beta-data-version.json").is_file())
+
+            follow_card_read = None
+            if (not isolated_owned_login_image() and
+                    (deployment_root/"beta-card-data-version.json").is_file()):
+                from time import monotonic
+                from haos_reviewed_browser_peer import supply_pending_card_read
+                from haos_reviewed_card_return import fetch_reviewed_card_return
+
+                def follow_card_read():
+                    if supply_pending_card_read(deadline=monotonic()+3) != "return_ready":
+                        return
+                    # Both operations use the same local card port. Continue
+                    # in the single-flight card worker; the independent V1
+                    # account worker stays free for the receipt rechecks.
+                    try:
+                        fetch_reviewed_card_return(deadline=monotonic()+7)
+                    except (OSError,ValueError,TypeError,RuntimeError) as error:
+                        from traceback import extract_tb
+
+                        sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                                 for entry in extract_tb(error.__traceback__)
+                                 if Path(entry.filename).name.startswith(("haos_","desktop_","ltm2_"))]
+                        print(f"LTM-RETURN-CHECKPOINT desktop {' '.join(sites[-3:])}",flush=True)
+                        print("Portalens kortretur er endnu ikke bekræftet i Desktop.",flush=True)
+            scope_work = lambda: serve_desktop_scope_queries(
+                lambda:answer_portal_access_once(store),ready_for_scope,server.portal_probe_lock,
+                after_answer=follow_card_read)
+
+            def observe_peer():
+                with server.portal_probe_lock:
+                    link,version = confirm_startup_connection(
+                        check_data_version=(deployment_root / "beta-data-version.json").is_file())
+                    server.haos_transport_at_startup = link
+                    server.haos_data_version_at_startup = version
+                    if version == "verified":
+                        server.haos_invitation_at_startup = ("verified" if
+                            read_verified_enrollment_pointer() is not None else "unverified")
+
+                    if not isolated_owned_login_image():
+                        from sqlite3 import Error as SQLiteError
+                        from portal.haos_card_startup import probe_desktop_card_startup
+
+                        try:
+                            status = probe_desktop_card_startup()
+                        except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                            print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.", flush=True)
+                        else:
+                            if status == "verified_baseline":
+                                print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",
+                                      flush=True)
+
+            server.haos_transport_at_startup = "checking"
+            threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()
+        elif not paired and not congregation_transport and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and capsule.is_dir():
+            from scripts.ltm2_haos_peer_bridge import channel_probe
+            server.portal_transport_probe = lambda: channel_probe(capsule)
+        def stop(*_):
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        print(f"fictional_beta10_upgrade_listening {server.server_port}", flush=True)
+        with ExitStack() as peers:
+            if scope_work is not None:
+                peers.enter_context(scope_work())
+            service = STAGE / "haos_ci_fixture_service.py"
+            if is_ci_restart and (STAGE / "ci-local-peer").is_file() and service.is_file():
+                process = subprocess.Popen([sys.executable, "-B", str(service), "desktop", "serve"],
+                                           stdin=subprocess.DEVNULL)
+                def stop_ci_worker():
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                peers.callback(stop_ci_worker)
+            if callable(server.portal_transport_probe):
+                peers.enter_context(start_peer_contact(server.portal_transport_probe, server.portal_probe_lock,
+                    confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True)))
+            server.serve_forever(poll_interval=.1)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        raise SystemExit(78)
+    volume = Path("/data")
+    fresh = (STAGE / FRESH_STAGE).is_file()
+    same = (STAGE / PAIRED_EXISTING_STAGE).is_file()
+    stage = "supervisor-options-and-identity" if fresh or same else "legacy-rehearsal"
+    try:
+        if fresh and same:
+            raise ValueError("Select exactly one profile mode")
+        options = _prepare_fresh_boot(volume) if fresh else _prepare_paired_existing_boot(volume) if same else None
+        if fresh:
+            stage = "password-option"
+            password = options.get("password")
+            if type(password) is not str or not 12 <= len(password) <= 1024:
+                raise ValueError("A configured password is required")
+            stage = "fictional-workspace-and-listener"
+        launch(volume, options=options)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        if fresh:
+            # Never render an exception, password, path, or Supervisor options.
+            reason = type(exc).__name__
+            if isinstance(exc, OSError):
+                reason += f" errno={exc.errno}"
+            print(f"Fictional Desktop startup error: {stage} ({reason})", file=sys.stderr, flush=True)
+        raise SystemExit("Private Beta 10 rehearsal refused; no live upgrade is enabled.") from None

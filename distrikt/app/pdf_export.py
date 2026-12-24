@@ -128,8 +128,15 @@ def allocation_rows(state, year, language='da'):
                 cycle=day
             cycle=loan.get('cycle_start') or cycle
             if (not loan.get('returned') or loan['returned']>=start) and cycle<=end:
-                # A completed return must not create a phantom second allocation.
-                if not (done and loan.get('returned')==done[-1]):
+                # Explicit final-cycle linkage distinguishes a retain from a
+                # later incomplete return on the same day. Historical records
+                # without this field retain their original date heuristic.
+                if 'return_completion_id' in loan:
+                    completed_return = bool(loan.get('returned') and any(
+                        e['id'] == loan['return_completion_id'] for e in finished))
+                else:
+                    completed_return = bool(done and loan.get('returned')==done[-1])
+                if not completed_return:
                     assignments.append({'person':names.get(loan['publisher_id'],'—'),'assigned':cycle,'completed':None})
         # A missing assignment does not erase a valid completion or display the removed allocation.
         assignments += [{'person':'','assigned':None,'completed':e['date']}

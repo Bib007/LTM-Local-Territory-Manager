@@ -1,8 +1,6 @@
-#!/usr/bin/with-contenv bashio
-set -euo pipefail
-export LTM_CHANNEL=beta
-export DISTRIKT_HOME_ASSISTANT=1
-export DISTRIKT_HA_STATUS="$(bashio::config 'drift_status')"
-export DISTRIKT_PASSWORD="$(bashio::config 'password')"
-DISTRIKT_HOST="$(bashio::config 'access_host')"
-exec python3 /opt/distrikt/app/server.py --serve --lan --port 8788 --access-host "$DISTRIKT_HOST" --data-dir /data/distrikt-beta --no-browser
+#!/bin/sh
+set -eu
+[ "$#" -eq 0 ] || exit 78
+unset DISTRIKT_PASSWORD DISTRIKT_DATA_DIR DISTRIKT_HOME_ASSISTANT DISTRIKT_HA_STATUS SUPERVISOR_TOKEN
+export LTM_CHANNEL=beta PYTHONDONTWRITEBYTECODE=1
+exec python3 -I /opt/distrikt/normal_private_beta.py

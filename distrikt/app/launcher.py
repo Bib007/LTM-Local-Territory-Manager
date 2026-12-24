@@ -100,6 +100,7 @@ def launch(config,locations,no_browser=False):
 
 
 def main(argv=None):
+    server.require_supported_python()
     parser=argparse.ArgumentParser(description='LTM · lokal app eller privat server')
     parser.add_argument('--root',type=Path,help='Separat rodmappe til startindstillinger og data')
     parser.add_argument('--configure',action='store_true',help='Vælg lokal brug eller server igen')

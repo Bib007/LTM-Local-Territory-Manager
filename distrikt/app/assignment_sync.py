@@ -1,0 +1,347 @@
+"""D21 local-only synthetic outbox and guarded receipt adapter.
+
+No network sends or production sync activation. D19's actual
+transport binding is required, but is NOT application authorization. This
+helper is not called by a shipped transport or browser route.
+"""
+import json
+import hashlib
+import hmac
+import time
+from dataclasses import dataclass
+
+from desktop_outbox import (DesktopOutbox, SyntheticDeliveryEvidence, canonical, digest,
+                            delivery_batch, delivery_config, delivery_high, elapsed, journal_batch, require, require_shared_range)
+
+if __package__:
+    from .peer_binding import DesktopPeerStore
+else:
+    from peer_binding import DesktopPeerStore
+
+
+def read_synthetic_prefix(store, peer_store, connection, credential_id, *, limit=100):
+    """Read the initial prefix only until a durable ACK importer exists.
+
+    Do not call authorize_sync with a test replacement: that method must
+    remain quarantined. No caller-supplied cursor can skip unsent events.
+    """
+    require(type(peer_store) is DesktopPeerStore and type(limit) is int and 1 <= limit <= 100)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    binding = peer_store.authorize_transport(connection, credential_id)
+    with outbox.lock:
+        require(outbox.active is None and not outbox.db.in_transaction)
+        current = outbox.verify()
+        require((current["installation_id"], current["peer_id"],
+                 current["security_epoch_id"], current["contract_version"]) ==
+                (binding.desktop_id, binding.portal_id, binding.epoch_id, binding.contract_version))
+        count = min(limit, current["stream_sequence"])
+        require_shared_range(outbox.db, 1, count)
+        events = [json.loads(row[0]) for row in outbox.db.execute(
+            "SELECT body FROM main.d20_events WHERE sequence<=? ORDER BY sequence", (count,))]
+        require(len(events) == count and outbox.verify() == current)
+        batch = None
+        if events:
+            batch = {key: current[key] for key in ("contract_version", "installation_id",
+                        "peer_id", "security_epoch_id", "stream_id")}
+            batch.update(from_sequence=1, to_sequence=count, events=events)
+    # D19 re-reads current credential and the original certificate deadline.
+    # This is outside the Store lock and never opens a new connection.
+    require(peer_store.authorize_transport(connection, credential_id) == binding)
+    return batch
+
+def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
+                               owned_card_profile=False, pending_owned_card=False):
+    """Out-of-band evidence for a synthetic integration fixture only.
+
+    The caller receives a copy of the exact committed prefix and current
+    ownership, never a production restore proof. No Portal imports or I/O.
+    """
+    require(type(peer_store) is DesktopPeerStore and type(owned_card_profile) is bool
+            and type(pending_owned_card) is bool and (not pending_owned_card or owned_card_profile)
+            and (not owned_card_profile or type(targeted) is bytes))
+    return _capture_snapshot(store,peer_store,connection,credential_id,targeted=targeted,
+        owned_card_profile=owned_card_profile,pending_owned_card=pending_owned_card)
+
+
+def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
+                      owned_card_profile=False, pending_owned_card=False, terminal_return=False):
+    require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    binding = peer_store.authorize_transport(connection, credential_id)
+    with outbox.lock:
+        require(outbox.active is None and not outbox.db.in_transaction)
+        current = outbox.verify()
+        require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
+                 current["contract_version"]) ==
+                (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
+        if targeted is None:
+            require_shared_range(outbox.db, 1, current["stream_sequence"])
+        elif owned_card_profile:
+            from portal.haos_targeted_reservation import decode_targeted_offer
+
+            # One acknowledged D66 account snapshot followed by exactly one
+            # targeted grant. Legacy callers retain the first-event-only rule.
+            recipient,batch = decode_targeted_offer(targeted)
+            require((batch["from_sequence"],batch["to_sequence"],current["stream_sequence"],delivery_high(outbox.db))
+                    == (2,4,4,1 if pending_owned_card else 4))
+            delivery_batch(outbox.db,current,2,4,targeted)
+            require_shared_range(outbox.db,1,1)
+        else:
+            delivery_batch(outbox.db,current,1,current["stream_sequence"],targeted)
+        events = [json.loads(row[0]) for row in outbox.db.execute(
+            "SELECT body FROM main.d20_events ORDER BY sequence")]
+        cards = [list(row) for row in outbox.db.execute(
+            "SELECT card_id,ownership,card_revision,projection_revision FROM main.d20_cards ORDER BY card_id")]
+        inbound = ([list(r) for r in outbox.db.execute("SELECT sequence,envelope,commit_id FROM main.d23_inbox ORDER BY sequence")]
+                   if outbox.db.execute("SELECT 1 FROM sqlite_master WHERE name='d23_inbox'").fetchone() else [])
+        from desktop_inbox import ib_enabled
+        decisions = ([tuple(row) for row in outbox.db.execute("""
+            SELECT d.result_event_id,i.envelope_sha256,d.actor_id FROM main.d66_ib_cases d
+            JOIN main.d23_inbox i ON i.sequence=d.sequence WHERE d.result_event_id IS NOT NULL
+            ORDER BY d.result_event_id
+        """)] if ib_enabled(outbox.db) else [])
+        import desktop_ib_sync as ib
+        updates = (dict(outbox.db.execute("SELECT event_id,body FROM main.d66_ib_updates"))
+                   if ib.enabled(outbox.db) else {})
+        from desktop_directory import enabled as directory_enabled
+        directory_admin = ([row[0] for row in outbox.db.execute("SELECT event_id FROM main.d66_directory_admin ORDER BY event_id")]
+                           if directory_enabled(outbox.db) else [])
+        owned = None
+        if owned_card_profile:
+            from datetime import datetime, timezone
+            if terminal_return:
+                require(len(inbound) <= 2)
+                for seq,raw,_ in inbound:
+                    saved = json.loads(raw)
+                    require(seq in (1,2) and saved["event_type"] == ("digital.claim","digital.return")[seq-1]
+                            and (saved["payload"]["card_id"],saved["payload"]["generation"])
+                                == (recipient.card_id,recipient.generation))
+                # This exchange proves only the outbound prefix. Never send
+                # imported Portal loan or completion records back to Portal.
+                inbound = []
+
+            event = events[0]
+            body = event["payload"]
+            require(event["event_type"] == "authorization.snapshot" and directory_admin == [event["event_id"]]
+                    and body["enabled"] is True and body["role"] == "publisher"
+                    and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
+                        == (recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision)
+                    and not any((inbound,decisions,updates)))
+            mappings = [tuple(row) for row in outbox.db.execute(
+                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 2")]
+            require(mappings == [(recipient.account_id,recipient.publisher_id)])
+            prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
+            commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
+            require(prior is not None and (commit is None if pending_owned_card else commit is not None))
+            now = datetime.now(timezone.utc)
+            issued, expires = (datetime.fromisoformat(body[k]) for k in ("issued_at","expires_at"))
+            require(issued <= now and issued < expires)
+            if not terminal_return:
+                require(now < expires)  # First delivery still needs the original live D66 proof.
+            # The terminal/normal browser exchange carries an already acknowledged
+            # prefix as history. Portal requires a separate current account check.
+            owned = {"directory_delivery_commit":(prior if pending_owned_card else commit)[0]}
+        require(len(events) == current["stream_sequence"] and outbox.verify() == current)
+    require(peer_store.authorize_transport(connection, credential_id) == binding)
+    return dict(state=current, events=events, cards=cards, credential_id=credential_id,
+                desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin,
+                inbound=inbound, ib_decisions=decisions, ib_updates=updates,directory_admin=directory_admin,
+                **(owned or {}))
+
+@dataclass(frozen=True, repr=False)
+class _SyntheticAttempt:
+    store: object
+    peer_store: object
+    connection: object
+    binding: object
+    request: bytes
+    wall: float
+    mono: float
+    window: object
+    portal_stream: str
+    witness_key: bytes
+    targeted: bytes | None
+
+
+def read_synthetic_batch(store,peer_store,connection,credential_id,*,limit=100):
+    """Only the next unacknowledged contiguous range of the guarded D21 fixture."""
+    require(type(peer_store) is DesktopPeerStore and type(limit) is int and 1 <= limit <= 100)
+    binding = peer_store.authorize_transport(connection,credential_id)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    with outbox.lock:
+        current = outbox.verify()
+        require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
+                 current["contract_version"]) == (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
+        first = delivery_high(outbox.db)+1
+        last = min(first+limit-1,current["stream_sequence"])
+        batch = journal_batch(outbox.db,current,first,last) if first <= last else None
+        require(outbox.verify() == current)
+    require(peer_store.authorize_transport(connection,credential_id) == binding)
+    return batch
+
+
+def read_targeted_synthetic_offer(store, peer_store, connection, credential_id):
+    """Capture a single combined offer from the committed fixture journal.
+
+    As with read_synthetic_batch, this is only an export; the negotiated
+    sender must still obtain its separate independent version check and
+    verify Portal's durable receipt before marking anything delivered.
+    """
+    return _read_targeted_offer(store,peer_store,connection,credential_id,acknowledged=False)
+
+
+def read_acknowledged_targeted_fixture(store, peer_store, connection, credential_id):
+    """The first isolated card's live evidence after an exact delivery ACK."""
+    return _read_targeted_offer(store,peer_store,connection,credential_id,acknowledged=True)
+
+
+def read_acknowledged_owned_card_fixture(store, peer_store, connection, credential_id):
+    """Read the isolated owned profile's reservation after the D66 and card ACKs."""
+    return _read_targeted_offer(store,peer_store,connection,credential_id,
+                                acknowledged=True,owned_card_profile=True)
+
+
+def _read_targeted_offer(store,peer_store,connection,credential_id,*,acknowledged,owned_card_profile=False):
+    from desktop_outbox import _targeted_journal_offer, targeted_offer
+    from portal.haos_targeted_reservation import decode_targeted_offer
+
+    require(type(peer_store) is DesktopPeerStore)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    binding = peer_store.authorize_transport(connection, credential_id)
+    with outbox.lock:
+        require(outbox.active is None and not outbox.db.in_transaction)
+        current = outbox.verify()
+        require((current["installation_id"], current["peer_id"],
+                 current["security_epoch_id"], current["contract_version"])
+                == (binding.desktop_id, binding.portal_id, binding.epoch_id, binding.contract_version))
+        if acknowledged:
+            first = 2 if owned_card_profile else 1
+            require(current["stream_sequence"] == delivery_high(outbox.db) == first+2)
+            offer = _targeted_journal_offer(outbox.db,current,first)
+            target,_ = decode_targeted_offer(offer)
+            row = outbox.db.execute("""SELECT ownership,card_revision,projection_revision FROM main.d20_cards
+                WHERE card_id=?""",(target.card_id,)).fetchone()
+            require(row is not None and tuple(row) == ("reserved",target.card_revision,target.projection_revision))
+        else:
+            offer = targeted_offer(outbox.db,current,delivery_high(outbox.db)+1)
+        require(outbox.verify() == current)
+    require(peer_store.authorize_transport(connection, credential_id) == binding)
+    return offer
+
+
+def prepare_synthetic_exchange(store,peer_store,connection,credential_id,raw,*,witness_key):
+    """Capture original local deadline and exact outbound bytes BEFORE send."""
+    return _prepare_exchange(store,peer_store,connection,credential_id,raw,witness_key=witness_key)
+
+
+def prepare_targeted_synthetic_exchange(store,peer_store,connection,credential_id,raw,offer,*,witness_key):
+    require(type(offer) is bytes)
+    return _prepare_exchange(store,peer_store,connection,credential_id,raw,witness_key=witness_key,targeted=offer)
+
+
+def _prepare_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None):
+    require(type(peer_store) is DesktopPeerStore and type(raw) is bytes)
+    return _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,
+                                       witness_key=witness_key,targeted=targeted)
+
+
+def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None):
+    require(type(raw) is bytes)
+    wall,mono = time.time(),elapsed()
+    start = peer_store.clock()
+    window = peer_store.deadlines.capture(start,int(start)+60)
+    binding = peer_store.authorize_transport(connection,credential_id)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    message = json.loads(raw)
+    require(canonical(message) == raw and outbox.contracts.request.is_valid(message)
+            and message["endpoint"] == "/v1/sync/exchange"
+            and message["payload_sha256"] == digest(message["body"]) and "ack" not in message["body"])
+    batch = message["body"]["batch"]
+    with outbox.lock:
+        current = outbox.verify()
+        require((message["installation_id"],message["peer_id"],message["security_epoch_id"],message["contract_version"]) ==
+                (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
+        require(all(message[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version")))
+        first,last = batch["from_sequence"],batch["to_sequence"]
+        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted)
+        require(batch == saved_batch)
+        portal_stream,key_hash = delivery_config(outbox.db)
+        require(type(witness_key) is bytes and len(witness_key) == 32
+                and hashlib.sha256(witness_key).hexdigest() == key_hash
+                and message["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0})
+        high = delivery_high(outbox.db)
+        if first == high+1:
+            if targeted is not None:
+                from desktop_outbox import targeted_offer
+                require(targeted == targeted_offer(outbox.db,current,first))
+        else:
+            require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
+                WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
+                (first,last,delivery_hash)).fetchone() is not None)
+    peer_store.deadlines.check(window,peer_store.clock())
+    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted)
+
+
+def accept_synthetic_ack(attempt,response_raw,receipt):
+    """Adopt only a correlated response plus separate verified fixture receipt.
+
+    witness is supplied out-of-band by the exclusive synthetic harness after
+    reading the actual committed Portal guard and inbox. It is not a wire
+    field, not a G41 verifier, and cannot activate a product installation.
+    """
+    require(type(attempt) is _SyntheticAttempt and type(response_raw) is bytes and type(receipt) is dict and receipt.keys() == {"proof","signature"})
+    return _accept_committed_ack(attempt,response_raw,receipt)
+
+
+def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
+    require(type(attempt) is _SyntheticAttempt and type(response_raw) is bytes
+            and type(receipt) is dict and receipt.keys() == {"proof","signature"})
+    witness,signature = receipt["proof"],receipt["signature"]
+    require(type(witness) is dict and type(signature) is str
+            and hmac.compare_digest(hmac.digest(attempt.witness_key,canonical(witness),"sha256").hex(),signature))
+    store,peers,socket,binding = attempt.store,attempt.peer_store,attempt.connection,attempt.binding
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    def final_check():
+        if recheck is not None:
+            recheck()
+        peers.deadlines.check(attempt.window,peers.clock())
+        require(peers.authorize_transport(socket,binding.credential_id) == binding)
+        peers.deadlines.check(attempt.window,peers.clock())
+    final_check()
+    request,response = json.loads(attempt.request),json.loads(response_raw)
+    require(canonical(response) == response_raw and outbox.contracts.sync_response.is_valid(response)
+            and response["status"] == "committed"
+            and all(response[k] == request[k] for k in ("contract_version","request_id","operation_id","endpoint")))
+    batch = request["body"]["batch"]
+    ack = response["result"]["ack"]
+    require(response["result"]["state"]["outbound"]["stream_id"] == attempt.portal_stream
+            and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
+            and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
+    fields = {"desktop_id","portal_id","epoch_id","contract_version","credential_id",
+            "desktop_pin","portal_pin","request_sha256","response_sha256","batch_sha256","ack",
+            "guard_db_sha256","guard_revision"}
+    if attempt.targeted is not None:
+        fields.add("targeted_offer_sha256")
+        require(witness.get("targeted_offer_sha256") == hashlib.sha256(attempt.targeted).hexdigest())
+    require(witness.keys() == fields
+            and (witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"],
+                 witness["credential_id"],witness["desktop_pin"],witness["portal_pin"]) ==
+                (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version,
+                 binding.credential_id,binding.desktop_pin,binding.portal_pin)
+            and witness["request_sha256"] == digest(request) and witness["response_sha256"] == digest(response)
+            and witness["batch_sha256"] == digest(batch) and witness["ack"] == ack
+            and type(witness["guard_revision"]) is int and witness["guard_revision"] > 0
+            and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
+            and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
+    evidence = SyntheticDeliveryEvidence(attempt.request,response_raw,canonical(witness),signature,attempt.witness_key,
+                                         attempt.wall,attempt.mono,final_check,attempt.targeted)
+    with store.transaction():
+        outbox.stage_delivery(evidence)
+    final_check()
+    return ack

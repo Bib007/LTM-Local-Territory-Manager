@@ -1,0 +1,135 @@
+"""Private, expiring operator handoff for a committed HAOS Beta invitation."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from tempfile import NamedTemporaryFile
+from time import time
+from urllib.parse import parse_qs, urlsplit
+
+from .access_policy import AccessDenied, require, uuid
+from .haos_deployment import BETA_ORIGIN, isolated_owned_login_image
+from .haos_publisher_invitation import PublisherInvitation
+from .storage import _private, _private_directory, _slot_lock
+
+_CODE = re.compile(r"[0-9a-f]{64}")
+_FILE = re.compile(r"[0-9a-f-]{36}\.json")
+
+
+class InvitationHandoff:
+    def __init__(self, folder, *, clock=time):
+        _private_directory(folder)
+        self.folder, self.clock = folder, clock
+
+    def put(self, invite, link):
+        require(type(invite) is PublisherInvitation and invite.origin == BETA_ORIGIN
+                and type(invite.expires_at) is int and self.clock() < invite.expires_at
+                and type(invite.code) is str and _CODE.fullmatch(invite.code) is not None
+                and type(link) is str and len(link) <= 300)
+        account = uuid(invite.account_id)
+        url = urlsplit(link)
+        fields = parse_qs(url.fragment, strict_parsing=True)
+        require(f"{url.scheme}://{url.netloc}" == BETA_ORIGIN and url.path == "/" and not url.query
+                and fields.keys() == {"account", "device-key"} and fields["account"] == [account]
+                and len(fields["device-key"]) == 1 and _CODE.fullmatch(fields["device-key"][0]) is not None)
+        raw = json.dumps({"link": link, "code": invite.code, "expires_at": invite.expires_at},
+                         separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        with _slot_lock(self.folder), NamedTemporaryFile(dir=self.folder, prefix=".invite-") as staging:
+            staging.write(raw)
+            staging.flush()
+            os.fsync(staging.fileno())
+            # A repeated or ambiguous commit cannot replace a prior handoff.
+            os.link(staging.name, self.folder / (account + ".json"), follow_symlinks=False)
+        self._sync()
+
+    def _sync(self):
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _read(self, path):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            st = os.fstat(file.fileno())
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+                    and st.st_nlink == 1 and not st.st_mode & 0o077)
+            raw = file.read(1025)
+        require(0 < len(raw) <= 1024)
+        value = json.loads(raw)
+        require(type(value) is dict and value.keys() == {"link", "code", "expires_at"}
+                and type(value["expires_at"]) is int and type(value["code"]) is str
+                and _CODE.fullmatch(value["code"]) is not None)
+        return value
+
+    def pending(self):
+        """Return account IDs only; delete expired copies under the same lock."""
+        live = []
+        with _slot_lock(self.folder):
+            for path in self.folder.iterdir():
+                if not _FILE.fullmatch(path.name):
+                    continue
+                account = uuid(path.stem)
+                if self.clock() >= self._read(path)["expires_at"]:
+                    path.unlink()
+                else:
+                    live.append(account)
+            self._sync()
+        return sorted(live)
+
+    def take(self, account):
+        path = self.folder / (uuid(account) + ".json")
+        with _slot_lock(self.folder):
+            value = self._read(path)
+            path.unlink()
+            self._sync()
+            require(self.clock() < value["expires_at"])
+        return value
+
+
+def _app_handoff():
+    from .haos_pair_setup import PORTAL
+
+    require(not isolated_owned_login_image())
+    _private(PORTAL, directory=True)
+    return InvitationHandoff(PORTAL / "publisher-invitations")
+
+
+@contextmanager
+def open_congregation_login():
+    """Supply normal paired startup and the private post-commit handoff."""
+    from .haos_account_runtime import open_existing_haos_beta_login
+    from .haos_browser_login import publisher_start_link
+
+    handoff = _app_handoff()
+    handoff.pending()  # Fail on unsafe files, remove expired copies after restart.
+    runtime = None
+
+    def publish(invite):
+        require(runtime is not None)
+        handoff.put(invite, publisher_start_link(runtime, invite))
+
+    with open_existing_haos_beta_login(_normal_sink=publish) as runtime:
+        yield runtime
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--pending", action="store_true")
+    operation.add_argument("--take", metavar="ACCOUNT_ID")
+    args = parser.parse_args()
+    try:
+        box = _app_handoff()
+        # Output is only the explicit local operator's command response.
+        print(json.dumps(box.pending() if args.pending else box.take(args.take)))
+    except (OSError, ValueError, AccessDenied):
+        raise SystemExit("Invitation handoff unavailable") from None
+
+
+if __name__ == "__main__":
+    main()

@@ -7,6 +7,7 @@ include these credentials.
 from contextlib import ExitStack
 import json
 from access import write_private,write_private_bytes
+from desktop_outbox import OutboxQuarantined
 
 DRIVE_KEYS=('client_id','client_secret','refresh_token')
 
@@ -51,6 +52,8 @@ def export(server):
 
 
 def restore(server,payload,confirmation):
+    if getattr(server.store, '_desktop_outbox', None):
+        raise OutboxQuarantined('Guarded connection restore is not supported before G41')
     if confirmation!='GENDAN FORBINDELSER':raise ValueError('Skriv GENDAN FORBINDELSER for at fortsætte.')
     if not isinstance(payload,dict) or payload.get('schema')!=1 or not isinstance(payload.get('connections'),dict):raise ValueError('Den dekrypterede fil er ikke en gyldig forbindelsesbackup.')
     connections=payload['connections']

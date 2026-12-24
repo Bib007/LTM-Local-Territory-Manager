@@ -16,11 +16,13 @@ def vendor_dir():
 
 def read(raw):
     sys.path.insert(0,str(vendor_dir()))
-    sys.path.insert(0,str(vendor_dir()/'pypdf-6.21.4.zip'))
+    sys.path.insert(0,str(vendor_dir()/'pypdf-7.4.2.zip'))
     import pypdf
-    from pypdf import filters
-    filters.ZLIB_MAX_OUTPUT_LENGTH=8000000
-    reader=pypdf.PdfReader(io.BytesIO(raw),strict=True)
+    # Preserve the existing 8 MB decoding limit with pypdf's scoped API.
+    with pypdf.apply_configuration(zlib_maximum_output_length=8_000_000, disable_legacy_handling=True):
+        return _read_pdf(pypdf.PdfReader(io.BytesIO(raw),strict=True))
+
+def _read_pdf(reader):
     if reader.is_encrypted:raise ValueError('Fjern PDF-adgangskoden, eller brug CSV-skabelonen.')
     if not 1<=len(reader.pages)<=20:raise ValueError('Brug højst 20 S-13-sider ad gangen.')
     folder=templates_dir()

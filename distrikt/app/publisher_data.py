@@ -81,6 +81,10 @@ class PublisherIndex:
 
 def save(store,data):
     from store import new_id
+    # The local roster is never an account service, even after Portal opt-in.
+    # An eventual paired account action must use its own authorized entry point.
+    if any(key in ('email', 'account_id') or (isinstance(key, str) and key.startswith('portal_')) for key in data):
+        raise PermissionError('Du har ikke rettighed til denne handling.')
     old=store.get('publishers',data.get('id')) if data.get('id') else None
     if data.get('id') and not old:raise ValueError('Posten er ændret eller slettet. Opdater siden.')
     person=normalized(data,old or {'id':new_id()})

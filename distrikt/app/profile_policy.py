@@ -75,6 +75,23 @@ POST={
  '/api/address-source/diagnose':('connections.manage',), '/api/address-source/disconnect':('connections.manage',),
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),
  '/api/photo/read':('ib.view','ib.edit'), '/api/photo/cancel':('ib.view','ib.edit'),
+ '/api/portal/connection-test':('settings.manage','users.manage','roles.manage'),
+ '/api/portal/publisher-preview':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/publisher-confirm':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/publisher-access':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/card-preview':('settings.manage','users.manage','roles.manage',
+                             'publishers.view','cards.view','loans.view','loans.issue'),
+ '/api/portal/card-issue':('settings.manage','users.manage','roles.manage',
+                           'publishers.view','cards.view','loans.view','loans.issue'),
+ # First authenticate the local operator; the paired handlers then recheck
+ # the chosen publisher, current access and the exact operation independently.
+ '/api/portal/directory-publish':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/directory-proposal':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/fictional-ib-review':('settings.manage','users.manage','roles.manage','publishers.view',
+                                  'ib.view','ib.edit'),
+ '/api/portal/fixture-owned-card-scope':('settings.manage','users.manage','roles.manage',
+                                      'publishers.view','cards.view','loans.view','loans.issue'),
+ '/api/portal/fixture-proposal-decision':('settings.manage','users.manage','roles.manage'),
  '/api/open-data':('settings.manage',), '/api/shutdown':('settings.manage',),
 }
 
@@ -115,6 +132,7 @@ GROUPS={
  ('cards.view','ib.view','ib.bulk'):'ib.bulk.preview ib.bulk.apply ib.global.preview ib.global.apply',
  ('cards.view','ib.view','ib.import'):'setup.ib.inspect setup.ib.preview setup.ib.apply',
  ('settings.manage',):'settings.save split.suggestion.ignore split.suggestion.restore setup.onboarding.save setup.onboarding.task setup.defaults',
+ ('settings.manage','users.manage','roles.manage'):'portal.setup.enable portal.setup.disable portal.setup.address portal.setup.test',
  ('print.profiles',):'print.profile.save',
  ('areas.manage',):'area.save area.delete area.numbering.preview area.numbering.save',
  ('views.manage',):'filter.save filter.delete',
@@ -213,6 +231,15 @@ def state_for(raw,user):
     for module,right in MODULE_RIGHT.items():
         result[module]=[{k:deepcopy(v) for k,v in row.items() if k in FIELDS[module]}
                         for row in raw[module] if module!='notes' or (not is_ib_review(row) and task_visible(row,user['id']))] if right in p else []
+    # A same-day review is not necessarily the review that closed the loan.
+    # Expose only the derived flag, not the underlying completion identifier.
+    if {'loans.view','history.view'} <= p and not user.get('desk_only'):
+        completions={(e['card_id'],e.get('loan_id'),e['id']) for e in result['completions']}
+        visible_loans={row['id']:row for row in result['loans']}
+        for loan in raw['loans']:
+            if loan['id'] in visible_loans and 'return_completion_id' in loan:
+                visible_loans[loan['id']]['return_completed']=bool(loan.get('returned') and
+                    (loan['card_id'],loan['id'],loan['return_completion_id']) in completions)
     if user.get('desk_only') or not ({'publishers.phone_view','publishers.phone'} & p):
         for publisher in result['publishers']:publisher.pop('contact_phone',None)
     # Follow-up identity without exposing the full private task/notes module.
@@ -260,6 +287,14 @@ def state_for(raw,user):
         for field in ('dashboard_goal_days','dashboard_chart_period'):
             if field in raw['settings']:result['settings'][field]=deepcopy(raw['settings'][field])
     result['settings']['external_data_enabled']=raw['settings'].get('external_data_enabled',True)
+    if not user.get('desk_only') and ACTIONS['portal.setup.enable'] <= p:
+        # Setup is global but only the Settings view of an administrator can
+        # see the option. The flag is not an entitlement to Portal operations.
+        result['settings']['portal_setup'] = {
+            'state': 'setup' if raw['settings'].get('portal_opt_in') is True else 'disabled',
+        }
+        if raw['settings'].get('portal_opt_in') is True:
+            result['settings']['portal_setup']['origin'] = raw['settings'].get('portal_browser_origin', '')
     if 'sharing.manage' in p:result['settings']['drive_map_transparency']=raw['settings'].get('drive_map_transparency',70)
     # Congregation-facing terms and folder workflow are visible to all card readers,
     # including restricted desk accounts, without granting settings.manage.

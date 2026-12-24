@@ -896,12 +896,13 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return {issued,returned,active,overdue,returnAverage:mean(returnedDays),activeAverage:mean(activeDays)};
  },
  completedReturnAverage(){
-  // Only a return explicitly completed on the same date is a finished
-  // assignment. An older retained-card completion or a return without
-  // a completed territory must not enter the average.
+  // Modern loans carry a recorded result, even if a different review
+  // happened on the same day. Only old loans need the date heuristic.
   const cutoff=this.rollingCompletionStart(state.today);
   const completed=new Set(state.completions.filter(e=>e.loan_id&&this.reportDay(e.date)&&e.date>=cutoff).map(e=>e.loan_id+'|'+e.date));
-  const durations=state.loans.filter(l=>l.id&&this.reportDay(l.assigned)&&completed.has(l.id+'|'+l.returned))
+  const durations=state.loans.filter(l=>l.id&&this.reportDay(l.assigned)&&
+   this.reportDay(l.returned)&&l.returned>=cutoff&&
+   (typeof l.return_completed==='boolean'?l.return_completed:completed.has(l.id+'|'+l.returned)))
    .map(l=>dayDiff(l.returned,l.assigned)).filter(d=>Number.isInteger(d)&&d>=0);
   return durations.length?durations.reduce((sum,d)=>sum+d,0)/durations.length:null;
  },
@@ -930,6 +931,16 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const period=state.settings.dashboard_chart_period==='calendar'?'calendar':'service';
   openDialog(`<h2>${ui('Redigér forside')}</h2><form data-work-form="dashboard-goals">${input('queue','Grænse for ældste ledige kort · dage')}${input('loan','Grænse for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Grænserne er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår grænsen fra.')}</p><label for="dashboardChartPeriod">${ui('Gennemgange pr. måned')}</label><select id="dashboardChartPeriod" name="chart_period"><option value="service" ${period==='service'?'selected':''}>${esc(I18n.text('Tjenesteår (sep.–aug.)'))}</option><option value="calendar" ${period==='calendar'?'selected':''}>${esc(I18n.text('Kalenderår (jan.–dec.)'))}</option></select>${formEnd()}</form>`,I18n.language());
  },
+ portalSetupNotice(){
+  // Only the administrator's server projection carries setup state.
+  // A manual probe is deliberately not treated as an online Portal.
+  if(state.settings?.portal_setup?.state!=='setup')return '';
+  return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
+    <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
+    <p class="hint">${ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p></div>
+    ${this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
+  </section>`;
+ },
  dashboard(){
   if(state.dashboard_summary&&!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view'))return this.dashboardSummary(state.dashboard_summary);
   const y=serviceYear(state.today),start=`${y-1}-09-01`,s=this.stats(start,state.today),ids=new Set(state.cards.map(c=>c.id));
@@ -938,6 +949,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const returnAverage=this.completedReturnAverage(),avg=returnAverage===null?ui('Ikke nok historik endnu'):this.intervalLabel(returnAverage),oldest=this.oldestQueueCard();
   const open=this.actionableTasks().length,folder=state.settings.folder_enabled===false?0:state.cards.filter(c=>c.in_folder&&!loanFor(c.id)).length,box=Math.max(0,home-folder);
   return `<div class="dashboardHome" data-dashboard-layout="compact">
+    ${this.portalSetupNotice()}
     <div class="dashboardPrimary">
       ${this.dashboardCoverage(covered,total,this.coverageVisitEstimate(s.events,state.cards,s.done),true)}
       <section class="panel dashboardSpotlight dashboardQueue">

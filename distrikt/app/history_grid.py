@@ -144,7 +144,8 @@ def mutate_grid(store, action, data):
         if events and assigned > events[0]['date']:
             raise ValueError('Udleveringen kan ikke være efter første gennemgang.')
         if returned and events and returned < events[-1]['date'] and not (
-                field == 'returned' and previous and events[-1]['date'] == previous):
+                field == 'returned' and previous and events[-1]['date'] == previous
+                and not loan.get('return_date_independent')):
             raise ValueError('Indleveringen kan ikke være før seneste gennemgang.')
         _check_interval(store, loan['card_id'], assigned, returned, exclude=loan['id'])
         changed = dict(loan)
@@ -155,12 +156,22 @@ def mutate_grid(store, action, data):
             if events and events[0].get('assigned') == previous:
                 store.put('completions', dict(events[0], assigned=stamp))
         else:
-            linked = [e for e in events if e['date'] == previous] if previous else []
+            if 'return_completion_id' in loan:
+                linked = [e for e in events if e['id'] == loan['return_completion_id']] if previous else []
+                if previous and loan['return_completion_id'] and not linked:
+                    raise ValueError('Den afsluttende gennemgang mangler. Gendan eller ret historikken særskilt.')
+                if not stamp:
+                    changed.pop('return_completion_id',None)
+                    changed.pop('return_date_independent',None)
+            else:
+                linked = [e for e in events if e['date'] == previous] if previous else []
             if len(linked) > 1:
                 raise ValueError('Flere sammenknyttede gennemgange. Ret historikken særskilt.')
-            if linked:
-                if not stamp:
-                    raise ValueError('Indleveringsdato med registreret gennemgang kan ikke slettes.')
+            if linked and not stamp:
+                raise ValueError('Indleveringsdato med registreret gennemgang kan ikke slettes.')
+            # An independently dated Portal completion is not a paper
+            # completed-return edit. Changing closure must not move its date.
+            if linked and not loan.get('return_date_independent'):
                 other_events = [e for e in _known_dates(store, loan['card_id']) if e['id'] != linked[0]['id']]
                 if any(e['date'] == stamp for e in other_events):
                     raise ValueError('Gennemgangen findes allerede på den nye dato.')

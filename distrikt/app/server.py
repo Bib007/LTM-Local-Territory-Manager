@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.0-beta.10'
+VERSION='2.0.0-beta.1'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -65,9 +65,27 @@ class Server(ThreadingHTTPServer):
         # delay local startup on macOS/offline networks. Keep the bound address.
         TCPServer.server_bind(self)
         self.server_name,self.server_port=self.socket.getsockname()[:2]
-    def __init__(self, address, store, access_host=None, password=None):
+    def __init__(self, address, store, access_host=None, password=None, *, portal_transport_probe=None, fictional_haos_sync=None):
         super().__init__(address,Handler)
         self.store=store
+        self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
+        self.portal_probe_lock=threading.Lock()
+        self.portal_last_probe=None  # Local display only. Never evidence of pairing.
+        self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
+        self.haos_transport_at_startup=None
+        self.haos_data_version_at_startup=None
+        self.haos_invitation_at_startup=None
+        self.haos_publisher_preview=None
+        self.haos_publisher_confirm=None
+        self.haos_publisher_access=None
+        self.haos_card_offer_preview=None
+        self.haos_card_offer_issue=None
+        self.haos_card_offer_available=None
+        self.haos_directory_publish=None
+        self.haos_directory_review=None
+        self.haos_fictional_ib_review=None
+        self.haos_directory_available=None
+        self.fictional_haos_sync=fictional_haos_sync  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
         self.photo_ocr=PhotoOCR()
@@ -107,7 +125,9 @@ class Server(ThreadingHTTPServer):
             self.hosts.add('%s:%s'%(host,self.server_port))
             self.public_url='http://%s:%s'%(host,self.server_port)
         self.restores=Restores(store,VERSION)
-        self.sharing=Publications(store)
+        # Publications runs a normal write transaction at startup. The
+        # paired fixture must not start that feature or touch its journal.
+        self.sharing=None if fictional_haos_sync is not None else Publications(store)
         self.address_schedule=AddressSchedule(store,self.downloads,available=os.environ.get('DISTRIKT_HOME_ASSISTANT')=='1')
         self.runtime_probe_key=secrets.token_urlsafe(32)
         self.runtime_status=RuntimeStatus(self.address_schedule,VERSION,self.beta,
@@ -125,8 +145,16 @@ class Server(ThreadingHTTPServer):
         """The same local overview for page reads and confirmed write responses."""
         with self.accounts.lock,self.store.lock:
             result=self.store.state()
-            result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links(),address_task=self.address_schedule.status())
+            result.update(version=VERSION,beta=self.beta,public_maps=self.sharing.front_links() if self.sharing is not None else [],address_task=self.address_schedule.status())
             result['runtime_status']=self.runtime_status.status()
+            if self.haos_deployment_state is not None:
+                result['haos_deployment_state']=self.haos_deployment_state()
+            if self.haos_transport_at_startup is not None:
+                result['haos_transport_at_startup']=self.haos_transport_at_startup
+            if self.haos_data_version_at_startup is not None:
+                result['haos_data_version_at_startup']=self.haos_data_version_at_startup
+            if self.fictional_haos_sync is not None:
+                result['fictional_haos_sync']=self.fictional_haos_sync.public_status()
             from offline_basemap import status as offline_status
             result['offline_basemap']=offline_status(self.store.root,(self.store.main_boundary() or {}).get('points',[]))
             if self.profiles.enabled:
@@ -136,6 +164,15 @@ class Server(ThreadingHTTPServer):
                 with self.accounts.authorized_session(profile_token) as user:
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
                     scoped['desk_cover']=cover_view(self.store,self.accounts,user)
+                    required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
+                    if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
+                        scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
+                    if (self.store._desktop_outbox is not None
+                            and not user['desk_only'] and required <= user['permissions']):
+                        statuses=self.store._desktop_outbox.targeted_delivery_status()
+                        visible={card['id'] for card in scoped.get('cards', [])}
+                        if statuses.keys() & visible:
+                            scoped['portal_card_delivery']={key:value for key,value in statuses.items() if key in visible}
                 return scoped
             from workflow_store import task_visible
             result['notes']=[note for note in result['notes'] if task_visible(note)]
@@ -248,6 +285,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         parsed=urlsplit(self.path);path=parsed.path;q=parse_qs(parsed.query)
         public=path in ('/','/login.js','/style.css','/theme.js','/theme.css','/brand-mark.svg','/brand-logo.svg','/brand-logo-light.svg','/apple-touch-icon.png','/api/ping')
         if not self.allowed(public=public):return
+        if (self.server.fictional_haos_sync is not None and path.startswith('/api/')
+                and path not in ('/api/state','/api/geo','/api/map','/api/update-check')):
+            return self.send({'error':'Handlingen er ikke tilgængelig i den fiktive prøve.'},status=403)
         try:
             if self.profile_get(path):return
             if path=='/offline-map-tile.svg':
@@ -315,7 +355,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     image=read_image(self.server.store,task_id,q.get('id',[''])[0]) if task_visible(note,(self.profile_user or {}).get('id')) else None
                 if image is None:return self.send({'error':'Opgavebilledet findes ikke.'},status=404)
                 return self.send(image,'image/png',headers={'Cross-Origin-Resource-Policy':'same-origin'})
-            if path=='/card-qr.svg':return self.send(self.server.sharing.qr(q.get('card_id',[''])[0],require_current=True),'image/svg+xml')
+            if path=='/card-qr.svg':
+                if self.server.sharing is None:
+                    return self.send({'error':'Handlingen er ikke tilgængelig i den fiktive prøve.'},status=403)
+                return self.send(self.server.sharing.qr(q.get('card_id',[''])[0],require_current=True),'image/svg+xml')
             if path.startswith('/api/') and not self.allowed(token=True):return
             if path=='/api/setup/history-template.xlsx':
                 from history_xlsx import template_xlsx
@@ -344,7 +387,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 with self.server.store.lock:
                     return self.send(view(self.server.store,self.server.accounts,self.profile_user))
             if path=='/api/state':
-                self.server.store.purge_expired()
+                if self.server.fictional_haos_sync is None:
+                    self.server.store.purge_expired()
                 return self.send(self.server.app_state(self.profile_token()))
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
@@ -420,9 +464,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             except (ValueError,OSError):
                 self.send({'error':'Forespørgslen blev ikke modtaget fuldt. Ingen ændring er udført.'},status=408);return
             self.geo_preview_work=None
+            self.portal_probe_work=None
             with self.profile_scope(post=True) as permitted:
                 if permitted:self._post(restore_upload=upload)
             if self.geo_preview_work is not None:self.finish_geo_preview()
+            if self.portal_probe_work is not None:self.finish_portal_probe()
             self.send_pending_archive()
         finally:
             if upload:upload.close()
@@ -439,6 +485,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send({'ok':True},headers={'Set-Cookie':self.server.access.cookie_name+'='+session+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'})
             except (ValueError,TypeError,AttributeError):return self.send({'error':'Forkert adgangskode eller for mange forsøg. Vent fem minutter efter gentagne forsøg.'},status=401)
         if not self.allowed(token=True):return
+        if self.server.fictional_haos_sync is not None:
+            if self.path not in ('/api/portal/fictional-haos-transfer','/api/logout'):
+                return self.send({'error':'Den fiktive arbejdsprofil kan kun sende og modtage testkort.'},status=403)
         if self.path=='/api/restore/preview':
             try:
                 if self.headers.get('Content-Type')!='application/zip':raise ValueError('Vælg en ZIP-sikkerhedskopi.')
@@ -450,6 +499,77 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if not 0<length<=16000000:raise ValueError('Forespørgslen er for stor eller tom.')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('Ugyldige data.')
+            if self.path=='/api/portal/fictional-haos-transfer':
+                runtime=self.server.fictional_haos_sync
+                if runtime is None or not self.server.access or self.server.profiles.enabled:
+                    return self.send({'error':'Den fiktive prøve er ikke aktiv.'},status=404)
+                if data.keys()!={'action'} or data['action'] not in ('offer','return'):
+                    return self.send({'error':'Ugyldig handling.'},status=400)
+                try:
+                    state=runtime.run(data['action'])
+                except (PermissionError,ValueError,OSError,RuntimeError):
+                    return self.send({'error':'Portal bekræftede ikke overførslen. Ingen ny aflevering er bekræftet.'},status=409)
+                return self.send({'ok':True,'state':state})
+            if self.path=='/api/portal/connection-test':
+                return self.prepare_portal_probe(data)
+            if self.path=='/api/portal/publisher-preview':
+                if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
+                    raise PermissionError()
+                return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
+            if self.path=='/api/portal/publisher-confirm':
+                if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
+                    raise PermissionError()
+                return self.send(self.server.haos_publisher_confirm(self.profile_token(), data))
+            if self.path=='/api/portal/publisher-access':
+                if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
+                    raise PermissionError()
+                return self.send(self.server.haos_publisher_access(self.profile_token(), data))
+            if self.path=='/api/portal/fictional-ib-review':
+                review=self.server.haos_fictional_ib_review
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(review)):
+                    raise PermissionError()
+                return self.send(review(self.profile_token(),data))
+            if self.path in ('/api/portal/directory-publish','/api/portal/directory-proposal'):
+                publish=(self.server.haos_directory_publish if self.path.endswith('publish')
+                         else self.server.haos_directory_review)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(publish)):
+                    raise PermissionError()
+                return self.send(publish(self.profile_token(),data))
+            if self.path in ('/api/portal/card-preview','/api/portal/card-issue'):
+                offer = (self.server.haos_card_offer_preview if self.path.endswith('preview')
+                         else self.server.haos_card_offer_issue)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(offer)):
+                    raise PermissionError()
+                return self.send(offer(self.profile_token(),data))
+            if self.path=='/api/portal/fixture-owned-card-scope':
+                isolated_scope=getattr(self.server,'isolated_owned_card_scope',None)
+                if isolated_scope is None or self.client_address[0]!='127.0.0.1':
+                    return self.send({'error':'Den fiktive prøve er ikke aktiv.'},status=404)
+                if not self.server.profiles.enabled or not self.profile_user or self.profile_user.get('desk_only'):
+                    raise PermissionError()
+                return self.send(isolated_scope(self.profile_token(),data))
+            if self.path=='/api/portal/fixture-proposal-decision':
+                decisions=getattr(self.server,'fixture_proposal_decisions',None)
+                if decisions is None or self.client_address[0]!='127.0.0.1':
+                    return self.send({'error':'Den fiktive prøve er ikke aktiv.'},status=404)
+                if not self.profile_user or self.profile_user.get('desk_only'):
+                    raise PermissionError()
+                action=data.get('action')
+                fields={'proposal_id','digest','action'}
+                if action=='existing':fields.add('publisher_id')
+                if action=='new_name':fields.add('new_name')
+                if (action not in ('existing','new_name','reject') or set(data)!=fields
+                        or any(type(value) is not str for value in data.values())):
+                    raise ValueError('Vælg en gyldig afgørelse i den fiktive prøve.')
+                try:
+                    result=decisions.decide(self.profile_token(),**data)
+                except ValueError:
+                    return self.send({'error':'Afgørelsen kunne ikke gemmes. Opdatér den fiktive liste.'},status=400)
+                return self.send({'ok':True,'action':result['action']})
+
             if self.path=='/api/mutate' and data.get('action')=='geo.preview':
                 return self.prepare_geo_preview(data.get('data',{}))
             if self.path=='/api/mutate' and data.get('action') in (
@@ -593,12 +713,37 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if self.server.access:raise ValueError('Stop serverversionen fra Home Assistant.')
                 self.send({'ok':True});threading.Thread(target=self.server.shutdown,daemon=True).start();return
             return self.send({'error':'Ukendt handling.'},status=404)
-        except PermissionError:self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
+        except PermissionError as error:
+            self._log_directory_review_error(error)
+            self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
         except (ValueError,KeyError,TypeError,json.JSONDecodeError) as e:
             payload=error_payload(profile_error(e))
             if str(e)=='Edit snapshot is unavailable':payload['code']='edit_base_unavailable'
             self.send(payload,status=400)
-        except Exception:self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
+        except Exception as error:
+            self._log_directory_review_error(error)
+            self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
+
+    def _log_directory_review_error(self,error):
+        if (self.path in ('/api/portal/directory-proposal','/api/portal/fictional-ib-review')
+                and callable(self.server.haos_directory_available)):
+            known_files={'haos_directory_projection.py','haos_directory_transport.py',
+                         'haos_directory_receipts.py','haos_reviewed_card_sender.py',
+                         'haos_peer_transport.py','haos_version_gate.py','ltm2_fictional_pair_marker.py',
+                         'haos_card_delivery_transport.py','haos_ib_anchor.py','haos_card_workspace.py','storage.py','server.py'}
+            known_errors={'TimeoutError','ConnectionResetError','BrokenPipeError','ConnectionRefusedError',
+                          'OperationalError','ProgrammingError','AttributeError','NameError','RuntimeError',
+                          'FileNotFoundError','OSError','SSLError','AccessDenied','PermissionError'}
+            trace=error.__traceback__
+            point='server.py:1'
+            while trace is not None:
+                filename=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                if filename in known_files:
+                    point=f'{filename}:{trace.tb_lineno}'
+                trace=trace.tb_next
+            label=type(error).__name__
+            if label not in known_errors:label='InternalFailure'
+            print(f'LTM-DESKTOP-REVIEW-CHECKPOINT {point} {label}',flush=True)
 
 def running(data):
     try:
@@ -635,7 +780,13 @@ def acquire_lock(path):
         return stream
     except OSError:stream.close();return None
 
+def require_supported_python():
+    if sys.version_info < (3, 10):
+        raise RuntimeError('LTM 2.0 requires Python 3.10 or newer / kræver Python 3.10 eller nyere.')
+
+
 def main(argv=None):
+    require_supported_python()
     previous=os.environ.get('LTM_CHANNEL')
     if '-beta.' in VERSION:os.environ['LTM_CHANNEL']='beta'
     try:return _main(argv)
