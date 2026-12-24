@@ -30,8 +30,14 @@ class HAOSVersionGate:
     def __init__(self, settings, marker, *, monotonic=time.monotonic):
         require(type(settings) is HAOSDeployment and type(marker) is BetaDataVersion
                 and settings.role == marker.role and settings.data_version_origin == marker.origin)
+        self._settings = settings
         self._marker = marker
         self._ticks = monotonic
+
+    @property
+    def settings(self):
+        """The validated, immutable installation settings for this marker."""
+        return self._settings
 
     @classmethod
     def load(cls, root, *, role, channel="account"):

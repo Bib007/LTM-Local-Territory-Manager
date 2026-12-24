@@ -46,3 +46,29 @@ class HAOSVersionGateTests(unittest.TestCase):
                        replace(self.settings, data_version_origin="https://elsewhere.test")):
             with self.assertRaises(AccessDenied):
                 HAOSVersionGate(config, self.marker)
+
+
+    def test_directory_journals_compare_the_validated_installation(self):
+        from portal.haos_directory_portal import PortalDirectoryProjectionJournal
+        from portal.haos_directory_receipts import DesktopDirectoryReceipts
+        from portal.peer_pairing import Binding
+
+        pairing = Binding(self.settings.installation, str(uuid4()), str(uuid4()),
+                          "1" * 64, "2" * 64, "2.0.0").checked()
+        other_installation = replace(pairing, desktop_id=str(uuid4()))
+        for role, journal, providers in (
+            ("desktop", DesktopDirectoryReceipts,
+             {"read_pair": lambda: self.pair[1], "recheck": lambda: pairing}),
+            ("portal", PortalDirectoryProjectionJournal,
+             {"read_desktop": lambda: self.pair[0], "authorize": lambda: pairing}),
+        ):
+            with self.subTest(role=role):
+                settings = replace(self.settings, role=role)
+                marker = BetaDataVersion(settings.data_version_origin, role, "b" * 43, channel="directory")
+                gate = HAOSVersionGate(settings, marker, monotonic=lambda: self.now)
+                self.assertIsInstance(journal(gate=gate, binding=pairing, deadline=2, **providers), journal)
+                self.assertIs(gate.settings, settings)
+                with self.assertRaises(AttributeError):
+                    gate.settings = replace(settings, installation=str(uuid4()))
+                with self.assertRaises(AccessDenied):
+                    journal(gate=gate, binding=other_installation, deadline=2, **providers)
