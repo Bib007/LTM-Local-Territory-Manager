@@ -563,9 +563,16 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
         except subprocess.CalledProcessError:
             if action in ("proposal-review","ib-review"):
                 result=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
-                allowed=re.compile(rb"(?m)^LTM-DESKTOP-REVIEW-CHECKPOINT [a-z0-9_]+\.py:[1-9][0-9]{0,4} (?:TimeoutError|ConnectionResetError|BrokenPipeError|ConnectionRefusedError|OperationalError|ProgrammingError|AttributeError|NameError|RuntimeError|FileNotFoundError|OSError|SSLError|InternalFailure)$")
+                allowed=re.compile(rb"(?m)^LTM-DESKTOP-REVIEW-CHECKPOINT [a-z0-9_]+\.py:[1-9][0-9]{0,4} (?:TimeoutError|ConnectionResetError|BrokenPipeError|ConnectionRefusedError|OperationalError|ProgrammingError|AttributeError|NameError|RuntimeError|FileNotFoundError|OSError|SSLError|InternalFailure|AccessDenied|PermissionError)$")
                 reports=allowed.findall(result.stdout + b"\n" + result.stderr)
                 if reports:print(reports[-1].decode("ascii"),flush=True)
+                if action == "ib-review":
+                    result=transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
+                    allowed=re.compile(rb"(?m)^LTM-PORTAL-IB-CHECKPOINT "
+                        rb"(?:open-request|live-subject|initial-witness|fictional-ib-review)"
+                        rb"(?: (?:haos_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$")
+                    reports=allowed.findall(result.stdout + b"\n" + result.stderr)
+                    if reports:print(reports[-1].decode("ascii"),flush=True)
             raise
         return json.loads(raw.stdout)
 

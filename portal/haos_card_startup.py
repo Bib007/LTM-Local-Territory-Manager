@@ -179,6 +179,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                             return verify_active_portal_anchor(anchor,registry=server.registry,binding=binding,
                                 scope=current_subject(),card_marker=card_marker,authorize=authorize)
 
+                        phase = "fictional-ib-review"
                         portal_ib_poll(link,compare=compare,open_journal=open_journal,read_current_scope=current_subject,
                                        verify_active_anchor=verify_case,authorize=authorize,deadline=deadline)
                     elif request == _DIRECTORY_PROPOSAL:
@@ -189,9 +190,17 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         receive_directory_publication(link,binding=binding,authorize=authorize,open_journal=open_journal,
                             compare=compare,read_current_scope=current_subject,deadline=deadline,
                             verify_disclosure=lambda raw:approved_fictional_disclosure(PORTAL,binding,raw))
-                except (OSError, ValueError, TypeError, RuntimeError):
+                except (OSError, ValueError, TypeError, RuntimeError) as error:
                     # No account, payload, peer address or traceback leaves this worker.
                     print(f"LTM-DIRECTORY-PORTAL {phase}",flush=True)
+                    if request == _DIRECTORY_IB:
+                        from pathlib import Path
+                        from traceback import extract_tb
+
+                        sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                                 for entry in extract_tb(error.__traceback__)
+                                 if Path(entry.filename).name.startswith(("haos_", "ltm2_"))]
+                        print(f"LTM-PORTAL-IB-CHECKPOINT {phase} {' '.join(sites[-3:])}",flush=True)
                     raise
                 return
             if request == _BROWSER_READ:
