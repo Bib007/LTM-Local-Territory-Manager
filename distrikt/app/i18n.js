@@ -638,6 +638,7 @@ const I18n={
   "Godkend og overfør til Portal":"Approve and transfer to Portal",
   "Portal har kvitteret for godkendelsen. Det er ikke en bekræftelse på, at en invitation er sendt.":"Portal acknowledged the approval. This does not confirm that an invitation was sent.",
   "Godkendelsen blev ikke sendt til Portal.":"The approval was not sent to Portal.",
+  "Kortet er spærret for papirudlån, mens Portal har det.":"This territory cannot be lent out on paper while it is assigned in Portal.",
   "Portalens kvittering mangler. Kontrollér status i Portal, før du prøver igen.":"No receipt from Portal. Check the status in Portal before trying again.",
   "Valget er gemt i Desktop. Ingen invitation er sendt.":"Selection saved in Desktop. No invitation has been sent.",
   "Desktop prøver at få kontakt til Portal.":"Desktop is trying to reach Portal.",
