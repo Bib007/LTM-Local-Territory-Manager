@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from haos_supervisor_owned_startup import (
-    DESK, PORT, SLUGS, ROOTS, PINS, SETUP_READY, VERSION_READY, DESKTOP_HTTP_READY,
+    DESK, PORT, SLUGS, ROOTS, PINS, SETUP_READY, VERSION_READY,
     DESKTOP_LOOPBACK, InstalledOwnedPair,
 )
 from haos_supervisor_portal_passkey import HOST, REQUEST
@@ -13,6 +13,13 @@ from haos_supervisor_portal_passkey import HOST, REQUEST
 _START = "/config/ltm-deployment/paired-origin"
 _VERSIONS = {DESK: "2.0.0-beta.2", PORT: "0.1.7"}
 from haos_normal_browser_journey import _GET
+
+_DESKTOP_HTTP_READY = """
+import json, sys
+from urllib.request import build_opener, ProxyHandler
+with build_opener(ProxyHandler({})).open("http://127.0.0.1:8788/api/ping", timeout=2) as reply:
+    assert reply.status == 200 and json.load(reply)["version"] == sys.argv[1]
+"""
 _ORIGIN = """
 import errno, os, re, socket, stat
 from pathlib import Path
@@ -246,7 +253,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self.checkpoint = 'remove-one-time-desktop-setup-key'
         self.options(DESK,desktop)
         self.checkpoint = 'desktop-http-after-pairing'
-        self.await_result(DESK,DESKTOP_HTTP_READY,seconds=25)
+        self.await_result(DESK,_DESKTOP_HTTP_READY,_VERSIONS[DESK],seconds=25)
         self.checkpoint = 'normal-card-pair-or-origin'
         self._prepare_v2_cards()
         self._provision_private_witness("cards",card_tokens["provisioner"])
