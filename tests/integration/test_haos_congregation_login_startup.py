@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from portal import haos_invitation_handoff as handoff
 from portal.access_policy import AccessDenied
-from portal.container.haos_preview import _login_launchers
+from portal.container.haos_preview import _login_launchers, _paired_slot_present
 from portal.haos_deployment import BETA_ORIGIN
 from portal.haos_publisher_invitation import PublisherInvitation
 
@@ -31,6 +31,26 @@ class CongregationLoginStartupTests(unittest.TestCase):
                          ({}, True))
         self.assertEqual(_login_launchers(self.home, **{**flags, "public_beta": False}),
                          ({}, False))
+
+    def test_switching_off_pairing_does_not_reopen_the_previous_login(self):
+        from portal.haos_deployment import FILE
+
+        slot = self.home / "deployment"
+        flags = dict(paired_candidate=True, congregation_transport=False, rehearsal=False,
+                     device_login=False, public_beta=True)
+        self.assertFalse(_paired_slot_present(slot))
+        self.assertEqual(_login_launchers(self.home, **flags), ({}, True))
+        slot.mkdir(mode=0o700)
+        (slot / FILE).touch()
+        self.assertTrue(_paired_slot_present(slot))
+        muted = {**flags, "paired_state_present": _paired_slot_present(slot)}
+        self.assertEqual(_login_launchers(self.home, **muted), ({}, False))
+        with self.assertRaisesRegex(ValueError, "must not reopen"):
+            _login_launchers(self.home, **{**muted, "device_login": True, "public_beta": False})
+        launchers, legacy = _login_launchers(self.home, **{**muted, "congregation_transport": True})
+        self.assertIs(launchers["open_owned_accounts"], handoff.open_congregation_login)
+        self.assertFalse(legacy)
+        self.assertTrue((slot / FILE).is_file())
 
     def test_normal_worker_publishes_to_local_one_time_handoff_only(self):
         ticks = [100]

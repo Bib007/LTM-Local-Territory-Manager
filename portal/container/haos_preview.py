@@ -439,14 +439,32 @@ def _isolated_owned_login(root, *, paired_candidate, congregation_transport, reh
             "open_owned_origin":serve_isolated_paired_origin}
 
 
+def _paired_slot_present(folder):
+    """Treat incomplete paired state as paired; do not reopen earlier login."""
+    from portal.haos_deployment import FILE
+
+    for name in (FILE, "portal-accounts"):
+        try:
+            (folder / name).lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsal,
-                     device_login, public_beta):
-    """One startup owner: preserve legacy modes, never run two Beta origins."""
+                     device_login, public_beta, paired_state_present=False):
+    """One startup owner; disabling pairing must not reopen an old login."""
     isolated = _isolated_owned_login(root, paired_candidate=paired_candidate,
         congregation_transport=congregation_transport, rehearsal=rehearsal,
         device_login=device_login, public_beta=public_beta)
     if isolated:
         return isolated, False
+    if paired_candidate and paired_state_present:
+        if device_login:
+            raise ValueError("A paired Beta must not reopen the unpaired device login")
+        if not congregation_transport:
+            return {}, False  # Keep the existing paired profile closed, not replaced.
     if paired_candidate and congregation_transport and public_beta and not (rehearsal or device_login):
         from portal.haos_invitation_handoff import open_congregation_login
         from portal.container.haos_public_beta_tunnel import serve_congregation_beta
@@ -474,7 +492,8 @@ if __name__ == "__main__":
             _supervisor_options(Path("/data/options.json")).get("congregation_peer_transport") is True)
     login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
         paired_candidate=paired_candidate,congregation_transport=congregation_transport,
-        rehearsal=rehearsal,device_login=device_login,public_beta=public_beta)
+        rehearsal=rehearsal,device_login=device_login,public_beta=public_beta,
+        paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")))
     initialize_private_home(rehearsal=rehearsal)
     pairing_options = None
     if congregation_transport:
