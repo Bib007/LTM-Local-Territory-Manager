@@ -750,7 +750,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
     """Drive the staged UI and actual Unix TLS origin with a Chromium test passkey."""
     from base64 import b64decode,b64encode
     from urllib.parse import urlencode,urlsplit
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as BrowserTimeout, sync_playwright
     from portal.content_profile import digest
 
     if invitation is None:
@@ -764,6 +764,8 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
               "/portal-login.mjs","/passkey.mjs","/portal.css","/v1/content"}
 
     probe = OwnedCardBrowserProbe(desktop_read)
+    restart_posts = []
+    after_reboot = False
 
     def route_request(route):
         req = route.request
@@ -780,10 +782,14 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         except ValueError as error:
             # Print only the fixed phase and status added by this driver,
             # never Playwright request details or encrypted bodies.
+            if after_reboot and req.method == "POST" and len(restart_posts) < 16:
+                restart_posts.append("aborted")
             if re.fullmatch(r"No Desktop lease for [a-z-]+, [12] reads left, Portal HTTP [1-5][0-9]{2}",str(error)):
                 print(str(error),flush=True)
             route.abort()
             return
+        if after_reboot and req.method == "POST" and len(restart_posts) < 16:
+            restart_posts.append(str(status) if type(status) is int and 100 <= status <= 599 else "invalid")
         route.fulfill(status=status,headers=headers,body=b64decode(body,validate=True))
 
     def english(page):
@@ -822,7 +828,29 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
                 return_button.wait_for()
                 probe.check_used()
             else:
-                return_button.wait_for()
+                try:
+                    return_button.wait_for()
+                except BrowserTimeout:
+                    # Emit only fixed observations. Never include a DOM dump,
+                    # account identifiers, card contents, or response bodies.
+                    markers = (
+                        ("signed-in", page.get_by_text("Sign-in confirmed.", exact=True)),
+                        ("login-denied", page.get_by_text(
+                            "Access could not be verified.", exact=False)),
+                        ("login-uncertain", page.get_by_text(
+                            "The connection could not be confirmed.", exact=False)),
+                        ("login-checking", page.get_by_text("Checking the passkey…", exact=True)),
+                        ("list-loading", page.get_by_text("Loading your active territories…", exact=True)),
+                        ("list-error", page.get_by_text(
+                            "Your territories could not be loaded securely.", exact=True)),
+                        ("list-empty", empty),
+                        ("expected-row", page.get_by_text(territory, exact=True)),
+                    )
+                    seen = ",".join(key for key, locator in markers if locator.first.is_visible()) or "none"
+                    print(f"Installed post-restart browser: states={seen}; "
+                          f"HTTP={','.join(restart_posts) or 'none'}; "
+                          f"card-reads-left={probe._reads}", flush=True)
+                    raise
                 probe.check_used()
                 print("Installed Chromium found the claimed territory after restart.",flush=True)
                 return_button.click()
@@ -868,6 +896,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         if pair.read_descriptor(runtime) != descriptor:
             raise ValueError("Installed Portal changed service identity across restart")
         print("Both installed apps restarted with the same pairing and Portal identity.",flush=True)
+        after_reboot = True
         english(page)
         page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
         confirm_and_close(page,after_restart=True)
