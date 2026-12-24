@@ -137,6 +137,11 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     phase = "live-subject"
                     current_subject = server.runtime.normal_directory_subject(account,deadline=deadline,
                                                                                publisher_ib=request == _DIRECTORY_IB)
+                    # Start the short marker frame window only after the
+                    # separate account exchange completes. This readiness
+                    # byte does not replace any scope or marker proof.
+                    authorize()
+                    _frame(link,b"Y",1,deadline,b"1")
                     if request == _DIRECTORY_IB:
                         from .haos_card_journal import _negotiate_portal_card_journal
                         card_marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)

@@ -164,6 +164,7 @@ def send_committed_directory_view(*, kind, read_access, deadline):
         link.settimeout(deadline-monotonic())
         link.sendall(_DIRECTORY_DELIVER)
         _frame(link,b"S",36,deadline,original.account_id.encode("ascii"))
+        require(_frame(link,b"Y",1,deadline) == b"1")
         return send_directory_publication(link,binding=binding,authorize=authorize,
                                           capture=capture,compare=compare,deadline=deadline)
 
@@ -231,6 +232,7 @@ def publish_directory_view_from_desktop(store,accounts,token,*,publisher_id,kind
             link.settimeout(deadline-monotonic())
             link.sendall(_DIRECTORY_PUBLISH)
             _frame(link,b"S",36,deadline,account.encode("ascii"))
+            require(_frame(link,b"Y",1,deadline) == b"1")
             phase = "initial-witness"
             before = compare()
             remote = VersionPointer("portal",**before["portal"])
@@ -384,6 +386,7 @@ def review_normal_directory_proposal(store,accounts,token,*,publisher_id,deadlin
             link.settimeout(deadline-monotonic())
             link.sendall(_DIRECTORY_PUBLISH if transaction else _DIRECTORY_PROPOSAL)
             _frame(link,b"S",36,deadline,account.encode("ascii"))
+            require(_frame(link,b"Y",1,deadline) == b"1")
             if transaction:
                 before = compare()
                 with verified_selection(store,accounts,token,approvals.settings,{"publisher_id":publisher_id}) as current:
@@ -484,6 +487,7 @@ def review_normal_fictional_ib(store,accounts,token,*,publisher_id,deadline,prob
         link.settimeout(deadline-monotonic())
         link.sendall(_DIRECTORY_IB)
         _frame(link,b"S",36,deadline,account.encode("ascii"))
+        require(_frame(link,b"Y",1,deadline) == b"1")
         with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as cards:
             _,_,_,authorize,_,card_marker=cards._haos_card_exchange
             binding=authorize()

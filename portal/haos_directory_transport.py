@@ -118,6 +118,10 @@ def portal_proposal_poll(link, *, compare, open_journal, read_current_scope, aut
             and read_current_scope() == scope and authorize() == journal._binding)
     result = open_journal(middle["desktop"]).adopt_desktop_receipt(
         raw,reply["receipt"],reviewed_group_sha256=group_sha,read_current_scope=read_current_scope)
+    # Portal may spend time durably adopting the receipt. Start the
+    # final short marker window only after this side has finished.
+    require(read_current_scope() == scope and authorize() == journal._binding)
+    _frame(link,b"Y",1,deadline,b"1")
     complete = _position(compare())
     require(complete["desktop"] == middle["desktop"]
             and complete["portal"].revision in (middle["portal"].revision,middle["portal"].revision+1)
@@ -149,6 +153,7 @@ def desktop_proposal_poll(link, *, compare, open_journal, read_current_issuer, a
     _send(link,b"R",{"receipt":receipt,"group_sha256":group_sha,
                       "proposal_sha256":sha256(raw).hexdigest()},deadline)
     middle = _position(compare())
+    require(_frame(link,b"Y",1,deadline) == b"1" and authorize() == journal._binding)
     after = _position(compare())
     require(after["desktop"] == middle["desktop"] and read_current_issuer() == issuer
             and authorize() == journal._binding)
@@ -179,6 +184,10 @@ def portal_ib_poll(link, *, compare, open_journal, read_current_scope, verify_ac
             and read_current_scope() == scope and authorize() == journal._binding)
     result = open_journal(middle["desktop"]).adopt_fictional_ib_result(raw,reply["receipt"],scope,
         reviewed_group_sha256=group_sha,verify_active_anchor=verify_active_anchor)
+    # Portal may spend time durably adopting the receipt. Start the
+    # final short marker window only after this side has finished.
+    require(read_current_scope() == scope and authorize() == journal._binding)
+    _frame(link,b"Y",1,deadline,b"1")
     complete = _position(compare())
     require(complete["desktop"] == middle["desktop"]
             and complete["portal"].revision in (middle["portal"].revision,middle["portal"].revision+1)
@@ -205,6 +214,7 @@ def desktop_ib_poll(link, *, compare, open_journal, verify_active_anchor, review
     receipt = journal.receive_fictional_ib(raw,verify_active_anchor=verify_active_anchor,decision=decision)
     _send(link,b"R",{"receipt":receipt,"group_sha256":offered["group_sha256"]},deadline)
     middle = _position(compare())
+    require(_frame(link,b"Y",1,deadline) == b"1" and authorize() == journal._binding)
     after = _position(compare())
     require(after["desktop"] == middle["desktop"] and authorize() == journal._binding)
     done = _read(link,b"A",deadline)
