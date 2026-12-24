@@ -6,6 +6,7 @@ import sqlite3
 from .access_policy import require, uuid
 from .assignment_inbox import _mark, _read_guard
 from .contract_version import V2, fixture_contract
+from .haos_card_provision import read_card_slot
 from .peer_pairing import Binding, PairingRegistry
 from .peer_tls import BoundPortalTLS
 from .storage import DB_NAME, _check_files, _existing_header, _scripts, _slot_lock, _validate
@@ -28,6 +29,7 @@ def _open_portal_card_snapshot(registry, binding):
     with _slot_lock(folder):
         _check_files(path, startup=True)
         _existing_header(path)
+        slot = read_card_slot(folder, role="portal", binding=binding)
         pending = folder / ".d21-pending.json"
         guard = folder / ".d21-guard.json"
         require(not os.path.lexists(pending))
@@ -49,7 +51,8 @@ def _open_portal_card_snapshot(registry, binding):
                     observed = _mark(db)
                     require(observed == _read_guard(guard))
                     state = observed["state"]
-                    require((state["desktop_id"], state["portal_id"], state["epoch_id"]) == binding.identity()[:3])
+                    require(all(state[key] == slot[key] for key in ("desktop_id", "portal_id", "epoch_id",
+                                "desktop_stream", "portal_stream", "witness_key_sha256")))
                     # The locked snapshot may supply a revision/digest, not a
                     # browser response or permission to apply card events.
                     return observed
@@ -86,12 +89,13 @@ def verify_portal_card_journal(connection, *, registry, binding, credential_id, 
 
 def verify_desktop_card_journal(connection, *, store, authorize_transport, deadline):
     """Compare the live Desktop outbox without installing a write authority."""
+    from distrikt.app.desktop_outbox import delivery_config
     from .haos_deployment import isolated_owned_login_image
     from .haos_pair_setup import DESKTOP
     from .storage import _private, _safe_ancestors
     from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
 
-    folder = DESKTOP / "card-journal"
+    folder = DESKTOP / "card-journal" / "workspace"
     require(not isolated_owned_login_image() and callable(authorize_transport)
             and store.root == folder)
     _safe_ancestors(folder)
@@ -101,6 +105,7 @@ def verify_desktop_card_journal(connection, *, store, authorize_transport, deadl
     with store.lock, outbox.lock:
         binding = authorize_transport(connection)
         require(type(binding) is Binding and binding.checked().contract_version == V2)
+        slot = read_card_slot(folder.parent, role="desktop", binding=binding)
 
         def authorize():
             require(authorize_transport(connection) == binding)
@@ -110,7 +115,9 @@ def verify_desktop_card_journal(connection, *, store, authorize_transport, deadl
             require(outbox.active is None and not outbox.db.in_transaction)
             state = outbox.verify()
             require((state["installation_id"], state["peer_id"], state["security_epoch_id"],
-                     state["contract_version"]) == binding.identity())
+                     state["contract_version"]) == binding.identity()
+                    and state["stream_id"] == slot["desktop_stream"]
+                    and delivery_config(outbox.db) == (slot["portal_stream"], slot["witness_key_sha256"]))
             return state
 
         negotiate_congregation_card_marker("desktop", connection, local_journal=current,
