@@ -824,6 +824,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
             else:
                 return_button.wait_for()
                 probe.check_used()
+                print("Installed Chromium found the claimed territory after restart.",flush=True)
                 return_button.click()
                 probe.arm(phase="return",post_number=1,reads=2)
                 page.get_by_role("button",name="Confirm return",exact=True).click()
@@ -857,6 +858,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         page.get_by_role("button",name="Verify invitation",exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.",exact=True).wait_for()
         confirm_and_close(page)
+        print("Installed Chromium finished the first sign-in and pre-restart checks.",flush=True)
         registered = key_ids()
         if len(registered) != 1:
             raise ValueError("Expected exactly one registered credential")
@@ -865,6 +867,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         runtime = restart()
         if pair.read_descriptor(runtime) != descriptor:
             raise ValueError("Installed Portal changed service identity across restart")
+        print("Both installed apps restarted with the same pairing and Portal identity.",flush=True)
         english(page)
         page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
         confirm_and_close(page,after_restart=True)
@@ -928,6 +931,8 @@ if __name__ == "__main__":
     except Exception as error:
         # Keep test setup values and subprocess bodies out of the workflow logs.
         import traceback
-        frames = traceback.extract_tb(error.__traceback__)[-5:]
-        where = " ".join(f"{frame.name}:{frame.lineno}" for frame in frames)
+        # Report our own driver call sites, not just the Playwright internals.
+        frames = traceback.extract_tb(error.__traceback__)
+        driver_frames = [frame for frame in frames if frame.filename == __file__]
+        where = " ".join(f"{frame.name}:{frame.lineno}" for frame in driver_frames[-8:])
         raise SystemExit(f"Installed owned startup failed: {type(error).__name__} {where}") from None
