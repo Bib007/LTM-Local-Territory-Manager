@@ -204,7 +204,13 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         publish_group()
         phase = "staff-read-own-roster"
         page.get_by_role("button",name="My group",exact=True).click()
-        page.get_by_text("TEST-HAOS Helene",exact=True).wait_for()
+        # Match the protected group list itself rather than searching the
+        # whole page. Require both exact fictional rows without asserting order.
+        from playwright.sync_api import expect
+        roster=page.locator("#portal-congregation .group-roster-members")
+        expect(roster).to_be_visible()
+        expect(roster.get_by_text("TEST-HAOS Helene",exact=True)).to_be_visible()
+        expect(roster.get_by_text("TEST-HAOS Leder",exact=True)).to_be_visible()
         page.get_by_label("Name",exact=True).fill("TEST-HAOS Forslag")
         page.get_by_label("Short reason",exact=True).fill("Fictional normal HAOS proposal")
         phase = "staff-submit-proposal"
@@ -230,7 +236,10 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
             elif panel.get_by_text("There are no members in this group.",exact=True).count():
                 print("Normal staff roster: empty",flush=True)
             elif panel.locator(".group-roster-members strong").count():
-                print("Normal staff roster: rendered without the expected fictional member",flush=True)
+                roster = panel.locator(".group-roster-members")
+                found = roster.locator("strong").all_text_contents()
+                print(f"Normal staff roster: rows={len(found)}, expected-member={('TEST-HAOS Helene' in found)}, "
+                      f"expected-staff={('TEST-HAOS Leder' in found)}, visible={roster.is_visible()}",flush=True)
             else:
                 print("Normal staff roster: not rendered",flush=True)
         # Only known request categories and statuses, no URL or reply body.
