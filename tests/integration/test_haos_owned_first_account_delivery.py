@@ -170,7 +170,8 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                             inbox, response, receipt, marker = self._normal_card_write(
                                 inbox, root=Path(root), marker=marker, tls=tls, connection=server,
                                 scope=scope, binding=binding, credential=credential, key=key,
-                                request=request, offer=offer, snapshot=snapshot, packed=packed, normal_front=normal_front)
+                                request=request, offer=offer, snapshot=snapshot, packed=packed, normal_front=normal_front,
+                                desktop_link=client, desktop_peers=desktop)
                             store._desktop_outbox._fixture_marker = marker.participant("desktop")
                         else:
                             with marker.desktop_offer(snapshot["state"]):
@@ -229,7 +230,9 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
 
 
     def _normal_card_write(self, inbox, *, root, marker, tls, connection, scope, binding,
-                           credential, key, request, offer, snapshot, packed, normal_front):
+                           credential, key, request, offer, snapshot, packed, normal_front,
+                           desktop_link, desktop_peers):
+        from contextlib import ExitStack
         from time import monotonic
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -238,7 +241,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         from portal.beta_data_version import BetaDataVersion
         from portal.haos_card_provision import _slot_metadata, _write_slot
         from portal.haos_targeted_intake import accept_addressed_card, receive_reviewed_card
-        from scripts.ltm2_fictional_pair_marker import PairMarker
+        from scripts.ltm2_fictional_pair_marker import PairMarker, _negotiate_pointers
 
         deployment = root / "normal-portal"
         deployment.mkdir(mode=0o700)
@@ -260,10 +263,19 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                                                             account_scope=scope, pending_delivery=True)
         client = BetaDataVersion("https://ltm-beta-cards-version.test", "portal", "p"*43, channel="cards")
         normal_marker = PairMarker(client, writer_role="portal")
-        with patch.object(BetaDataVersion, "__call__", lambda _, packet: marker._send(packet)), \
-                patch.object(haos_pair_setup, "PORTAL", deployment), \
-                patch("portal.haos_targeted_intake._negotiate_portal_card_journal", return_value=(normal_marker, 2)):
-            normal_marker.resume_observed_pointers(marker._pair)
+        with ExitStack() as context:
+            context.enter_context(patch.object(BetaDataVersion,"__call__",lambda _,packet:marker._send(packet)))
+            context.enter_context(patch.object(haos_pair_setup,"PORTAL",deployment))
+            if normal_front:
+                from portal.haos_deployment import HAOSDeployment, BETA_ORIGIN
+                from portal.haos_pair_setup import _save
+                HAOSDeployment(binding.desktop_id,"portal",BETA_ORIGIN,client.origin).write_new(deployment)
+                _save(deployment/"beta-card-data-version.json",
+                      _pack({"role":"portal","origin":client.origin,"token":"p"*43}))
+            else:
+                context.enter_context(patch("portal.haos_targeted_intake._negotiate_portal_card_journal",
+                                            return_value=(normal_marker,2)))
+                normal_marker.resume_observed_pointers(marker._pair)
             args = dict(registry=registry,binding=binding,credential_id=credential,tls=tls,
                         connection=connection,witness_key=key,witnessed_card_revision=2,deadline=monotonic()+5)
             if normal_front:
@@ -277,7 +289,35 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                 self.assertNotIn(b"PRIVATE-NOTES",packed)
                 with self.assertRaises(AccessDenied):
                     receive_reviewed_card(request,offer,packed,read_live_scope=lambda:replace(scope,enabled=False),**args)
-                response, receipt = receive_reviewed_card(request,offer,packed,read_live_scope=lambda:scope,**args)
+                from portal.haos_card_delivery_transport import receive_reviewed_card_frames, send_reviewed_card_frames
+                card_channel = BetaDataVersion(client.origin,"desktop","d"*43,channel="cards")
+                comparisons = []
+
+                def authorize():
+                    desktop_peers.authorize_transport(desktop_link,credential)
+                    return binding
+
+                def compare():
+                    comparisons.append(_negotiate_pointers(card_channel,desktop_link,authorize=authorize,
+                        local_journal=lambda:snapshot["state"],deadline=args["deadline"]))
+
+                def lookup(account_id):
+                    self.assertEqual(account_id,scope.account_id)
+                    return scope
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    incoming = pool.submit(receive_reviewed_card_frames,connection,lookup_live_scope=lookup,
+                                           **{k:v for k,v in args.items() if k != "connection"})
+                    try:
+                        response, receipt = send_reviewed_card_frames(desktop_link,offer=offer,snapshot=packed,
+                            request=request,compare_versions=compare,authorize=authorize,deadline=args["deadline"])
+                    except BaseException:
+                        incoming.result(timeout=2)
+                        raise
+                    incoming.result(timeout=2)
+                self.assertEqual(len(comparisons),2)
+                self.assertGreater(comparisons[1]._pair["portal"]["revision"],
+                                   comparisons[0]._pair["portal"]["revision"])
             else:
                 args.update(source=source,desktop_state=snapshot["state"])
                 with self.assertRaises(AccessDenied):
@@ -295,7 +335,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
         # After Portal's write, Desktop must compare the new exact version pair
         # rather than try to apply its receipt on the stale pre-delivery view.
         desktop_marker = PairMarker(marker._send, writer_role="desktop")
-        desktop_marker.resume_observed_pointers(normal_marker._pair)
+        desktop_marker.resume_observed_pointers(comparisons[-1]._pair if normal_front else normal_marker._pair)
         return SimpleNamespace(_db=readback, guard=journal / inbox.guard.name, binding=binding, registry=registry,
                                first=inbox.desktop_stream, second=inbox.portal_stream), response, receipt, desktop_marker
 
