@@ -53,6 +53,32 @@ class TargetedReservationBinding:
                     getattr(self, k) for k in _GRANT))
         return self
 
+    def match_current_scope(self, scope, *, card_pair, witnessed_card_revision):
+        """Check exact recipient against the independently verified live account.
+
+        The trusted adapter must obtain the card revision from the witnessed
+        journal. This is not a revision translation or a grant; it does not
+        replace the operation's own live scope, journal and transport checks.
+        """
+        from .contract_version import V2
+        from .haos_peer_transport import VerifiedDesktopScope
+        from .peer_pairing import Binding
+
+        self.checked()
+        require(type(scope) is VerifiedDesktopScope and scope.enabled is True
+                and scope.invitation is None and type(scope.binding) is Binding
+                and type(card_pair) is Binding and card_pair.contract_version == V2)
+        login_pair = scope.binding.checked()
+        card_pair.checked()
+        require((card_pair.identity()[:3], card_pair.desktop_pin, card_pair.portal_pin)
+                == (login_pair.identity()[:3], login_pair.desktop_pin, login_pair.portal_pin)
+                and card_pair.identity()[:3] == (self.desktop_id, self.installation_id, self.epoch_id)
+                and (scope.installation_id, scope.epoch_id) == (self.installation_id, self.epoch_id)
+                and (scope.account_id, scope.publisher_id, scope.group_id)
+                    == (self.account_id, self.publisher_id, self.group_id)
+                and positive(witnessed_card_revision) == self.authorization_revision)
+        return self
+
 
 def encode_recipient_binding(value):
     require(type(value) is TargetedReservationBinding)

@@ -282,8 +282,8 @@ def verified_owned_targeted_source(raw, offer, inbox, *, account_scope, pending_
     recipient,batch = decode_targeted_offer(offer)
     account = (account_scope.account_id,account_scope.publisher_id,account_scope.group_id,
                first_card_authorization_revision(account_scope.revision))
-    require((recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision) == account
-            and (batch["from_sequence"],batch["to_sequence"]) == (2,4)
+    recipient.match_current_scope(account_scope,card_pair=inbox.binding,witnessed_card_revision=account[3])
+    require((batch["from_sequence"],batch["to_sequence"]) == (2,4)
             and type(snapshot["events"]) is list and len(snapshot["events"]) == 4
             and snapshot["events"][1:] == batch["events"]
             and snapshot["state"]["targeted_tail_sha256"] == sha256(encode_recipient_binding(recipient)).hexdigest())
