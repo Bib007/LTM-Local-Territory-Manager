@@ -10,6 +10,8 @@ bundle=$2
 fresh_profile=${3:-}
 targeted_profile=
 normal=
+normal_desktop_version=2.0.0-beta.2
+normal_portal_version=0.1.7
 if [[ $fresh_profile == --normal-journey ]]; then
   normal=1
   source tests/integration/haos_normal_witness.sh
@@ -78,8 +80,8 @@ if [[ -n $normal ]]; then
   python3 scripts/build_normal_haos_beta1.py --expected-revision "$revision" --portal-bundle "$bundle" \
     --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)" --output "$temp/normal-packages"
   mkdir "$temp/normal-portal" "$temp/normal-desktop"
-  (umask 022; tar -xzf "$temp/normal-packages/LTM-Portal-0.1.6-HAOS.tar.gz" -C "$temp/normal-portal")
-  (umask 022; tar -xzf "$temp/normal-packages/LTM-Desktop-2.0.0-beta.1-HAOS.tar.gz" -C "$temp/normal-desktop")
+  (umask 022; tar -xzf "$temp/normal-packages/LTM-Portal-$normal_portal_version-HAOS.tar.gz" -C "$temp/normal-portal")
+  (umask 022; tar -xzf "$temp/normal-packages/LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" -C "$temp/normal-desktop")
   stage="$temp/normal-portal/$slug"
 else
 stage="$(
@@ -103,7 +105,7 @@ if [[ -n $fresh_profile ]]; then
   jq -e --arg revision "$(git rev-parse HEAD)" '.source_revision == $revision' "$stage_manifest" >/dev/null
 fi
 wanted="$(jq -er .version "$stage/config.json")"
-[[ $wanted == 0.1.6 && $(basename "$stage") == "$slug" ]]
+[[ $wanted == "$([[ -n $normal ]] && echo "$normal_portal_version" || echo 0.1.6)" && $(basename "$stage") == "$slug" ]]
 stage_fresh_desktop() {
   desktop_stage="$(
     umask 022
@@ -583,6 +585,7 @@ fi
 slug=distrikt
 app=local_distrikt_beta
 wanted=2.0.0-beta.1
+[[ -z $normal ]] || wanted=$normal_desktop_version
 if ! wait_for 45 store_offers "$app" 1.16.0-beta.10; then
   echo 'The local Store did not offer the exact historical Desktop build.' >&2
   exit 1
@@ -786,7 +789,7 @@ fi
 ha apps start "$app" || echo 'Supervisor reported that Desktop did not start.'
 desktop_blocked() {
   local candidate line='Private Beta 10 rehearsal refused; no live upgrade is enabled.'
-  [[ -z $normal ]] || line='Private Desktop Beta refused: approved fictional backup is missing.'
+  [[ -z $normal ]] || line='Private Desktop Beta refused: no approved fictional profile. Preserve the old Beta 10 data before preparing the operator import.'
   for candidate in "app_$app" "addon_$app"; do
     if [[ $(docker exec "$name" docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$candidate" 2>/dev/null) == 'exited 1' ]] &&
       docker exec "$name" docker logs "$candidate" 2>&1 | grep -Fx "$line" >/dev/null; then
@@ -806,27 +809,52 @@ fi
 echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
 
 
-# The negative start has already been verified. Re-run the normal start after
-# handing it the verified receipt for a byte-identical fresh fictional copy.
-candidate_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
-[[ $candidate_image =~ ^sha256:[0-9a-f]{64}$ ]]
-prepare_variant=--prepare
-if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
-  prepare_variant=--prepare-existing
-
-fi
+# Normal builds exercise the owner-facing import, not the rehearsal receipt.
 revision="$(git rev-parse HEAD)"
-# The exact candidate defaults to UID 10002. Only this offline evidence
-# helper runs as root; the Supervisor starts the unchanged non-root app.
-docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
-  --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
-  --security-opt no-new-privileges --entrypoint python3 \
-  --mount "type=bind,src=$rollback_dir,dst=/rehearsal,readonly" \
-  --mount "type=bind,src=$desktop_volume,dst=/fixture-data" "$candidate_image" \
-  -B /rehearsal/rehearse.py "$prepare_variant" /rehearsal /fixture-data "$revision"
-[[ $(desktop_digest) == "$desktop_before" ]]
-if [[ -z $normal && $fresh_profile != --existing-desktop ]]; then
-  [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+if [[ -n $normal ]]; then
+  backup_sha="$(docker exec "$name" sh -ec '
+    set -eu
+    umask 077
+    test ! -e "$1/operator-beta10-records.zip"
+    test ! -e "$1/fictional-beta10-proof.json"
+    cp -- "$2/app-backup.zip" "$1/operator-beta10-records.zip"
+    chmod 600 "$1/operator-beta10-records.zip"
+    sha256sum "$1/operator-beta10-records.zip" | cut -d " " -f 1
+  ' sh "$desktop_volume" "$rollback_dir")"
+  [[ $backup_sha =~ ^[a-f0-9]{64}$ ]]
+  opts="$(jq -cn --arg hash "$backup_sha" '{options:{password:"ci-fictional-beta10-only",
+    access_host:"homeassistant.local", drift_status:false, congregation_peer_transport:true,
+    private_pc_browser:false, operator_fictional_beta10_import:true, operator_beta10_record_sha256:$hash}}')"
+  timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
+      test -n "$SUPERVISOR_TOKEN"
+      wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
+        --header "Content-Type: application/json" \
+        --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
+    ' sh "$opts" | jq -e '.result == "ok"' >/dev/null
+  [[ $(desktop_digest) == "$desktop_before" ]]
+else
+  # The negative start has already been verified. Re-run the normal start after
+  # handing it the verified receipt for a byte-identical fresh fictional copy.
+  candidate_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
+  [[ $candidate_image =~ ^sha256:[0-9a-f]{64}$ ]]
+  prepare_variant=--prepare
+  if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
+    prepare_variant=--prepare-existing
+
+  fi
+  revision="$(git rev-parse HEAD)"
+  # The exact candidate defaults to UID 10002. Only this offline evidence
+  # helper runs as root; the Supervisor starts the unchanged non-root app.
+  docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
+    --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
+    --security-opt no-new-privileges --entrypoint python3 \
+    --mount "type=bind,src=$rollback_dir,dst=/rehearsal,readonly" \
+    --mount "type=bind,src=$desktop_volume,dst=/fixture-data" "$candidate_image" \
+    -B /rehearsal/rehearse.py "$prepare_variant" /rehearsal /fixture-data "$revision"
+  [[ $(desktop_digest) == "$desktop_before" ]]
+  if [[ -z $normal && $fresh_profile != --existing-desktop ]]; then
+    [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+  fi
 fi
 ha apps start "$app"
 if ! wait_for 35 desktop_running; then
@@ -849,8 +877,9 @@ import json
 from urllib.request import urlopen
 with urlopen("http://127.0.0.1:8788/api/ping", timeout=2) as reply:
     info = json.load(reply)
-    assert info["app"] == "Distrikt" and info["version"] == "2.0.0-beta.1"
-' 2>/dev/null
+    import sys
+    assert info["app"] == "Distrikt" and info["version"] == sys.argv[1]
+' "$wanted" 2>/dev/null
 }
 if ! wait_for 25 desktop_ping; then
   echo 'The upgraded Desktop did not respond on its own loopback interface.' >&2
@@ -859,12 +888,14 @@ if ! wait_for 25 desktop_ping; then
 fi
 require_app_state "$wanted"
 if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
+  login_profile=distrikt-beta
+  [[ -z $normal ]] || login_profile=ltm-operator-beta10/workspace
   kept_access() {
-    docker exec "$name" cmp -s "$desktop_volume/distrikt-beta/access.json" "$rollback_dir/cold/access.json" || return 1
+    docker exec "$name" cmp -s "$desktop_volume/$login_profile/access.json" "$rollback_dir/cold/access.json" || return 1
     docker exec "$name" docker exec --user 10002:10002 --env PYTHONPATH=/opt/distrikt/app "$nested_app" python3 -c "
 from pathlib import Path
 from access import Access
-if not Access(Path('/data/distrikt-beta')).verify('ci-fictional-beta10-only'):
+if not Access(Path('/data/$login_profile')).verify('ci-fictional-beta10-only'):
     raise SystemExit(1)
 "
   }
@@ -872,6 +903,15 @@ if not Access(Path('/data/distrikt-beta')).verify('ci-fictional-beta10-only'):
     docker exec "$name" stat -c '%d:%i' "$desktop_volume/distrikt-beta"
   }
   desktop_existing_receipt() {
+    if [[ -n $normal ]]; then
+      docker exec "$name" sh -ec '
+        test -s "$1/ltm-operator-beta10/operator-import.json"
+        test ! -e "$1/fictional-beta10-proof.json"
+        test ! -e "$1/ltm-deployment/paired-existing-profile.json"
+      ' sh "$desktop_volume"
+      [[ $(desktop_digest) == "$desktop_before" ]]
+      return
+    fi
     docker exec "$name" sh -ec '
       test -s "$1/ltm-deployment/paired-existing-profile.json"
       test -s "$1/distrikt-beta/.ltm-beta1-fictional-profile"
@@ -896,11 +936,12 @@ if not Access(Path('/data/distrikt-beta')).verify('ci-fictional-beta10-only'):
     ha apps restart "$portal_id"
     app=$portal_id
     require_portal_home
-    require_app_state 0.1.6
+    require_app_state "$normal_portal_version"
     PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
        "$name" "$revision" "$temp/normal-witness"
+    desktop_existing_receipt
     # Record the exact successfully rehearsed normal archives, no publication.
-    (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.1-HAOS.tar.gz LTM-Portal-0.1.6-HAOS.tar.gz)
+    (cd "$temp/normal-packages" && sha256sum "LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" "LTM-Portal-$normal_portal_version-HAOS.tar.gz")
     exit 0
   fi
   ha apps restart "$app"

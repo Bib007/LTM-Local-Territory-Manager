@@ -1,5 +1,7 @@
 {
   "files": {
+    "ltm_portal_fixture_preview/CHANGELOG.md": "packaging/haos-beta1/portal-runtime/CHANGELOG.md",
+    "ltm_portal_fixture_preview/DOCS.md": "packaging/haos-beta1/portal-runtime/DOCS.md",
     "ltm_portal_fixture_preview/Dockerfile": "packaging/haos-beta1/portal-runtime/Dockerfile",
     "ltm_portal_fixture_preview/config.json": "packaging/haos-beta1/portal-runtime/config.json",
     "ltm_portal_fixture_preview/distrikt/app/access.py": "distrikt/app/access.py",
@@ -236,6 +238,8 @@
     "ltm_portal_fixture_preview/distrikt/app/workflow_store.py": "distrikt/app/workflow_store.py",
     "ltm_portal_fixture_preview/distrikt/app/workspace.css": "distrikt/app/workspace.css",
     "ltm_portal_fixture_preview/distrikt/app/workspace.js": "distrikt/app/workspace.js",
+    "ltm_portal_fixture_preview/icon.png": "distrikt/icon.png",
+    "ltm_portal_fixture_preview/logo.png": "packaging/haos-beta1/portal-runtime/logo.png",
     "ltm_portal_fixture_preview/portal/__init__.py": "portal/__init__.py",
     "ltm_portal_fixture_preview/portal/__main__.py": "portal/__main__.py",
     "ltm_portal_fixture_preview/portal/access_policy.py": "portal/access_policy.py",

@@ -1,5 +1,6 @@
 {
   "files": {
+    "distrikt/CHANGELOG.md": "packaging/haos-beta1/desktop-runtime/CHANGELOG.md",
     "distrikt/Dockerfile": "packaging/haos-beta1/desktop-runtime/Dockerfile",
     "distrikt/app/access.py": "distrikt/app/access.py",
     "distrikt/app/activity-view.js": "distrikt/app/activity-view.js",
@@ -240,6 +241,7 @@
     "distrikt/icon.png": "distrikt/icon.png",
     "distrikt/logo.png": "distrikt/logo.png",
     "distrikt/normal_private_beta.py": "packaging/haos-beta1/desktop-runtime/normal_private_beta.py",
+    "distrikt/operator_legacy_import.py": "packaging/haos-beta1/desktop-runtime/operator_legacy_import.py",
     "distrikt/paired_runtime.py": "scripts/haos_beta10_upgrade/upgrade_entry.py",
     "distrikt/portal/__init__.py": "portal/__init__.py",
     "distrikt/portal/__main__.py": "portal/__main__.py",

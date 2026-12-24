@@ -11,7 +11,7 @@ from haos_supervisor_owned_startup import (
 from haos_supervisor_portal_passkey import HOST, REQUEST
 
 _START = "/config/ltm-deployment/paired-origin"
-_VERSIONS = {DESK: "2.0.0-beta.1", PORT: "0.1.6"}
+_VERSIONS = {DESK: "2.0.0-beta.2", PORT: "0.1.7"}
 from haos_normal_browser_journey import _GET
 _ORIGIN = """
 import errno, os, re, socket, stat
