@@ -810,7 +810,7 @@ if ! wait_for 25 desktop_blocked; then
 fi
 [[ $(desktop_mount) == "$desktop_volume" ]]
 [[ $(desktop_digest) == "$desktop_before" ]]
-echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verified rollback proof and prior fictional profile bytes were unchanged.'
+echo "Supervisor updated Desktop to $wanted; launch refused without verified rollback proof and prior fictional profile bytes were unchanged."
 
 
 # Normal builds exercise the owner-facing import, not the rehearsal receipt.
@@ -942,7 +942,7 @@ if not Access(Path('/data/$login_profile')).verify('ci-fictional-beta10-only'):
     require_portal_home
     require_app_state "$normal_portal_version"
     PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
-       "$name" "$revision" "$temp/normal-witness"
+       "$name" "$revision" "$temp/normal-witness" "$backup_sha"
     desktop_existing_receipt
     # Record the exact successfully rehearsed normal archives, no publication.
     (cd "$temp/normal-packages" && sha256sum "LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" "LTM-Portal-$normal_portal_version-HAOS.tar.gz")

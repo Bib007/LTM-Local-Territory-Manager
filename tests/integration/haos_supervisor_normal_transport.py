@@ -72,9 +72,12 @@ assert all(not os.path.lexists(root/name) for name in (
 class NormalInstalledTransport(InstalledOwnedPair):
     """Reuse the nested-host fence; never use its fixture runtime discovery."""
 
-    def __init__(self, outer, *, expected_revision):
+    def __init__(self, outer, *, expected_revision, operator_backup_sha256):
         if not re.fullmatch(r"[a-f0-9]{40}", expected_revision):
             raise ValueError("An exact candidate revision is required")
+        if not re.fullmatch(r"[a-f0-9]{64}", operator_backup_sha256):
+            raise ValueError("The exact disposable operator backup checksum is required")
+        self.operator_backup_sha256 = operator_backup_sha256
         self.expected_revision = expected_revision
         self.checkpoint = 'verify-installed-apps'
         super().__init__(outer)
@@ -227,7 +230,9 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         desktop = dict(shared, peer_fingerprint=pins[PORT], version_token=account_tokens[DESK],
                        card_version_token=card_tokens[DESK], directory_version_token=directory_tokens[DESK],
                        access_host="homeassistant.local",
-                       password="ci-fictional-beta10-only", private_pc_browser=False, drift_status=False)
+                       password="ci-fictional-beta10-only", private_pc_browser=False, drift_status=False,
+                       operator_fictional_beta10_import=True,
+                       operator_beta10_record_sha256=self.operator_backup_sha256)
         self.options(PORT,portal)
         self.restart(PORT)
         self.checkpoint = 'portal-pairing-listener'
@@ -720,10 +725,11 @@ def main():
     import sys
     from playwright.sync_api import sync_playwright
 
-    if len(sys.argv) != 4:
+    if len(sys.argv) != 5:
         raise SystemExit(64)
-    outer, revision, work = sys.argv[1:]
-    transport = NormalInstalledTransport(outer,expected_revision=revision)
+    outer, revision, work, operator_backup_sha256 = sys.argv[1:]
+    transport = NormalInstalledTransport(outer,expected_revision=revision,
+                                         operator_backup_sha256=operator_backup_sha256)
     folder = Path(work)
     if (folder.name != "normal-witness" or not folder.is_absolute()
             or folder.is_symlink() or folder.stat().st_mode & 0o077):
