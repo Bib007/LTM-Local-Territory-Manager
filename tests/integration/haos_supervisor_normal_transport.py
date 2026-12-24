@@ -672,6 +672,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             if card_number != number:
                 raise ValueError("Wrong receipt card")
             until = monotonic()+20
+            sleep(4)  # Keep the observation process out of the first receipt commit window.
             while monotonic()<until:
                 result = transport.command(DESK,"python3","-m","portal.haos_setup","card-return-receipt",
                                            "--card-number",number,check=False)
@@ -679,7 +680,18 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                     value = json.loads(result.stdout)
                     if value == {"card":number,"receipts":1,"completions":1}:
                         return value
-                sleep(.25)  # Only read again. Never repeat claim, return or receipt import.
+                sleep(1)  # Only read again. Never repeat claim, return or receipt import.
+            desktop=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
+            reports=re.findall(rb"(?m)^LTM-RETURN-CHECKPOINT desktop"
+                rb"(?: (?:haos_|desktop_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$",
+                desktop.stdout+b"\n"+desktop.stderr)
+            # The normal card listener can report its own bounded return phase.
+            portal=transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
+            reports+=re.findall(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT portal (?:version-marker|receive-and-recheck)"
+                rb"(?: (?:haos_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$",
+                portal.stdout+b"\n"+portal.stderr)
+            for report in reports[-2:]:
+                print(report.decode("ascii"),flush=True)
             raise ValueError("Desktop did not confirm the original normal return")
 
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,

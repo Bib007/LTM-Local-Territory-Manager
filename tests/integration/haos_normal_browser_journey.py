@@ -249,8 +249,10 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
             outcome.wait_for()
             if page.locator("[data-available-list]").get_by_text(f"Territory {card_number}",exact=False).count():
                 raise ValueError("A different authenticated account saw the reserved card")
-
-        yield check_other_account
+            # This account is no longer needed; leave no subscriber or
+            # second account session active during the restart and return.
+            page.close()
+            context.clear_cookies()
     except Exception as error:
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         if phase == "staff-read-own-roster":
@@ -270,6 +272,9 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         print("Normal staff browser exchanges: " +
               ", ".join(f"{route}={status}" for route,status in exchanges),flush=True)
         raise RuntimeError(f"Normal installed staff journey did not complete: {type(error).__name__}") from None
+    else:
+        yield check_other_account
     finally:
-        page.close()
+        if not page.is_closed():
+            page.close()
         context.clear_cookies()
