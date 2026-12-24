@@ -1,0 +1,285 @@
+"""One real signed D66 exchange, committed receipt, and reopening of both stores."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from hashlib import sha256
+import os
+from pathlib import Path
+from ssl import PEM_cert_to_DER_cert
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+from distrikt.app.assignment_sync import (accept_synthetic_ack, capture_synthetic_snapshot,
+    prepare_synthetic_exchange, prepare_targeted_synthetic_exchange, read_targeted_synthetic_offer)
+from distrikt.app.desktop_outbox import delivery_high
+from haos_card_offer import CardOfferCandidate
+from portal.assignment_inbox import SyntheticInbox, _read_guard
+from portal.card_assignments import _pack
+from portal.haos_peer_transport import VerifiedDesktopScope
+from portal.haos_version_gate import VersionPointer
+from portal.peer_deadlines import DeadlineBook
+from portal.peer_pairing import Binding, PairingRegistry, sign_local_proof
+from distrikt.app.peer_binding import sign_pairing_proof
+from scripts.ltm2_fictional_a05_exchange import (capture_first_owned_account, first_owned_account_request,
+    owned_targeted_request, receive_exchange, send_exchange,
+    verified_first_owned_account_source, verified_owned_targeted_source)
+from portal.targeted_card_delivery import verified_reservation_recipient
+from scripts.ltm2_fictional_desktop_store import open_fixture
+from scripts.ltm2_fictional_pair_marker import open_pair_marker
+from scripts.ltm2_owned_card_fixture import (initialize_owned_card_account, pair_portal_card_store,
+    prepare_desktop_card_store, prepare_portal_card_store, seal_portal_card_store,
+    stage_owned_role_capsule)
+from scripts.ltm2_v2_fictional_certificates import disposable_certificates
+from scripts.ltm2_v2_fictional_pair import paired_fixture_link
+
+
+@unittest.skipUnless(os.environ.get("LTM_G41_WORKERD") == "1", "requires the separate workerd witness")
+class OwnedFirstAccountDeliveryTests(unittest.TestCase):
+    def test_receive_and_adopt_the_durable_account_and_reserved_card_receipts(self):
+        self._exercise(use_private_wiring=False)
+
+    def test_private_modes_use_the_same_durable_receipts(self):
+        self._exercise(use_private_wiring=True)
+
+    def _exercise(self, *, use_private_wiring):
+        desk, portal, epoch, account, publisher, group, first, second = (str(uuid4()) for _ in range(8))
+        with disposable_certificates() as cert, TemporaryDirectory(prefix="ltm-haos-owned-card-") as root, \
+                TemporaryDirectory(prefix="ltm-portal-b08-",dir="/tmp") as work, TemporaryDirectory() as witness:
+            def der(name):
+                return PEM_cert_to_DER_cert(cert[name].read_text(encoding="ascii"))
+
+            dc,pc = der("desktop_cert"),der("portal_cert")
+            login_binding = Binding(desk,portal,epoch,sha256(dc).hexdigest(),sha256(pc).hexdigest(),"1.0.0")
+            scope = VerifiedDesktopScope(account,publisher,group,1,True,portal,epoch,
+                                        VersionPointer("desktop",1,"c"*64),binding=login_binding)
+
+            def desktop_sign(challenge,code,binding):
+                return sign_pairing_proof(key_file=cert["desktop_key"],challenge_id=challenge,
+                    code=code,desktop_id=binding.desktop_id,portal_id=binding.portal_id,
+                    epoch_id=binding.epoch_id,desktop_pin=binding.desktop_pin,portal_pin=binding.portal_pin,
+                    contract_version=binding.contract_version)
+
+            portal_seed = prepare_portal_card_store(Path(root)/"portal",scope=scope)
+            registry,binding,credential = pair_portal_card_store(portal_seed,scope=scope,
+                desktop_certificate=dc,portal_certificate=pc,sign_desktop=desktop_sign,
+                sign_portal=lambda c,v,b:sign_local_proof(cert["portal_key"],c,v,b))
+            initialize_owned_card_account(portal_seed,registry=registry,binding=binding,credential=credential,
+                                          scope=scope,read_current_scope=lambda:scope)
+            key = os.urandom(32)
+            local = Path(root)/"portal-peer"
+            local.mkdir(mode=0o700)
+            for name,source in (("app.pem","portal_cert"),("app.key","portal_key"),("ca.pem","peer_ca")):
+                with (local/name).open("xb") as file:
+                    (local/name).chmod(0o600)
+                    file.write(cert[source].read_bytes())
+            capsule = stage_owned_role_capsule(Path(root)/"portal-capsule",role="portal",local_peer=local,
+                scope=scope,credential=credential,streams=(first,second),receipt_key=key,
+                marker_token="T"*43,portal_admin_public=registry.admin.public_bytes_raw())
+            sealed = Path(root)/"portal-journal"
+            guard = seal_portal_card_store(portal_seed,sealed,scope=scope,registry=registry,binding=binding,
+                credential=credential,streams=(first,second),receipt_key=key,capsule=capsule)
+            for name in (portal_seed.name,".d21-guard.json"):
+                with (Path(work)/name).open("xb") as file:
+                    (Path(work)/name).chmod(0o600)
+                    file.write((sealed/name).read_bytes())
+            path = Path(work)/portal_seed.name
+            registry = PairingRegistry(path,admin_public_key=registry.admin,deadlines=DeadlineBook())
+            workspace = Path(root)/"workspace"
+            _,card,_ = prepare_desktop_card_store(workspace,scope=scope,streams=(first,second),receipt_key=key)
+            material = {k:cert[k] for k in ("peer_ca","desktop_cert","desktop_key","portal_cert","portal_key")}
+            with paired_fixture_link(binding,credential,**material) as (desktop,tls,client,server), \
+                    open_pair_marker(witness,independent_of=(root,work)) as marker:
+                scoped = {}
+
+                def trusted_recipient(source,*_):
+                    if source is scoped.get("source"):
+                        return scoped.get("recipient")
+
+                inbox = SyntheticInbox(path,registry,binding,credential,first,second,witness_key=key,
+                    tls=tls,fixture_marker=marker.participant("portal"),trusted_recipient=trusted_recipient)
+                self.assertEqual(_read_guard(inbox.guard),guard)
+                with closing(open_fixture(workspace,contract_version="2.0.0")) as store:
+                    marker.provision(store._desktop_outbox.verify(),_read_guard(inbox.guard))
+                    store._desktop_outbox._fixture_marker = marker.participant("desktop")
+                    from scripts.ltm2_haos_desktop_sync import _stage_owned_card_mutation
+
+                    local_person, = store.db.execute("SELECT local_publisher_id FROM d20_accounts").fetchone()
+                    _stage_owned_card_mutation(store,scope,card=card,person=local_person,targeted=False)
+                    start_state = store._desktop_outbox.verify()
+                    if use_private_wiring:
+                        self._wire_stage(store,inbox,scope,scoped,marker,desktop,client,server,
+                                         credential,key,targeted=False)
+                        _stage_owned_card_mutation(store,scope,card=card,person=local_person,targeted=True)
+                        self._wire_stage(store,inbox,scope,scoped,marker,desktop,client,server,
+                                         credential,key,targeted=True)
+                        saved = self._wire_return(store,inbox,scope,scoped,marker,desktop,client,server,
+                                                  credential,key,card)
+                    else:
+                        proof = capture_first_owned_account(store,desktop,client,credential,account_scope=scope)
+                        request = first_owned_account_request(proof,account_scope=scope,binding=binding,portal_stream=second)
+                        prepared = prepare_synthetic_exchange(store,desktop,client,credential,request,witness_key=key)
+                        with marker.desktop_offer(start_state):
+                            source,event = verified_first_owned_account_source(proof,inbox,account_scope=scope)
+                            with ThreadPoolExecutor(max_workers=1) as workpool:
+                                received = workpool.submit(receive_exchange,server,inbox,source=source,
+                                    authority=b"localhost",first_owned_account=event)
+                                try:
+                                    response = send_exchange(client,request,authority=b"localhost")
+                                except TimeoutError:
+                                    received.result(timeout=1)
+                                    raise
+                                self.assertEqual(received.result(timeout=6),(request,response))
+                            receipt = inbox.committed_receipt(request,response,connection=server)
+                        accept_synthetic_ack(prepared,response,receipt)
+                        self.assertEqual(delivery_high(store.db),1)
+                        self.assertTrue(inbox.verify_committed_account_scope(_pack(event),stream_id=first,
+                            watermark=1,delivery_commit=receipt["proof"]["ack"]["commit_id"],connection=server))
+                        expected = CardOfferCandidate(card,account,publisher,group,store.revision)
+                        with store.transaction():
+                            store._desktop_outbox.stage_targeted_assignment(store,expected,expected_revision=1,
+                                paper_removed=True,authorization_revision=2)
+                        offer = read_targeted_synthetic_offer(store,desktop,client,credential)
+                        snapshot = capture_synthetic_snapshot(store,desktop,client,credential,targeted=offer,
+                            owned_card_profile=True,pending_owned_card=True)
+                        packed = _pack(snapshot)
+                        request = owned_targeted_request(offer,binding=binding,portal_stream=second,snapshot=snapshot)
+                        prepared = prepare_targeted_synthetic_exchange(store,desktop,client,credential,
+                            request,offer,witness_key=key)
+                        with marker.desktop_offer(snapshot["state"]):
+                            source,target,grant,authority = verified_owned_targeted_source(
+                                packed,offer,inbox,account_scope=scope,pending_delivery=True)
+                            self.assertTrue(inbox.verify_committed_account_scope(_pack(authority),stream_id=first,
+                                watermark=1,delivery_commit=snapshot["directory_delivery_commit"],connection=server))
+                            scoped.update(source=source,recipient=verified_reservation_recipient(target,grant=grant,
+                                desktop_id=desk,installation_id=portal,epoch_id=epoch,freshness=source.freshness))
+                            with ThreadPoolExecutor(max_workers=1) as workpool:
+                                received = workpool.submit(receive_exchange,server,inbox,source=source,
+                                    authority=b"localhost",targeted_offer=offer)
+                                try:
+                                    response = send_exchange(client,request,authority=b"localhost")
+                                except TimeoutError:
+                                    received.result(timeout=1)
+                                    raise
+                                self.assertEqual(received.result(timeout=6),(request,response))
+                            receipt = inbox.committed_targeted_receipt(request,response,offer,connection=server)
+                            scoped.clear()
+                        accept_synthetic_ack(prepared,response,receipt)
+                        self.assertEqual(delivery_high(store.db),4)
+                with closing(open_fixture(workspace,contract_version="2.0.0",
+                                          fixture_marker=marker.participant("desktop"))) as reopened:
+                    self.assertEqual(delivery_high(reopened.db),4)
+                    if use_private_wiring:
+                        from scripts.ltm2_haos_desktop_sync import _verified_local_return
+
+                        self.assertEqual(_verified_local_return(reopened,card,scope),saved)
+                with inbox._db() as db:
+                    self.assertEqual(db.execute("SELECT account_id,publisher_id,auth_revision,enabled FROM accounts")
+                                     .fetchall(),[(account,publisher,2,1)])
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM b12_credentials").fetchone()[0],0)
+                    self.assertEqual(_read_guard(inbox.guard)["state"]["watermark"],4)
+                    self.assertEqual(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
+                        FROM c64_reservation_recipients""").fetchall(),[(account,publisher,group,2)])
+
+
+    def _wire_stage(self, store, inbox, account, scoped, marker, desktop, client, server,
+                    credential, key, *, targeted):
+        # The local harness supplies only network placement and its already
+        # negotiated independent marker. Both peers still run the real wire,
+        # exact request/receipt validation and deterministic journal writes.
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scripts import ltm2_haos_desktop_sync as tx, ltm2_haos_paired_receiver as rx
+        from scripts import ltm2_haos_peer_bridge as bridge
+
+        def run():
+            self.assertEqual(server.recv(1),b"T" if targeted else b"U")
+            def lookup(account_id):
+                self.assertEqual(account_id,account.account_id)
+                return account
+            rx._owned_delivery(inbox,server,scoped,targeted=targeted,read_current_scope=lookup)
+
+        with (patch.dict(os.environ,{"LTM_PRIVATE_PAIR_CANDIDATE":"1"}),
+              patch("portal.haos_deployment.isolated_owned_login_image",return_value=True),
+              patch.object(tx.BetaDataVersion,"from_haos_file",
+                           return_value=SimpleNamespace(origin="https://ltm-beta-cards-version.test")),
+              patch.object(inbox,"_haos_fictional_slot",True),
+              patch.object(bridge,"_HAOS_OWNED_CARD_DESKTOP",store.root),
+              patch.object(bridge,"_metadata",return_value=(inbox.binding,credential)),
+              patch.object(tx,"desktop_app_tls",return_value=nullcontext((desktop,client,credential))),
+              patch.object(tx,"_desktop_marker_round",return_value=marker),
+              patch.object(rx,"_portal_marker_round",return_value=marker),
+              ThreadPoolExecutor(max_workers=1) as work):
+            receiver = work.submit(run)
+            try:
+                tx.deliver_owned_card_stage(store,capsule=Path("/fixture"),receipt_key=key,
+                                            read_current_scope=lambda:account,targeted=targeted)
+            except TimeoutError:
+                receiver.result(timeout=1)
+                raise
+            receiver.result(timeout=6)
+        self.assertEqual(delivery_high(store.db),4 if targeted else 1)
+        self.assertEqual(scoped,{})
+
+    def _wire_return(self, store, inbox, account, scoped, marker, desktop, client, server, credential, key, card):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from portal.access_policy import Session
+        from portal.paired_beta_local_action import PairedBetaLocalAction
+        from distrikt.app.assignment_sync import read_acknowledged_owned_card_fixture
+        from scripts import ltm2_haos_desktop_sync as tx, ltm2_haos_paired_receiver as rx
+        from scripts import ltm2_haos_peer_bridge as bridge
+
+        offer = read_acknowledged_owned_card_fixture(store,desktop,client,credential)
+        snapshot = capture_synthetic_snapshot(store,desktop,client,credential,targeted=offer,owned_card_profile=True)
+        session = Session(account.account_id,account.publisher_id,account.installation_id,account.epoch_id,2,"authenticated")
+        with (patch.dict(os.environ,{"LTM_PRIVATE_PAIR_CANDIDATE":"1"}),
+              patch("portal.haos_deployment.isolated_owned_cards_image",return_value=True),
+              patch("portal.haos_deployment.isolated_owned_login_image",return_value=True),
+              patch.object(inbox,"_haos_fictional_slot",True),
+              patch.object(bridge,"_HAOS_OWNED_CARD_DESKTOP",store.root),
+              patch.object(bridge,"_metadata",return_value=(inbox.binding,credential)),
+              patch.object(bridge,"desktop_app_tls",return_value=nullcontext((desktop,client,credential))),
+              patch.object(bridge,"_desktop_marker_round",return_value=marker),
+              patch.object(rx,"_portal_marker_round",return_value=marker)):
+            for operation in ("claim","return"):
+                source,target,grant,_ = verified_owned_targeted_source(_pack(snapshot),offer,inbox,account_scope=account)
+                with marker.desktop_offer(source.snapshot["state"]):
+                    scoped.update(source=source,recipient=verified_reservation_recipient(target,grant=grant,
+                        desktop_id=inbox.binding.desktop_id,installation_id=inbox.binding.portal_id,
+                        epoch_id=inbox.binding.epoch_id,freshness=source.freshness))
+                    data = {k:getattr(target,k) for k in ("card_id","card_revision","projection_revision","generation")}
+                    data["idempotency_key"] = str(uuid4())
+                    if operation == "return":
+                        data.update({k:result[k] for k in ("loan_id","loan_revision","cycle_revision")})
+                        data.update(auth_revision=1,complete=False)
+                    wire = _pack(data)
+                    original = SimpleNamespace(operation="cards.claim" if operation == "claim" else "loans.return",
+                        body=wire,request_id=str(uuid4()),operation_id=str(uuid4()),payload_sha256=sha256(wire).hexdigest(),
+                        auth_revision=1)
+                    action = PairedBetaLocalAction(original,session,inbox.binding.identity()[:3],inbox.portal_stream,
+                        int(source.check().timestamp()),source.check,owned_login_revision=1)
+                    result = inbox.owned_card_action(operation,connection=server,source=source,session=session,
+                                                    evidence=action,group=account.group_id)
+                    scoped.clear()
+            self.assertTrue(result["closed"])
+
+            def run():
+                self.assertEqual(server.recv(1),b"R")
+                rx._owned_return(inbox,server,scoped,read_current_scope=lambda user:account if user == account.account_id else None)
+
+            with ThreadPoolExecutor(max_workers=1) as work:
+                receiver = work.submit(run)
+                try:
+                    receipt = bridge.desktop_return_poll(store.root,marker=None,receipt_key=key,
+                        give_offer=None,read_receipt=None,channel=True,negotiated_version=True,owned_store=store,
+                        targeted=True,owned_card_profile=True)
+                except (TimeoutError, PermissionError):
+                    if receiver.done():
+                        receiver.result()
+                    raise
+                receiver.result(timeout=6)
+        saved = tx._verified_local_return(store,card,account)
+        self.assertEqual((receipt["contiguous_sequence"],receipt["commit_id"]),(2,saved["commit_id"]))
+        return saved

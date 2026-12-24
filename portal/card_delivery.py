@@ -449,6 +449,16 @@ class ProtectedCardDelivery(Reservations):
         uuid(evidence.request_id)
         uuid(evidence.operation_id)
         binding, data, complete = self._return_body(evidence.body)
+        if type(evidence) is PairedBetaLocalAction and evidence.owned_login_revision is not None:
+            from .haos_deployment import isolated_owned_cards_image
+            from .haos_owned_card_revision import first_card_authorization_revision
+
+            login_revision = evidence.owned_login_revision
+            require(isolated_owned_cards_image() and not complete
+                    and binding["auth_revision"] == evidence.original.auth_revision == login_revision
+                    and session.auth_revision == first_card_authorization_revision(login_revision))
+            # The signed B62 body and its digest remain unchanged for receipts.
+            binding = dict(binding,auth_revision=session.auth_revision)
         require(binding["auth_revision"] == session.auth_revision and binding["generation"] is not None)
         return binding, data, complete
 

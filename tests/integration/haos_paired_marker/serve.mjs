@@ -5,7 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import gateway from "./beta-witness.mjs";
 import { initialize, markerOperation } from "./marker.mjs";
 
-const host = "ltm-beta-version.test", origin = `https://${host}`;
+const host = process.env.LTM_ISOLATED_HAOS_WITNESS_HOST ?? "ltm-beta-version.test";
+if (!["ltm-beta-version.test","ltm-beta-cards-version.test"].includes(host))
+  throw new Error("Unrecognized isolated witness hostname");
+const origin = `https://${host}`;
 const format = /^[0-9a-f]{64}$/;
 if (process.env.LTM_ISOLATED_HAOS_WITNESS !== "1" || process.argv.length !== 2)
   throw new Error("Isolated Supervisor witness only");
@@ -83,7 +86,9 @@ async function provisionOnce() {
 }
 
 try {
-  await provisionOnce();
+  const mode = process.env.LTM_ISOLATED_HAOS_WITNESS_MODE ?? "prepared";
+  if (mode === "prepared") await provisionOnce();
+  else if (mode !== "operator") throw new Error("Unrecognized isolated witness mode");
   const server = createServer({
     key: await input("witness.key"),
     cert: await input("witness.crt"),

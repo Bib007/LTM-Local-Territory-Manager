@@ -74,8 +74,10 @@ class Server(ThreadingHTTPServer):
         self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
+        self.haos_invitation_at_startup=None
         self.haos_publisher_preview=None
         self.haos_publisher_confirm=None
+        self.haos_publisher_access=None
         self.fictional_haos_sync=fictional_haos_sync  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
@@ -156,6 +158,8 @@ class Server(ThreadingHTTPServer):
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
                     scoped['desk_cover']=cover_view(self.store,self.accounts,user)
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
+                    if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
+                        scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
                     if (self.store._desktop_outbox is not None
                             and not user['desk_only'] and required <= user['permissions']):
                         statuses=self.store._desktop_outbox.targeted_delivery_status()
@@ -509,6 +513,17 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_confirm(self.profile_token(), data))
+            if self.path=='/api/portal/publisher-access':
+                if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
+                    raise PermissionError()
+                return self.send(self.server.haos_publisher_access(self.profile_token(), data))
+            if self.path=='/api/portal/fixture-owned-card-scope':
+                isolated_scope=getattr(self.server,'isolated_owned_card_scope',None)
+                if isolated_scope is None or self.client_address[0]!='127.0.0.1':
+                    return self.send({'error':'Den fiktive prøve er ikke aktiv.'},status=404)
+                if not self.server.profiles.enabled or not self.profile_user or self.profile_user.get('desk_only'):
+                    raise PermissionError()
+                return self.send(isolated_scope(self.profile_token(),data))
             if self.path=='/api/portal/fixture-proposal-decision':
                 decisions=getattr(self.server,'fixture_proposal_decisions',None)
                 if decisions is None or self.client_address[0]!='127.0.0.1':

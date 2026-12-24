@@ -126,12 +126,226 @@ def capture_first_offer(store, peer_store, connection, credential_id, *, beta_re
     return raw
 
 
+def capture_first_targeted_source(store, peer_store, connection, credential_id, offer, *, receipt_key):
+    """Export a synthetic journal prefix with the marker's exact recipient digest."""
+    from portal.haos_targeted_reservation import decode_targeted_offer, encode_recipient_binding
+
+    recipient, batch = decode_targeted_offer(offer)
+    snapshot = capture_synthetic_snapshot(store,peer_store,connection,credential_id,targeted=offer)
+    require(not any(snapshot[key] for key in ("inbound","ib_decisions","ib_updates","directory_admin"))
+            and snapshot["events"] == batch["events"] and (batch["from_sequence"],batch["to_sequence"]) == (1,3)
+            and snapshot["state"]["targeted_tail_sha256"] ==
+                sha256(encode_recipient_binding(recipient)).hexdigest())
+    outbox = store._desktop_outbox
+    with outbox.lock:
+        require(outbox.active is None and not outbox.db.in_transaction and outbox.verify() == snapshot["state"])
+        _, key_hash = delivery_config(outbox.db)
+        require(type(receipt_key) is bytes and len(receipt_key) == 32
+                and hmac.compare_digest(sha256(receipt_key).hexdigest(),key_hash))
+        mappings = [tuple(row) for row in outbox.db.execute(
+            "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 2")]
+        require(mappings == [BETA_ACTOR] and (recipient.account_id,recipient.publisher_id) == BETA_ACTOR)
+    peer_store.authorize_transport(connection,credential_id)
+    value = {name:snapshot[name] for name in ("state","events")}
+    value["beta_actor_tag"] = _beta_actor_tag(receipt_key,value)
+    raw = _pack(value)
+    require(len(raw) <= MAX_BODY)
+    return raw
+
+
+def verified_first_targeted_source(raw,offer,inbox,*,browser=False):
+    """Check correspondence; the caller must pin the result against G41."""
+    from portal.haos_targeted_reservation import decode_targeted_offer, encode_recipient_binding
+
+    require(type(browser) is bool)
+    start = inbox.registry.clock()
+    window = inbox.registry.deadlines.capture(start,int(start)+(5 if browser else 60))
+    source = _decode_offer(raw,inbox,window,allow_beta_actor=True)
+    recipient,batch = decode_targeted_offer(offer)
+    require((recipient.account_id,recipient.publisher_id) == BETA_ACTOR
+            and (batch["from_sequence"],batch["to_sequence"]) == (1,3)
+            and batch["events"] == source.snapshot["events"]
+            and source.snapshot["state"].get("targeted_tail_sha256") ==
+                sha256(encode_recipient_binding(recipient)).hexdigest())
+    return source, recipient, batch["events"][-1]["payload"]
+
+
+
+def _first_owned_account_snapshot(raw, account_scope):
+    """Only the committed first administrator authorization of the live account."""
+    from portal.haos_owned_card_revision import first_card_authorization_revision
+    from portal.haos_peer_transport import VerifiedDesktopScope
+
+    require(type(account_scope) is VerifiedDesktopScope and account_scope.enabled is True
+            and account_scope.invitation is None and account_scope.binding is not None
+            and type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
+    snapshot = json.loads(raw)
+    require(type(snapshot) is dict and _pack(snapshot) == raw and snapshot.keys() == {
+        "state","events","cards","credential_id","desktop_pin","portal_pin",
+        "inbound","ib_decisions","ib_updates","directory_admin"})
+    require(snapshot["inbound"] == snapshot["ib_decisions"] == [] and snapshot["ib_updates"] == {}
+            and type(snapshot["events"]) is list and len(snapshot["events"]) == 1
+            and snapshot["state"]["stream_sequence"] == 1
+            and snapshot["state"].get("targeted_tail_sha256") == "0"*64)
+    account = (account_scope.account_id,account_scope.publisher_id,account_scope.group_id,
+               first_card_authorization_revision(account_scope.revision))
+    event, = snapshot["events"]
+    body = event["payload"]
+    require(event["event_type"] == "authorization.snapshot" and event["stream_sequence"] == 1
+            and body["enabled"] is True and body["role"] == "publisher"
+            and snapshot["directory_admin"] == [event["event_id"]]
+            and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"]) == account)
+    binding = account_scope.binding.checked()
+    require((account_scope.installation_id,account_scope.epoch_id) == (binding.portal_id,binding.epoch_id))
+    state = snapshot["state"]
+    require((state["installation_id"],state["peer_id"],state["security_epoch_id"],
+             snapshot["desktop_pin"],snapshot["portal_pin"]) ==
+            (*binding.identity()[:3],binding.desktop_pin,binding.portal_pin))
+    # Do not transfer a projection or reservation with the account.
+    rows = snapshot["cards"]
+    require(type(rows) is list and len(rows) <= 1
+            and all(type(row) is list and row[1:] == ["desktop",1,0] for row in rows))
+    return snapshot,event
+
+
+def capture_first_owned_account(store, peer_store, connection, credential_id, *, account_scope):
+    """Read the actual committed D66 prefix, not live settings or browser input."""
+    raw = _pack(capture_synthetic_snapshot(store,peer_store,connection,credential_id))
+    _first_owned_account_snapshot(raw,account_scope)
+    return raw
+
+
+
+def first_owned_account_request(raw, *, account_scope, binding, portal_stream):
+    """Build the exact first A05 request from the bound journal, not UI input."""
+    from scripts.ltm2_v2_peer_process_probe import _message
+
+    snapshot,event = _first_owned_account_snapshot(raw,account_scope)
+    state = snapshot["state"]
+    require((state["installation_id"],state["peer_id"],state["security_epoch_id"],state["contract_version"])
+            == binding.identity())
+    batch = {key:state[key] for key in ("contract_version","installation_id","peer_id","security_epoch_id","stream_id")}
+    batch.update(from_sequence=1,to_sequence=1,events=[event])
+    body = {"receive_after":{"stream_id":portal_stream,"sequence":0},"max_events":1,"batch":batch}
+    result = _pack(dict(_message(binding,snapshot,portal_stream),endpoint=ENDPOINT.decode(),body=body,
+                        payload_sha256=sha256(_pack(body)).hexdigest()))
+    _request(result)
+    return result
+
+
+def _check_first_owned_account_request(message, source, event):
+    """Deny extra events, acknowledgements or polls before the inbox is called."""
+    require(event == source.snapshot["events"][0])
+    state = source.snapshot["state"]
+    batch = {key:state[key] for key in ("contract_version","installation_id","peer_id","security_epoch_id","stream_id")}
+    batch.update(from_sequence=1,to_sequence=1,events=[event])
+    require(message["body"] == {"receive_after":{"stream_id":source.portal_stream,"sequence":0},
+                                "max_events":1,"batch":batch})
+
+def verified_first_owned_account_source(raw, inbox, *, account_scope):
+    """Receiver still must verify the independent marker before applying."""
+    require(type(inbox) is SyntheticInbox and not inbox._synthetic_ib_enabled)
+    snapshot,event = _first_owned_account_snapshot(raw,account_scope)
+    start = inbox.registry.clock()
+    window = inbox.registry.deadlines.capture(start,int(start)+5)
+    source = CommittedSource(snapshot,window,registry=inbox.registry,binding=inbox.binding,
+        credential_id=inbox.credential_id,desktop_stream=inbox.desktop_stream,portal_stream=inbox.portal_stream,
+        accounts=((account_scope.account_id,account_scope.publisher_id),),ib_enabled=False)
+    return source,event
+
+def verified_owned_targeted_source(raw, offer, inbox, *, account_scope, pending_delivery=False):
+    """Match the signed-in person to a separately verified one-card D21 prefix.
+
+    The caller must verify the card revisions against G41 and prove the
+    D66 receipt on the same connection before serving it. During initial
+    adoption that receipt is at watermark 1; a read requires watermark 4.
+    """
+    from portal.haos_owned_card_material import OWNED_CARD_NAME, OWNED_CARD_NUMBER, OWNED_FRONT
+    from portal.haos_owned_card_revision import first_card_authorization_revision
+    from portal.haos_peer_transport import VerifiedDesktopScope
+    from portal.haos_targeted_reservation import decode_targeted_offer,encode_recipient_binding
+
+    require(type(pending_delivery) is bool and type(account_scope) is VerifiedDesktopScope
+            and account_scope.enabled is True and account_scope.invitation is None
+            and account_scope.binding is not None
+            and (pending_delivery or inbox._haos_fictional_slot) and not inbox._synthetic_ib_enabled
+            and callable(inbox._trusted_recipient)
+            and (account_scope.binding.identity()[:3],account_scope.binding.desktop_pin,
+                 account_scope.binding.portal_pin) == (
+                    inbox.binding.identity()[:3],inbox.binding.desktop_pin,inbox.binding.portal_pin))
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_BODY)
+    snapshot = json.loads(raw)
+    require(type(snapshot) is dict and _pack(snapshot) == raw and snapshot.keys() == {
+        "state","events","cards","credential_id","desktop_pin","portal_pin",
+        "inbound","ib_decisions","ib_updates","directory_admin","directory_delivery_commit"})
+    require(snapshot["inbound"] == snapshot["ib_decisions"] == [] and snapshot["ib_updates"] == {})
+    recipient,batch = decode_targeted_offer(offer)
+    account = (account_scope.account_id,account_scope.publisher_id,account_scope.group_id,
+               first_card_authorization_revision(account_scope.revision))
+    require((recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision) == account
+            and (batch["from_sequence"],batch["to_sequence"]) == (2,4)
+            and type(snapshot["events"]) is list and len(snapshot["events"]) == 4
+            and snapshot["events"][1:] == batch["events"]
+            and snapshot["state"]["targeted_tail_sha256"] == sha256(encode_recipient_binding(recipient)).hexdigest())
+    event = snapshot["events"][0]
+    body = event["payload"]
+    require(event["event_type"] == "authorization.snapshot" and body["enabled"] is True
+            and body["role"] == "publisher" and snapshot["directory_admin"] == [event["event_id"]]
+            and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"]) == account)
+    card = batch["events"][1]["payload"]["card"]
+    base = card["base"]
+    require((base["name"],base["number"]) == (OWNED_CARD_NAME,OWNED_CARD_NUMBER) and base["area"] == ""
+            and base["boundary_simplified"] == [[[0,0],[0,1],[1,1],[0,0]]]
+            and card["addresses"] == card["street_lines"] == []
+            and card["s12_front"]["content_b64"] == b64encode(OWNED_FRONT).decode()
+            and snapshot["cards"] == [[recipient.card_id,"reserved",recipient.card_revision,recipient.projection_revision]])
+    start = inbox.registry.clock()
+    window = inbox.registry.deadlines.capture(start,int(start)+5)
+    source = CommittedSource(snapshot,window,registry=inbox.registry,binding=inbox.binding,
+        credential_id=inbox.credential_id,desktop_stream=inbox.desktop_stream,portal_stream=inbox.portal_stream,
+        accounts=(account[:2],),ib_enabled=False,owned_front=True)
+    return source,recipient,batch["events"][-1]["payload"],event
+
+
+
+def owned_targeted_request(offer, *, binding, portal_stream, snapshot):
+    """Only the A05 request for the already captured targeted prefix 2..4."""
+    from portal.haos_targeted_reservation import decode_targeted_offer
+    from scripts.ltm2_v2_peer_process_probe import _message
+
+    _,batch = decode_targeted_offer(offer)
+    require((batch["from_sequence"],batch["to_sequence"]) == (2,4)
+            and tuple(batch[key] for key in ("installation_id","peer_id","security_epoch_id","contract_version"))
+                == binding.identity())
+    body = {"receive_after":{"stream_id":portal_stream,"sequence":0},"max_events":1,"batch":batch}
+    result = _pack(dict(_message(binding,snapshot,portal_stream),
+                    endpoint=ENDPOINT.decode(),body=body,payload_sha256=sha256(_pack(body)).hexdigest()))
+    _request(result)
+    return result
+
 def receive_exchange(connection, inbox, *, source=None, committed_offer=None, marker=None,
                      original_offer=None, offer_observer=None, authority, allow_beta_actor=False,
-                     resume_terminal_return=False):
-    """Portal writes via its inbox, never trusting a proof in the HTTP request."""
+                     resume_terminal_return=False, targeted_offer=None, targeted_return=False,
+                     first_owned_account=None, owned_return_scope=None):
+    """Portal writes via its inbox, never trusting authority from the HTTP request."""
+    if targeted_offer is not None:
+        # Only the separately bound private exchange can supply this frame.
+        # An application-owned source/recipient provider is still required.
+        from portal.haos_targeted_reservation import decode_targeted_offer
+
+        require(committed_offer is None and not allow_beta_actor and not resume_terminal_return)
+        decode_targeted_offer(targeted_offer)
     require(type(allow_beta_actor) is bool and type(inbox) is SyntheticInbox and inbox.binding.contract_version == V2)
     require(inbox._fixture_marker is not None and type(resume_terminal_return) is bool)
+    require(type(targeted_return) is bool)
+    if owned_return_scope is not None:
+        from portal.haos_peer_transport import VerifiedDesktopScope
+
+        require(targeted_return and type(owned_return_scope) is VerifiedDesktopScope
+                and owned_return_scope.enabled is True and not inbox._synthetic_ib_enabled)
+    if targeted_return:
+        require(committed_offer is None and not resume_terminal_return and targeted_offer is None
+                and callable(inbox._trusted_recipient))
     if resume_terminal_return:
         require(allow_beta_actor and committed_offer is not None and original_offer is None and offer_observer is None)
     if committed_offer is None:
@@ -149,8 +363,23 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     require((header.method, header.target, header.http_version) == (b"POST", ENDPOINT, b"1.1"))
     _validate_headers(header, request, authority)
     message = _request(request)
+    if first_owned_account is not None:
+        require(committed_offer is None and type(source) is CommittedSource
+                and targeted_offer is None and not targeted_return and not allow_beta_actor
+                and not inbox._synthetic_ib_enabled)
+        _check_first_owned_account_request(message,source,first_owned_account)
     if committed_offer is None:
-        response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
+        if targeted_offer is None:
+            if targeted_return:
+                require(set(message["body"]) == {"receive_after","max_events"}
+                        and message["body"]["receive_after"] == {"stream_id":inbox.portal_stream,"sequence":0}
+                        and message["body"]["max_events"] >= 2)
+                expected_return = _verify_terminal_return(inbox,source,owned_scope=owned_return_scope)
+            response = inbox.receive(request, endpoint=ENDPOINT.decode(), connection=connection, source=source)
+            if targeted_return:
+                require(json.loads(response).get("result",{}).get("batch",{}).get("events") == expected_return)
+        else:
+            response = inbox.receive_targeted(request, targeted_offer, connection=connection, source=source)
     else:
         if resume_terminal_return:
             require(set(message["body"]) == {"receive_after", "max_events"}
@@ -177,27 +406,30 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     return request, response
 
 
-def _verify_terminal_return(inbox, offer):
+def _verify_terminal_return(inbox, offer, *, owned_scope=None):
     """Recover only the exact already durable D21 claim and return, not a browser lease."""
+    events = offer.snapshot["events"]
+    count = 4 if owned_scope is not None else 3
+    require(len(events) == count)
     with _slot_lock(inbox.path.parent), inbox._db() as db:
         require(not os.path.lexists(inbox.pending))
         mark = _read_guard(inbox.guard)
-        require(mark == _mark(db) and mark["state"]["watermark"] == 3
+        require(mark == _mark(db) and mark["state"]["watermark"] == count
                 and inbox._identity(db, mark["state"]) == 2)
         inbox._independent_fixture_marker("verify", None, mark)
-        receipts = db.execute("SELECT event_id,envelope_sha256 FROM c16_receipts ORDER BY event_id").fetchall()
-        require(receipts == sorted((event["event_id"], sha256(_pack(event)).hexdigest())
-                                   for event in offer.snapshot["events"]))
+        for event in events:
+            receipt = inbox._desktop_receipt(db,event["stream_sequence"])
+            require(receipt is not None and receipt[:2] == (event["event_id"],sha256(_pack(event)).hexdigest()))
         rows = db.execute("SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id "
                           "WHERE e.stream_id=? ORDER BY e.stream_sequence", (inbox.portal_stream,)).fetchall()
         require(len(rows) == 2)
         claim, returned = (json.loads(row[0]) for row in rows)
         require((claim["event_type"], returned["event_type"]) == ("digital.claim", "digital.return"))
         first, last = claim["payload"], returned["payload"]
-        card = offer.snapshot["events"][1]["payload"]
+        card, = (event["payload"] for event in events if event["event_type"] == "card.projection.upsert")
+        actor = BETA_ACTOR if owned_scope is None else (owned_scope.account_id,owned_scope.publisher_id)
         require(all(first[k] == last[k] == card[k] for k in ("card_id", "generation"))
-                and first["loan_id"] == last["loan_id"]
-                and (first["account_id"], first["publisher_id"]) == BETA_ACTOR)
+                and first["loan_id"] == last["loan_id"] and (first["account_id"], first["publisher_id"]) == actor)
         return [claim, returned]
 
 

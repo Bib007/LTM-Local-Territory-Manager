@@ -29,6 +29,7 @@ from scripts.ltm2_fictional_pair_marker import _pointer
 from scripts.ltm2_haos_peer_bridge import _metadata, _write, prepare
 
 PROFILE = "ltm-haos-paired-fictional-1"
+TARGETED_PROFILE = "ltm-haos-paired-fictional-targeted-1"
 MAPPED_ACTOR = (fixture_id("account", 1), fixture_id("publisher", 1))
 
 
@@ -41,7 +42,7 @@ def _private_umask():
         os.umask(previous)
 
 
-def _desktop(root, binding, streams, receipt_key):
+def _desktop(root,binding,streams,receipt_key,*,target_group=None):
     account, publisher = MAPPED_ACTOR
     with closing(Store(root)) as store:
         store.mutate("settings.save", {"external_data_enabled": False})
@@ -52,15 +53,22 @@ def _desktop(root, binding, streams, receipt_key):
                   account_mappings={person: (publisher, account)}, inbound=True, reconciliation=True,
                   delivery=(streams[1], sha256(receipt_key).hexdigest()), contract_version=V2,
                   ib_front=FRONT, ib_addresses=[(card, ADDRESS_ID, 1, ADDRESS_LABEL)],
-                  ib_entries=[(card, ADDRESS_ID, IB_DATE)])
+                  ib_entries=[(card, ADDRESS_ID, IB_DATE)],targeted=target_group is not None)
     initial = read_guard(guard_path(root))
     require(initial["status"] == "committed" and initial["state"]["guard_revision"] == 1)
     # This is deliberately the initial reservation in a brand-new unopened
     # fixture. No previously enrolled or running app may use this provisioner.
     with closing(open_fixture(root, contract_version=V2)) as store:
         with store.transaction():
-            store._desktop_outbox.stage_assignment(card, expected_revision=1,
-                                                   paper_removed=True, auth_revision=None)
+            if target_group is None:
+                store._desktop_outbox.stage_assignment(card,expected_revision=1,
+                                                       paper_removed=True,auth_revision=None)
+            else:
+                from haos_card_offer import CardOfferCandidate
+
+                selected = CardOfferCandidate(card,account,publisher,target_group,store.revision)
+                store._desktop_outbox.stage_targeted_assignment(store,selected,expected_revision=1,
+                    paper_removed=True,authorization_revision=1)
     state = read_guard(guard_path(root))
     require(state["status"] == "committed" and state["state"]["stream_sequence"] == 3)
     require(state["state"]["guard_revision"] == initial["state"]["guard_revision"] + 1)
@@ -92,11 +100,11 @@ def _portal(destination, capsule, binding, credential, streams, receipt_key):
         require(state["status"] == "committed" and state["state"]["watermark"] == 0)
         _write(destination / source.name, source.read_bytes())
         _write(destination / inbox.guard.name, inbox.guard.read_bytes())
-        return state
+        return state,group
 
 
-def prepare_bundle(output, marker_origin):
-    require(isinstance(output, Path) and output.is_absolute()
+def prepare_bundle(output,marker_origin,*,targeted=False):
+    require(type(targeted) is bool and isinstance(output, Path) and output.is_absolute()
             and output.name.startswith("ltm-haos-fictional-"))
     _safe_ancestors(output.parent)
     roles = ("desktop", "portal", "provisioner")
@@ -120,16 +128,18 @@ def prepare_bundle(output, marker_origin):
         require(_metadata(desktop_capsule, channel=True) == (binding, credential))
         streams = tuple(str(uuid4()) for _ in range(2))
         receipt_key = secrets.token_bytes(32)
-        dinitial, dstate = _desktop(desktop_profile/"workspace", binding, streams, receipt_key)
-        pstate = _portal(inbox, portal_capsule, binding, credential, streams, receipt_key)
+        pstate,group = _portal(inbox,portal_capsule,binding,credential,streams,receipt_key)
+        dinitial,dstate = _desktop(desktop_profile/"workspace",binding,streams,receipt_key,
+                                  target_group=group if targeted else None)
+        profile = TARGETED_PROFILE if targeted else PROFILE
         _write(desktop_profile/"profile.json", _pack({"profile": "ltm-2.0-beta-fictional", "schema": 1}))
         for role, base in (("desktop", desktop), ("portal", portal_config)):
             folder = base / f"ltm2-data-version-{role}"
             folder.mkdir(mode=0o700)
             _write(folder/"beta-data-version.json",
                    _pack({"origin": marker_origin, "role": role, "token": tokens[role]}))
-        _write(desktop_capsule/"haos-sync.json", _pack({"profile": PROFILE, "receipt_key": receipt_key.hex()}))
-        _write(portal_capsule/"haos-sync.json", _pack({"profile": PROFILE, "desktop_stream": streams[0],
+        _write(desktop_capsule/"haos-sync.json", _pack({"profile": profile, "receipt_key": receipt_key.hex()}))
+        _write(portal_capsule/"haos-sync.json", _pack({"profile": profile, "desktop_stream": streams[0],
                    "portal_stream": streams[1], "receipt_key": receipt_key.hex(), "fictional_ib_display": True}))
         first = {"desktop": _pointer("desktop", dinitial), "portal": _pointer("portal", pstate)}
         newest = dict(first, desktop=_pointer("desktop", dstate))
@@ -151,9 +161,11 @@ def main():
     parser.add_argument("--private-fictional-haos", action="store_true", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--marker-origin", required=True)
+    parser.add_argument("--targeted-first-card",action="store_true",
+                        help="Use one explicitly addressed fictional card instead of the shared pool")
     args = parser.parse_args()
     try:
-        result = prepare_bundle(args.output, args.marker_origin)
+        result = prepare_bundle(args.output,args.marker_origin,targeted=args.targeted_first_card)
     except (OSError, ValueError, TypeError, KeyError, AccessDenied) as exc:
         # Never log operator payloads, private keys or provisioning credentials.
         print(f"Fictional HAOS preparation stopped: {type(exc).__name__}.", file=sys.stderr)

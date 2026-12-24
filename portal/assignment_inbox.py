@@ -577,6 +577,26 @@ class SyntheticInbox(TargetedInboxMixin):
         return self._domain(operation,connection=connection,source=source,
                             session=session,evidence=evidence,group_id=group_id)
 
+    def owned_card_read(self, operation, *, connection, source, session, group):
+        """Read only for the same live owned-login group in the guarded D21 slot."""
+        require(operation in ("available","mine") and connection is not None
+                and self._haos_fictional_slot and not self._synthetic_ib_enabled
+                and callable(self._trusted_recipient))
+        return self._domain(operation,connection=connection,source=source,
+                            session=session,group_id=uuid(group))
+
+    def owned_card_action(self, operation, *, connection, source, session, evidence, group):
+        """Guard an installed fictional write for the same current publisher and group."""
+        from .haos_deployment import isolated_owned_cards_image
+        from .paired_beta_local_action import PairedBetaLocalAction
+
+        require(operation in ("claim","return") and connection is not None
+                and isolated_owned_cards_image() and self._haos_fictional_slot
+                and not self._synthetic_ib_enabled and callable(self._trusted_recipient)
+                and type(evidence) is PairedBetaLocalAction and evidence.session == session)
+        return self._domain(operation,connection=connection,source=source,session=session,
+                            evidence=evidence,group_id=uuid(group))
+
     def offline_domain(self, operation, *, session, evidence):
         """Local synthetic actions under a previously verified original window.
 
@@ -754,6 +774,18 @@ class SyntheticInbox(TargetedInboxMixin):
             material=operation in ("detail","s12","retain","return","physical_retain"))
         policy = AccessPolicy(db,api,clock=self.clock)
         checks = []
+        if operation in ("available","mine","claim","return") and group_id is not None:
+            require(self._haos_fictional_slot and not self._synthetic_ib_enabled
+                    and callable(self._trusted_recipient))
+            expected = uuid(group_id)
+
+            def same_group():
+                current,_ = policy._actor(session)
+                require(current.role == "publisher" and current.group_id == expected)
+                return current.freshness.expires_at
+
+            same_group()
+            checks.append(same_group)
         if operation == "available":
             result = api.available(policy,session,final_checks=checks)
         elif operation == "mine":
@@ -801,6 +833,55 @@ class SyntheticInbox(TargetedInboxMixin):
                 **kwargs)
         cls = ProtectedCardDelivery if material else Reservations
         return cls(db,accounts,**kwargs)
+
+    def verify_committed_account_scope(self, raw, *, stream_id, watermark, delivery_commit, connection):
+        """Check already applied D66 account scope on the authenticated link.
+
+        A match is correlation evidence for the challenge adapter. It does
+        not create a session or mint/renew A04 freshness.
+        """
+        require(type(raw) is bytes and 0 < len(raw) <= 8192
+                and type(watermark) is int and watermark > 0)
+        uuid(stream_id)
+        uuid(delivery_commit)
+        event = _load(raw)
+        require(_pack(event) == raw and event.get("event_type") == "authorization.snapshot")
+        self._live_transport(connection)
+        with _slot_lock(self.path.parent), self._db() as db:
+            require(not os.path.lexists(self.pending))
+            mark = _read_guard(self.guard)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                require(mark.get("status") == "committed" and mark == _mark(db))
+                state = mark["state"]
+                self._identity(db,state)
+                self._transport(db,connection)
+                require((event["installation_id"],event["peer_id"],event["security_epoch_id"],
+                         event["contract_version"],event["stream_id"])
+                        == (*self.binding.identity(),self.desktop_stream)
+                        and stream_id == self.desktop_stream and watermark == state["watermark"])
+                latest = self._desktop_receipt(db,watermark)
+                require(latest is not None and latest[2] == delivery_commit)
+                prior = self._desktop_receipt(db,event["stream_sequence"])
+                require(prior is not None and prior[:2] == (event["event_id"],_digest(event)))
+                account = event["payload"]
+                require(account["enabled"] is True and not emergency_stopped(db))
+                current = db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,
+                          m.role,m.group_id,m.state,m.local_deny,p.group_id
+                     FROM accounts a JOIN account_authorization m USING(account_id)
+                     JOIN publishers p ON p.publisher_id=a.publisher_id
+                    WHERE a.account_id=?""",(account["account_id"],)).fetchone()
+                require(current == (account["publisher_id"],account["auth_revision"],1,account["role"],
+                                    account["group_id"],"active",0,account["group_id"]))
+                issued, expires = (datetime.fromisoformat(account[k].replace("Z","+00:00"))
+                                    for k in ("issued_at","expires_at"))
+                require(issued <= self.clock() < expires)
+                self._independent_fixture_marker("verify", None, mark)
+                self._transport(db,connection)
+                require(issued <= self.clock() < expires)
+                return True
+            finally:
+                db.rollback()
 
     def committed_receipt(self, request_raw, response_raw, *, connection):
         """Separate local fixture witness of the exact durable response.

@@ -1,0 +1,67 @@
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
+from unittest import TestCase
+from uuid import uuid4
+
+from portal.access_policy import AccessDenied
+from portal.haos_access_scope_broker import HAOSAccessScopeBroker
+from portal.haos_peer_transport import VerifiedDesktopScope
+from portal.haos_version_gate import VersionPointer
+
+
+class AccessScopeBrokerTests(TestCase):
+    def test_only_one_completed_query_and_no_reuse(self):
+        broker = HAOSAccessScopeBroker()
+        self.addCleanup(broker.close)
+        account = str(uuid4())
+        scope = VerifiedDesktopScope(account,*(str(uuid4()) for _ in range(2)),1,True,
+            *(str(uuid4()) for _ in range(2)),VersionPointer("desktop",1,"0"*64))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(broker.request,account)
+            end = monotonic()+1
+            while broker._pending is None and monotonic() < end:
+                sleep(.005)
+            with broker.claim() as (observed,accept):
+                self.assertEqual(observed,account)
+                with self.assertRaises(AccessDenied), broker.claim():
+                    pass
+                accept(scope)
+                self.assertFalse(result.done())
+            self.assertEqual(result.result(timeout=1),scope)
+            with self.assertRaises(AccessDenied):
+                accept(scope)
+
+    def test_aborted_and_missing_exchanges_fail_closed(self):
+        broker = HAOSAccessScopeBroker()
+        account = str(uuid4())
+        with self.assertRaises(AccessDenied):
+            broker.request(account,timeout=.01)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(broker.request,account)
+            end = monotonic()+1
+            while broker._pending is None and monotonic() < end:
+                sleep(.005)
+            with self.assertRaises(RuntimeError), broker.claim() as (_,accept):
+                accept(None)
+                raise RuntimeError("Interrupted")
+            with self.assertRaises(AccessDenied):
+                result.result(timeout=1)
+        broker.close()
+        with self.assertRaises(AccessDenied):
+            broker.request(account)
+
+
+    def test_desktop_worker_waits_for_portal_opt_in_and_does_not_hold_lock_after_shutdown(self):
+        from threading import Event,Lock
+        from scripts.haos_beta10_upgrade.upgrade_entry import serve_desktop_scope_queries
+
+        eligible,called = Event(),Event()
+        socket_lock = Lock()
+        with serve_desktop_scope_queries(called.set,eligible.is_set,socket_lock,interval=.01):
+            self.assertFalse(called.wait(.05))
+            with socket_lock:
+                eligible.set()
+                self.assertFalse(called.wait(.05))
+            self.assertTrue(called.wait(1))
+        self.assertTrue(socket_lock.acquire(blocking=False))
+        socket_lock.release()

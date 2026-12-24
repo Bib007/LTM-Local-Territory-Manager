@@ -519,6 +519,7 @@ class PairingRegistry:
         with self._transaction() as db:
             binding = self._status_binding(db, connection, local_pin)
             self._transport_binding_locked(db, connection, local_pin=local_pin, binding=binding)
+            return binding
 
     def authorize_status(self, connection, *, local_pin):
         self.authorize_transport_status(connection, local_pin=local_pin)

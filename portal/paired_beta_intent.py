@@ -15,6 +15,26 @@ _TABLE = "temp.ltm_paired_beta_intent"
 _OPERATIONS = {"cards.claim": "available", "loans.return": "mine"}
 
 
+class OwnedCardIntentView:
+    """Only the live request view from the exact isolated HAOS login transport."""
+
+    def __init__(self, login):
+        from .haos_deployment import isolated_owned_cards_image
+        from .haos_login import _VersionedLogin
+
+        require(type(login) is _VersionedLogin and login._fictional_session
+                and login._owned_card_lease is not None and isolated_owned_cards_image())
+        self.login = login
+
+    def current(self):
+        view = self.login._owned_card_view
+        from .paired_beta_read import OwnedPairedCardSubject
+
+        require(type(view) is PairedBetaRead and type(view.owned_subject) is OwnedPairedCardSubject)
+        require(view.owned_subject.scope == self.login._require_live_scope()[0])
+        return view
+
+
 class PairedBetaIntentAdmission:
     """Stage an exact V1 action in the owned login transaction.
 
@@ -23,7 +43,7 @@ class PairedBetaIntentAdmission:
     login process restart. A separate verified dispatcher is still needed.
     """
     def __init__(self, view, db, *, login_instance, login_epoch, origin, clock):
-        require(type(view) in (PairedBetaRead, PairedBetaRequestView) and not db.in_transaction)
+        require(type(view) in (PairedBetaRead, PairedBetaRequestView, OwnedCardIntentView) and not db.in_transaction)
         self._view_binding, self._db = view, db
         self._login_instance, self._login_epoch = uuid(login_instance), uuid(login_epoch)
         self._origin, self._clock = origin, clock
@@ -32,7 +52,7 @@ class PairedBetaIntentAdmission:
     @property
     def _view(self):
         binding = self._view_binding
-        return binding.current() if type(binding) is PairedBetaRequestView else binding
+        return binding.current() if type(binding) in (PairedBetaRequestView, OwnedCardIntentView) else binding
 
     def _prepare(self):
         # Passkey setup configures SQLite TEMP storage and can clear earlier
@@ -52,8 +72,15 @@ class PairedBetaIntentAdmission:
             idle_cap REAL
         ) STRICT""")
 
+    def _valid_transport(self, transport):
+        if type(self._view_binding) is OwnedCardIntentView:
+            from .haos_deployment import isolated_owned_cards_image
+
+            return self._view_binding.login is transport and isolated_owned_cards_image()
+        return type(transport) is ContentTransport
+
     def _attach(self, transport):
-        require(self._transport is None and type(transport) is ContentTransport
+        require(self._transport is None and self._valid_transport(transport)
                 and transport._db is self._db and transport._origin == self._origin
                 and not self._db.in_transaction)
         self._prepare()
@@ -102,8 +129,12 @@ class PairedBetaIntentAdmission:
         source = self._view.source
         original = min(source.check(), datetime.fromtimestamp(evidence.expires_at, timezone.utc))
         require(now < original)
-        result = inbox.domain(_OPERATIONS[evidence.operation], connection=self._view.connection,
-                              source=source, session=parent)
+        if type(self._view_binding) is OwnedCardIntentView:
+            result = inbox.owned_card_read(_OPERATIONS[evidence.operation], connection=self._view.connection,
+                    source=source, session=parent, group=self._view.owned_subject.scope.group_id)
+        else:
+            result = inbox.domain(_OPERATIONS[evidence.operation], connection=self._view.connection,
+                                  source=source, session=parent)
         rows = result["cards"] if evidence.operation == "cards.claim" else result["assignments"]
         if evidence.operation == "loans.return":
             require(all(row["loan_type"] == "digital" for row in rows))
@@ -152,7 +183,7 @@ class PairedBetaIntentAdmission:
         from .paired_beta_local_action import PairedBetaLocalAction
 
         transport = self._transport
-        require(type(transport) is ContentTransport and not self._db.in_transaction
+        require(self._valid_transport(transport) and not self._db.in_transaction
                 and type(request) is Request and request.origin == self._origin)
         evidence = request.evidence
         require(type(evidence) is VerifiedEnvelope and evidence.operation in _OPERATIONS
@@ -190,7 +221,13 @@ class PairedBetaIntentAdmission:
                 return limit
 
             cutoff = recheck()
+            owned = type(self._view_binding) is OwnedCardIntentView
             action = PairedBetaLocalAction(evidence, paired, peer, inbox.portal_stream,
-                                           int(cutoff.timestamp()), recheck)
+                                           int(cutoff.timestamp()), recheck,
+                                           owned_login_revision=actor.auth_revision if owned else None)
+            if owned:
+                return inbox.owned_card_action(operation, connection=self._view.connection,
+                    source=self._view.source, session=paired, evidence=action,
+                    group=self._view.owned_subject.scope.group_id)
             return inbox.domain(operation, connection=self._view.connection, source=self._view.source,
                                 session=paired, evidence=action)

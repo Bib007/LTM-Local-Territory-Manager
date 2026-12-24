@@ -1,6 +1,7 @@
 """One local, administrator-selected candidate for a Portal invitation."""
 from contextlib import contextmanager
 from dataclasses import dataclass
+import os
 import secrets
 from threading import RLock
 import time
@@ -110,3 +111,72 @@ class SelectionConfirmation:
         if type(outcome) is not EnrollmentDelivery:
             outcome = EnrollmentDelivery.RECEIPT_UNKNOWN
         return {"status": outcome.value}
+
+
+
+def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
+    """A distinct, explicit administrator action; an invitation never enables login."""
+    from portal.haos_peer_transport import read_verified_portal_pointer
+    from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+
+    if (type(request) is not dict or set(request) != {"publisher_id","enabled"}
+            or type(request["enabled"]) is not bool):
+        raise ValueError("Vælg én forkynder og en adgangshandling.")
+    expected = select_publisher(store,accounts,token,journal.settings,
+                                {"publisher_id":request["publisher_id"]})
+    with lock:
+        gate = HAOSVersionGate.load(journal.root,role="desktop")
+        pointer = read_verified_portal_pointer()
+        if type(pointer) is not VersionPointer or pointer.role != "portal":
+            raise ValueError("Portal kunne ikke bekræfte den aktuelle version. Adgangen er ikke ændret.")
+        changed = journal.record_portal_access(store,accounts,token,expected=expected,
+            enable=request["enabled"],gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
+    return {"status":"enabled" if changed.enabled else "disabled"}
+
+def bind_haos_publisher_selection(server, deployment_root):
+    """Connect the existing administrator UI only for the paired HAOS launcher."""
+    from haos_publisher_approvals import DesktopPublisherApprovals
+
+    store, accounts = server.store, server.accounts
+    version_file = deployment_root / "beta-data-version.json"
+    guarded = os.path.lexists(version_file)
+
+    def save_only(token, *, expected):
+        # If a version gate is configured after startup, do not silently
+        # create unguarded approvals; restart to enable the proper route.
+        if os.path.lexists(version_file):
+            raise PermissionError()
+        return DesktopPublisherApprovals(deployment_root).approve(store, accounts, token, expected=expected)
+
+    confirm = SelectionConfirmation()
+    access = None
+    path = deployment_root / "desktop-approvals" / "approvals.sqlite3"
+    if path.is_file():
+        if guarded:
+            from portal.haos_version_gate import HAOSVersionGate
+
+            try:
+                HAOSVersionGate.load(deployment_root, role="desktop")
+                journal = DesktopPublisherApprovals(deployment_root)
+            except (OSError, ValueError):
+                # Desktop remains usable, with no confirmation action offered.
+                pass
+            else:
+                confirm = SelectionConfirmation.for_peer(journal, store, accounts)
+                access = lambda token, request: guarded_publisher_access(
+                    journal,store,accounts,token,request,lock=server.portal_probe_lock)
+        else:
+            confirm = SelectionConfirmation(approve=save_only)
+
+    def preview(token, request):
+        settings = HAOSDeployment.load(deployment_root, role="desktop")
+        result = confirm.prepare(token, select_publisher(store, accounts, token, settings, request))
+        return dict(result,access_action=True) if access is not None else result
+
+    def commit(token,request):
+        with server.portal_probe_lock:
+            return confirm.commit(token,request)
+
+    server.haos_publisher_preview = preview
+    server.haos_publisher_confirm = commit
+    server.haos_publisher_access = access

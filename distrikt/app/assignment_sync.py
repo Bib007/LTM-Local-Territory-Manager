@@ -50,13 +50,16 @@ def read_synthetic_prefix(store, peer_store, connection, credential_id, *, limit
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return batch
 
-def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, targeted=None):
+def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
+                               owned_card_profile=False, pending_owned_card=False):
     """Out-of-band evidence for a synthetic integration fixture only.
 
     The caller receives a copy of the exact committed prefix and current
     ownership, never a production restore proof. No Portal imports or I/O.
     """
-    require(type(peer_store) is DesktopPeerStore)
+    require(type(peer_store) is DesktopPeerStore and type(owned_card_profile) is bool
+            and type(pending_owned_card) is bool and (not pending_owned_card or owned_card_profile)
+            and (not owned_card_profile or type(targeted) is bytes))
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     binding = peer_store.authorize_transport(connection, credential_id)
@@ -68,8 +71,17 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         if targeted is None:
             require_shared_range(outbox.db, 1, current["stream_sequence"])
+        elif owned_card_profile:
+            from portal.haos_targeted_reservation import decode_targeted_offer
+
+            # One acknowledged D66 account snapshot followed by exactly one
+            # targeted grant. Legacy callers retain the first-event-only rule.
+            recipient,batch = decode_targeted_offer(targeted)
+            require((batch["from_sequence"],batch["to_sequence"],current["stream_sequence"],delivery_high(outbox.db))
+                    == (2,4,4,1 if pending_owned_card else 4))
+            delivery_batch(outbox.db,current,2,4,targeted)
+            require_shared_range(outbox.db,1,1)
         else:
-            # This explicit fixture proof covers a single complete targeted journal.
             delivery_batch(outbox.db,current,1,current["stream_sequence"],targeted)
         events = [json.loads(row[0]) for row in outbox.db.execute(
             "SELECT body FROM main.d20_events ORDER BY sequence")]
@@ -89,11 +101,32 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
         from desktop_directory import enabled as directory_enabled
         directory_admin = ([row[0] for row in outbox.db.execute("SELECT event_id FROM main.d66_directory_admin ORDER BY event_id")]
                            if directory_enabled(outbox.db) else [])
+        owned = None
+        if owned_card_profile:
+            from datetime import datetime, timezone
+
+            event = events[0]
+            body = event["payload"]
+            require(event["event_type"] == "authorization.snapshot" and directory_admin == [event["event_id"]]
+                    and body["enabled"] is True and body["role"] == "publisher"
+                    and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
+                        == (recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision)
+                    and not any((inbound,decisions,updates)))
+            mappings = [tuple(row) for row in outbox.db.execute(
+                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 2")]
+            require(mappings == [(recipient.account_id,recipient.publisher_id)])
+            prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
+            commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
+            require(prior is not None and (commit is None if pending_owned_card else commit is not None))
+            now = datetime.now(timezone.utc)
+            require(datetime.fromisoformat(body["issued_at"]) <= now < datetime.fromisoformat(body["expires_at"]))
+            owned = {"directory_delivery_commit":(prior if pending_owned_card else commit)[0]}
         require(len(events) == current["stream_sequence"] and outbox.verify() == current)
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return dict(state=current, events=events, cards=cards, credential_id=credential_id,
                 desktop_pin=binding.desktop_pin, portal_pin=binding.portal_pin,
-                inbound=inbound, ib_decisions=decisions, ib_updates=updates,directory_admin=directory_admin)
+                inbound=inbound, ib_decisions=decisions, ib_updates=updates,directory_admin=directory_admin,
+                **(owned or {}))
 
 @dataclass(frozen=True, repr=False)
 class _SyntheticAttempt:
@@ -135,7 +168,23 @@ def read_targeted_synthetic_offer(store, peer_store, connection, credential_id):
     sender must still obtain its separate independent version check and
     verify Portal's durable receipt before marking anything delivered.
     """
-    from desktop_outbox import targeted_offer
+    return _read_targeted_offer(store,peer_store,connection,credential_id,acknowledged=False)
+
+
+def read_acknowledged_targeted_fixture(store, peer_store, connection, credential_id):
+    """The first isolated card's live evidence after an exact delivery ACK."""
+    return _read_targeted_offer(store,peer_store,connection,credential_id,acknowledged=True)
+
+
+def read_acknowledged_owned_card_fixture(store, peer_store, connection, credential_id):
+    """Read the isolated owned profile's reservation after the D66 and card ACKs."""
+    return _read_targeted_offer(store,peer_store,connection,credential_id,
+                                acknowledged=True,owned_card_profile=True)
+
+
+def _read_targeted_offer(store,peer_store,connection,credential_id,*,acknowledged,owned_card_profile=False):
+    from desktop_outbox import _targeted_journal_offer, targeted_offer
+    from portal.haos_targeted_reservation import decode_targeted_offer
 
     require(type(peer_store) is DesktopPeerStore)
     outbox = store._desktop_outbox
@@ -147,7 +196,16 @@ def read_targeted_synthetic_offer(store, peer_store, connection, credential_id):
         require((current["installation_id"], current["peer_id"],
                  current["security_epoch_id"], current["contract_version"])
                 == (binding.desktop_id, binding.portal_id, binding.epoch_id, binding.contract_version))
-        offer = targeted_offer(outbox.db, current, delivery_high(outbox.db)+1)
+        if acknowledged:
+            first = 2 if owned_card_profile else 1
+            require(current["stream_sequence"] == delivery_high(outbox.db) == first+2)
+            offer = _targeted_journal_offer(outbox.db,current,first)
+            target,_ = decode_targeted_offer(offer)
+            row = outbox.db.execute("""SELECT ownership,card_revision,projection_revision FROM main.d20_cards
+                WHERE card_id=?""",(target.card_id,)).fetchone()
+            require(row is not None and tuple(row) == ("reserved",target.card_revision,target.projection_revision))
+        else:
+            offer = targeted_offer(outbox.db,current,delivery_high(outbox.db)+1)
         require(outbox.verify() == current)
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return offer

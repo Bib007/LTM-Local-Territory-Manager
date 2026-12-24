@@ -3,11 +3,23 @@
 # No host ports, no reusable credentials, no Stack or production access.
 
 paired_witness_prepare() {
-  local work=$1 portal_stage=$2 desktop_stage=$3
+  local work=$1 portal_stage=$2 desktop_stage=$3 profile=${4:-}
   [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
      ${GITHUB_EVENT_NAME:-} == pull_request &&
-     ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker &&
      $work == /* && -d $work && ! -L $work ]]
+  local profile_args=()
+  if [[ $profile == --targeted-first-card ]]; then
+    [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
+       $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]]
+    profile_args+=("$profile")
+  elif [[ $profile == --owned-login || $profile == --owned-cards ]]; then
+    local expected=paired-owned-login
+    [[ $profile == --owned-cards ]] && expected=paired-owned-cards
+    [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
+       $(git log -1 --format=%s) == "[supervisor-ci] $expected "* ]]
+  else
+    [[ -z $profile && ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]]
+  fi
   local proof="$work/paired-witness" fixture root context target
   mkdir -m 700 "$proof"
   root="$proof/inputs"
@@ -15,6 +27,33 @@ paired_witness_prepare() {
   context="$proof/image-context"
   mkdir -m 755 "$context"
   fixture="$root/ltm-haos-fictional-inputs"
+  if [[ $profile == --owned-login || $profile == --owned-cards ]]; then
+    # Normal pairing creates both journals. Give the fixture witness only
+    # digests, and retain the three setup inputs on the runner.
+    python3 - "$proof" "$profile" <<'PY'
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from secrets import token_urlsafe
+import sys
+
+root = Path(sys.argv[1])
+roles = ("desktop","portal","provisioner")
+purposes = ("login","cards") if sys.argv[2] == "--owned-cards" else ("login",)
+for purpose in purposes:
+    target = root/"secrets" if purpose == "login" else root/"cards-secrets"
+    if purpose == "cards":
+        target.mkdir(mode=0o700)
+    tokens = {role:token_urlsafe(32) for role in roles}
+    operator = root/("operator-setup.json" if purpose == "login" else "operator-cards-setup.json")
+    with open(operator,"x",opener=lambda file,flags:os.open(file,flags,0o600)) as stream:
+        json.dump(tokens,stream)
+    with (target/"marker-role-digests.json").open("x") as stream:
+        json.dump({f"LTM_{key.upper()}_TOKEN_SHA256":sha256(token.encode()).hexdigest()
+                   for key,token in tokens.items()},stream)
+PY
+  else
   # The disposable local Store gives both apps local-* DNS identities. Create
   # fixture certificates for those exact names, without altering product names.
   PYTHONPATH="$PWD:$PWD/distrikt/app${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
@@ -23,9 +62,10 @@ from scripts import ltm2_haos_peer_bridge as bridge
 bridge.CHANNEL_PORTAL = "local-ltm-portal-fixture-preview"
 bridge.CHANNEL_DESKTOP = "local-distrikt-beta"
 runpy.run_module("scripts.prepare_haos_paired_fictional", run_name="__main__")
-' --private-fictional-haos --output "$fixture" --marker-origin https://ltm-beta-version.test >/dev/null
+' --private-fictional-haos --output "$fixture" --marker-origin https://ltm-beta-version.test "${profile_args[@]}" >/dev/null
   test -f "$fixture/READY-TO-STAGE.txt"
 
+  fi
   # These credentials never reach the product app. Only the ephemeral
   # public trust root is included in the CI-only image build contexts.
   (
@@ -35,25 +75,45 @@ runpy.run_module("scripts.prepare_haos_paired_fictional", run_name="__main__")
       -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
       -addext 'keyUsage=critical,keyCertSign,cRLSign' \
       -keyout "$proof/ca.key" -out "$proof/ca.crt" >/dev/null 2>&1
-    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
-      -subj '/CN=ltm-beta-version.test' -keyout "$proof/secrets/witness.key" \
-      -out "$proof/witness.csr" >/dev/null 2>&1
-    printf '%s\n' 'subjectAltName=DNS:ltm-beta-version.test' 'basicConstraints=critical,CA:FALSE' \
-      'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$proof/tls.ext"
-    openssl x509 -req -in "$proof/witness.csr" -CA "$proof/ca.crt" -CAkey "$proof/ca.key" \
-      -set_serial 1 -days 1 -extfile "$proof/tls.ext" -out "$proof/secrets/witness.crt" >/dev/null 2>&1
+    local host secret_dir serial
+    local -a witness_hosts=(ltm-beta-version.test)
+    [[ $profile != --owned-cards ]] || witness_hosts+=(ltm-beta-cards-version.test)
+    for host in "${witness_hosts[@]}"; do
+      secret_dir="$proof/secrets"
+      serial=1
+      if [[ $host == ltm-beta-cards-version.test ]]; then
+        secret_dir="$proof/cards-secrets"
+        serial=2
+      fi
+      openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+        -subj "/CN=$host" -keyout "$secret_dir/witness.key" -out "$proof/witness.csr" >/dev/null 2>&1
+      printf '%s\n' "subjectAltName=DNS:$host" 'basicConstraints=critical,CA:FALSE' \
+        'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$proof/tls.ext"
+      openssl x509 -req -in "$proof/witness.csr" -CA "$proof/ca.crt" -CAkey "$proof/ca.key" \
+        -set_serial "$serial" -days 1 -extfile "$proof/tls.ext" -out "$secret_dir/witness.crt" >/dev/null 2>&1
+    done
   )
   rm -f -- "$proof/ca.key" "$proof/witness.csr"
   for target in "$portal_stage" "$desktop_stage"; do
     [[ -d $target && ! -L $target && -f $target/Dockerfile && ! -L $target/Dockerfile &&
        ! -e $target/isolated-haos-witness.crt ]]
     install -m 644 "$proof/ca.crt" "$target/isolated-haos-witness.crt"
-    printf '%s\n' 'private CI identities only' > "$target/ci-local-peer"
-    chmod 644 "$target/ci-local-peer"
+    if [[ $profile == --owned-login || $profile == --owned-cards ]]; then
+      grep -Fxq 'isolated owned login only' "$target/ci-owned-login"
+      if [[ $profile == --owned-cards ]]; then
+        [[ ! -L $target/ci-owned-cards ]]
+        grep -Fxq 'isolated owned cards only' "$target/ci-owned-cards"
+      else
+        [[ ! -e $target/ci-owned-cards && ! -L $target/ci-owned-cards ]]
+      fi
+    else
+      printf '%s\n' 'private CI identities only' > "$target/ci-local-peer"
+      chmod 644 "$target/ci-local-peer"
+      printf '\nCOPY ci-local-peer ./ci-local-peer\n' >> "$target/Dockerfile"
+    fi
     cat >> "$target/Dockerfile" <<'DOCKER'
 # CI-only trust root for a disposable internal hostname. Never publish this build.
 USER 0:0
-COPY ci-local-peer ./ci-local-peer
 COPY isolated-haos-witness.crt /usr/local/share/ca-certificates/isolated-haos-witness.crt
 RUN update-ca-certificates
 LABEL org.localterritorymanager.fixture-trust="isolated-supervisor-only"
@@ -64,7 +124,6 @@ DOCKER
   done
   # The runner starts the real Unix TLS origin without Cloudflared. Let
   # that origin own the paired listener instead of starting it twice.
-  printf '\nENV LTM_SUPERVISOR_REHEARSAL_ORIGIN=1\n' >> "$portal_stage/Dockerfile"
   install -m 644 tests/integration/haos_paired_marker/{Dockerfile,serve.mjs} "$context/"
   # Copy the real gateway byte for byte except its Cloudflare-only export.
   local gateway=scripts/g41-fictional-marker/beta-witness.mjs
@@ -72,14 +131,20 @@ DOCKER
   test "$(grep -Fxc "$adapter" "$gateway")" = 1
   (umask 022; grep -Fxv "$adapter" "$gateway" > "$context/beta-witness.mjs")
   install -m 644 scripts/g41-fictional-marker/marker.mjs "$context/"
-  for target in marker-provision.json marker-role-digests.json marker-provisioner.json; do
-    install -m 600 "$fixture/operator-only/$target" "$proof/secrets/"
-  done
-  printf '%s\n' "$fixture"
+  if [[ $profile == --owned-login || $profile == --owned-cards ]]; then
+    printf '%s\n' "${profile#--}" > "$proof/phase"
+    printf '%s\n' "$proof/operator-setup.json"
+  else
+    printf '\nENV LTM_SUPERVISOR_REHEARSAL_ORIGIN=1\n' >> "$portal_stage/Dockerfile"
+    for target in marker-provision.json marker-role-digests.json marker-provisioner.json; do
+      install -m 600 "$fixture/operator-only/$target" "$proof/secrets/"
+    done
+    printf '%s\n' "$fixture"
+  fi
 }
 
 paired_witness_start() {
-  local outer=$1 work=$2 outer_id=$3 inner_id base
+  local outer=$1 work=$2 outer_id=$3 inner_id base mode=prepared
   [[ $outer =~ ^ltm-supervisor-[0-9]+-[0-9]+$ ]]
   inner_id="$(docker exec "$outer" docker info --format '{{.ID}}')"
   [[ -n $inner_id && $inner_id != "$outer_id" ]]
@@ -90,11 +155,16 @@ paired_witness_start() {
   docker cp "$work/paired-witness/secrets" "$outer:$base/secrets"
   docker exec "$outer" chown -R 1000:1000 "$base/secrets"
   docker exec "$outer" docker build --quiet -t ltm-paired-witness:isolated "$base/context" >/dev/null
+  if [[ -f $work/paired-witness/phase ]]; then
+    [[ $(cat "$work/paired-witness/phase") == owned-login ||
+       $(cat "$work/paired-witness/phase") == owned-cards ]]
+    mode=operator
+  fi
   docker exec "$outer" docker run -d --name ltm-paired-witness --network hassio \
     --network-alias ltm-beta-version.test --cap-drop ALL --security-opt no-new-privileges \
     --sysctl net.ipv4.ip_unprivileged_port_start=0 \
     --mount "type=bind,src=$base/secrets,dst=/run/fixture,readonly" \
-    --env LTM_ISOLATED_HAOS_WITNESS=1 ltm-paired-witness:isolated >/dev/null
+    --env LTM_ISOLATED_HAOS_WITNESS=1 --env "LTM_ISOLATED_HAOS_WITNESS_MODE=$mode" ltm-paired-witness:isolated >/dev/null
   local attempt
   for ((attempt=0; attempt<40; attempt++)); do
     if docker exec "$outer" docker logs ltm-paired-witness 2>&1 |
@@ -111,6 +181,29 @@ paired_witness_start() {
       grep -Ei '^[a-zA-Z]*Error[: \[]|^Node.js v|workerd|GLIBC|permission denied|not found|module' |
       grep -Eiv 'authorization|bearer|cookie|secret|password|token' | cut -c1-260 >&2 || true
     return 1
+  fi
+  if [[ $mode == operator ]]; then
+    if [[ $(cat "$work/paired-witness/phase") == owned-cards ]]; then
+      docker cp "$work/paired-witness/cards-secrets" "$outer:$base/cards-secrets"
+      docker exec "$outer" chown -R 1000:1000 "$base/cards-secrets"
+      docker exec "$outer" docker run -d --name ltm-paired-cards-witness --network hassio \
+        --network-alias ltm-beta-cards-version.test --cap-drop ALL --security-opt no-new-privileges \
+        --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+        --mount "type=bind,src=$base/cards-secrets,dst=/run/fixture,readonly" \
+        --env LTM_ISOLATED_HAOS_WITNESS=1 --env LTM_ISOLATED_HAOS_WITNESS_MODE=operator \
+        --env LTM_ISOLATED_HAOS_WITNESS_HOST=ltm-beta-cards-version.test ltm-paired-witness:isolated >/dev/null
+      for ((attempt=0; attempt<40; attempt++)); do
+        if docker exec "$outer" docker logs ltm-paired-cards-witness 2>&1 |
+          grep -Fxq 'Isolated HAOS HTTPS version witness ready.'; then return 0; fi
+        if [[ $(docker exec "$outer" docker inspect --format '{{.State.Running}}' ltm-paired-cards-witness) != true ]]; then
+          break
+        fi
+        sleep 1
+      done
+      echo 'The isolated card HTTPS witness did not start.' >&2
+      return 1
+    fi
+    return 0
   fi
   local inputs="$work/paired-witness/inputs/ltm-haos-fictional-inputs"
   # Establish the committed Desk revision by one authenticated transition.

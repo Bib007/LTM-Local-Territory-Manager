@@ -129,7 +129,28 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
     return PublisherInvitation(BETA_ORIGIN, code, d.account_id)
 
 
-def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None, _owned_db=None):
+
+def _issued_scope(enrollment, recheck, clock):
+    """The exact C13 delivery permits this issuance, not later login or sync."""
+    from .access_policy import Freshness
+
+    d = enrollment.decision
+    start = datetime.fromtimestamp(d.issued,timezone.utc)
+    end = datetime.fromtimestamp(d.expires,timezone.utc)
+
+    def issue_only(state, installation, epoch):
+        if ((state.account_id,state.publisher_id,state.group_id,state.revision,state.role,
+                state.enabled,state.local_deny,installation,epoch) != (
+                    d.account_id,d.publisher_id,enrollment.group_id,d.revision,"publisher",True,False,
+                    d.installation_id,d.epoch_id)
+                or not start <= clock() < end or recheck() is not True):
+            return None
+        return Freshness(installation,epoch,start,end,True)
+
+    return issue_only
+
+def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None, _owned_db=None,
+                               issuance_scope_only=False):
     """Connect the private transport to the one-account guarded write.
 
     The transport supplies the independently checked Desktop version and
@@ -143,14 +164,18 @@ def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, cloc
     require(type(store) is HAOSAccountStore and type(gate) is HAOSVersionGate
             and callable(freshness_for) and callable(on_committed))
     gate.require_role("portal")
+    require(type(issuance_scope_only) is bool)
 
     def receive(enrollment, desktop_pointer, recheck, deadline):
         require(type(desktop_pointer) is VersionPointer and desktop_pointer.role == "desktop"
                 and callable(recheck))
+        enrollment.checked()
+        now = clock or (lambda:datetime.now(timezone.utc))
+        issue = _issued_scope(enrollment,recheck,now) if issuance_scope_only else freshness_for
         invitation = enroll_and_issue(store, gate, enrollment,
             read_desktop=lambda: desktop_pointer,
             verify_enrollment=lambda candidate: candidate == enrollment and recheck() is True,
-            freshness_for=freshness_for, deadline=deadline, clock=clock, _owned_db=_owned_db)
+            freshness_for=issue, deadline=deadline, clock=now, _owned_db=_owned_db)
         on_committed(invitation)
         return True
 

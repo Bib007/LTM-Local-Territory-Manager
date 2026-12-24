@@ -45,8 +45,10 @@ from scripts.ltm2_v2_fictional_pair import pair_trial
 
 PORTAL = "local-ltm-portal-fixture-beta1"
 DESKTOP = "local-ltm-desktop-fixture-beta1"
-CHANNEL_PORTAL = PORTAL_APP.replace("_", "-")
-CHANNEL_DESKTOP = DESKTOP_APP.replace("_", "-")
+from portal.haos_deployment import beta_app_ids
+_channel_desktop,_channel_portal = beta_app_ids()
+CHANNEL_PORTAL = _channel_portal.replace("_", "-")
+CHANNEL_DESKTOP = _channel_desktop.replace("_", "-")
 # This can only be placed in the immutable source tree by the hosted
 # Supervisor rehearsal stagers, not by Supervisor options or /data.
 if (os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
@@ -287,7 +289,8 @@ def _portal_marker_round(inbox, link):
 
 
 _LOCAL_EVIDENCE_MAGIC = b"LTMEVID\x01"
-_LOCAL_EVIDENCE_LIMIT = {b"O": 128 * 1024, b"R": 16 * 1024, b"C": 1}
+_LOCAL_EVIDENCE_LIMIT = {b"O": 128 * 1024, b"R": 16 * 1024, b"C": 1,
+                         b"Q": 32, b"A": 16 * 1024, b"T": 128 * 1024}
 
 
 def _local_evidence_frame(link, kind, payload=None):
@@ -321,6 +324,67 @@ def _local_evidence_frame(link, kind, payload=None):
     length = int.from_bytes(read_exact(4), "big")
     require(0 < length <= cap)
     return read_exact(length)
+
+
+def _send_account_scope(link, *, read_scope, authorize):
+    """Send only the current acknowledged account material over the live link."""
+    authorize()
+    challenge = _local_evidence_frame(link, b"Q")
+    require(len(challenge) == 32)
+    scope = read_scope()
+    message = _pack({
+        "challenge":challenge.hex(), "event":scope.event.decode("utf-8"),
+        "stream":scope.stream_id, "watermark":scope.delivered_sequence,
+        "commit":scope.delivered_commit_id,
+    })
+    authorize()
+    _local_evidence_frame(link, b"A", message)
+    require(_local_evidence_frame(link, b"Q") == challenge)
+    authorize()
+    require(read_scope() == scope)
+    return True
+
+
+def _receive_account_scope(inbox, link):
+    """Prove correlation once. Do not start a session, renew expiry or mutate data."""
+    inbox._live_transport(link)
+    challenge = secrets.token_bytes(32)
+    _local_evidence_frame(link, b"Q", challenge)
+    raw = _local_evidence_frame(link, b"A")
+    data = json.loads(raw)
+    require(type(data) is dict and data.keys() == {"challenge","event","stream","watermark","commit"}
+            and _pack(data) == raw and data["challenge"] == challenge.hex()
+            and type(data["event"]) is str)
+    require(inbox.verify_committed_account_scope(data["event"].encode("utf-8"),stream_id=data["stream"],
+                watermark=data["watermark"],delivery_commit=data["commit"],connection=link))
+    inbox._live_transport(link)
+    _local_evidence_frame(link, b"Q", challenge)
+
+
+def desktop_check_delivered_account_scope(folder, *, owned_store, account_id, publisher_id, group_id,
+                                          role, revision):
+    """Use only the separately provisioned HAOS candidate and its private socket."""
+    from desktop_directory import read_delivered_account_scope
+
+    require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and owned_store is not None)
+    folder = _paths(folder)
+    _, expected = _metadata(folder, channel=True)
+    with _desktop_exchange_store(None, None, owned_store=owned_store, versioned=True) as store:
+        with desktop_app_tls(folder, channel=True, owned_sync=True) as (desktop, link, credential):
+            require(credential == expected)
+
+            def authorize():
+                return desktop.authorize_transport(link, credential)
+
+            def read_scope():
+                return read_delivered_account_scope(store,account_id=account_id,publisher_id=publisher_id,
+                    group_id=group_id,role=role,revision=revision)
+
+            authorize()
+            link.settimeout(2)
+            link.sendall(b"A")
+            _desktop_marker_round(store, desktop, link, credential)
+            return _send_account_scope(link,read_scope=read_scope,authorize=authorize)
 
 
 def _require_evidence_mode(first, second, *, owned):
@@ -447,10 +511,12 @@ def portal_resume_pending_return(folder, *, db_path, marker, desktop_stream, por
 
 
 _HAOS_ACTIVE_FICTIONAL_DESKTOP = Path("/data/ltm-2.0-beta-fictional/workspace")
+_HAOS_OWNED_CARD_DESKTOP = Path("/data/ltm-haos-owned-card-desktop/workspace")
 
 
 @contextmanager
-def _desktop_exchange_store(root, participant, *, owned_store, versioned):
+def _desktop_exchange_store(root, participant, *, owned_store, versioned, owned_card_profile=False):
+    require(type(owned_card_profile) is bool and (not owned_card_profile or owned_store is not None))
     if owned_store is None:
         with closing(open_fixture(root, contract_version=V2, fixture_marker=participant)) as store:
             yield store
@@ -458,8 +524,13 @@ def _desktop_exchange_store(root, participant, *, owned_store, versioned):
     # Bind an existing app-owned guard, not a second Store or a path received
     # from a caller. Bind the live marker for this operation only; an expired
     # socket's marker must not escape into the app's general workspace.
+    if owned_card_profile:
+        from portal.haos_deployment import isolated_owned_login_image
+
+        require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and isolated_owned_login_image())
+    expected_root = _HAOS_OWNED_CARD_DESKTOP if owned_card_profile else _HAOS_ACTIVE_FICTIONAL_DESKTOP
     require(versioned and type(owned_store) is Store
-            and owned_store.root == _HAOS_ACTIVE_FICTIONAL_DESKTOP
+            and owned_store.root == expected_root
             and owned_store._desktop_outbox is not None
             and owned_store._desktop_outbox.contracts.version == V2)
     _private(owned_store.root, directory=True)
@@ -535,8 +606,55 @@ def desktop_first_offer(folder, *, marker, receipt_key, give_offer, read_receipt
             return json.loads(response)["result"]["ack"]["commit_id"]
 
 
+def desktop_send_targeted_card(folder, *, owned_store, receipt_key):
+    """Send an already reserved, recipient-bound card on the private beta link.
+
+    There is no automatic resend: an ambiguous response leaves the existing
+    reservation in its current state. Only the exact guard-backed receipt
+    advances Desktop's delivery watermark.
+    """
+    from distrikt.app.assignment_sync import (accept_synthetic_ack,
+        prepare_targeted_synthetic_exchange, read_targeted_synthetic_offer)
+    from portal.haos_targeted_reservation import decode_targeted_offer
+    from scripts.ltm2_fictional_a05_exchange import capture_first_targeted_source, send_exchange
+
+    require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and owned_store is not None)
+    folder = _paths(folder)
+    binding, expected = _metadata(folder, channel=True)
+    with _desktop_exchange_store(None, None, owned_store=owned_store, versioned=True) as store:
+        with desktop_app_tls(folder, channel=True, owned_sync=True) as (desktop, link, credential):
+            require(credential == expected)
+            desktop.authorize_transport(link, credential)
+            link.settimeout(2)
+            link.sendall(b"T")
+            _desktop_marker_round(store, desktop, link, credential)
+            offer = read_targeted_synthetic_offer(store,desktop,link,credential)
+            _, batch = decode_targeted_offer(offer)
+            source = capture_first_targeted_source(store,desktop,link,credential,offer,receipt_key=receipt_key)
+            outbox = store._desktop_outbox
+            with outbox.lock:
+                state = outbox.verify()
+                portal_stream, _ = delivery_config(outbox.db)
+            message = _message(binding, {"state":state,"inbound":()}, portal_stream)
+            body = {"receive_after":{"stream_id":portal_stream,"sequence":0},"max_events":3,"batch":batch}
+            request = _pack(dict(message,endpoint="/v1/sync/exchange",body=body,
+                                 payload_sha256=sha256(_pack(body)).hexdigest()))
+            attempt = prepare_targeted_synthetic_exchange(store,desktop,link,credential,request,offer,
+                                                          witness_key=receipt_key)
+            desktop.authorize_transport(link, credential)
+            _local_evidence_frame(link, b"T", offer)
+            _local_evidence_frame(link, b"O", source)
+            response = send_exchange(link,request,authority=CHANNEL_PORTAL.encode())
+            _local_evidence_frame(link, b"C", b"1")
+            _desktop_marker_round(store,desktop,link,credential)
+            raw = _local_evidence_frame(link, b"R")
+            receipt = json.loads(raw)
+            require(type(receipt) is dict and _pack(receipt) == raw)
+            return accept_synthetic_ack(attempt,response,receipt)
+
+
 def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt, channel=False,
-                        negotiated_version=False, owned_store=None):
+                        negotiated_version=False, owned_store=None, targeted=False, owned_card_profile=False):
     """Adopt Portal's witnessed return in the isolated Desktop journal."""
     from distrikt.app.desktop_inbox import adopt_portal_poll, prepare_portal_poll
     from scripts.ltm2_fictional_a05_exchange import capture_first_offer, send_exchange
@@ -547,12 +665,19 @@ def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt
     require(versioned or type(marker) in (PairMarker, DesktopPipeMarker))
     direct = _require_evidence_mode(give_offer, read_receipt,
                     owned=versioned and owned_store is not None)
+    require(type(targeted) is bool and (not targeted or direct and versioned)
+            and type(owned_card_profile) is bool)
+    if owned_card_profile:
+        from portal.haos_deployment import isolated_owned_cards_image
+
+        require(isolated_owned_cards_image() and targeted and owned_store is not None)
     binding, expected = _metadata(folder, channel=channel)
     root = folder / "journal"
     if owned_store is None:
         _private(root, directory=True)
     participant = None if versioned else marker.participant("desktop")
-    with _desktop_exchange_store(root, participant, owned_store=owned_store, versioned=versioned) as store:
+    with _desktop_exchange_store(root, participant, owned_store=owned_store, versioned=versioned,
+                                 owned_card_profile=owned_card_profile) as store:
         with desktop_app_tls(folder, channel=channel, owned_sync=direct) as (desktop, link, credential):
             require(credential == expected)
             if direct:
@@ -561,8 +686,22 @@ def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt
                 link.sendall(b"R")
             if versioned:
                 _desktop_marker_round(store, desktop, link, credential)
-            raw = capture_first_offer(store, desktop, link, credential,
-                                      beta_receipt_key=receipt_key if channel else None)
+            offer = None
+            if owned_card_profile:
+                from distrikt.app.assignment_sync import read_acknowledged_owned_card_fixture,capture_synthetic_snapshot
+
+                offer = read_acknowledged_owned_card_fixture(store,desktop,link,credential)
+                raw = _pack(capture_synthetic_snapshot(store,desktop,link,credential,
+                                                      targeted=offer,owned_card_profile=True))
+            elif targeted:
+                from distrikt.app.assignment_sync import read_acknowledged_targeted_fixture
+                from scripts.ltm2_fictional_a05_exchange import capture_first_targeted_source
+
+                offer = read_acknowledged_targeted_fixture(store,desktop,link,credential)
+                raw = capture_first_targeted_source(store,desktop,link,credential,offer,receipt_key=receipt_key)
+            else:
+                raw = capture_first_offer(store,desktop,link,credential,
+                                          beta_receipt_key=receipt_key if channel else None)
             state = json.loads(raw)["state"]
             outbox = store._desktop_outbox
             with outbox.lock:
@@ -575,6 +714,8 @@ def desktop_return_poll(folder, *, marker, receipt_key, give_offer, read_receipt
             poll = prepare_portal_poll(store, desktop, link, credential, request, witness_key=receipt_key)
             if direct:
                 desktop.authorize_transport(link, credential)
+                if offer is not None:
+                    _local_evidence_frame(link,b"T",offer)
                 _local_evidence_frame(link, b"O", raw)
             else:
                 give_offer(raw)

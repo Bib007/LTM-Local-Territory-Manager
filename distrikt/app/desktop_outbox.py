@@ -513,14 +513,24 @@ def verify_bindings(db):
         require(bound is not None and bound[0] == publisher)
 
 
+
+def _targeted_tail_hash(db):
+    row = db.execute("""SELECT binding FROM main.d20_targeted_recipients
+        ORDER BY first_sequence DESC LIMIT 1""").fetchone()
+    return hashlib.sha256(row[0]).hexdigest() if row is not None else "0"*64
+
 def state(db):
     rows = db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchall()
     require(len(rows) == 1)
     result = json.loads(rows[0][0])
     require(type(result) is dict and canonical(result).decode() == rows[0][0])
-    require(set(result) == {"contract_version","installation_id","peer_id","security_epoch_id",
-                            "stream_id","guard_revision","commit_watermark","commit_id",
-                            "stream_sequence","journal_head_sha256","registry_sha256","domain_sha256"})
+    fields = {"contract_version","installation_id","peer_id","security_epoch_id","stream_id",
+              "guard_revision","commit_watermark","commit_id","stream_sequence","journal_head_sha256",
+              "registry_sha256","domain_sha256"}
+    if targeted_enabled(db):
+        fields.add("targeted_tail_sha256")
+        require(result.get("targeted_tail_sha256") == _targeted_tail_hash(db))
+    require(set(result) == fields)
     for key in ("guard_revision", "commit_watermark", "stream_sequence"):
         require(type(result[key]) is int and result[key] >= 0)
     require(result["guard_revision"] > 0)
@@ -529,11 +539,14 @@ def state(db):
 
 def initial_state(db, installation_id, peer_id, security_epoch_id, stream_id, *, contract_version='1.0.0'):
     require(contract_version in ('1.0.0','2.0.0'))
-    return dict(contract_version=contract_version, installation_id=checked_uuid(installation_id),
+    result = dict(contract_version=contract_version, installation_id=checked_uuid(installation_id),
                 peer_id=checked_uuid(peer_id), security_epoch_id=checked_uuid(security_epoch_id),
                 stream_id=checked_uuid(stream_id), guard_revision=1, commit_watermark=0,
                 commit_id=new_uuid(), stream_sequence=0, journal_head_sha256="0"*64,
                 registry_sha256=registry_hash(db), domain_sha256=domain_hash(db))
+    if targeted_enabled(db):
+        result["targeted_tail_sha256"] = _targeted_tail_hash(db)
+    return result
 
 
 def journal_head(db, current, contracts):
@@ -1172,6 +1185,8 @@ class _Ticket:
         current.update(guard_revision=current["guard_revision"]+1,
                        commit_watermark=watermark, commit_id=self.commit_id,
                        registry_sha256=registry_hash(self.db), domain_sha256=domain_hash(self.db))
+        if targeted_enabled(self.db):
+            current["targeted_tail_sha256"] = _targeted_tail_hash(self.db)
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
         verify_bindings(self.db)
@@ -1274,6 +1289,13 @@ class _Ticket:
         from desktop_inbox import ib_enabled
         if ib_enabled(self.db):
             asset_bytes = self.db.execute("SELECT front FROM main.d66_ib_config WHERE singleton=1").fetchone()[0]
+        elif self.targeted_recipient is not None:
+            from desktop_directory import enabled as directory_enabled
+            from portal.haos_owned_card_material import OWNED_CARD_NAME, OWNED_CARD_NUMBER, OWNED_FRONT
+
+            if (record["name"],record["number"]) == (OWNED_CARD_NAME,OWNED_CARD_NUMBER):
+                require(directory_enabled(self.db) and current["stream_sequence"] == 1)
+                asset_bytes = OWNED_FRONT
         detail = dict(base=dict(number=record["number"],name=record["name"],area="",
             boundary_simplified=[[[0,0],[0,1],[1,1],[0,0]]],visit_count=0,
             last_completed_date=record.get("last_completed")),addresses=[],street_lines=[],

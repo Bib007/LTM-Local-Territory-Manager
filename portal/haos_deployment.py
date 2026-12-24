@@ -46,6 +46,40 @@ def _unique(items):
     return result
 
 
+def isolated_owned_login_image():
+    """Only immutable CI staging copies this exact marker into the image."""
+    marker = Path(__file__).resolve().parents[1] / "ci-owned-login"
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return False
+    expected = b"isolated owned login only\n"
+    if not stat.S_ISREG(info.st_mode) or info.st_size != len(expected) or marker.read_bytes() != expected:
+        raise ValueError("Invalid isolated owned login image")
+    return True
+
+
+def isolated_owned_cards_image():
+    """Only the card-specific immutable CI image may stage owned card data."""
+    marker = Path(__file__).resolve().parents[1] / "ci-owned-cards"
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return False
+    expected = b"isolated owned cards only\n"
+    if (not isolated_owned_login_image() or not stat.S_ISREG(info.st_mode)
+            or info.st_size != len(expected) or marker.read_bytes() != expected):
+        raise ValueError("Invalid isolated owned cards image")
+    return True
+
+
+def beta_app_ids():
+    """The local Supervisor Store assigns distinct DNS names in CI."""
+    if isolated_owned_login_image():
+        return "local_distrikt_beta","local_ltm_portal_fixture_preview"
+    return DESKTOP_APP,PORTAL_APP
+
+
 @dataclass(frozen=True)
 class HAOSDeployment:
     installation: str
@@ -65,12 +99,14 @@ class HAOSDeployment:
 
     @property
     def peer_alias(self):
-        peer = PORTAL_APP if self.role == "desktop" else DESKTOP_APP
+        desktop,portal = beta_app_ids()
+        peer = portal if self.role == "desktop" else desktop
         return peer.replace("_", "-")
 
     @property
     def own_alias(self):
-        own = DESKTOP_APP if self.role == "desktop" else PORTAL_APP
+        desktop,portal = beta_app_ids()
+        own = desktop if self.role == "desktop" else portal
         return own.replace("_", "-")
 
     @classmethod

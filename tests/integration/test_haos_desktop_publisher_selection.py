@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from haos_publisher_selection import SelectionConfirmation, select_publisher
+from haos_publisher_selection import SelectionConfirmation, bind_haos_publisher_selection, select_publisher
 from haos_publisher_approvals import DesktopPublisherApprovals
 from portal.access_policy import AccessDenied
 from portal.haos_deployment import BETA_ORIGIN, HAOSDeployment
@@ -165,13 +165,28 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         # guarded peer adapter. Only the transport boundaries are stubbed here.
         from portal.haos_peer_transport import EnrollmentDelivery
 
-        confirm = SelectionConfirmation.for_peer(journal, store, server.accounts)
-        server.haos_publisher_confirm = confirm.commit
+        bind_haos_publisher_selection(server, deployment_root)
+        with post(route, {"publisher_id":selected}) as response:
+            local_preview = json.load(response)
+        self.assertNotIn("delivery", local_preview)
+        # No downgrade to the old save-only path if the gate is enabled
+        # after a form was rendered. An ordinary Portal listener cannot send.
+        version_file = deployment_root / "beta-data-version.json"
+        version_file.touch(mode=0o600)
+        with self.assertRaises(HTTPError):
+            post("/api/portal/publisher-confirm", {"confirmation":local_preview["confirmation"]})
+
+        bind_haos_publisher_selection(server, deployment_root)
+        with post(route, {"publisher_id":selected}) as response:
+            self.assertNotIn("confirmation", json.load(response))
+        version_file.write_text(json.dumps({"role":"desktop","origin":settings.data_version_origin,
+                                            "token":"x"*43}))
+        bind_haos_publisher_selection(server, deployment_root)
         for outcome in (*EnrollmentDelivery, object()):
             status = (outcome.value if type(outcome) is EnrollmentDelivery
                       else EnrollmentDelivery.RECEIPT_UNKNOWN.value)
-            with (patch.object(journal, "approve_peer", return_value=confirmed) as approve,
-                  patch.object(journal, "deliver_peer", return_value=outcome) as deliver):
+            with (patch.object(DesktopPublisherApprovals, "approve_peer", return_value=confirmed) as approve,
+                  patch.object(DesktopPublisherApprovals, "deliver_peer", return_value=outcome) as deliver):
                 with post(route, {"publisher_id":selected}) as response:
                     selection = json.load(response)
                 self.assertIs(selection["delivery"], True)
@@ -183,6 +198,56 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
                 approve.assert_called_once_with(store, server.accounts, token, expected=preview)
                 deliver.assert_called_once_with(store, server.accounts, token, expected=preview,
                                                 approval=confirmed)
+        with patch("haos_publisher_approvals.DesktopPublisherApprovals",return_value=journal):
+            bind_haos_publisher_selection(server,deployment_root)
+        access_route = "/api/portal/publisher-access"
+        csrf = headers.pop("X-Distrikt-Token")
+        with self.assertRaises(HTTPError) as denied:
+            post(access_route,{"publisher_id":selected,"enabled":True})
+        self.assertEqual(denied.exception.code,403)
+        headers["X-Distrikt-Token"] = csrf
+        original = journal.pointer()
+        with patch("portal.haos_peer_transport.read_verified_portal_pointer",return_value=None):
+            with self.assertRaises(HTTPError):
+                post(access_route,{"publisher_id":selected,"enabled":True})
+        self.assertEqual(journal.pointer(),original)
+        with (patch("portal.haos_peer_transport.read_verified_portal_pointer",side_effect=read_portal),
+              patch.object(BetaDataVersion,"__call__",side_effect=verify)):
+            for invalid in ({"publisher_id":selected,"enabled":1},
+                            {"publisher_id":selected,"enabled":True,"account_id":confirmed.account_id},
+                            {"publisher_id":ungrouped,"enabled":True}):
+                with self.assertRaises(HTTPError):
+                    post(access_route,invalid)
+            self.assertEqual(journal.pointer(),original)
+            with post(access_route,{"publisher_id":selected,"enabled":True}) as response:
+                self.assertEqual(json.load(response),{"status":"enabled"})
+            changed = journal.pointer()
+            from haos_card_offer import reserve_reviewed_card_offer
+
+            with journal.checked_live_card_target(store,server.accounts,token,publisher_id=selected,
+                    gate=gate,portal_pointer=read_portal(),deadline=2) as (recipient,recheck):
+                self.assertEqual((recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.revision),
+                                 (summary.account_id,summary.publisher_id,summary.group_id,1))
+                recheck()
+                with patch.object(BetaDataVersion,"__call__",return_value=False):
+                    with self.assertRaises(AccessDenied):
+                        recheck()
+            # Even a live Portal member and a reviewed card cannot reserve
+            # from an ordinary workspace without the eligible D20 writer.
+            with self.assertRaises(AccessDenied):
+                reserve_reviewed_card_offer(store,server.accounts,journal,token,publisher_id=selected,
+                    expected=inspect(),paper_removed=True,gate=gate,portal_pointer=read_portal(),deadline=2)
+            self.assertEqual(changed.revision,original.revision+1)
+            with post(access_route,{"publisher_id":selected,"enabled":False}) as response:
+                self.assertEqual(json.load(response),{"status":"disabled"})
+            self.assertEqual(journal.pointer().revision,changed.revision+1)
+            with self.assertRaises(AccessDenied), journal.checked_live_card_target(
+                    store,server.accounts,token,publisher_id=selected,gate=gate,
+                    portal_pointer=read_portal(),deadline=2):
+                self.fail("A blocked publisher must not reach the card writer")
+            with self.assertRaises(HTTPError):
+                post(access_route,{"publisher_id":selected,"enabled":True})
+
         after = journal.pointer()
 
         ticks[0] += 60

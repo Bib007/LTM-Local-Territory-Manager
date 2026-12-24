@@ -20,6 +20,23 @@ from portal.storage import _check_files, _create_file, _private, _safe_ancestors
 APPLICATION_ID = 0x4C544144
 SCHEMA_VERSION = 1
 APPROVAL_SECONDS = 60
+_ACCESS = """CREATE TABLE portal_access (
+    local_id TEXT PRIMARY KEY REFERENCES people(local_id),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    actor TEXT NOT NULL
+) STRICT"""
+
+
+@dataclass(frozen=True)
+class PublisherAccess:
+    """A committed Desktop decision, not a Portal freshness proof."""
+    account_id: str
+    publisher_id: str
+    group_id: str
+    revision: int
+    enabled: bool
+
 
 
 @dataclass(frozen=True)
@@ -177,15 +194,127 @@ class DesktopPublisherApprovals:
                 require(int(self.clock()) < result.expires)
                 return result
 
+    @staticmethod
+    def _access_table(db):
+        schema = db.execute("SELECT sql FROM sqlite_master WHERE name='portal_access' AND type='table'").fetchone()
+        require(schema is None or schema == (_ACCESS,))
+        return schema is not None
+
+    def _guarded_access_change(self, db, gate, read_portal, deadline, apply):
+        require(type(gate) is HAOSVersionGate and callable(read_portal))
+        gate.require_role("desktop")
+
+        def snapshot():
+            portal = read_portal()
+            require(type(portal) is VersionPointer and portal.role == "portal")
+            return self._pointer(db),portal
+
+        before = snapshot()
+        gate.verify_current(snapshot,deadline=deadline)
+        ticket = gate.begin_write(before,deadline=deadline)
+        require(snapshot() == before)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            require(self._pointer(db) == before[0])
+            result = apply()
+            db.execute("UPDATE state SET version=version+1,high_water=? WHERE singleton=1",(int(self.clock()),))
+            committed = self._pointer(db)
+            require(committed.revision == before[0].revision+1)
+            gate._live(deadline)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        after = snapshot()
+        require(after == (committed,before[1]))
+        gate.finish_write(ticket,after,deadline=deadline)
+        return result
+
+    def record_portal_access(self, store, accounts, token, *, expected, enable, gate, read_portal, deadline):
+        """One reviewed membership decision, separate from a short invitation.
+
+        Denials are irreversible in this step; reactivation requires a distinct
+        recovery operation. This is not a browser or transport endpoint.
+        """
+        require(type(expected) is PublisherSelection and type(enable) is bool)
+        with verified_selection(store,accounts,token,self.settings,
+                                {"publisher_id":expected.publisher_id}) as actual:
+            require(actual == expected)
+            with self._open() as db:
+                mapping = db.execute("""SELECT p.account_id,p.publisher_id,p.group_id,p.group_name
+                    FROM people p WHERE p.local_id=? AND EXISTS(
+                        SELECT 1 FROM approvals a WHERE a.local_id=p.local_id AND a.guarded=1)
+                    """,(actual.publisher_id,)).fetchone()
+                require(mapping is not None and (not enable or mapping[3] == actual.group))
+                exists = self._access_table(db)
+                old = (db.execute("SELECT revision,enabled FROM portal_access WHERE local_id=?",
+                                  (actual.publisher_id,)).fetchone() if exists else None)
+                require(old is None if enable else old is not None and old[1] == 1)
+                revision = 1 if old is None else old[0]+1
+
+                def apply():
+                    if not exists:
+                        db.execute(_ACCESS)
+                    if enable:
+                        db.execute("INSERT INTO portal_access VALUES(?,?,1,?)",
+                                   (actual.publisher_id,revision,actual.actor))
+                    else:
+                        require(db.execute("""UPDATE portal_access SET revision=?,enabled=0,actor=?
+                            WHERE local_id=? AND revision=? AND enabled=1""",
+                            (revision,actual.actor,actual.publisher_id,old[0])).rowcount == 1)
+                    return PublisherAccess(*mapping[:3],revision,enable)
+
+                return self._guarded_access_change(db,gate,read_portal,deadline,apply)
+
+    def read_portal_access(self, store, *, account_id, gate, read_portal, deadline, invitation=None):
+        """Read witnessed membership and, when requested, the exact original invitation."""
+        from portal.access_policy import uuid
+        from portal.invitations import Decision, PURPOSE
+
+        require(invitation is None or (type(invitation) is Decision and invitation.account_id == account_id))
+        require(uuid(account_id) == account_id and type(gate) is HAOSVersionGate and callable(read_portal))
+        gate.require_role("desktop")
+        with store.lock,self._open() as db:
+            if not self._access_table(db):
+                return None
+            row = db.execute("""SELECT p.local_id,p.publisher_id,p.group_id,p.group_name,a.revision,a.enabled
+                FROM people p JOIN portal_access a USING(local_id) WHERE p.account_id=?""",(account_id,)).fetchone()
+            if row is None:
+                return None
+            local_id,publisher,group,group_name,revision,enabled = row
+            person = store.get("publishers",local_id)
+            config = store.get("settings","config") or {}
+            current = (enabled == 1 and person is not None and bool(person.get("name"))
+                       and person.get("group") == group_name
+                       and config.get("portal_opt_in") is True
+                       and config.get("portal_browser_origin") == self.settings.browser_origin)
+
+            def snapshot():
+                portal = read_portal()
+                require(type(portal) is VersionPointer and portal.role == "portal")
+                return self._pointer(db),portal
+
+            gate.verify_current(snapshot,deadline=deadline)
+            if invitation is not None:
+                original = db.execute("""SELECT sequence,issued,expires
+                    FROM approvals WHERE local_id=? AND guarded=1 ORDER BY sequence DESC LIMIT 1
+                    """,(local_id,)).fetchone()
+                if not (current and invitation.purpose == PURPOSE
+                        and (invitation.publisher_id,invitation.revision) == (publisher,revision)
+                        and original == (invitation.sequence,invitation.issued,invitation.expires)
+                        and invitation.issued <= self.clock() < invitation.expires):
+                    return None
+            return PublisherAccess(account_id,publisher,group,revision,current)
+
     def approve_peer(self, store, accounts, token, *, expected):
-        """Use Portal's real checked snapshot instead of one supplied by a caller."""
-        from portal.haos_peer_transport import read_verified_portal_pointer
+        """Require the guarded invitation receiver before making a local approval."""
+        from portal.haos_peer_transport import read_verified_enrollment_pointer
 
         require(type(expected) is PublisherSelection)
         gate = HAOSVersionGate.load(self.root, role="desktop")
         # No journal or user-store lock during the socket call. The write
         # subsequently reserves this checked pair at the independent marker.
-        remote = read_verified_portal_pointer()
+        remote = read_verified_enrollment_pointer()
         require(type(remote) is VersionPointer and remote.role == "portal")
         return self.approve_guarded(store, accounts, token, expected=expected,
             gate=gate, read_portal=lambda: remote, deadline=monotonic()+6)
@@ -209,24 +338,52 @@ class DesktopPublisherApprovals:
         return transfer_publisher_enrollment(export, revalidate=revalidate)
 
     @contextmanager
-    def checked_card_target(self, store, accounts, token, *, publisher_id):
-        """Read the selected publisher's existing private delivery identifiers.
+    def _checked_card_target(self, store, accounts, token, publisher_id):
+        """Hold profile, person, and approval journal stable until the caller exits."""
+        from portal.access_policy import uuid
 
-        This does not grant Portal access or reserve a card. The eventual
-        transfer must recheck the Portal account and the exact assignment in
-        its guarded transaction. A local draft or changed group is not enough.
-        """
         with verified_selection(store, accounts, token, self.settings,
                                 {"publisher_id": publisher_id},
                                 extra_rights=frozenset(("cards.view", "loans.view", "loans.issue"))) as actual:
             with self._open() as db:
                 row = db.execute("""SELECT p.account_id,p.publisher_id,p.group_id,p.group_name
                     FROM people p WHERE p.local_id=? AND EXISTS (
-                        SELECT 1 FROM approvals a WHERE a.local_id=p.local_id AND a.guarded=1
-                    )""", (actual.publisher_id,)).fetchone()
+                        SELECT 1 FROM approvals a WHERE a.local_id=p.local_id AND a.guarded=1)
+                    """, (actual.publisher_id,)).fetchone()
                 require(row is not None and row[3] == actual.group)
-                from portal.access_policy import uuid
-                yield tuple(map(uuid, row[:3]))
+                yield tuple(map(uuid,row[:3])),db
+
+    @contextmanager
+    def checked_card_target(self, store, accounts, token, *, publisher_id):
+        """Inspect existing private IDs without granting access or reserving a card."""
+        with self._checked_card_target(store,accounts,token,publisher_id) as (target,_):
+            yield target
+
+    @contextmanager
+    def checked_live_card_target(self, store, accounts, token, *, publisher_id,
+                                 gate, portal_pointer, deadline):
+        """Keep an exact reviewed recipient and separately approved membership bound.
+
+        The trusted peer service obtains the Portal pointer before taking locks.
+        No assertion from browser input, and no use of the invitation as access.
+        """
+        require(type(gate) is HAOSVersionGate and type(portal_pointer) is VersionPointer
+                and portal_pointer.role == "portal")
+        gate.require_role("desktop")
+        with self._checked_card_target(store,accounts,token,publisher_id) as (target,db):
+            require(self._access_table(db))
+            row = db.execute("""SELECT revision,enabled FROM portal_access a
+                JOIN people p USING(local_id) WHERE p.local_id=? AND p.account_id=?""",
+                (publisher_id,target[0])).fetchone()
+            require(row is not None and row[1] == 1 and type(row[0]) is int and row[0] > 0)
+            bound = self._pointer(db)
+
+            def recheck():
+                gate.verify_current(lambda:(self._pointer(db),portal_pointer),deadline=deadline)
+                require(self._pointer(db) == bound)
+
+            recheck()
+            yield PublisherAccess(*target,row[0],True),recheck
 
     def current_for_delivery(self, store, accounts, token, *, expected, approval,
                              gate, read_portal, deadline):
@@ -308,6 +465,10 @@ class DesktopPublisherApprovals:
                       "SELECT * FROM approvals WHERE guarded=1 ORDER BY sequence"):
             for row in db.execute(query):
                 check.update(json.dumps(row, ensure_ascii=True, separators=(",", ":")).encode()+b"\n")
+        if self._access_table(db):
+            check.update(b"portal-access-1\0")
+            for row in db.execute("SELECT local_id,revision,enabled,actor FROM portal_access ORDER BY local_id"):
+                check.update(json.dumps(row,ensure_ascii=True,separators=(",", ":")).encode()+b"\n")
         return VersionPointer("desktop", version, check.hexdigest())
 
     def pointer(self):

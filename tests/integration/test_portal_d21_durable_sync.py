@@ -3338,6 +3338,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
         account_id = self.accounts[0][0]
 
+        from desktop_directory import read_delivered_account_scope
+
+        def desktop_scope(group, revision, now=None):
+            return read_delivered_account_scope(self.store,account_id=account_id,
+                publisher_id=self.accounts[0][1],group_id=group,role="group_assistant",
+                revision=revision,now=now)
+
         def publish(kind,target):
             publish_directory(self.store,accounts,token,kind=kind,target_id=target)
 
@@ -3358,12 +3365,32 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
         source = self.witness()
         initial = self.exchange(source,2,4)
+        with self.assertRaises(OutboxQuarantined):
+            desktop_scope(first,2)
         with patch.object(source,"verify_account_event",return_value=False):
             with self.assertRaises(AccessDenied):
                 self.deliver(source,initial)
         reply = self.deliver(source,initial,drop=True)
         self.d24_r1_reopen()
         self.assertEqual(self.deliver(self.witness(),initial,adopt=True),reply)
+
+        scope = desktop_scope(first,2)
+        self.assertEqual(scope.delivered_sequence,4)
+        self.assertEqual(_load(scope.event)["payload"]["group_id"],first)
+        from scripts.ltm2_haos_peer_bridge import _receive_account_scope, _send_account_scope
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(_receive_account_scope,self.inbox,self.server)
+            self.assertTrue(_send_account_scope(self.client,read_scope=lambda:desktop_scope(first,2),
+                authorize=lambda:self.desktop.authorize_transport(self.client,self.credential)))
+            result.result(timeout=3)
+        self.assertTrue(self.inbox.verify_committed_account_scope(scope.event,
+            stream_id=scope.stream_id,watermark=scope.delivered_sequence,
+            delivery_commit=scope.delivered_commit_id,connection=self.server))
+        with self.assertRaises(AccessDenied):
+            self.inbox.verify_committed_account_scope(scope.event,stream_id=scope.stream_id,
+                watermark=scope.delivered_sequence,delivery_commit=uid(),connection=self.server)
+        with self.assertRaises(OutboxQuarantined):
+            desktop_scope(first,2,datetime.fromisoformat(_load(scope.event)["payload"]["expires_at"]))
 
         source = self.witness()
         assistant = replace(self.session(),auth_revision=2)
@@ -3388,6 +3415,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertNotIn(b"4512345678",_pack(source.snapshot["events"]))
 
         self.store.mutate("publisher.save",dict(id=self.publisher,name="TEST-D21-PUBLISHER",group="TEST-GROUP-02"))
+        with self.assertRaises(OutboxQuarantined):
+            desktop_scope(first,2)
         publish("authorization.snapshot",account_id)
         publish("group.status.project",first)
         publish("group.status.project",second)

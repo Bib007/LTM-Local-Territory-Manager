@@ -7,7 +7,9 @@ from .paired_beta_read import PairedBetaRead
 
 
 class _Request:
-    def __init__(self):
+    def __init__(self, owned_scope=None, operation=None):
+        self.owned_scope = owned_scope
+        self.operation = operation
         self.ready = Event()
         self.closed = Event()
         self.claimed = False
@@ -25,8 +27,14 @@ class HAOSBrowserLease:
         self._pending = None
 
     @contextmanager
-    def provide(self, _operation):
-        request = _Request()
+    def provide(self, operation, *, owned_scope=None):
+        if owned_scope is not None:
+            from .haos_peer_transport import VerifiedDesktopScope
+
+            require(type(owned_scope) is VerifiedDesktopScope and owned_scope.enabled is True
+                    and owned_scope.invitation is None and owned_scope.binding is not None)
+            require(operation in ("cards.available","cards.mine","cards.detail","cards.claim","loans.return"))
+        request = _Request(owned_scope,operation)
         with self._lock:
             require(self._pending is None)
             self._pending = request
@@ -48,11 +56,13 @@ class HAOSBrowserLease:
                     self._pending = None
 
     @contextmanager
-    def claim(self):
-        """Claim only the currently waiting request, once, in the receiver."""
+    def claim(self, *, owned=False, include_operation=False):
+        """Claim once, using the matching paired account path only."""
+        require(type(owned) is bool and type(include_operation) is bool and (owned or not include_operation))
         with self._lock:
             request = self._pending
-            if request is not None and not request.claimed and not request.closed.is_set():
+            if (request is not None and not request.claimed and not request.closed.is_set()
+                    and (request.owned_scope is not None) == owned):
                 request.claimed = True
             else:
                 request = None
@@ -70,7 +80,12 @@ class HAOSBrowserLease:
                 raise AccessDenied()
 
         try:
-            yield serve if request is not None else None
+            if request is None:
+                yield None
+            elif include_operation:
+                yield request.owned_scope,serve,request.operation
+            else:
+                yield (request.owned_scope,serve) if owned else serve
         finally:
             if request is not None:
                 with self._lock:

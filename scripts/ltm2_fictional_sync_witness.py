@@ -38,9 +38,11 @@ class CommittedSource:
                    portal_stream=portal_stream, accounts=accounts, ib_enabled=ib_enabled)
 
     def __init__(self, snapshot, window, *, registry, binding, credential_id,
-                 desktop_stream, portal_stream, accounts, ib_enabled):
+                 desktop_stream, portal_stream, accounts, ib_enabled, owned_front=False):
         self._registry = registry
         self._accounts = frozenset(accounts)
+        require(type(owned_front) is bool and (not owned_front or not ib_enabled))
+        self._owned_front = owned_front
         self._ib_enabled = ib_enabled
         self.snapshot, self.window = copy.deepcopy(snapshot), window
         self.binding, self.credential_id = binding, credential_id
@@ -118,12 +120,20 @@ class CommittedSource:
 
     def verify_front(self, raw):
         self.check()
-        if not self._ib_enabled:
+        if not (self._ib_enabled or self._owned_front):
             return None
         for event in self.events.values():
             if event["event_type"] in ("card.projection.upsert","physical.loan.project") and _pack(event["payload"]) == raw:
-                return FrontApproval(hashlib.sha256(raw).hexdigest(),
-                    event["payload"]["card"]["s12_front"]["content_sha256"],True,self.freshness)
+                card = event["payload"]["card"]
+                if self._owned_front:
+                    from portal.haos_owned_card_material import OWNED_CARD_NAME, OWNED_CARD_NUMBER, OWNED_FRONT
+                    if (event["event_type"] != "card.projection.upsert"
+                            or (card["base"]["number"],card["base"]["name"]) != (OWNED_CARD_NUMBER,OWNED_CARD_NAME)
+                            or card["addresses"] or card["street_lines"]
+                            or card["s12_front"]["content_sha256"] != hashlib.sha256(OWNED_FRONT).hexdigest()):
+                        return None
+                return FrontApproval(hashlib.sha256(raw).hexdigest(),card["s12_front"]["content_sha256"],
+                                     True,self.freshness)
         return None
 
     def verify_ib_result(self, raw, original_raw):

@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .access_policy import Session, require
@@ -14,10 +14,41 @@ from .fixtures import fixture_id
 
 
 @dataclass(frozen=True, repr=False)
+class OwnedPairedCardSubject:
+    """Bridge the exact current login to card storage, not a second account."""
+    scope: object
+    recheck: object
+
+    def session(self, session, *, login_instance, login_epoch, card_binding):
+        from .haos_peer_transport import VerifiedDesktopScope
+        from .peer_pairing import Binding
+
+        live = self.scope
+        require(type(card_binding) is Binding and card_binding.contract_version == V2
+                and type(live) is VerifiedDesktopScope and live.enabled is True and live.invitation is None
+                and type(live.binding) is Binding
+                # A05 V2 is separately required by the card path; the
+                # login proof cannot change any D19 identity or pin.
+                and (card_binding.identity()[:3],card_binding.desktop_pin,card_binding.portal_pin) ==
+                    (live.binding.checked().identity()[:3],live.binding.desktop_pin,live.binding.portal_pin)
+                and type(session) is Session and session.kind == "authenticated"
+                and card_binding.checked().identity()[1:3] == (login_instance,login_epoch)
+                and (session.account_id,session.publisher_id,session.installation_id,
+                     session.epoch_id,session.auth_revision) ==
+                    (live.account_id,live.publisher_id,live.installation_id,live.epoch_id,live.revision)
+                and (live.installation_id,live.epoch_id) == (login_instance,login_epoch)
+                and callable(self.recheck) and self.recheck() == live)
+        # No cross-account, epoch or version translation. D21 independently
+        # validates its committed account/source, targeted recipient and key.
+        return session
+
+
+@dataclass(frozen=True, repr=False)
 class PairedBetaRead:
     inbox: SyntheticInbox
     connection: object
     source: object
+    owned_subject: OwnedPairedCardSubject | None = None
 
     def _checked_inbox(self):
         inbox, connection = self.inbox, self.connection
@@ -28,6 +59,13 @@ class PairedBetaRead:
         return inbox
 
     def _paired_session(self, session, *, login_instance, login_epoch):
+        if self.owned_subject is not None:
+            require(type(self.owned_subject) is OwnedPairedCardSubject
+                    and self.inbox._haos_fictional_slot and not self.inbox._synthetic_ib_enabled
+                    and callable(self.inbox._trusted_recipient))
+            current = self.owned_subject.session(session,login_instance=login_instance,login_epoch=login_epoch,
+                                                 card_binding=self.inbox.binding)
+            return self._owned_journal_session(current)
         account, publisher = (fixture_id(k, 1) for k in ("account", "publisher"))
         require(type(session) is Session and (session.account_id, session.publisher_id,
                 session.installation_id, session.epoch_id, session.auth_revision, session.kind) ==
@@ -35,16 +73,35 @@ class PairedBetaRead:
         return Session(account, publisher, self.inbox.binding.portal_id, self.inbox.binding.epoch_id,
                        1, "authenticated")
 
+    def _owned_journal_session(self, current):
+        # The independent Portal journal and both receipts have already
+        # been verified by the owned listener. Rebind only the revision
+        # for this internal read, not the browser session or key.
+        from .haos_owned_card_revision import first_card_authorization_revision
+
+        scope = self.owned_subject.scope
+        expected = first_card_authorization_revision(current.auth_revision)
+        event = self.source.snapshot["events"][0]
+        body = event["payload"]
+        require(event["event_type"] == "authorization.snapshot" and body["enabled"] is True
+                and body["role"] == "publisher"
+                and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
+                    == (current.account_id,current.publisher_id,scope.group_id,expected))
+        return replace(current,auth_revision=expected)
+
     def routes(self, *, login_instance, login_epoch, include_mine=False):
         inbox, connection, source = self._checked_inbox(), self.connection, self.source
         require(type(include_mine) is bool)
 
         def route(operation):
             def view(_policy, session, _evidence):
-                paired = self._paired_session(session, login_instance=login_instance, login_epoch=login_epoch)
-
                 def read():
-                    value = inbox.domain(operation, connection=connection, source=source, session=paired)
+                    paired = self._paired_session(session, login_instance=login_instance, login_epoch=login_epoch)
+                    if self.owned_subject is None:
+                        value = inbox.domain(operation,connection=connection,source=source,session=paired)
+                    else:
+                        value = inbox.owned_card_read(operation,connection=connection,source=source,
+                                                      session=paired,group=self.owned_subject.scope.group_id)
                     key = "cards" if operation == "available" else "assignments"
                     cards = value[key]
                     require(len(cards) <= 1 and all(row["name"].startswith("TEST-D21-") and row["area"] == ""
@@ -57,7 +114,7 @@ class PairedBetaRead:
                                            ("card_id", "card_revision", "projection_revision"))]
                         require(len(matches) == 1 and row["loan_type"] == "digital")
                         return {"assignments": [dict(row, generation=matches[0]["generation"],
-                                                      auth_revision=paired.auth_revision)]}
+                                                      auth_revision=session.auth_revision)]}
                     return value
 
                 result = read()

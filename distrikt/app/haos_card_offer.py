@@ -1,6 +1,8 @@
-"""Private Desktop card-offer preflight. It cannot grant or reserve a district."""
+"""Desktop preflight and reviewed reservation for the private beta card path."""
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
 from uuid import UUID
 
 from haos_publisher_approvals import DesktopPublisherApprovals
@@ -13,7 +15,7 @@ class CardOfferCandidate:
     account_id: str
     publisher_id: str
     group_id: str
-    workspace_revision: int
+    workspace_revision: str
 
 
 def _eligible_card(store, card_id):
@@ -62,3 +64,38 @@ def checked_card_offer_writer(store, accounts, journal, token, *, publisher_id, 
             card_revision = _eligible_card(store, expected.card_id)
             require(type(card_revision) is int and card_revision > 0)
             yield card_revision
+
+
+def reserve_reviewed_card_offer(store, accounts, journal, token, *, publisher_id, expected, paper_removed,
+                                gate, portal_pointer, deadline):
+    """Freeze a current, acknowledged recipient and one explicitly reviewed card.
+
+    This is the local Desktop write, not delivery. It is not a browser route.
+    Never accept an authorization revision or peer identity from a UI request.
+    """
+    from desktop_directory import read_delivered_account_scope
+    from desktop_outbox import targeted_enabled
+
+    require(type(journal) is DesktopPublisherApprovals and type(expected) is CardOfferCandidate
+            and paper_removed is True)
+    with journal.checked_live_card_target(store,accounts,token,publisher_id=publisher_id,
+            gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (recipient,recheck):
+        target = (recipient.account_id,recipient.publisher_id,recipient.group_id)
+        require(expected == CardOfferCandidate(expected.card_id,*target,store.revision))
+        outbox = store._desktop_outbox
+        require(outbox is not None and targeted_enabled(store.db))
+        card_revision = _eligible_card(store,expected.card_id)
+        require(type(card_revision) is int and card_revision > 0)
+        scope = read_delivered_account_scope(store,account_id=target[0],publisher_id=target[1],
+                                             group_id=target[2],role="publisher",revision=recipient.revision)
+        document = json.loads(scope.event)["payload"]
+        expires = datetime.fromisoformat(document["expires_at"].replace("Z","+00:00"))
+        recheck()
+        with store.transaction():
+            require(_eligible_card(store,expected.card_id) == card_revision
+                    and datetime.now(timezone.utc) < expires)
+            outbox.stage_targeted_assignment(store,expected,expected_revision=card_revision,
+                 paper_removed=True,authorization_revision=document["auth_revision"])
+            recheck()
+            require(datetime.now(timezone.utc) < expires)
+    return "awaiting_receipt"

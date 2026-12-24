@@ -13,8 +13,6 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
-
 HOST = "betaportal.localterritorymanager.com"
 ORIGIN = "https://" + HOST
 APP = r"(?:app|addon)_local_ltm_portal_fixture_preview"
@@ -141,6 +139,8 @@ def require(condition, label):
 
 
 def cycle(outer, initial, work, *, verify_restart=False, paired=False):
+    from playwright.sync_api import sync_playwright
+
     require(bool(re.fullmatch(r"ltm-supervisor-\d+-\d+", outer)), "fixture supervisor name")
     require(bool(re.fullmatch(APP, initial)), "fixture app name")
 

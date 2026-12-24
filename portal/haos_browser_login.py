@@ -9,17 +9,37 @@ from .access_policy import uuid
 from .app import FRONTEND
 from .content_http import _install_checked_content_route
 from .content_profile import digest
-from .haos_login import _VersionedLogin
-from .haos_account_runtime import HAOSAccountRuntime, open_haos_account_runtime
+from .haos_login import _OWNED_CARD_ACTIONS, _OWNED_CARD_READS, _VersionedLogin
+from .haos_account_runtime import HAOSAccountRuntime, open_haos_account_runtime, serve_owned_peer_transport
 from .haos_publisher_invitation import PublisherInvitation
 from .public_beta_login import BETA_ORIGIN, _tunnel_socket_only
 from .session_security import SECURITY_HEADERS
 
 
+def _internal(login):
+    value = login._login if type(login) is HAOSAccountRuntime else login
+    if type(value) is not _VersionedLogin or not hasattr(value,"_gate"):
+        raise TypeError("A version-guarded HAOS transport is required")
+    selected = frozenset(value._routes)
+    if selected:
+        allowed = _OWNED_CARD_READS
+        if selected & _OWNED_CARD_ACTIONS:
+            from .haos_deployment import isolated_owned_cards_image
+            from .paired_beta_intent import OwnedCardIntentView, PairedBetaIntentAdmission
+
+            intent = getattr(value,"_paired_beta_intent",None)
+            if not (isolated_owned_cards_image() and type(intent) is PairedBetaIntentAdmission
+                    and intent._transport is value and type(intent._view_binding) is OwnedCardIntentView
+                    and intent._view_binding.login is value):
+                raise TypeError("Unexpected actions on the owned HAOS transport")
+            allowed |= _OWNED_CARD_ACTIONS
+        if value._owned_card_lease is None or selected != allowed:
+            raise TypeError("Unexpected routes on the owned HAOS transport")
+    return value
+
+
 def _descriptor(login):
-    internal = login._login if type(login) is HAOSAccountRuntime else login
-    if type(internal) is not _VersionedLogin or not hasattr(internal, "_gate") or internal._routes:
-        raise TypeError("An account-only, version-guarded HAOS transport is required")
+    _internal(login)
     descriptor = login.descriptor()
     if descriptor.get("origin") != BETA_ORIGIN:
         raise ValueError("Unexpected HAOS beta origin")
@@ -37,6 +57,10 @@ def publisher_start_link(login, invitation):
 def create_haos_browser_login(login, *, bundle):
     """Mount only on the owned tunnel socket; no startup, cards or account lookup."""
     descriptor = _descriptor(login)
+    routes = _internal(login)._routes
+    attrs = "data-owned-card-reads" if routes else ""
+    if _OWNED_CARD_ACTIONS <= routes.keys():
+        attrs += " data-owned-card-actions"
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise ValueError("A staged browser bundle is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)
@@ -60,8 +84,8 @@ def create_haos_browser_login(login, *, bundle):
 <label>Sprog / Language <select id="language"><option value="da">Dansk</option>
 <option value="en">English</option></select></label>
 <p id="login-help" role="status">Åbn det personlige startlink fra din invitation.</p>
-<section id="portal-login" class="panel" hidden></section>
-<p id="login-shortcut" hidden></p></main></body></html>""")
+<section id="portal-login" class="panel" __CARD_READS__ hidden></section>
+<p id="login-shortcut" hidden></p></main></body></html>""".replace("__CARD_READS__", attrs))
 
     @app.get("/haos-sign-in")
     async def sign_in():
@@ -85,17 +109,17 @@ def create_haos_browser_login(login, *, bundle):
 
 @contextmanager
 def serve_haos_paired_sign_in(store, gate, *, bundle, read_desktop, verify_desktop_decision,
-                              freshness_for, on_committed, clock=None):
+                              freshness_for,on_committed,clock=None,scope_broker=None,fictional_session=False,
+                              issuance_scope_only=False):
     """Compose the isolated browser and peer surfaces into one account runtime.
 
     Entry-point code must supply checked Desktop authority before exposing this
     through its owned TLS socket. No ordinary preview or fallback is started.
     """
-    from .haos_peer_transport import portal_transport_service
-
     with open_haos_account_runtime(store, gate, read_desktop=read_desktop,
-            verify_desktop_decision=verify_desktop_decision, freshness_for=freshness_for,
-            on_committed=on_committed, clock=clock) as runtime:
+            verify_desktop_decision=verify_desktop_decision,freshness_for=freshness_for,
+            on_committed=on_committed,clock=clock,scope_broker=scope_broker,
+            fictional_session=fictional_session,issuance_scope_only=issuance_scope_only) as runtime:
         app = create_haos_browser_login(runtime, bundle=bundle)
-        with portal_transport_service(enrollment_rechecked=runtime.receive, account_pointer=runtime.pointer):
+        with serve_owned_peer_transport(runtime):
             yield app, runtime

@@ -29,9 +29,16 @@ def git(*args):
     return subprocess.check_output(("git", *args), cwd=ROOT, timeout=40)
 
 
-def stage(commit, output, *, paired_connection=False, supervisor_offline=False, ci_restart=None, fresh_fictional_profile=False):
+def stage(commit, output, *, paired_connection=False, supervisor_offline=False, ci_restart=None, fresh_fictional_profile=False, ci_owned_login=False, ci_owned_cards=False):
     if fresh_fictional_profile and (not paired_connection or supervisor_offline or ci_restart is not None):
         raise ValueError("The fresh fictional profile is a separate private PC beta package")
+    if ci_owned_cards and not ci_owned_login:
+        raise ValueError("The isolated cards variant requires the owned login image.")
+    if ci_owned_login and not (fresh_fictional_profile
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_HEAD_REF") == "feature/ltm2-haos-congregation-beta"):
+        raise ValueError("The owned login Desktop image is only for the isolated Supervisor CI.")
     if ci_restart is not None:
         run, public_key = ci_restart
         if not (supervisor_offline and re.fullmatch(r"ci-[0-9]+", run)
@@ -55,8 +62,11 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
         app.mkdir(mode=0o700)
         files = [f"distrikt/{name}" for name in (*PARTS, *FILES[1:])]
         files += [f"{CANDIDATE_DIR}/{name}" for name in ("run.sh", "upgrade_entry.py")]
-        extras = {path for path in members(commit, top=V2_EXTRA + ("portal/requirements.txt", "scripts/ltm2_haos_desktop_sync.py"))
-                  if path.startswith(("portal/", "scripts/", "shared/contracts/"))} if paired_connection else set()
+        top = V2_EXTRA + ("portal/requirements.txt","scripts/ltm2_haos_desktop_sync.py")
+        if ci_owned_login:
+            top += ("scripts/ltm2_owned_card_fixture.py",)
+        extras = {path for path in members(commit,top=top)
+                  if path.startswith(("portal/","scripts/","shared/contracts/"))} if paired_connection else set()
         archive = git("archive", "--format=tar", commit, *files, *sorted(extras))
         with tarfile.open(fileobj=io.BytesIO(archive)) as entries:
             for item in entries:
@@ -100,6 +110,10 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
                 (app / file).write_bytes(git("show", f"{commit}:tests/integration/{file}"))
         if fresh_fictional_profile:
             (app / "fresh-fictional-profile").write_text("2.0 beta: fictional data only\n", encoding="ascii")
+        if ci_owned_login:
+            (app / "ci-owned-login").write_bytes(b"isolated owned login only\n")
+        if ci_owned_cards:
+            (app / "ci-owned-cards").write_bytes(b"isolated owned cards only\n")
         (app / "config.yaml").write_text(config)
         (output / "repository.yaml").write_bytes(git("show", FROZEN + ":repository.yaml"))
         server = app / "app/server.py"
@@ -127,7 +141,7 @@ ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
 """ if paired_connection else "") + (
             "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + (
             "COPY ci-restart.json haos_cold_restart_proof.py ci-local-peer " + " ".join(CI_FIXTURE_FILES) + " ./\n" if ci_restart is not None else "") + ("COPY fresh-fictional-profile ./fresh-fictional-profile\nUSER 0:0\n" if fresh_fictional_profile
-       else "USER 10002:10002\n") + """CMD ["/opt/distrikt/run.sh"]
+       else "USER 10002:10002\n") + ("COPY ci-owned-login ./ci-owned-login\n" if ci_owned_login else "") + ("COPY ci-owned-cards ./ci-owned-cards\n" if ci_owned_cards else "") + """CMD ["/opt/distrikt/run.sh"]
 """)
         dockerfile = app / "Dockerfile"
         dockerfile.write_text(dockerfile.read_text() + f'LABEL org.opencontainers.image.revision="{commit}"\n')
@@ -141,6 +155,7 @@ ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
                     "legacy_revision": FROZEN, "data_path": "/data/ltm-2.0-beta-fictional/workspace"
                     if fresh_fictional_profile else "/data/distrikt-beta",
                     "slug": "distrikt_beta", "version": VERSION,
+                    **({"isolated_owned_login": True} if ci_owned_login else {}),
                     **({"paired_probe_only": True, "paired_writes_default": False} if paired_connection else {}),
                     **({"supervisor_loopback_only": True} if supervisor_offline else {}),
                     **({"fresh_fictional_profile": True, "uses_beta10_data": False} if fresh_fictional_profile else {}),
@@ -164,7 +179,10 @@ if __name__ == "__main__":
                      help="Immutable loopback-only Desktop listener, for isolated Supervisor CI")
     cli.add_argument("--ci-restart", nargs=2, metavar=("RUN", "PUBLIC_KEY"))
     cli.add_argument("--fresh-fictional-profile", action="store_true")
+    cli.add_argument("--ci-owned-login", action="store_true")
+    cli.add_argument("--ci-owned-cards", action="store_true")
     opts = cli.parse_args()
     print(stage(opts.commit, opts.output, paired_connection=opts.paired_connection,
                 supervisor_offline=opts.supervisor_offline, ci_restart=opts.ci_restart,
-                fresh_fictional_profile=opts.fresh_fictional_profile))
+                fresh_fictional_profile=opts.fresh_fictional_profile, ci_owned_login=opts.ci_owned_login,
+                ci_owned_cards=opts.ci_owned_cards))

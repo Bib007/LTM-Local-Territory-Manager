@@ -3,12 +3,18 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup || $3 == --candidate-pair ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
 fresh_profile=${3:-}
-if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair ]]; then
+targeted_profile=
+if [[ $fresh_profile == --paired-targeted ]]; then
+  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
+     $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
+  targeted_profile=--targeted-first-card
+  fresh_profile=--paired-full
+elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
      $(git log -1 --format=%s) == "[supervisor-ci] ${fresh_profile#--} "* ]] || exit 64
 else
@@ -20,6 +26,22 @@ if [[ $fresh_profile == --paired-full ]]; then
   source tests/integration/haos_paired_witness_setup.sh
 fi
 portal_args=()
+desktop_args=()
+owned_login=
+if [[ $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards ]]; then
+  owned_login=1
+  portal_args+=(--ci-owned-login)
+  desktop_args+=(--ci-owned-login)
+  source tests/integration/haos_paired_witness_setup.sh
+fi
+witness_profile=--owned-login
+owned_args=()
+if [[ $fresh_profile == --paired-owned-cards ]]; then
+  portal_args+=(--ci-owned-cards)
+  desktop_args+=(--ci-owned-cards)
+  witness_profile=--owned-cards
+  owned_args+=(--owned-cards)
+fi
 [[ -n $fresh_profile ]] || portal_args+=(--ci-local-peer)
 echo "Exact Supervisor source commit: $(git rev-parse HEAD)"
 image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
@@ -69,7 +91,7 @@ stage_fresh_desktop() {
   desktop_stage="$(
     umask 022
     python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --fresh-fictional-profile \
-      --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate"
+      --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate" "${desktop_args[@]}"
   )/distrikt"
   [[ -f "$desktop_stage/fresh-fictional-profile" && ! -e "$desktop_stage/ci-restart.json" ]]
   [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
@@ -77,7 +99,7 @@ stage_fresh_desktop() {
 }
 if [[ -n $paired_full ]]; then
   stage_fresh_desktop
-  fixture="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage")"
+  fixture="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage" "$targeted_profile")"
 fi
 outer_id="$(docker info --format '{{.ID}}')"
 docker pull "$image"
@@ -141,8 +163,12 @@ bootstrap_supervisor() {
   echo 'Official isolated Supervisor ready (not a physical HAOS system).'
 }
 
-if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair ]]; then
+if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || -n $owned_login ]]; then
   stage_fresh_desktop
+  if [[ -n $owned_login ]]; then
+    setup="$(set -e; paired_witness_prepare "$temp" "$stage" "$desktop_stage" "$witness_profile")"
+    [[ -f $setup && ! -L $setup ]]
+  fi
   mkdir "$temp/candidate-test"
   cp -a "$desktop_stage" "$temp/candidate-test/distrikt"
   # A disposable-config default only; the hashed source stage stays untouched.
@@ -153,6 +179,9 @@ if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pai
   docker cp "$stage" "$name:/mnt/supervisor/apps/local/ltm-test/"
   docker cp "$temp/candidate-test/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
   bootstrap_supervisor
+  if [[ -n $owned_login ]]; then
+    paired_witness_start "$name" "$temp" "$outer_id"
+  fi
   # The local Store was populated before boot. A reload also contacts
   # unrelated remote catalogues and can outlive the HA CLI timeout.
   candidates_indexed() {
@@ -197,7 +226,7 @@ else:
     read -r id version <<< "$tuple"
     wait_for 45 store_offers "$id" "$version"
     ha apps install "$id"
-    if [[ $fresh_profile == --candidate-pair ]]; then
+    if [[ $fresh_profile == --candidate-pair || -n $owned_login ]]; then
       opts='{"options":{"congregation_peer_transport":true,"private_device_login":false,"public_beta_login":false}}'
       if [[ $id == "$desktop_id" ]]; then
         opts='{"options":{"congregation_peer_transport":true,"password":"ci-fictional-candidate-only","access_host":"homeassistant.local","drift_status":false,"private_pc_browser":false}}'
@@ -214,6 +243,15 @@ else:
   done
   wait_for 45 candidate_ready "$app" 0.1.6 8099 health portal
   wait_for 45 candidate_ready "$desktop_id" 2.0.0-beta.1 8788 api/ping desktop
+  if [[ -n $owned_login ]]; then
+    PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_owned_startup.py "$name" "$setup" "${owned_args[@]}"
+    if [[ $fresh_profile == --paired-owned-cards ]]; then
+      echo 'Private installed login, card journey, Desktop receipt and restart checked. Nothing was released.'
+    else
+      echo 'Private installed login and restart checked. This mode does not verify card exchange or release.'
+    fi
+    exit 0
+  fi
   if [[ $fresh_profile == --candidate-pair ]]; then
     PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_operator_pair.py       "$name" "$temp" enroll
   fi

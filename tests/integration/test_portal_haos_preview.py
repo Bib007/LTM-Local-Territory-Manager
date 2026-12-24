@@ -1,5 +1,6 @@
 """HAOS preview checks, isolated from any existing device or installation."""
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,91 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                 ordinary = create_preview_app()
                 async with ordinary.router.lifespan_context(ordinary):
                     self.assertNotIn(b"Forbind til Desktop", (await request(ordinary, INGRESS_PEER, "/"))[2])
+
+    def test_isolated_owned_login_requires_exact_test_mode(self):
+        from portal.container.haos_preview import _isolated_owned_login,_open_isolated_invitation_runtime
+
+        options = dict(paired_candidate=True,congregation_transport=True,rehearsal=False,
+                       device_login=False,public_beta=False)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            self.assertEqual(_isolated_owned_login(root,**options),{})
+            marker = root / "ci-owned-login"
+            marker.write_bytes(b"isolated owned login only\n")
+            factories = _isolated_owned_login(root,**options)
+            self.assertTrue(callable(factories["open_owned_origin"]))
+            self.assertIs(factories["open_owned_accounts"],_open_isolated_invitation_runtime)
+            for overrides in ({"paired_candidate":False},{"congregation_transport":False},
+                              {"rehearsal":True},{"device_login":True},{"public_beta":True}):
+                with self.assertRaises(ValueError):
+                    _isolated_owned_login(root,**(options|overrides))
+            (root / "ci-local-peer").touch()
+            with self.assertRaises(ValueError):
+                _isolated_owned_login(root,**options)
+
+    async def test_paired_startup_owns_one_account_receiver_without_a_preview_fallback(self):
+        for state in ("existing", "setup", "invalid-runtime"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as work:
+                root = Path(work) / "portal-synthetic"
+                lifetime = []
+                runtime = object()
+
+                @contextmanager
+                def owned():
+                    lifetime.append("account-open")
+                    if state == "invalid-runtime":
+                        raise PermissionError("No current Desktop authority")
+                    try:
+                        yield runtime
+                    finally:
+                        lifetime.append("account-close")
+
+                @contextmanager
+                def peer(handle):
+                    self.assertIs(handle, runtime)
+                    lifetime.append("peer-open")
+                    try:
+                        yield
+                    finally:
+                        lifetime.append("peer-close")
+
+                @contextmanager
+                def owned_origin(handle):
+                    self.assertIs(handle,runtime)
+                    lifetime.append("browser-open")
+                    try:
+                        yield
+                    finally:
+                        lifetime.append("browser-close")
+
+                app = create_preview_app(paired_connection=True, congregation_transport=True,
+                    pairing_options={},open_owned_accounts=owned,open_owned_origin=owned_origin)
+                with (patch.object(storage, "_persistent_root", return_value=root),
+                      patch("portal.haos_pair_setup.pair_from_options",
+                            return_value="setup" if state == "setup" else "existing") as pair,
+                      patch("portal.haos_account_runtime.serve_owned_peer_transport", side_effect=peer),
+                      patch("portal.haos_peer_transport.portal_transport_service") as fallback):
+                    async with app.router.lifespan_context(app):
+                        for _ in range(50):
+                            if app.state.peer_listener_started or app.state.pair_help:
+                                break
+                            await asyncio.sleep(.01)
+                        self.assertEqual(app.state.peer_listener_started, state == "existing")
+                        if state == "invalid-runtime":
+                            self.assertIn("Parringen er gemt",app.state.pair_help)
+                        self.assertEqual((await request(app, INGRESS_PEER, "/"))[0], 200)
+                    pair.assert_called_once()
+                    fallback.assert_not_called()
+                self.assertEqual(lifetime, {"existing":["account-open","peer-open","browser-open","browser-close","peer-close","account-close"],
+                                            "setup":[], "invalid-runtime":["account-open"]}[state])
+
+        for options in ({}, {"public_beta":True}, {"device_login":True}, {"rehearsal":True}):
+            with self.assertRaises(ValueError):
+                if options:
+                    create_preview_app(paired_connection=True, congregation_transport=True,
+                        pairing_options={},open_owned_accounts=lambda:None,**options)
+                else:
+                    create_preview_app(open_owned_accounts=lambda:None)
 
     def test_cli_stages_only_the_private_app_from_exact_commit(self):
         repo = Path(__file__).resolve().parents[2]

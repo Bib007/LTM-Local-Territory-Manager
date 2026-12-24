@@ -220,7 +220,14 @@ def _pairing_help(preparation, *, enabled, listening):
 
 
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
-                       paired_connection=False, congregation_transport=False, pairing_options=None):
+                       paired_connection=False, congregation_transport=False, pairing_options=None,
+                       open_owned_accounts=None, open_owned_origin=None):
+    if open_owned_accounts is not None and (not callable(open_owned_accounts)
+            or not paired_connection or not congregation_transport or pairing_options is None
+            or rehearsal or device_login or public_beta):
+        raise ValueError("An owned account runtime requires the paired launcher without a parallel login process")
+    if open_owned_origin is not None and (not callable(open_owned_origin) or open_owned_accounts is None):
+        raise ValueError("A guarded origin must share the paired owner account runtime")
     check = haos_v2_storage_ready if rehearsal else database_ready
 
     @asynccontextmanager
@@ -247,7 +254,8 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
                 if congregation_transport and paired_connection and not rehearsal and pairing_options is not None:
                     from portal.haos_pair_setup import serve_portal_pairing
-                    peers.enter_context(serve_portal_pairing(pairing_options, app.state))
+                    peers.enter_context(serve_portal_pairing(pairing_options, app.state,
+                                                           open_owned_accounts=open_owned_accounts,open_owned_origin=open_owned_origin))
                 elif congregation_transport and paired_connection and not rehearsal:
                     from portal.haos_peer_transport import portal_transport_service
                     try:
@@ -368,6 +376,66 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
     return app
 
 
+
+@contextmanager
+def _open_isolated_invitation_runtime():
+    """Private handoff inside the disposable app, only after the account commit."""
+    from tempfile import TemporaryDirectory
+    from portal.haos_account_runtime import open_existing_haos_beta_login
+
+    with TemporaryDirectory(prefix="ltm-owned-invites-",dir="/tmp") as work:
+        path = Path(work) / "invitation.json"
+        staging = path.with_suffix(".creating")
+        published = False
+
+        def publish(invite):
+            nonlocal published
+            if published:
+                raise PermissionError("The isolated handoff accepts exactly one invitation")
+            raw = json.dumps({"account":invite.account_id,"code":invite.code},separators=(",",":")).encode()
+            fd = os.open(staging,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            try:
+                with os.fdopen(fd,"wb") as file:
+                    file.write(raw)
+                os.link(staging,path,follow_symlinks=False)
+                published = True
+            finally:
+                staging.unlink(missing_ok=True)
+
+        with ExitStack() as lifetime:
+            # A malformed or unconfirmed capsule is never a fallback.
+            from portal.haos_deployment import isolated_owned_cards_image
+            from scripts.ltm2_haos_paired_receiver import ENABLE_FILE,serve_owned_card_leases
+
+            runtime = None
+
+            def read_current_scope(account):
+                if runtime is None:
+                    raise PermissionError("The isolated account owner is not ready")
+                return runtime.owned_card_delivery_scope(account)
+
+            lease = (lifetime.enter_context(serve_owned_card_leases(read_current_scope=read_current_scope))
+                     if os.path.lexists(ENABLE_FILE) else None)
+            runtime = lifetime.enter_context(open_existing_haos_beta_login(fictional_session=True,
+                _isolated_sink=publish,_isolated_card_lease=lease,
+                _isolated_card_actions=lease is not None and isolated_owned_cards_image()))
+            yield runtime
+
+def _isolated_owned_login(root, *, paired_candidate, congregation_transport, rehearsal,
+                          device_login, public_beta):
+    marker = root / "ci-owned-login"
+    if not marker.is_file():
+        return {}
+    if not (paired_candidate and congregation_transport and not (rehearsal or device_login or public_beta)
+            and not (root / "ci-local-peer").is_file()
+            and marker.read_bytes() == b"isolated owned login only\n"):
+        raise ValueError("The isolated account listener requires the paired test image and no fallback")
+    from scripts.ltm2_public_beta_login import serve_isolated_paired_origin
+
+    return {"open_owned_accounts":_open_isolated_invitation_runtime,
+            "open_owned_origin":serve_isolated_paired_origin}
+
+
 if __name__ == "__main__":
     # No externally configured storage paths, proxy claims, credentials or ports.
     if os.getuid() != 0:
@@ -384,12 +452,16 @@ if __name__ == "__main__":
             transport_supported=paired_candidate)
         congregation_transport = (paired_candidate and
             _supervisor_options(Path("/data/options.json")).get("congregation_peer_transport") is True)
+    login = _isolated_owned_login(Path(__file__).resolve().parents[2],
+        paired_candidate=paired_candidate,congregation_transport=congregation_transport,
+        rehearsal=rehearsal,device_login=device_login,public_beta=public_beta)
     initialize_private_home(rehearsal=rehearsal)
     pairing_options = None
     if congregation_transport:
-        from portal.haos_pair_setup import prepare_directory
+        from portal.haos_pair_setup import prepare_directory, prepare_owned_card_dirs
         pairing_options = _supervisor_options(Path("/data/options.json"))
         prepare_directory(Path("/config/ltm-deployment"), ID)
+        prepare_owned_card_dirs("portal")
     os.setgroups([])
     os.setgid(ID)
     os.setuid(ID)
@@ -399,7 +471,7 @@ if __name__ == "__main__":
     server = uvicorn.Server(uvicorn.Config(
         create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
             paired_connection=paired_candidate, congregation_transport=congregation_transport,
-            pairing_options=pairing_options),
+            pairing_options=pairing_options,**login),
         host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,

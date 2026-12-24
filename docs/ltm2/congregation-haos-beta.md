@@ -301,3 +301,19 @@ eksisterende D20-transaktion, men opretter ikke selv en reservation.
 En almindelig lokal arbejdsmappe må ikke bruge den beskyttede
 skrivevej. Fortsæt med en versioneret modtagerbinding; tilføj ikke
 uventede felter til den eksisterende lukkede V2-kontrakt.
+
+### Fælles konto for den isolerede kortprøve
+
+Kontotjek og A05-kortjournal har hver sin revisionskæde. De må ikke
+overskrive eller erstatte hinandens versionspar. Den fiktive prøve skal
+bevare én parring og én forkynderkonto: samme installations-ID, Portal-ID,
+epoke, begge certifikatfingeraftryk, konto og autorisationsrevision.
+Kortvisningen genbruger den aktuelle login-session uden at oversætte den
+til en fast testkonto. Den etablerer stadig sit eget kontrollerede
+kortbevis og kontrollerer den eksakte modtager i D21. Et udløbet kontotjek,
+et gruppeskift eller et andet certifikat afviser brug af kortet.
+
+Dette er endnu ikke en installeret kortfunktion. Prøven må hverken åbne
+IB eller aktivere fælleskort som erstatning, når det målrettede bevis
+mangler. Det separate versionspar for kort og den samme konto mangler
+fortsat at blive samlet og verificeret i Supervisor.

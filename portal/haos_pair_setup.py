@@ -1,5 +1,5 @@
 """Pair fresh HAOS apps after separate operator approval of both public pins."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import Event, Thread
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import stat
 import time
 from uuid import uuid4
 
@@ -19,13 +20,17 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from .access_policy import require
 from .beta_data_version import BetaDataVersion, _pointer, _TOKEN
-from .haos_deployment import HAOSDeployment, BETA_ORIGIN, FILE, _unique
+from .haos_deployment import HAOSDeployment, BETA_ORIGIN, FILE, _unique, isolated_owned_login_image
 from .haos_pair_cli import desktop_module, finish_desktop, pair_portal, prove_desktop
 from .haos_peer_transport import _addresses, _read
 from .peer_pairing import pin
 from .storage import _private, _safe_ancestors
 
 SETUP_PORT = 9246
+
+
+def _version_host():
+    return "ltm-beta-version.test" if isolated_owned_login_image() else "betaversion.localterritorymanager.com"
 DESKTOP = Path("/data/ltm-deployment")
 PORTAL = Path("/config/ltm-deployment")
 
@@ -40,6 +45,38 @@ def prepare_directory(root, uid):
         pass
     else:
         os.chown(root, uid, uid, follow_symlinks=False)
+
+
+_OWNED_CARD_DIRS = {
+    "desktop": (10002, ("/data/ltm-haos-owned-card-desktop", "/data/ltm2-data-version-desktop")),
+    "portal": (10001, ("/config/fictional-peer", "/config/ltm2-data-version-portal",
+                        "/data/ltm2-private-home/paired-fictional-beta")),
+}
+
+
+def _prepare_owned_card_directory(path, uid):
+    _safe_ancestors(path.parent)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        os.chown(path, uid, uid, follow_symlinks=False)
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+            and (info.st_uid, info.st_gid) == (uid, uid))
+
+
+def prepare_owned_card_dirs(role):
+    """Prepare fixed empty destinations, never activate a card store."""
+    from .haos_deployment import isolated_owned_cards_image
+
+    if not isolated_owned_cards_image():
+        return
+    require(os.geteuid() == 0 and role in _OWNED_CARD_DIRS)
+    uid, directories = _OWNED_CARD_DIRS[role]
+    for path in directories:
+        _prepare_owned_card_directory(Path(path), uid)
 
 
 def _save(path, data):
@@ -111,9 +148,9 @@ def _install_marker(root, config, token):
 def _provision_once(config, setup_key, desktop, portal):
     """First pairing only. No overwrite, recovery, release or retry."""
     from http.client import HTTPSConnection
-    require(config.role == "desktop" and config.data_version_origin == "https://betaversion.localterritorymanager.com"
+    require(config.role == "desktop" and config.data_version_origin == "https://" + _version_host()
             and _TOKEN.fullmatch(setup_key) and all(_pointer(p) and p["revision"] == 1 for p in (desktop, portal)))
-    connection = HTTPSConnection("betaversion.localterritorymanager.com", timeout=5,
+    connection = HTTPSConnection(_version_host(), timeout=5,
                                  context=ssl.create_default_context())
     try:
         body = json.dumps({"op":"provision", "pair":{"desktop":desktop, "portal":portal}},
@@ -226,7 +263,7 @@ def pair_from_options(role, options, *, listening=lambda: None):
     peer = options.get("peer_fingerprint", "")
     token, setup_key = options.get("version_token"), options.get("version_setup_key")
     if token or setup_key:
-        require(version == "https://betaversion.localterritorymanager.com"
+        require(version == "https://" + _version_host()
                 and type(token) is str and _TOKEN.fullmatch(token))
         if setup_key:
             require(role == "desktop" and type(setup_key) is str and _TOKEN.fullmatch(setup_key)
@@ -269,12 +306,21 @@ def pair_from_options(role, options, *, listening=lambda: None):
     return "paired"
 
 @contextmanager
-def serve_portal_pairing(options, state):
-    """Keep Ingress responsive while the operator starts Desktop."""
+def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_origin=None):
+    """Start the paired listener after pairing; keep Ingress responsive.
+
+    Only the installed application composition can provide the account
+    runtime. A Supervisor option cannot activate enrollment. If a
+    configured runtime fails to start, do not report the listener as ready.
+    """
     from .haos_peer_transport import portal_transport_service
+
+    require(open_owned_accounts is None or callable(open_owned_accounts))
+    require(open_owned_origin is None or (callable(open_owned_accounts) and callable(open_owned_origin)))
     stopped = Event()
 
     def work():
+        paired = False
         try:
             def waiting():
                 state.pair_help = "Portal venter i 90 sekunder. Start Desktop med Portalens fingeraftryk nu."
@@ -284,13 +330,31 @@ def serve_portal_pairing(options, state):
                 state.pair_help = ("Se Portalens offentlige fingeraftryk i appens log i Home Assistant. "
                                    "Indtast Desktopens fingeraftryk og den separate versionsadresse i Portal.")
                 return
-            with portal_transport_service():
+            paired = True
+            with ExitStack() as lifetime:
+                if stopped.is_set():
+                    return
+                if open_owned_accounts is None:
+                    lifetime.enter_context(portal_transport_service())
+                else:
+                    from .haos_account_runtime import serve_owned_peer_transport
+
+                    runtime = lifetime.enter_context(open_owned_accounts())
+                    if stopped.is_set():
+                        return
+                    lifetime.enter_context(serve_owned_peer_transport(runtime))
+                    if open_owned_origin is not None:
+                        lifetime.enter_context(open_owned_origin(runtime))
                 state.peer_listener_started = True
                 state.pair_help = None
                 stopped.wait()
         except (ValueError, OSError, TypeError, RuntimeError):
-            state.pair_help = ("Parring ikke bekræftet. Kontrollér begge fingeraftryk, versionsadressen "
-                               "og appenes status. En eksisterende parring skal bevares.")
+            if paired and open_owned_accounts is not None:
+                state.pair_help = ("Parringen er gemt, men Portalens invitationsmodtager kunne ikke starte. "
+                                   "Ingen invitationer er åbnet.")
+            else:
+                state.pair_help = ("Parring ikke bekræftet. Kontrollér begge fingeraftryk, versionsadressen "
+                                   "og appenes status. En eksisterende parring skal bevares.")
             print(state.pair_help, flush=True)
         finally:
             state.peer_listener_started = False

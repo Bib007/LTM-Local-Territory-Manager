@@ -762,9 +762,34 @@ function portalPublisherPreview(setup){
   </select>
   <button type="submit">${ui('Kontrollér valget')}</button>
   <button type="button" data-publisher-confirm hidden>${ui('Gem valget lokalt')}</button>
+  <button type="button" data-publisher-access="enabled" hidden>${ui('Aktivér Portal-adgang')}</button>
+  <button type="button" data-publisher-access="disabled" hidden>${ui('Spær Portal-adgang')}</button>
   <p class="hint" role="status" data-publisher-preview></p>
  </form>`;
 }
+function hidePortalPublisherAccess(form){
+ for(const button of form.querySelectorAll('[data-publisher-access]')){
+  button.hidden=true;
+  delete button.dataset.publisherId;
+ }
+}
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-publisher-access]');
+ if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
+ const form=button.form, publisherId=button.dataset.publisherId;
+ const select=form.elements.publisher_id, output=form.querySelector('[data-publisher-preview]');
+ if(select.value!==publisherId)return;
+ const enabled=button.dataset.publisherAccess==='enabled', name=select.selectedOptions[0].textContent;
+ if(!window.confirm(name+'\n'+I18n.text(enabled?'Aktivér Portal-adgang':'Spær Portal-adgang')+'?'))return;
+ const actions=[...form.querySelectorAll('[data-publisher-access]')];
+ for(const item of actions)item.disabled=true;
+ try{
+  const result=await(await api('/api/portal/publisher-access',{publisher_id:publisherId,enabled})).json();
+  if(form.isConnected&&select.value===publisherId)
+   output.textContent=I18n.text(result.status==='enabled'?'Portal-adgang er aktiveret.':'Portal-adgang er spærret.');
+ }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
+ finally{for(const item of actions)item.disabled=false;}
+});
 document.addEventListener('submit',async event=>{
  const form=event.target;
  if(form.id!=='portalPublisherPreviewForm')return;
@@ -775,6 +800,7 @@ document.addEventListener('submit',async event=>{
  if(!form.reportValidity()||button.disabled)return;
  const chosen=select.value;
  output.textContent='';
+ hidePortalPublisherAccess(form);
  confirm.hidden=true;
  delete confirm.dataset.permit;
  button.disabled=true;
@@ -782,6 +808,12 @@ document.addEventListener('submit',async event=>{
   const result=await(await api('/api/portal/publisher-preview',{publisher_id:chosen})).json();
   if(form.isConnected&&select.value===chosen&&result.status==='preview_only'){
    output.textContent=`${result.name} · ${result.group}. ${I18n.text('Ingen invitation er sendt.')}`;
+   if(result.access_action===true){
+    for(const action of form.querySelectorAll('[data-publisher-access]')){
+     action.dataset.publisherId=chosen;
+     action.hidden=false;
+    }
+   }
    if(typeof result.confirmation==='string'){
     confirm.dataset.permit=result.confirmation;
     confirm.textContent=I18n.text(result.delivery===true?'Godkend og overfør til Portal':'Gem valget lokalt');
@@ -797,6 +829,7 @@ document.addEventListener('change',event=>{
  const form=event.target.form;
  const confirm=form.querySelector('[data-publisher-confirm]');
  form.querySelector('[data-publisher-preview]').textContent='';
+ hidePortalPublisherAccess(form);
  confirm.hidden=true;
  delete confirm.dataset.permit;
 });
@@ -879,9 +912,13 @@ function portalSetupSettings(cfg){
   verified:'Dataversionerne på begge apps blev bekræftet ved opstart.',
   unverified:'Dataversionerne kunne ikke bekræftes ved opstart.'
  }[state.haos_data_version_at_startup];
+ const startupInvitations={
+  verified:'Portalens invitationsmodtager var tilgængelig ved opstart. Ingen invitation er sendt.',
+  unverified:'Portal svarede ved opstart, men invitationsmodtageren kunne ikke bekræftes.'
+ }[state.haos_invitation_at_startup];
  const last=ui(PortalProbeDisplay.label(setup));
  return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
- <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${setup.state==='disabled'?
+ <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
  `<p class="hint">${setup.can_test_connection===true?ui('Synkronisering er ikke aktiveret.'):ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
  <p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>

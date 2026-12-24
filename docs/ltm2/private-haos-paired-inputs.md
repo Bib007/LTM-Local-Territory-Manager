@@ -10,6 +10,13 @@ PYTHONPATH="$PWD:$PWD/distrikt/app" python3 -m scripts.prepare_haos_paired_ficti
   --marker-origin https://marker.example.test
 ```
 
+Til prøven med ét kort adresseret til én bruger, tilføj
+`--targeted-first-card`. Det kræver nye fiktive filer på begge sider;
+kombinér ikke målrettet og almindelig opsætning. På integrationskladden
+vælges den isolerede Supervisor-prøve eksplicit med commit-emnet
+`[supervisor-ci] paired-targeted ...`. En grøn workflow uden gennemført
+installationsstep er ikke bevis for kortets tur.
+
 Brug den faktiske **isolerede** markøradresse før en samlet prøve. Kommandoen opretter kun nye fiktive filer og sender ikke noget over nettet. En eksisterende outputmappe afvises. Gå ikke videre uden `READY-TO-STAGE.txt`.
 
 | Kilde | Placering i den isolerede prøve |

@@ -52,6 +52,31 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                              ("verified", "not_configured"))
             probe.assert_called_once_with()
 
+    def test_isolated_owned_image_uses_only_local_supervisor_aliases_and_witness(self):
+        from portal import haos_deployment,haos_pair_setup
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            module = root / "portal" / "haos_deployment.py"
+            module.parent.mkdir()
+            module.touch()
+            with patch.object(haos_deployment,"__file__",str(module)):
+                self.assertEqual(haos_pair_setup._version_host(),"betaversion.localterritorymanager.com")
+                self.assertEqual(haos_deployment.beta_app_ids(),
+                                 ("9e5a50d1_distrikt_beta","a688c396_ltm_portal_fixture_preview"))
+                marker = root / "ci-owned-login"
+                marker.write_bytes(b"isolated owned login only\n")
+                self.assertEqual(haos_pair_setup._version_host(),"ltm-beta-version.test")
+                addresses = [[(None,None,None,None,("172.30.32.40",9245))],
+                             [(None,None,None,None,("172.30.32.41",9245))]]
+                with patch.object(haos_peer_transport.socket,"getaddrinfo",side_effect=addresses) as resolve:
+                    self.assertEqual(haos_peer_transport._addresses(),("172.30.32.40","172.30.32.41"))
+                self.assertEqual([call.args[0] for call in resolve.call_args_list],
+                                 ["local-distrikt-beta","local-ltm-portal-fixture-preview"])
+                marker.write_bytes(b"unexpected mode\n")
+                with self.assertRaises(ValueError):
+                    haos_pair_setup._version_host()
+
     def test_both_owned_registries_reopen_same_approved_credential(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         portal_path, desktop_path = root / "portal", root / "desktop"
@@ -370,6 +395,16 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                     self.assertEqual(journal.pointer(), before)
                     with haos_peer_transport.portal_transport_service():
                         self.assertEqual(haos_peer_transport.read_verified_portal_pointer(), portal_version)
+                        self.assertIsNone(haos_peer_transport.read_verified_enrollment_pointer())
+                        with self.assertRaises(AccessDenied):
+                            journal.approve_peer(local, admin, token, expected=selection)
+                    self.assertEqual(journal.pointer(), before)
+
+                    def must_not_receive(*_):
+                        self.fail("Readiness must not send an enrollment")
+
+                    with haos_peer_transport.portal_transport_service(enrollment_rechecked=must_not_receive,
+                            account_pointer=lambda: portal_account_pointer(accounts)):
                         approval = journal.approve_peer(local, admin, token, expected=selection)
                     self.assertEqual(journal.pointer().revision, before.revision+1)
             observed = approval
@@ -404,18 +439,11 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             def actual_clock():
                 return datetime.now(timezone.utc)
 
-            def received_freshness(state, i, e):
-                if (state.account_id, state.publisher_id, state.group_id, i, e) != (
-                        observed.account_id, observed.publisher_id, observed.group_id,portal_id,epoch_id):
-                    return None
-                if not verify_exact(exact):
-                    return None
-                return Freshness(i,e,datetime.fromtimestamp(observed.issued,timezone.utc),
-                                 datetime.fromtimestamp(observed.expires,timezone.utc),True)
+            def received_freshness(*_):
+                self.fail("A paired invitation must not assume browser account authority")
 
-            # The actual network-delivered object must reach the guarded
-            # account write. The verifier can read both local journals only
-            # because this is an isolated rehearsal, not operational authority.
+            # The exact limited invitation scope must come from the live peer,
+            # without a test callback looking into Desktop or granting login.
             issued_in_portal = []
 
             def accept_committed(invitation):
@@ -439,6 +467,8 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         return False
 
                     with haos_peer_transport.portal_transport_service(enrollment_received=capture_but_do_not_ack):
+                        self.assertIsNone(haos_peer_transport.read_verified_enrollment_pointer())
+                        self.assertFalse(heard)
                         self.assertIs(haos_peer_transport.transfer_publisher_enrollment(export),
                                       haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertEqual(heard, [exact])
@@ -446,7 +476,11 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                     with serve_haos_paired_sign_in(accounts, gate, bundle=b"export {};", read_desktop=journal.pointer,
                             verify_desktop_decision=lambda d: d == exact.decision and verify_exact(exact),
                             freshness_for=received_freshness, on_committed=accept_committed,
-                            clock=actual_clock) as (app, runtime):
+                            clock=actual_clock,issuance_scope_only=True) as (app, runtime):
+                        self.assertEqual(haos_peer_transport.read_verified_enrollment_pointer(), portal_version)
+                        self.assertEqual(runtime.pointer(), portal_version)
+                        self.assertFalse(issued_in_portal)
+                        self._exercise_owned_https_origin(runtime)
                         # A refused check in Portal cannot reach even the export,
                         # much less the guarded writer.
                         def must_not_export(*_):
@@ -479,9 +513,99 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertEqual(runtime.pointer(), created_version)
                         self.assertEqual(len(issued_in_portal), 1)
                         self.assertFalse(held)
-                        self._exercise_haos_sign_in(app, runtime, issued_in_portal[0], actual_clock)
-                        self.assertEqual(runtime.pointer().revision, created_version.revision + 1)
-            self.assertEqual(portal_account_pointer(accounts).revision, created_version.revision + 1)
+            self.assertEqual(portal_account_pointer(accounts),created_version)
+            access_args = dict(gate=desktop_gate,read_portal=lambda:portal_account_pointer(accounts),deadline=2)
+            self.assertIsNone(journal.read_portal_access(local,account_id=observed.account_id,**access_args))
+            enabled = journal.record_portal_access(local,admin,token,expected=selection,enable=True,**access_args)
+            self.assertTrue(enabled.enabled)
+            self.assertEqual(journal.read_portal_access(local,account_id=observed.account_id,**access_args),enabled)
+
+            from concurrent.futures import ThreadPoolExecutor
+            from time import monotonic,sleep
+            from portal.haos_access_scope_broker import HAOSAccessScopeBroker
+
+            def check_scope(expected):
+                broker = HAOSAccessScopeBroker()
+                try:
+                    with patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")):
+                        with patch.object(haos_peer_transport,"PORT",fixture.free_port()):
+                            with haos_peer_transport.portal_transport_service():
+                                self.assertEqual(haos_peer_transport.answer_portal_access_once(local),"unverified")
+                            def must_not_wait_for_owner():
+                                self.fail("A scope request must use the committed request pointer, not wait on its worker")
+
+                            with haos_peer_transport.portal_transport_service(account_scope_requested=broker.claim,
+                                    account_pointer=must_not_wait_for_owner,account_scope_pointer=broker.claimed_pointer):
+                                self.assertEqual(haos_peer_transport.answer_portal_access_once(local),"unverified")
+                                with ThreadPoolExecutor(max_workers=1) as work:
+                                    requested = work.submit(broker.request,observed.account_id,
+                                                            portal_pointer=portal_account_pointer(accounts))
+                                    end = monotonic()+1
+                                    while broker._pending is None and monotonic() < end:
+                                        sleep(.005)
+                                    self.assertEqual(haos_peer_transport.answer_portal_access_once(local),"verified")
+                                    seen = requested.result(timeout=3)
+                finally:
+                    broker.close()
+                self.assertEqual(seen,haos_peer_transport.VerifiedDesktopScope(
+                    expected.account_id,expected.publisher_id,expected.group_id,expected.revision,
+                    expected.enabled,portal_id,epoch_id,journal.pointer(),binding=binding))
+
+            check_scope(enabled)
+            invite_check = dict(access_args,account_id=observed.account_id)
+            self.assertEqual(journal.read_portal_access(local,**invite_check,invitation=exact.decision),enabled)
+            self.assertIsNone(journal.read_portal_access(local,**invite_check,
+                invitation=replace(exact.decision,sequence=exact.decision.sequence+1)))
+            self.assertIsNone(journal.read_portal_access(local,**invite_check,
+                invitation=replace(exact.decision,expires=exact.decision.expires+1)))
+
+            from portal.haos_account_runtime import open_existing_haos_beta_login,serve_owned_peer_transport
+            from portal.haos_browser_login import create_haos_browser_login
+
+            with patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")):
+                with patch.object(haos_peer_transport,"PORT",fixture.free_port()):
+                    credential = _FictionalAuthenticator()
+
+                    def check_login(runtime, *, relogin):
+                        app = create_haos_browser_login(runtime,bundle=b"export {};")
+                        broker = runtime._scope_broker
+                        with serve_owned_peer_transport(runtime):
+                            self.assertIsNone(runtime._receiver)
+                            if not relogin:
+                                self.assertIsNone(haos_peer_transport.read_verified_enrollment_pointer())
+                            with ThreadPoolExecutor(max_workers=1) as work:
+                                login_test = work.submit(self._exercise_haos_sign_in,app,runtime,
+                                    issued_in_portal[0],actual_clock,wait_for_operator=not relogin,
+                                    credential=credential,relogin=relogin)
+                                deadline = monotonic()+19
+                                checked, allowed = 0, 3 if relogin else 4
+                                while not login_test.done() and monotonic() < deadline:
+                                    demand = broker._pending
+                                    if demand is not None and not demand.claimed and checked < allowed:
+                                        self.assertEqual(haos_peer_transport.answer_portal_access_once(local),"verified")
+                                        checked += 1
+                                    else:
+                                        sleep(.01)
+                                login_test.result(timeout=2)
+                                self.assertEqual(checked,allowed)
+                    with open_existing_haos_beta_login(fictional_session=True) as runtime:
+                        descriptor = runtime.descriptor()
+                        check_login(runtime,relogin=False)
+                        self.assertEqual(runtime.pointer().revision,created_version.revision+2)
+                    with open_existing_haos_beta_login(fictional_session=True) as runtime:
+                        self.assertEqual(runtime.descriptor(),descriptor)
+                        check_login(runtime,relogin=True)
+                        self.assertEqual(runtime.pointer().revision,created_version.revision+3)
+            local.mutate("publisher.save",{"id":person,"name":"TEST Anna","group":"TEST Other"})
+            self.assertFalse(journal.read_portal_access(local,account_id=observed.account_id,**access_args).enabled)
+            moved = select_publisher(local,admin,token,desktop_settings,{"publisher_id":person})
+            denied = journal.record_portal_access(local,admin,token,expected=moved,enable=False,**access_args)
+            self.assertFalse(denied.enabled)
+            self.assertEqual(denied.revision,enabled.revision+1)
+            self.assertEqual(journal.read_portal_access(local,account_id=observed.account_id,**access_args),denied)
+            check_scope(denied)
+            with self.assertRaises(AccessDenied):
+                journal.record_portal_access(local,admin,token,expected=moved,enable=True,**access_args)
 
         with patch.object(BetaDataVersion, "__call__", side_effect=[True, True, False]):
             with self.assertRaises(AccessDenied):
@@ -492,7 +616,52 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         with accounts.open() as db:
             self.assertEqual(db.execute("SELECT label FROM groups").fetchone(), ("TEST ambiguous",))
 
-    def _exercise_haos_sign_in(self, app, login, invitation, clock):
+    def _exercise_owned_https_origin(self,runtime):
+        from http.client import HTTPResponse
+        from pathlib import Path
+        import os
+        import socket
+        import ssl
+        import tempfile
+        from portal.container.haos_public_beta_tunnel import _ephemeral_origin_identity
+        from portal.public_beta_login import BETA_HOST
+        from scripts.ltm2_public_beta_login import serve_guarded_origin
+
+        with self.subTest("owned Unix TLS origin"):
+            try:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM):
+                    pass
+            except PermissionError:
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    raise
+                self.skipTest("Local sandbox denies Unix sockets; the hosted check must run this case")
+            with tempfile.TemporaryDirectory(prefix="ltm-origin-",dir="/tmp") as work:
+                folder = Path(work).resolve()
+                certificate,key,ca = _ephemeral_origin_identity(folder)
+                with serve_guarded_origin(runtime,bundle=b"export {};",certificate=certificate,key=key,
+                                         ca_bundle=ca,runtime_directory=folder) as endpoint:
+                    self.assertEqual(endpoint.stat().st_mode & 0o777,0o600)
+                    client_tls = ssl.create_default_context(cafile=str(ca))
+
+                    def get(path,host=BETA_HOST):
+                        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as raw:
+                            raw.settimeout(3)
+                            raw.connect(str(endpoint))
+                            with client_tls.wrap_socket(raw,server_hostname=BETA_HOST) as client:
+                                client.sendall(
+                                    f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
+                                reply = HTTPResponse(client)
+                                reply.begin()
+                                return reply.status,reply.read()
+
+                    self.assertEqual(get("/haos-sign-in")[0],200)
+                    self.assertEqual(get("/fixture-v2-sign-in")[0],404)
+                    self.assertEqual(get("/","elsewhere.invalid")[0],403)
+                    self.assertFalse((folder/"portal-device-login.json").exists())
+                self.assertFalse(endpoint.exists())
+
+    def _exercise_haos_sign_in(self,app,login,invitation,clock,*,wait_for_operator=False,
+                               credential=None,relogin=False):
         import asyncio
         import json
         from test_portal_haos_smoke import request
@@ -538,10 +707,66 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             return Reply(status, output.decode(), cookie.decode() if cookie else None,
                          headers.get(b"content-type") == b"application/jose")
 
-        client = Client(SimpleNamespace(transport=SimpleNamespace(descriptor=login.descriptor, exchange=exchange),
-                                        clock=clock))
+        fixture_transport = SimpleNamespace(transport=SimpleNamespace(descriptor=login.descriptor,exchange=exchange),
+                                            clock=clock)
+        client = Client(fixture_transport)
         client.begin()
-        self.assertEqual(client.send("auth.invitation.verify", {"invitation_token":code})["kind"],
-                         "recovery_only")
-        self.assertEqual(client.send("auth.options", {"account_id":account_id})["publicKey"]["rp"]["id"],
+        if not relogin:
+            self.assertEqual(client.send("auth.invitation.verify", {"invitation_token":code})["kind"],
+                             "recovery_only")
+        if wait_for_operator:
+            from time import sleep
+
+            sleep(5.2)  # Longer than the protected operation window; the next lookup must still happen.
+        options = client.send("auth.options", {"account_id":account_id})
+        self.assertEqual(options["kind"],"authentication" if relogin else "registration")
+        self.assertEqual(options["publicKey"].get("rpId") if relogin else options["publicKey"]["rp"]["id"],
                          "betaportal.localterritorymanager.com")
+        if credential is not None:
+            self.assertEqual(client.send("auth.complete",{"credential":credential.respond(options)})["kind"],
+                             "authenticated")
+            self.assertEqual(client.send("session.logout",{}),{"closed":True})
+        if wait_for_operator:
+            from test_portal_passkeys import denied
+
+            # Neither a persistent passkey nor an earlier live response is a new membership grant.
+            client = Client(fixture_transport)
+            client.begin()
+            self.assertTrue(denied(client.send("auth.options",{"account_id":account_id})))
+
+
+class _FictionalAuthenticator:
+    """A disposable positive WebAuthn fixture; never a browser or hardware claim."""
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from secrets import token_bytes
+
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.credential_id = token_bytes(32)
+
+    def respond(self,options):
+        from hashlib import sha256
+        from urllib.parse import urlsplit
+        from cbor2 import dumps
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from portal import content_profile as p
+
+        registration = options["kind"] == "registration"
+        public = options["publicKey"]
+        client = p.canonical({"type":"webauthn.create" if registration else "webauthn.get",
+                              "challenge":public["challenge"],"origin":BETA_ORIGIN,"crossOrigin":False})
+        rp_hash = sha256(urlsplit(BETA_ORIGIN).hostname.encode("ascii")).digest()
+        if registration:
+            key = self.key.public_key().public_numbers()
+            cose = dumps({1:2,3:-7,-1:1,-2:key.x.to_bytes(32,"big"),-3:key.y.to_bytes(32,"big")})
+            data = rp_hash + b"\x45" + bytes(20) + len(self.credential_id).to_bytes(2,"big") + self.credential_id + cose
+            response = {"attestationObject":p.b64(dumps({"fmt":"none","attStmt":{},"authData":data}))}
+        else:
+            assert public["allowCredentials"] == [{"type":"public-key","id":p.b64(self.credential_id)}]
+            data = rp_hash + b"\x05" + (1).to_bytes(4,"big")
+            response = {"authenticatorData":p.b64(data),
+                        "signature":p.b64(self.key.sign(data+sha256(client).digest(),ec.ECDSA(hashes.SHA256())))}
+        response["clientDataJSON"] = p.b64(client)
+        id_ = p.b64(self.credential_id)
+        return {"type":"public-key","id":id_,"rawId":id_,"response":response}

@@ -7,6 +7,7 @@ on:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
       - 'tests/integration/haos_supervisor_operator_pair.py'
+      - 'tests/integration/haos_supervisor_owned_startup.py'
       - 'tests/integration/haos_paired_witness_setup.sh'
       - 'tests/integration/haos_paired_marker/**'
       - 'tests/integration/haos_supervisor_portal_passkey.py'
@@ -73,6 +74,9 @@ jobs:
             case "$(git log -1 --format=%s)" in
               '[supervisor-ci] candidate-startup '*) args+=(--candidate-startup) ;;
               '[supervisor-ci] candidate-pair '*) args+=(--candidate-pair) ;;
+              '[supervisor-ci] paired-targeted '*) args+=(--paired-targeted) ;;
+              '[supervisor-ci] paired-owned-login '*) args+=(--paired-owned-login) ;;
+              '[supervisor-ci] paired-owned-cards '*) args+=(--paired-owned-cards) ;;
               *) exit 64 ;;
             esac
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then

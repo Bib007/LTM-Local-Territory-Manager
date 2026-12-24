@@ -30,7 +30,10 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
     const makeClient = () => createContentClient(descriptor, fingerprint);
     // Never use a pin reported by the endpoint itself.
     (await makeClient()).discard();
-    mountPortalLogin(root, {accountId, createReadyClient: async () => {
+    const protectedCards = root.hasAttribute('data-owned-card-reads');
+    const testActions = protectedCards && root.hasAttribute('data-owned-card-actions');
+    mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
+      showMap:protectedCards,showClaim:testActions,showActions:testActions,returnOnly:testActions,createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();
       return client;

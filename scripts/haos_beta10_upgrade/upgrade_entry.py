@@ -76,6 +76,42 @@ def run_existing_channel_fixture(capsule, action, **data):
     return operations[action](capsule, channel=True, **data)
 
 
+
+@contextmanager
+def serve_desktop_scope_queries(answer,ready,lock,*,interval=1):
+    """Bounded local worker for an explicitly paired Desktop, not a login itself."""
+    if type(interval) not in (int,float) or not 0 < interval <= 5:
+        raise ValueError("Invalid account-scope worker interval")
+    stop = threading.Event()
+
+    def work():
+        while not stop.wait(interval):
+            held = False
+            try:
+                if not ready() or not lock.acquire(blocking=False):
+                    continue
+                held = True
+                # The paired Portal claims a single live request or declines.
+                # Never persist an answer, and never retry a prior request.
+                answer()
+            except (OSError,ValueError,RuntimeError):
+                if stop.wait(interval):
+                    return
+            finally:
+                if held:
+                    lock.release()
+
+    thread = threading.Thread(target=work,daemon=True,name="ltm-desktop-account-scope")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=8)
+        if thread.is_alive():
+            raise RuntimeError("The Desktop account scope worker did not stop")
+
+
 @contextmanager
 def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
     """Allow a provisioned Desktop to find a Portal that boots later.
@@ -206,8 +242,9 @@ def _prepare_fresh_boot(volume):
     options = _supervisor_options(volume)
     if options.get("congregation_peer_transport") is True:
         _paired_import_root()
-        from portal.haos_pair_setup import prepare_directory
+        from portal.haos_pair_setup import prepare_directory, prepare_owned_card_dirs
         prepare_directory(volume / "ltm-deployment", UID)
+        prepare_owned_card_dirs("desktop")
     base = volume / FRESH_PROFILE
     try:
         base.mkdir(mode=0o700)
@@ -343,32 +380,40 @@ def launch(volume, *, port=8788, options=None):
                 pairing = "failed"
             if pairing == "paired":
                 print("Desktop har gemt parringen. Forbindelsen kontrolleres nu.", flush=True)
+        scope_work = None
         if congregation_transport and pairing in ("existing", "paired"):
-            from portal.haos_peer_transport import confirm_startup_connection, probe_portal_transport
+            from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,
+                                                    probe_portal_transport,read_verified_enrollment_pointer)
+            from portal.haos_deployment import BETA_ORIGIN
             server.portal_transport_probe = probe_portal_transport
-            from haos_publisher_selection import SelectionConfirmation, select_publisher
-            from haos_publisher_approvals import DesktopPublisherApprovals
-            from portal.haos_deployment import HAOSDeployment
+            from haos_publisher_selection import bind_haos_publisher_selection
             deployment_root = volume / "ltm-deployment"
-            def approve_publisher(token, expected):
-                return DesktopPublisherApprovals(deployment_root).approve(
-                    store, server.accounts, token, expected=expected)
+            bind_haos_publisher_selection(server, deployment_root)
+            from portal.haos_deployment import isolated_owned_login_image
+            if isolated_owned_login_image():
+                from scripts.ltm2_haos_desktop_sync import bind_owned_card_scope_export
+                bind_owned_card_scope_export(server,deployment_root)
 
-            journal = deployment_root / "desktop-approvals" / "approvals.sqlite3"
-            confirm = SelectionConfirmation(approve=approve_publisher if journal.is_file() else None)
+            def ready_for_scope():
+                with store.lock:
+                    settings = store.get("settings","config") or {}
+                return (server.profiles.enabled
+                        and settings.get("portal_opt_in") is True
+                        and settings.get("portal_browser_origin") == BETA_ORIGIN
+                        and (deployment_root / "beta-data-version.json").is_file())
 
-            def preview_publisher(token, request):
-                settings = HAOSDeployment.load(deployment_root, role="desktop")
-                return confirm.prepare(token, select_publisher(store, server.accounts, token, settings, request))
-
-            server.haos_publisher_preview = preview_publisher
-            server.haos_publisher_confirm = confirm.commit
+            scope_work = lambda: serve_desktop_scope_queries(
+                lambda:answer_portal_access_once(store),ready_for_scope,server.portal_probe_lock)
 
             def observe_peer():
-                link, version = confirm_startup_connection(
-                    check_data_version=(deployment_root / "beta-data-version.json").is_file())
-                server.haos_transport_at_startup = link
-                server.haos_data_version_at_startup = version
+                with server.portal_probe_lock:
+                    link,version = confirm_startup_connection(
+                        check_data_version=(deployment_root / "beta-data-version.json").is_file())
+                    server.haos_transport_at_startup = link
+                    server.haos_data_version_at_startup = version
+                    if version == "verified":
+                        server.haos_invitation_at_startup = ("verified" if
+                            read_verified_enrollment_pointer() is not None else "unverified")
 
             server.haos_transport_at_startup = "checking"
             threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()
@@ -382,6 +427,8 @@ def launch(volume, *, port=8788, options=None):
         signal.signal(signal.SIGINT, stop)
         print(f"fictional_beta10_upgrade_listening {server.server_port}", flush=True)
         with ExitStack() as peers:
+            if scope_work is not None:
+                peers.enter_context(scope_work())
             service = STAGE / "haos_ci_fixture_service.py"
             if is_ci_restart and (STAGE / "ci-local-peer").is_file() and service.is_file():
                 process = subprocess.Popen([sys.executable, "-B", str(service), "desktop", "serve"],
