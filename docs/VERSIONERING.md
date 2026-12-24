@@ -25,6 +25,10 @@ kun `-beta.N` fjernes. De fem Stable-spor (HA, Mac-app/-server og
 Windows-app/-server) bruger samme Stable-nummer, også hvis de publiceres på
 forskellige tidspunkter. En opdatering på ét spor udløser ikke et nyt nummer.
 
+## Særskilt 2.0.0 HAOS-spor
+
+For 2.0.0 er integrationsgrenen `develop-2.0.0`, ikke `develop`. Første beta er privat og kun til HAOS med Desktop `2.0.0-beta.1` og Portalens særskilte pakkeversion. Se [Beta 1-omfang og procedure](ltm2/BETA1-SCOPE.md). Versionens format, uforanderlige tags, seneste Stable som forfader og den automatiske versionskontrol gælder stadig ved reel udgivelse. Mac og Windows er ikke en betingelse for denne HAOS-beta. 1.x-reglerne nedenfor er uændrede.
+
 ## Daglig arbejdsgang
 
 1. Vælg typen (fix, feature, breaking) fra **seneste Stable på `main`**.
