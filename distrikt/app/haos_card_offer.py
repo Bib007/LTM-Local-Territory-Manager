@@ -67,7 +67,7 @@ def checked_card_offer_writer(store, accounts, journal, token, *, publisher_id, 
 
 
 def reserve_reviewed_card_offer(store, accounts, journal, token, *, publisher_id, expected, paper_removed,
-                                gate, portal_pointer, deadline):
+                                gate, portal_pointer, deadline, _normal_haos=False):
     """Freeze a current, acknowledged recipient and one explicitly reviewed card.
 
     This is the local Desktop write, not delivery. It is not a browser route.
@@ -94,8 +94,18 @@ def reserve_reviewed_card_offer(store, accounts, journal, token, *, publisher_id
         with store.transaction():
             require(_eligible_card(store,expected.card_id) == card_revision
                     and datetime.now(timezone.utc) < expires)
-            outbox.stage_targeted_assignment(store,expected,expected_revision=card_revision,
-                 paper_removed=True,authorization_revision=document["auth_revision"])
+            reserve = (outbox.stage_reviewed_haos_assignment if _normal_haos
+                       else outbox.stage_targeted_assignment)
+            reserve(store,expected,expected_revision=card_revision,
+                    paper_removed=True,authorization_revision=document["auth_revision"])
             recheck()
             require(datetime.now(timezone.utc) < expires)
     return "awaiting_receipt"
+
+
+def reserve_normal_haos_card_offer(store, accounts, journal, token, *, publisher_id, expected, paper_removed,
+                                   gate, portal_pointer, deadline):
+    """Apply the existing reviewed action using actual Desktop card material."""
+    return reserve_reviewed_card_offer(store,accounts,journal,token,publisher_id=publisher_id,
+        expected=expected,paper_removed=paper_removed,gate=gate,portal_pointer=portal_pointer,
+        deadline=deadline,_normal_haos=True)

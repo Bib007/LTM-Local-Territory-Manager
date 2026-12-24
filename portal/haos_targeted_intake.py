@@ -282,3 +282,23 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
         require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
             stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account, connection=connection))
         return inbox.returned_card_poll(request, connection=connection, source=source, scope=scope, recheck=recheck)
+
+
+def receive_reviewed_card(request, offer, snapshot, *, registry, binding, credential_id, tls,
+                          connection, witness_key, witnessed_card_revision, read_live_scope, deadline):
+    """Normal private ingress for an exact addressed Desktop front, no IB."""
+    from .haos_card_source import ReviewedCardSource
+
+    require(callable(read_live_scope) and type(deadline) in (float,int) and monotonic() < deadline)
+    scope = read_live_scope()
+    slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
+    source = ReviewedCardSource.from_offer(snapshot,offer,registry=registry,binding=binding,
+        credential_id=credential_id,slot=slot,scope=scope,witnessed_revision=witnessed_card_revision)
+
+    def recheck():
+        require(read_live_scope() == scope)
+        return scope
+
+    return accept_addressed_card(request,offer,registry=registry,binding=binding,credential_id=credential_id,tls=tls,
+        connection=connection,witness_key=witness_key,source=source,desktop_state=source.snapshot["state"],
+        witnessed_card_revision=witnessed_card_revision,read_live_scope=recheck,deadline=deadline)

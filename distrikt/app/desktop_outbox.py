@@ -818,6 +818,25 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
+    def stage_reviewed_haos_assignment(self, store, candidate, *, expected_revision, paper_removed,
+                                       authorization_revision):
+        """Freeze only the approved card using the normal front-only renderer."""
+        from portal.haos_deployment import isolated_owned_login_image
+        from portal.haos_pair_setup import DESKTOP
+        from haos_card_projection import read_reviewed_front
+
+        ticket = self.active
+        try:
+            require(not isolated_owned_login_image() and self.root == DESKTOP/"card-journal"/"workspace"
+                    and self._fixture_marker is not None and ticket is not None)
+            self.stage_targeted_assignment(store,candidate,expected_revision=expected_revision,
+                paper_removed=paper_removed,authorization_revision=authorization_revision)
+            ticket.normal_front = read_reviewed_front(self.db,candidate.card_id,revision=expected_revision)
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def stage_delivery(self, evidence):
         """Narrow local synthetic ACK adoption; never an ownership transition."""
         ticket = self.active
@@ -941,6 +960,7 @@ class _Ticket:
         self.retained = set()
         self.assignment = None
         self.targeted_recipient = None
+        self.normal_front = None
         self.reservation = None
         self.delivery = None
         self.inbound = None
@@ -1281,27 +1301,34 @@ class _Ticket:
         raw = self.db.execute("SELECT payload,deleted_at FROM cards.records WHERE id=?", (local_id,)).fetchone()
         require(raw is not None and raw[1] is None)
         record = json.loads(raw[0])
-        require(record["name"].startswith("TEST-D21-") and not record.get("archived")
-                and not record.get("planned") and not record.get("addresses")
-                and not record.get("area_id") and not record.get("in_folder"))
-        # Explicit fixture-only material. No real geometry, S-12 or addresses.
-        asset_bytes = b"%PDF-fixture"
         from desktop_inbox import ib_enabled
-        if ib_enabled(self.db):
-            asset_bytes = self.db.execute("SELECT front FROM main.d66_ib_config WHERE singleton=1").fetchone()[0]
-        elif self.targeted_recipient is not None:
-            from desktop_directory import enabled as directory_enabled
-            from portal.haos_owned_card_material import OWNED_CARD_NAME, OWNED_CARD_NUMBER, OWNED_FRONT
+        if self.normal_front is not None:
+            require(self.targeted_recipient is not None and auth_revision is None and not ib_enabled(self.db))
+            from portal.haos_card_front import verify_front_only
 
-            if (record["name"],record["number"]) == (OWNED_CARD_NAME,OWNED_CARD_NUMBER):
-                require(directory_enabled(self.db) and current["stream_sequence"] == 1)
-                asset_bytes = OWNED_FRONT
-        detail = dict(base=dict(number=record["number"],name=record["name"],area="",
-            boundary_simplified=[[[0,0],[0,1],[1,1],[0,0]]],visit_count=0,
-            last_completed_date=record.get("last_completed")),addresses=[],street_lines=[],
-            s12_front=dict(asset_id=new_uuid(),asset_revision=1,media_type="application/pdf",
-                content_sha256=hashlib.sha256(asset_bytes).hexdigest(),
-                content_b64=base64.b64encode(asset_bytes).decode(),byte_length=len(asset_bytes)))
+            verify_front_only(self.normal_front)
+            detail = self.normal_front
+        else:
+            require(record["name"].startswith("TEST-D21-") and not record.get("archived")
+                    and not record.get("planned") and not record.get("addresses")
+                    and not record.get("area_id") and not record.get("in_folder"))
+            # Explicit fixture-only material. No real geometry, S-12 or addresses.
+            asset_bytes = b"%PDF-fixture"
+            if ib_enabled(self.db):
+                asset_bytes = self.db.execute("SELECT front FROM main.d66_ib_config WHERE singleton=1").fetchone()[0]
+            elif self.targeted_recipient is not None:
+                from desktop_directory import enabled as directory_enabled
+                from portal.haos_owned_card_material import OWNED_CARD_NAME, OWNED_CARD_NUMBER, OWNED_FRONT
+
+                if (record["name"],record["number"]) == (OWNED_CARD_NAME,OWNED_CARD_NUMBER):
+                    require(directory_enabled(self.db) and current["stream_sequence"] == 1)
+                    asset_bytes = OWNED_FRONT
+            detail = dict(base=dict(number=record["number"],name=record["name"],area="",
+                boundary_simplified=[[[0,0],[0,1],[1,1],[0,0]]],visit_count=0,
+                last_completed_date=record.get("last_completed")),addresses=[],street_lines=[],
+                s12_front=dict(asset_id=new_uuid(),asset_revision=1,media_type="application/pdf",
+                    content_sha256=hashlib.sha256(asset_bytes).hexdigest(),
+                    content_b64=base64.b64encode(asset_bytes).decode(),byte_length=len(asset_bytes)))
         loans = self.db.execute("""SELECT id,payload FROM loans.records
             WHERE deleted_at IS NULL AND json_extract(payload,'$.card_id')=?
             AND COALESCE(json_extract(payload,'$.returned'),'') IN ('',0)""", (local_id,)).fetchall()

@@ -57,7 +57,7 @@ def prepare_portal_card_store(root, *, scope):
     return path
 
 
-def prepare_desktop_card_store(root, *, scope, streams, receipt_key):
+def prepare_desktop_card_store(root, *, scope, streams, receipt_key, _test_front=False):
     """Match the live fixture's account, group and pair; leave delivery pending.
 
     No account or card is published here. The resulting new D20 stream has
@@ -66,7 +66,9 @@ def prepare_desktop_card_store(root, *, scope, streams, receipt_key):
     """
     require(isinstance(root,Path))
     require(root.is_absolute() and root.name == "workspace"
-            and root.parent.name.startswith("ltm-haos-owned-card-"))
+            and (root.parent.name.startswith("ltm-haos-owned-card-") or
+                 (_test_front is True and root.parent.name == "card-journal"
+                  and root.parent.parent.name.startswith("ltm-haos-owned-card-"))))
     binding = _scope_binding(scope)
     require(type(streams) is tuple and len(streams) == 2 and streams[0] != streams[1]
             and all(uuid(v) == v for v in streams)
@@ -78,6 +80,12 @@ def prepare_desktop_card_store(root, *, scope, streams, receipt_key):
         store.mutate("settings.save", {"external_data_enabled": False})
         card = store.mutate("card.save", {"number": OWNED_CARD_NUMBER,"kind": "By",
             "name": OWNED_CARD_NAME,"temporary": True})["id"]
+        if _test_front:
+            with store.transaction():
+                record = store.require("cards",card)
+                record["geo_polygon"] = [[9.75,55.55],[9.752,55.55],[9.752,55.553],[9.75,55.553]]
+                record["notes"] = "PRIVATE-NOTES-DO-NOT-SEND"
+                store.put("cards",record)
         person = store.mutate("publisher.save", {"name":"TEST-D21-OWNED-PUBLISHER","group":TEST_GROUP})["id"]
         provision(store,[(card,"desktop")],identity=(*binding.identity()[:3],streams[0]),
                   account_mappings={person:(scope.publisher_id,scope.account_id)},
