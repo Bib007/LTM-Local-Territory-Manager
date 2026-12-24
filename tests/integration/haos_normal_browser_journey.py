@@ -156,6 +156,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
 
 def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review):
     """Normal group staff signs in, sees only their group, and checks a real receipt."""
+    exchanges = []
     page=context.new_page()
     page.set_default_timeout(16000)
     cdp=context.new_cdp_session(page)
@@ -175,6 +176,9 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
             route.abort()
             return
         status,headers,body=private_response(req.method,path,req.all_headers(),req.post_data_buffer or b"")
+        if path in ("/haos-sign-in", "/v1/content") and len(exchanges) < 16:
+            exchanges.append(("login" if path == "/haos-sign-in" else "content",
+                              status if type(status) is int and 100 <= status <= 599 else 0))
         route.fulfill(status=status,headers=headers,body=body)
 
     page.route("**/*",private_only)
@@ -219,6 +223,9 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         page.get_by_text(re.compile("Processed.*Desktop")).wait_for()
     except Exception as error:
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
+        # Only known request categories and statuses, no URL or reply body.
+        print("Normal staff browser exchanges: " +
+              ", ".join(f"{route}={status}" for route,status in exchanges),flush=True)
         raise RuntimeError(f"Normal installed staff journey did not complete: {type(error).__name__}") from None
     finally:
         page.close()
