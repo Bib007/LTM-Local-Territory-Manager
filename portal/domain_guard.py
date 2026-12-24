@@ -43,7 +43,13 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
     from .access_policy import require
     from .assignment_inbox import SyntheticInbox, _mark, _read_guard
     from .storage import _slot_owned
-    require(type(inbox) is SyntheticInbox)
+    if type(inbox) is not SyntheticInbox:
+        from .haos_targeted_intake import _CongregationIntake
+
+        # The normal app may use this transaction only for its private,
+        # recipient-bound intake. No general local domain or offline path.
+        require(type(inbox) is _CongregationIntake and connection is not None
+                and inbox._incoming_offer.get() is not None)
     main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
     guard,pending = inbox.guard,inbox.pending
     require(db.in_transaction and getattr(_local,"scope",None) is None

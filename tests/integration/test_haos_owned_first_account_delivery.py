@@ -41,7 +41,10 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
     def test_private_modes_use_the_same_durable_receipts(self):
         self._exercise(use_private_wiring=True)
 
-    def _exercise(self, *, use_private_wiring):
+    def test_normal_portal_writer_saves_addressed_card_and_desktop_adopts_receipt(self):
+        self._exercise(use_private_wiring=False, normal_targeted=True)
+
+    def _exercise(self, *, use_private_wiring, normal_targeted=False):
         desk, portal, epoch, account, publisher, group, first, second = (str(uuid4()) for _ in range(8))
         with disposable_certificates() as cert, TemporaryDirectory(prefix="ltm-haos-owned-card-") as root, \
                 TemporaryDirectory(prefix="ltm-portal-b08-",dir="/tmp") as work, TemporaryDirectory() as witness:
@@ -145,24 +148,31 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                         request = owned_targeted_request(offer,binding=binding,portal_stream=second,snapshot=snapshot)
                         prepared = prepare_targeted_synthetic_exchange(store,desktop,client,credential,
                             request,offer,witness_key=key)
-                        with marker.desktop_offer(snapshot["state"]):
-                            source,target,grant,authority = verified_owned_targeted_source(
-                                packed,offer,inbox,account_scope=scope,pending_delivery=True)
-                            self.assertTrue(inbox.verify_committed_account_scope(_pack(authority),stream_id=first,
-                                watermark=1,delivery_commit=snapshot["directory_delivery_commit"],connection=server))
-                            scoped.update(source=source,recipient=verified_reservation_recipient(target,grant=grant,
-                                desktop_id=desk,installation_id=portal,epoch_id=epoch,freshness=source.freshness))
-                            with ThreadPoolExecutor(max_workers=1) as workpool:
-                                received = workpool.submit(receive_exchange,server,inbox,source=source,
-                                    authority=b"localhost",targeted_offer=offer)
-                                try:
-                                    response = send_exchange(client,request,authority=b"localhost")
-                                except TimeoutError:
-                                    received.result(timeout=1)
-                                    raise
-                                self.assertEqual(received.result(timeout=6),(request,response))
-                            receipt = inbox.committed_targeted_receipt(request,response,offer,connection=server)
-                            scoped.clear()
+                        if normal_targeted:
+                            inbox, response, receipt, marker = self._normal_card_write(
+                                inbox, root=Path(root), marker=marker, tls=tls, connection=server,
+                                scope=scope, binding=binding, credential=credential, key=key,
+                                request=request, offer=offer, snapshot=snapshot, packed=packed)
+                            store._desktop_outbox._fixture_marker = marker.participant("desktop")
+                        else:
+                            with marker.desktop_offer(snapshot["state"]):
+                                source,target,grant,authority = verified_owned_targeted_source(
+                                    packed,offer,inbox,account_scope=scope,pending_delivery=True)
+                                self.assertTrue(inbox.verify_committed_account_scope(_pack(authority),stream_id=first,
+                                    watermark=1,delivery_commit=snapshot["directory_delivery_commit"],connection=server))
+                                scoped.update(source=source,recipient=verified_reservation_recipient(target,grant=grant,
+                                    desktop_id=desk,installation_id=portal,epoch_id=epoch,freshness=source.freshness))
+                                with ThreadPoolExecutor(max_workers=1) as workpool:
+                                    received = workpool.submit(receive_exchange,server,inbox,source=source,
+                                        authority=b"localhost",targeted_offer=offer)
+                                    try:
+                                        response = send_exchange(client,request,authority=b"localhost")
+                                    except TimeoutError:
+                                        received.result(timeout=1)
+                                        raise
+                                    self.assertEqual(received.result(timeout=6),(request,response))
+                                receipt = inbox.committed_targeted_receipt(request,response,offer,connection=server)
+                                scoped.clear()
                         accept_synthetic_ack(prepared,response,receipt)
                         self.assertEqual(delivery_high(store.db),4)
                 with closing(open_fixture(workspace,contract_version="2.0.0",
@@ -179,6 +189,63 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                     self.assertEqual(_read_guard(inbox.guard)["state"]["watermark"],4)
                     self.assertEqual(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
                         FROM c64_reservation_recipients""").fetchall(),[(account,publisher,group,2)])
+
+
+    def _normal_card_write(self, inbox, *, root, marker, tls, connection, scope, binding,
+                           credential, key, request, offer, snapshot, packed):
+        from time import monotonic
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from portal import haos_pair_setup
+        from portal.access_policy import AccessDenied
+        from portal.beta_data_version import BetaDataVersion
+        from portal.haos_card_provision import _slot_metadata, _write_slot
+        from portal.haos_targeted_intake import accept_addressed_card
+        from scripts.ltm2_fictional_pair_marker import PairMarker
+
+        deployment = root / "normal-portal"
+        deployment.mkdir(mode=0o700)
+        journal = deployment / "card-journal"
+        journal.mkdir(mode=0o700)
+        # The test seeds an already witnessed prior D66 approval. The normal
+        # application admission below does not create or adopt this prefix.
+        for file in (inbox.path, inbox.guard):
+            target = journal / file.name
+            target.write_bytes(file.read_bytes())
+            target.chmod(0o600)
+        registry = PairingRegistry(journal / inbox.path.name, admin_public_key=inbox.registry.admin)
+        _write_slot(journal, _slot_metadata("portal", binding, inbox.desktop_stream, inbox.portal_stream, key))
+        proof_input = SimpleNamespace(binding=binding, registry=registry, credential_id=credential,
+            desktop_stream=inbox.desktop_stream, portal_stream=inbox.portal_stream,
+            _synthetic_ib_enabled=False, _haos_fictional_slot=False, _trusted_recipient=lambda *_: None)
+        source, _, _, _ = verified_owned_targeted_source(packed, offer, proof_input,
+                                                        account_scope=scope, pending_delivery=True)
+        client = BetaDataVersion("https://ltm-beta-cards-version.test", "portal", "p"*43, channel="cards")
+        normal_marker = PairMarker(client, writer_role="portal")
+        with patch.object(BetaDataVersion, "__call__", lambda _, packet: marker._send(packet)), \
+                patch.object(haos_pair_setup, "PORTAL", deployment), \
+                patch("portal.haos_targeted_intake._negotiate_portal_card_journal", return_value=(normal_marker, 2)):
+            normal_marker.resume_observed_pointers(marker._pair)
+            args = dict(registry=registry,binding=binding,credential_id=credential,tls=tls,
+                        connection=connection,witness_key=key,source=source,desktop_state=snapshot["state"],
+                        witnessed_card_revision=2,deadline=monotonic()+5)
+            with self.assertRaises(AccessDenied):
+                from dataclasses import replace
+                accept_addressed_card(request,offer,read_live_scope=lambda:replace(scope,enabled=False),**args)
+            response, receipt = accept_addressed_card(request,offer,read_live_scope=lambda:scope,**args)
+        from contextlib import closing, contextmanager
+        import sqlite3
+
+        @contextmanager
+        def readback():
+            with closing(sqlite3.connect(registry.path.as_uri()+"?mode=ro",uri=True)) as db:
+                yield db
+
+        # After Portal's write, Desktop must compare the new exact version pair
+        # rather than try to apply its receipt on the stale pre-delivery view.
+        desktop_marker = PairMarker(marker._send, writer_role="desktop")
+        desktop_marker.resume_observed_pointers(normal_marker._pair)
+        return SimpleNamespace(_db=readback, guard=journal / inbox.guard.name), response, receipt, desktop_marker
 
 
     def _wire_stage(self, store, inbox, account, scoped, marker, desktop, client, server,

@@ -221,6 +221,13 @@ class SyntheticInbox(TargetedInboxMixin):
             require(self.path.parent.parent == Path("/tmp").resolve()
                     and self.path.parent.name.startswith("ltm-portal-b08-"))
         self._haos_fictional_slot = haos_fictional_slot
+        self._initialize(registry, binding, credential_id, desktop_stream, portal_stream,
+                         witness_key=witness_key, tls=tls, synthetic_ib_enabled=synthetic_ib_enabled,
+                         fixture_marker=fixture_marker, trusted_recipient=trusted_recipient)
+
+    def _initialize(self, registry, binding, credential_id, desktop_stream, portal_stream, *,
+                    witness_key, tls, synthetic_ib_enabled, fixture_marker, trusted_recipient):
+        """Shared guarded journal machinery; callers must separately admit their fixed slot."""
         self.registry, self.binding = registry,binding.checked()
         self._init_targeted_intake(trusted_recipient)
         self.credential_id = uuid(credential_id)
