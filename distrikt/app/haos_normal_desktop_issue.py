@@ -158,6 +158,30 @@ def issue_one_fictional_card(store, accounts, journal, token, *, publisher_id, e
     return _run_pending_exchange(issue,deadline=deadline)
 
 
+def bind_fictional_paper_fence(store, deployment_root):
+    """Preserve the paper hold even if pairing or the version witness is offline."""
+    from portal.haos_deployment import isolated_owned_login_image
+
+    if isolated_owned_login_image() or not _fictional_source(store, deployment_root):
+        return False
+
+    def paper_is_held(card_id):
+        # A fresh workspace may not have opted into pairing yet. In that case
+        # there is no deployment directory and no possible recorded handoff.
+        # If it exists, the normal reader refuses malformed or foreign evidence.
+        from portal.storage import _safe_ancestors
+
+        _safe_ancestors(deployment_root.parent)
+        try:
+            deployment_root.lstat()
+        except FileNotFoundError:
+            return False
+        return _paper_fence(deployment_root, card_id)
+
+    store._haos_paper_fence = paper_is_held
+    return True
+
+
 def bind_fictional_card_issue(server, deployment_root):
     """Offer the first Beta handoff only in the distinct fictional profile."""
     from secrets import token_urlsafe
@@ -165,16 +189,12 @@ def bind_fictional_card_issue(server, deployment_root):
 
     from haos_card_offer import inspect_card_offer
     from haos_publisher_approvals import DesktopPublisherApprovals
-    from portal.haos_deployment import isolated_owned_login_image
     from portal.haos_peer_transport import read_verified_portal_pointer
     from portal.haos_version_gate import HAOSVersionGate, VersionPointer
 
     store,accounts = server.store,server.accounts
-    if isolated_owned_login_image() or not _fictional_source(store,deployment_root):
+    if not bind_fictional_paper_fence(store, deployment_root):
         return
-    # Keep a confirmed card off paper even when the ordinary profile is
-    # restored or the Portal configuration is temporarily unavailable.
-    store._haos_paper_fence = lambda card_id:_paper_fence(deployment_root,card_id)
     if (not (deployment_root/"beta-card-data-version.json").is_file()
             or not (deployment_root/"card-startup-receipt.key").is_file()):
         return

@@ -1,5 +1,6 @@
 """One fictional same-app Desktop admission, with restart and restore fences."""
 from contextlib import closing
+from datetime import date
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -57,3 +58,34 @@ class ExistingBetaProfileTests(unittest.TestCase):
                 Path(replacement).rename(root)
                 with self.assertRaises((ValueError,FileNotFoundError)):
                     entry.paired_existing_profile(volume,revision)
+
+    def test_paper_fence_is_enforced_without_a_portal_connection(self):
+        from haos_normal_desktop_issue import bind_fictional_paper_fence, _persist_paper_fence
+        from store import Store
+
+        with TemporaryDirectory() as work:
+            volume = Path(work)
+            deployment = volume / "ltm-deployment"
+            root = volume / "ltm-2.0-beta-fictional" / "workspace"
+            with closing(Store(root)) as source:
+                held = source.mutate("card.save", {"number": "710", "name": "Portal fixture"})["id"]
+                other = source.mutate("card.save", {"number": "711", "name": "Paper fixture"})["id"]
+                publisher = source.mutate("publisher.save", {"name": "Fiktiv forkynder"})["id"]
+                self.assertTrue(bind_fictional_paper_fence(source, deployment))
+                source._check_paper_handoff(held)  # pairing has never been enabled
+            deployment.mkdir(mode=0o700)
+            _persist_paper_fence(deployment, held, "3d531180-1f30-445d-a649-496b5420fe58")
+
+            # The restored paper profile has none of the Portal changes. The
+            # external fence still applies before credentials, networking or
+            # the card-issue routes are opened.
+            with closing(Store(root)) as restored:
+                self.assertIsNone(restored.get("cards", held).get("haos_portal_hold"))
+                self.assertTrue(bind_fictional_paper_fence(restored, deployment))
+                with self.assertRaisesRegex(ValueError, "spærret for papirudlån"):
+                    restored.mutate("loan.issue", {"card_id": held, "publisher_id": publisher,
+                                                   "from_box": True, "date": date.today().isoformat()})
+                restored.mutate("loan.issue", {"card_id": other, "publisher_id": publisher,
+                                               "from_box": True, "date": date.today().isoformat()})
+                self.assertIsNone(restored.active_loan(held))
+                self.assertIsNotNone(restored.active_loan(other))

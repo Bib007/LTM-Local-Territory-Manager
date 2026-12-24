@@ -463,6 +463,9 @@ def launch(volume, *, port=8788, options=None):
             if same_profile:
                 store._haos_approved_existing_profile = True
         sync = None
+        if fresh_profile or same_profile:
+            from haos_normal_desktop_issue import bind_fictional_paper_fence
+            bind_fictional_paper_fence(store, volume / "ltm-deployment")
         if paired:
             from scripts.ltm2_haos_desktop_sync import DesktopFictionalSync
             sync = DesktopFictionalSync(store)
