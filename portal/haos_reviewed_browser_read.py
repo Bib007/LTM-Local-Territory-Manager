@@ -22,13 +22,14 @@ class _ReviewedBrowserRead:
     def __init__(self, *, inbox, source, target, connection, read_scope, deadline, initial, front):
         self._inbox,self._source,self._target,self._connection = inbox,source,target,connection
         self._read_scope,self._deadline,self._initial,self._front = read_scope,deadline,initial,front
+        self._return_ready = False
 
     def _publication_check(self):
         require(monotonic() < self._deadline and self._read_scope() == self._initial)
         self._source.check()
         self._inbox._live_transport(self._connection)
 
-    def browser_read(self, session, evidence):
+    def _authorize_browser(self, session, evidence, *, operations):
         initial,target = self._initial,self._target
         require(type(session) is Session and session.kind == "authenticated" and
                 (session.account_id,session.publisher_id,session.installation_id,session.epoch_id,session.auth_revision)
@@ -37,21 +38,15 @@ class _ReviewedBrowserRead:
                 and type(evidence) is VerifiedEnvelope and evidence.contract_version == V1
                 and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
                     == (session.installation_id,session.epoch_id,session.auth_revision)
-                and evidence.operation in _OPERATIONS)
+                and evidence.operation in operations)
         from hashlib import sha256
         from .haos_deployment import BETA_ORIGIN
 
         require(evidence.origin == BETA_ORIGIN and sha256(evidence.body).hexdigest() == evidence.payload_sha256)
         cutoff = min(self._source.check(),datetime.fromtimestamp(evidence.expires_at,timezone.utc),
                      datetime.fromisoformat(self._source.snapshot["events"][0]["payload"]["expires_at"].replace("Z","+00:00")))
-        browser_action = _OPERATIONS[evidence.operation]
-        if browser_action in ("available","mine"):
-            require(evidence.body == b"{}")
-            requested = None
-        else:
-            requested = ProtectedCardDelivery._body(evidence.body)
-        # Bind the server-local database query to the actual committed D66
-        # revision. This is not a new browser session or a V2 re-sign.
+        # The card journal has an independently witnessed revision. This
+        # binds only the local domain call, not the browser envelope or key.
         paired = Session(session.account_id,session.publisher_id,session.installation_id,session.epoch_id,
                          target.authorization_revision,"authenticated")
 
@@ -59,6 +54,52 @@ class _ReviewedBrowserRead:
             require(monotonic() < self._deadline and self._read_scope() == initial
                     and datetime.now(timezone.utc) < cutoff)
             return min(cutoff,self._source.check())
+
+        check_live()
+        return paired,check_live
+
+    def _claim_or_return(self, session, evidence):
+        from .reservations import Reservations
+
+        paired,recheck = self._authorize_browser(session,evidence,operations=("cards.claim","loans.return"))
+        if evidence.operation == "cards.claim":
+            operation,fields = "claim",Reservations._claim_body(evidence.body)
+        else:
+            operation,(_,fields,_) = "return",ProtectedCardDelivery._return_body(evidence.body)
+            require(fields["auth_revision"] == session.auth_revision)
+        require(all(fields[k] == getattr(self._target,k) for k in (
+            "card_id","generation","card_revision","projection_revision")))
+        return operation,fields,paired,recheck
+
+    def _apply_committed_browser_action(self, session, evidence, *, reauthorize):
+        """Keep original V1 bytes intact; C64/C18 still validate loan and receipt."""
+        from .paired_beta_local_action import PairedBetaLocalAction
+
+        operation,_,paired,check_live = self._claim_or_return(session,evidence)
+        require(callable(reauthorize))
+
+        def recheck():
+            limit = reauthorize()
+            require(type(limit) is datetime and limit.tzinfo is timezone.utc and datetime.now(timezone.utc) < limit)
+            return min(limit,check_live())
+
+        binding = self._inbox.binding
+        action = PairedBetaLocalAction(evidence,paired,binding.identity()[:3],self._inbox.portal_stream,
+            int(recheck().timestamp()),recheck,reviewed_login_revision=session.auth_revision)
+        result = self._inbox.publisher_card_action(operation,connection=self._connection,source=self._source,
+                                                    session=paired,evidence=action,recheck=recheck)
+        self._return_ready = operation == "return" and result.get("closed") is True
+        return result
+
+    def browser_read(self, session, evidence):
+        target = self._target
+        paired,check_live = self._authorize_browser(session,evidence,operations=_OPERATIONS)
+        browser_action = _OPERATIONS[evidence.operation]
+        if browser_action in ("available","mine"):
+            require(evidence.body == b"{}")
+            requested = None
+        else:
+            requested = ProtectedCardDelivery._body(evidence.body)
 
         def read():
             check_live()

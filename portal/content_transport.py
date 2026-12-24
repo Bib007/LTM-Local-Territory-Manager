@@ -709,11 +709,12 @@ class ContentTransport:
                     and result.get("status") == "awaiting_verification")
                 if not act_after_commit:
                     return response  # contextmanager commits BEFORE the caller receives it.
-            # Only the explicit fictional composition installs the dispatcher.
+            # Only an explicitly composed paired HAOS dispatcher may execute.
             # Keep the original encrypted pending result if guarded execution
             # or resealing cannot prove success; never claim a Desktop receipt.
             from .paired_beta_intent import PairedBetaIntentAdmission
-            p.require(type(intent) is PairedBetaIntentAdmission)
+            from .haos_reviewed_browser_intent import ReviewedHAOSIntentAdmission
+            p.require(type(intent) in (PairedBetaIntentAdmission,ReviewedHAOSIntentAdmission))
             try:
                 result = intent.execute(req)
                 with self._b11._transaction(None, origin, token):

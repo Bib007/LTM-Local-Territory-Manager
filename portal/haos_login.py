@@ -92,10 +92,14 @@ class _VersionedLogin(_HAOSLoginTransport):
             return Route(validate,read,read)
 
         self._routes.update({operation:route(operation) for operation in _OPERATIONS})
+        from .haos_reviewed_browser_intent import ReviewedHAOSIntentAdmission
+
+        self._paired_beta_intent = ReviewedHAOSIntentAdmission(self)
+        self._routes.update(self._paired_beta_intent.routes())
 
     def _uses_reviewed_reads(self, operation):
         return self._reviewed_card_lease is not None and operation in (
-            "cards.available","cards.mine","cards.detail","cards.s12")
+            "cards.available","cards.mine","cards.detail","cards.s12","cards.claim","loans.return")
 
     def _bind_isolated_card_reads(self, lease):
         """Install the closed three-operation read whitelist, never card writes."""

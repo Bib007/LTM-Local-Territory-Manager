@@ -413,10 +413,28 @@ def launch(volume, *, port=8788, options=None):
             follow_card_read = None
             if (not isolated_owned_login_image() and
                     (deployment_root/"beta-card-data-version.json").is_file()):
+                from concurrent.futures import ThreadPoolExecutor
                 from time import monotonic
                 from haos_reviewed_browser_peer import supply_pending_card_read
+                from haos_reviewed_card_return import fetch_reviewed_card_return
 
-                follow_card_read = lambda:supply_pending_card_read(deadline=monotonic()+3)
+                return_pool = lifetime.enter_context(ThreadPoolExecutor(max_workers=1,thread_name_prefix="ltm-card-return"))
+                pending_return = None
+
+                def fetch_terminal():
+                    try:
+                        fetch_reviewed_card_return(deadline=monotonic()+7)
+                    except (OSError,ValueError,TypeError,RuntimeError):
+                        print("Portalens kortretur er endnu ikke bekræftet i Desktop.",flush=True)
+
+                def follow_card_read():
+                    nonlocal pending_return
+                    if supply_pending_card_read(deadline=monotonic()+3) == "return_ready":
+                        # Portal needs a new V1 scope lookup while Desktop
+                        # fetches the separate return receipt. Keep the scope
+                        # worker free and never queue a second concurrent poll.
+                        if pending_return is None or pending_return.done():
+                            pending_return = return_pool.submit(fetch_terminal)
             scope_work = lambda: serve_desktop_scope_queries(
                 lambda:answer_portal_access_once(store),ready_for_scope,server.portal_probe_lock,
                 after_answer=follow_card_read)

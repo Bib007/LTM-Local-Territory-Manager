@@ -34,8 +34,10 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
     const reviewedCards = root.hasAttribute('data-reviewed-card-reads');
     const protectedCards = reviewedCards || root.hasAttribute('data-owned-card-reads');
     const testActions = protectedCards && root.hasAttribute('data-owned-card-actions');
+    const reviewedActions = reviewedCards && root.hasAttribute('data-reviewed-card-actions');
+    const cardActions = testActions || reviewedActions;
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
-      showMap:protectedCards,showClaim:testActions,showActions:testActions,returnOnly:testActions,
+      showMap:protectedCards,showClaim:cardActions,showActions:cardActions,returnOnly:cardActions,reviewOnReturn:reviewedActions,
       renderS12:reviewedCards ? renderS12Front : null,createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();

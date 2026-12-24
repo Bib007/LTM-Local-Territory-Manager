@@ -15,6 +15,7 @@ class PairedBetaLocalAction:
     expires_at: int
     check_live: object
     owned_login_revision: int | None = None
+    reviewed_login_revision: int | None = None
 
     @property
     def request_id(self):

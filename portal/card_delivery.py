@@ -459,6 +459,15 @@ class ProtectedCardDelivery(Reservations):
                     and session.auth_revision == first_card_authorization_revision(login_revision))
             # The signed B62 body and its digest remain unchanged for receipts.
             binding = dict(binding,auth_revision=session.auth_revision)
+        if type(evidence) is PairedBetaLocalAction and evidence.reviewed_login_revision is not None:
+            from .haos_deployment import isolated_owned_login_image
+            from .contract_version import V1
+
+            require(not isolated_owned_login_image() and evidence.owned_login_revision is None
+                    and type(evidence.reviewed_login_revision) is int
+                    and binding["auth_revision"] == evidence.original.auth_revision == evidence.reviewed_login_revision
+                    and evidence.original.contract_version == V1)
+            binding = dict(binding,auth_revision=session.auth_revision)
         require(binding["auth_revision"] == session.auth_revision and binding["generation"] is not None)
         return binding, data, complete
 

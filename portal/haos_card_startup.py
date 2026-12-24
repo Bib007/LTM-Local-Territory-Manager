@@ -130,7 +130,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         read_live_scope=scope,deadline=deadline,**inputs)
                     serve(reader)
                     authorize()
-                    link.sendall(b"1")
+                    # This only signals a terminal return may be fetched.
+                    # Desktop must still import the separately witnessed proof.
+                    link.sendall(b"2" if reader._return_ready else b"1")
                 return
             if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN):
                 from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,

@@ -471,7 +471,28 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                     else:
                         self.assertTrue(read.result["s12_front"]["content_b64"])
 
-                result = use_addressed_card(offer,reauthorize_browser=lambda *_:source.check(),**args)
+                if normal_front and name in ("cards.claim","loans.return"):
+                    from portal.haos_reviewed_browser_read import open_reviewed_browser_read
+
+                    login = replace(session,auth_revision=scope.revision)
+                    intent_body = _pack(dict(body,auth_revision=scope.revision)) if name=="loans.return" else payload
+                    browser_intent = replace(original,body=intent_body,payload_sha256=sha256(intent_body).hexdigest(),
+                                             contract_version="1.0.0",auth_revision=scope.revision)
+                    browser = open_reviewed_browser_read(_pack(snapshot),offer,registry=registry,binding=binding,
+                        credential_id=credential,tls=tls,connection=server,witness_key=key,
+                        read_live_scope=lambda:scope,deadline=monotonic()+3)
+                    with self.assertRaises(AccessDenied):
+                        browser._apply_committed_browser_action(login,browser_intent,reauthorize=lambda:None)
+                    with self.assertRaises(AccessDenied):
+                        browser._apply_committed_browser_action(login,replace(browser_intent,payload_sha256="b"*64),
+                                                                  reauthorize=source.check)
+                    result = browser._apply_committed_browser_action(login,browser_intent,reauthorize=source.check)
+                    self.assertEqual(browser._apply_committed_browser_action(login,browser_intent,
+                                                                               reauthorize=source.check),result)
+                    self.assertEqual(browser_intent.contract_version,"1.0.0")
+                    self.assertEqual(browser_intent.body,intent_body)
+                else:
+                    result = use_addressed_card(offer,reauthorize_browser=lambda *_:source.check(),**args)
                 if name == "cards.claim":
                     loan = result
                 elif name == "cards.detail":

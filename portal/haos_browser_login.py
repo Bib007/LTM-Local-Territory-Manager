@@ -24,9 +24,12 @@ def _internal(login):
     if value._reviewed_card_lease is not None:
         from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
         from .haos_reviewed_browser_read import _OPERATIONS
+        from .haos_reviewed_browser_intent import OPERATIONS, ReviewedHAOSIntentAdmission
 
         if (type(value._reviewed_card_lease) is not HAOSReviewedBrowserLease or value._fictional_session
-                or selected != frozenset(_OPERATIONS) or value._owned_card_lease is not None):
+                or selected != frozenset(_OPERATIONS)|OPERATIONS or value._owned_card_lease is not None
+                or type(getattr(value,"_paired_beta_intent",None)) is not ReviewedHAOSIntentAdmission
+                or value._paired_beta_intent._transport is not value):
             raise TypeError("Unexpected routes on the reviewed HAOS card transport")
         return value
     if selected:
@@ -69,7 +72,7 @@ def create_haos_browser_login(login, *, bundle):
     reviewed = _internal(login)._reviewed_card_lease is not None
     attrs = "data-reviewed-card-reads" if reviewed else ("data-owned-card-reads" if routes else "")
     if _OWNED_CARD_ACTIONS <= routes.keys():
-        attrs += " data-owned-card-actions"
+        attrs += " data-reviewed-card-actions" if reviewed else " data-owned-card-actions"
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise ValueError("A staged browser bundle is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)

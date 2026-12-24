@@ -35,9 +35,10 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
         _frame(link,b"T",MAX_SYNC,deadline,offer)
         _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
         compare()
-        require(_read(link,1,deadline) == b"1")
+        result = _read(link,1,deadline)
+        require(result in (b"1",b"2"))
         authorize()
-    return True
+    return "return_ready" if result == b"2" else True
 
 
 def supply_pending_card_read(*, deadline):
