@@ -12,6 +12,7 @@ COPY portal ./portal
 COPY scripts ./scripts
 COPY shared ./shared
 COPY run.sh normal_private_beta.py paired_runtime.py source-commit.txt ./
-ENV LTM_PRIVATE_PAIR_CANDIDATE=1 PYTHONDONTWRITEBYTECODE=1
+# Standalone pairing and witness probes use the same immutable module roots as the launcher.
+ENV LTM_PRIVATE_PAIR_CANDIDATE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/distrikt:/opt/distrikt/app
 USER 0:0
 CMD ["/opt/distrikt/run.sh"]
