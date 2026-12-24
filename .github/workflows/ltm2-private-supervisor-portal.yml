@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
+      - 'scripts/haos_beta10_upgrade/upgrade_entry.py'
       - 'tests/integration/haos_supervisor_operator_pair.py'
       - 'tests/integration/haos_supervisor_owned_startup.py'
       - 'tests/integration/haos_paired_witness_setup.sh'

@@ -19,6 +19,7 @@ STAGE = Path(__file__).resolve().parent
 RECEIPT = "fictional-beta10-proof.json"
 FRESH_PROFILE = "ltm-2.0-beta-fictional"
 FRESH_STAGE = "fresh-fictional-profile"
+PAIRED_EXISTING_STAGE = "paired-existing-fictional-profile"
 FRESH_MARK = {"profile": FRESH_PROFILE, "schema": 1}
 UID = GID = 10002
 
