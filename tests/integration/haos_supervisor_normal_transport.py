@@ -212,7 +212,6 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self._verified_account_pair = initial
 
     def _prepare_v2_cards(self):
-        import subprocess
         import time
         from secrets import token_bytes
         from uuid import uuid4
