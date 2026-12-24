@@ -66,14 +66,7 @@ def split_fingerprint(card, limit):
 
 class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,FollowupStore):
     def __init__(self, root, *, _d20_test_contracts=None, _d20_fixture_marker=None):
-        self.geo_generation=0
-        self.workflow_init()
-        self._geo_card_before=None
-        self._known_record_changes=0
-        self.root = Path(root).expanduser().resolve()
-        self._desktop_outbox = None
-        self._d20_instance = None
-        self._d20_failed = False
+        self._initialize(root)
         if _d20_test_contracts is not None:
             self._open_d20_fixture(_d20_test_contracts, _d20_fixture_marker)
             return
@@ -148,12 +141,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     'history_years': DEFAULT_HISTORY_YEARS, 'schema': 1})
         self.purge_expired()
 
-    def _open_d20_fixture(self, contracts, marker):
-        """Explicit test-only opening of an existing, independently provisioned fixture.
+    def _initialize(self, root):
+        self.geo_generation=0
+        self.workflow_init()
+        self._geo_card_before=None
+        self._known_record_changes=0
+        self.root = Path(root).expanduser().resolve()
+        self._desktop_outbox = None
+        self._d20_instance = None
+        self._d20_failed = False
 
-        No schema creation, migrations, purge or repair before verification.
-        Normal application callers cannot activate the synthetic path.
-        """
+    def _open_d20_fixture(self, contracts, marker):
+        """Explicit test-only opening of an existing guarded fixture."""
+        self._open_sealed_d20(contracts, marker)
+
+    def _open_sealed_d20(self, contracts, marker):
+        """Common sealed journal opener; callers admit their own fixed slot."""
         from desktop_outbox import DesktopOutbox, acquire_instance, read_guard, require
         self.lock = threading.RLock()
         self._d20_instance = acquire_instance(self.root)

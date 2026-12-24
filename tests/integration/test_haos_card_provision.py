@@ -75,7 +75,10 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
     def test_normal_paired_startup_checks_both_baselines_and_witness(self):
         self._signed_v2(startup=True)
 
-    def _signed_v2(self, *, startup):
+    def test_normal_desktop_opens_only_the_compared_card_workspace(self):
+        self._signed_v2(startup=True, open_workspace=True)
+
+    def _signed_v2(self, *, startup, open_workspace=False):
         from concurrent.futures import ThreadPoolExecutor
         from dataclasses import replace
         from hashlib import sha256
@@ -185,6 +188,9 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                     original = (workspace/"workspace"/"indstillinger.sqlite3").read_bytes()
                     desktop = read_desktop_card_baseline(client,**desktop_inputs)
                     self.assertEqual((workspace/"workspace"/"indstillinger.sqlite3").read_bytes(),original)
+                    if open_workspace:
+                        self._exercise_workspace(pool, client, server, desktop_inputs, portal_inputs)
+                        return
                     if not startup:
                         portal = initialize_portal_card_baseline(server,receipt_key=self.opts["receipt_key"],**portal_inputs)
                         with self.assertRaises(AccessDenied):
@@ -268,6 +274,85 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
         self.assertEqual([(r/"existing-data").read_bytes() for r in self.roots.values()],
                          [b"untouched",b"untouched"])
         self.assertEqual((desktop_root/"desktop-peer").exists(),startup)
+
+    def _exercise_workspace(self, pool, client, server, desktop_inputs, portal_inputs):
+        from hashlib import sha256
+        from time import monotonic
+
+        from desktop_outbox import OutboxQuarantined
+        from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
+        from distrikt.app.store import Store
+        from portal.beta_data_version import BetaDataVersion
+        from portal.card_assignments import _pack
+        from portal.haos_card_activation import initialize_portal_card_baseline
+        from portal.haos_card_journal import verify_portal_card_journal
+        from portal.haos_pair_setup import _save
+
+        workspace = self.roots["desktop"]/"card-journal"/"workspace"
+        with self.assertRaises(OutboxQuarantined):
+            Store(workspace)
+        proof = initialize_portal_card_baseline(server,receipt_key=self.opts["receipt_key"],**portal_inputs)
+        for role, token in (("desktop","d"),("portal","p")):
+            _save(self.roots[role]/"beta-card-data-version.json",
+                  _pack(dict(role=role,origin="https://witness.example.test",token=token*43)))
+        allowed = False
+        state = {}
+        def witness(adapter, packet):
+            self.assertEqual(adapter.channel,"cards")
+            self.assertEqual(packet["pair"]["portal"],proof)
+            if packet["op"] == "verify":
+                return allowed and (not state or state["desktop"] == packet["pair"]["desktop"])
+            self.assertEqual(adapter.role,"desktop")
+            if packet["op"] == "prepare":
+                self.assertEqual(packet["pair"]["desktop"],state["desktop"])
+                return True
+            if packet["op"] == "finish":
+                self.assertEqual(packet["pair"]["desktop"]["revision"],state["desktop"]["revision"]+1)
+                state["desktop"] = packet["pair"]["desktop"]
+                return True
+            return False
+
+        args = {k:v for k,v in desktop_inputs.items() if k != "binding"}
+        with patch.object(BetaDataVersion,"__call__",witness):
+            def start():
+                deadline = monotonic()+4
+                return deadline,pool.submit(verify_portal_card_journal,server,deadline=deadline,**portal_inputs)
+            end,other = start()
+            with self.assertRaises(AccessDenied):
+                with _open_haos_desktop_card_store(client,deadline=end,**args):
+                    self.fail("An unavailable witness opened the workspace")
+            with self.assertRaises(AccessDenied):
+                other.result(timeout=5)
+
+            allowed = True
+            end,other = start()
+            with _open_haos_desktop_card_store(client,deadline=end,**args) as store:
+                self.assertEqual(other.result(timeout=5),1)
+                current = store._desktop_outbox.verify()
+                state["desktop"] = dict(revision=current["guard_revision"],digest=sha256(_pack(current)).hexdigest())
+                from desktop_outbox import guard_path
+                archived = {path:path.read_bytes() for path in
+                            (*workspace.glob("*.sqlite3"),guard_path(workspace))}
+                with store.transaction():
+                    prefs = dict(store.get("settings","config"),congregation="Isolated beta")
+                    store.put("settings",prefs)
+            end,other = start()
+            with _open_haos_desktop_card_store(client,deadline=end,**args) as store:
+                self.assertEqual(other.result(timeout=5),1)
+                self.assertEqual(store.get("settings","config")["congregation"],"Isolated beta")
+                self.assertEqual(store._desktop_outbox.verify()["guard_revision"],2)
+
+            # A structurally intact earlier workspace is not an allowed write source.
+            for path,raw in archived.items():
+                path.write_bytes(raw)
+            end,other = start()
+            with self.assertRaises(AccessDenied):
+                with _open_haos_desktop_card_store(client,deadline=end,**args):
+                    self.fail("A valid older journal was accepted")
+            with self.assertRaises(AccessDenied):
+                other.result(timeout=5)
+
+        self.assertEqual((self.roots["desktop"]/"existing-data").read_bytes(),b"untouched")
 
 
 if __name__ == "__main__":
