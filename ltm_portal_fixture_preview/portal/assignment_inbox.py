@@ -28,6 +28,8 @@ from .peer_listener import _validator
 from .peer_pairing import Binding, PairingRegistry
 from .reservations import Reservations, ClosingAckEvidence
 from .card_delivery import ProtectedCardDelivery
+from .targeted_sync import TargetedInboxMixin
+from .haos_targeted_reservation import decode_targeted_offer
 from .ib import IBChanges, OPS as IB_OPERATIONS
 from .access_policy import AccessPolicy
 from .domain_guard import _verified_scope, marked, require_domain
@@ -37,6 +39,7 @@ from .sync_identity import journal_peer
 from . import sync_directory
 from .contract_version import directory, fixture_contract, V2
 
+HAOS_PAIRED_FICTIONAL_SLOT = Path("/data/ltm2-private-home/paired-fictional-beta")
 _ZERO = "0"*64
 _STATE = ("desktop_id","portal_id","epoch_id","desktop_stream","portal_stream",
           "watermark","revision","commit_id","journal_head","witness_key_sha256")
@@ -189,7 +192,7 @@ class _GuardedDomainAction:
         return self._result
 
 
-class SyntheticInbox:
+class SyntheticInbox(TargetedInboxMixin):
     """Exclusive B08 temporary fixture, not a configurable listener service.
 
     source is an explicitly trusted LOCAL synthetic evidence adapter. Its
@@ -197,21 +200,44 @@ class SyntheticInbox:
     original proof window. No source or proof is deserialized from a request.
     """
     def __init__(self, path, registry, binding, credential_id, desktop_stream, portal_stream, *, witness_key, tls,
-                 synthetic_ib_enabled=False):
+                 synthetic_ib_enabled=False, fixture_marker=None, haos_fictional_slot=False, trusted_recipient=None):
         self.path = Path(path)
-        # persistent_store and any normal product profile cannot opt in.
-        require(os.name == "posix" and self.path.name == DB_NAME
-                and self.path.parent.parent == Path("/tmp").resolve()
-                and self.path.parent.name.startswith("ltm-portal-b08-")
+        require(type(haos_fictional_slot) is bool
+                and os.name == "posix" and self.path.name == DB_NAME
                 and type(registry) is PairingRegistry and registry.path == self.path
                 and type(binding) is Binding)
+        if haos_fictional_slot:
+            # Nothing from HTTP or Supervisor options can select this path.
+            # Only the versioned internal bridge may call it, and only for
+            # an already provisioned V2 candidate owned by this app.
+            require(os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+                    and self.path.parent == HAOS_PAIRED_FICTIONAL_SLOT
+                    and binding.contract_version == V2)
+            _check_files(self.path, startup=True)
+            _existing_header(self.path)
+            _private(self.path.with_name(".d21-guard.json"))
+            require(not os.path.lexists(self.path.with_name(".d21-pending.json")))
+        else:
+            require(self.path.parent.parent == Path("/tmp").resolve()
+                    and self.path.parent.name.startswith("ltm-portal-b08-"))
+        self._haos_fictional_slot = haos_fictional_slot
+        self._initialize(registry, binding, credential_id, desktop_stream, portal_stream,
+                         witness_key=witness_key, tls=tls, synthetic_ib_enabled=synthetic_ib_enabled,
+                         fixture_marker=fixture_marker, trusted_recipient=trusted_recipient)
+
+    def _initialize(self, registry, binding, credential_id, desktop_stream, portal_stream, *,
+                    witness_key, tls, synthetic_ib_enabled, fixture_marker, trusted_recipient):
+        """Shared guarded journal machinery; callers must separately admit their fixed slot."""
         self.registry, self.binding = registry,binding.checked()
+        self._init_targeted_intake(trusted_recipient)
         self.credential_id = uuid(credential_id)
         self.desktop_stream,self.portal_stream = uuid(desktop_stream),uuid(portal_stream)
         require(self.desktop_stream != self.portal_stream)
         require(type(witness_key) is bytes and len(witness_key) == 32)
         require(type(tls) is BoundPortalTLS)
         require(type(synthetic_ib_enabled) is bool and (not synthetic_ib_enabled or binding.contract_version == V2))
+        require(fixture_marker is None or (binding.contract_version == V2 and callable(fixture_marker)))
+        self._fixture_marker = fixture_marker
         self._synthetic_ib_enabled = synthetic_ib_enabled
         self._tls = tls
         self._witness_key = witness_key
@@ -259,6 +285,7 @@ class SyntheticInbox:
 
     def provision(self):
         """Explicit one-time empty-history fixture ceremony; never recover."""
+        require(not self._haos_fictional_slot)
         with _slot_lock(self.path.parent), self._db() as db:
             require(not os.path.lexists(self.guard) and not os.path.lexists(self.pending))
             self.registry._require_root(db)
@@ -386,6 +413,13 @@ class SyntheticInbox:
         self.registry.deadlines.check(window,self.registry.clock())
         require(self.clock() < deadline)
 
+    def _independent_fixture_marker(self, op, commit_id, mark):
+        if self._haos_fictional_slot:
+            require(self._fixture_marker is not None)
+        if self._fixture_marker is not None:
+            # Give the fixture transport a copy, never access to the DB/writer.
+            require(self._fixture_marker(op, commit_id, json.loads(_pack(mark))) is True)
+
     def _publish_check(self, db, mark, connection, source, window, deadline, *, domain=False):
         # Revalidate committed guard and live credential at the response
         # linearization point under the same writer lock. No domain callback
@@ -413,11 +447,13 @@ class SyntheticInbox:
                 require(not os.path.lexists(self.pending))
                 old = _read_guard(self.guard)
                 require(old.get("status") == "committed" and old == _mark(db))
+                self._independent_fixture_marker("verify", None, old)
                 state = old["state"]
                 portal_high = self._identity(db,state)
                 message = parse_request(raw,endpoint=endpoint,binding=self.binding,
                     desktop_stream=self.desktop_stream,portal_stream=self.portal_stream,
                     desktop_committed=0 if endpoint.endswith("/hello") else state["watermark"],portal_high=portal_high)
+                self._check_incoming_context(db,message,source)
                 accepted = self._accepted_acks(db)
                 accepted_high = max(accepted,default=0)
                 if endpoint.endswith("/exchange"):
@@ -451,6 +487,7 @@ class SyntheticInbox:
                     WHERE operation_id=? OR idempotency_key=?""",
                     (message["operation_id"],message["idempotency_key"])).fetchone() is None)
                 commit_id = str(uuid4())
+                self._independent_fixture_marker("prepare", commit_id, old)
                 # A separate fsynced pending fence survives even if replacing
                 # the committed guard succeeds but its directory fsync fails.
                 _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
@@ -534,6 +571,7 @@ class SyntheticInbox:
                 # A failed/uncertain guard commit leaves no usable ACK.
                 _write_guard(self.guard,mark)
                 require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                self._independent_fixture_marker("finish", commit_id, mark)
                 _clear_pending(self.pending)
                 self._publish_check(db,mark,connection,source,window,deadline)
                 if local_ready:
@@ -545,6 +583,26 @@ class SyntheticInbox:
         require(connection is not None)
         return self._domain(operation,connection=connection,source=source,
                             session=session,evidence=evidence,group_id=group_id)
+
+    def owned_card_read(self, operation, *, connection, source, session, group):
+        """Read only for the same live owned-login group in the guarded D21 slot."""
+        require(operation in ("available","mine") and connection is not None
+                and self._haos_fictional_slot and not self._synthetic_ib_enabled
+                and callable(self._trusted_recipient))
+        return self._domain(operation,connection=connection,source=source,
+                            session=session,group_id=uuid(group))
+
+    def owned_card_action(self, operation, *, connection, source, session, evidence, group):
+        """Guard an installed fictional write for the same current publisher and group."""
+        from .haos_deployment import isolated_owned_cards_image
+        from .paired_beta_local_action import PairedBetaLocalAction
+
+        require(operation in ("claim","return") and connection is not None
+                and isolated_owned_cards_image() and self._haos_fictional_slot
+                and not self._synthetic_ib_enabled and callable(self._trusted_recipient)
+                and type(evidence) is PairedBetaLocalAction and evidence.session == session)
+        return self._domain(operation,connection=connection,source=source,session=session,
+                            evidence=evidence,group_id=uuid(group))
 
     def offline_domain(self, operation, *, session, evidence):
         """Local synthetic actions under a previously verified original window.
@@ -574,7 +632,7 @@ class SyntheticInbox:
         Only the closed action API crosses this private boundary. This does
         not accept SQL callbacks or borrow a caller's database transaction.
         """
-        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list","ib_display")
         require(operation in ("available","mine","claim","detail","s12","retain","return","physical_retain")
                 or (operation in ("group_status","group_mine","congregation_statistics")
                     and self.binding.contract_version == V2 and connection is not None)
@@ -659,8 +717,11 @@ class SyntheticInbox:
                 self._identity(db,old["state"],domain=True)
                 commit_id = str(uuid4()) if write else None
                 if write:
+                    self._independent_fixture_marker("prepare", commit_id, old)
                     _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
                     _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})
+                else:
+                    self._independent_fixture_marker("verify", None, old)
                 attempted = False
                 try:
                     db.execute("BEGIN IMMEDIATE")
@@ -697,10 +758,14 @@ class SyntheticInbox:
                 if write:
                     _write_guard(self.guard,mark)
                     require(_mark(db) == mark and _read_guard(self.guard) == mark)
+                    self._independent_fixture_marker("finish", commit_id, mark)
                     _clear_pending(self.pending)
                 if owner is not None:
                     self._check_owned_writer(owner)
                 self._publish_check(db,mark,connection,source,window,deadline,domain=True)
+
+    def _domain_account_freshness(self, db, source, operation):
+        return sync_directory.account_freshness(db,source,self.clock)
 
     def _evaluate_guarded_action(self, db, source, operation, session, *, evidence, group_id):
         """Evaluate a closed action only within the verified D21 writer scope.
@@ -713,12 +778,24 @@ class SyntheticInbox:
         require_domain(db)
         main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
         require(Path(main) == self.path)
-        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list")
-        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
+        ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list","ib_display")
+        accounts = AccountAdministration(db,freshness_for=self._domain_account_freshness(db,source,operation))
         api = self._api(db,accounts,source,
             material=operation in ("detail","s12","retain","return","physical_retain"))
         policy = AccessPolicy(db,api,clock=self.clock)
         checks = []
+        if operation in ("available","mine","claim","return") and group_id is not None:
+            require(self._haos_fictional_slot and not self._synthetic_ib_enabled
+                    and callable(self._trusted_recipient))
+            expected = uuid(group_id)
+
+            def same_group():
+                current,_ = policy._actor(session)
+                require(current.role == "publisher" and current.group_id == expected)
+                return current.freshness.expires_at
+
+            same_group()
+            checks.append(same_group)
         if operation == "available":
             result = api.available(policy,session,final_checks=checks)
         elif operation == "mine":
@@ -732,6 +809,9 @@ class SyntheticInbox:
                 physical=operation=="physical_retain",final_checks=checks)
         elif operation == "ib_list":
             result = api.list_entries(policy,session,evidence,final_checks=checks)
+        elif operation == "ib_display":
+            require(self._haos_fictional_slot and self._synthetic_ib_enabled)
+            result = api.display_entries(policy,session,evidence,final_checks=checks)
         elif ib_operation:
             require(evidence is not None and evidence.operation == operation)
             handler = api.case_status if operation == "ib.cases" else api.submit
@@ -754,6 +834,8 @@ class SyntheticInbox:
         return result, checks
 
     def _api(self, db, accounts, source, *, material=False):
+        if self._trusted_recipient is not None:
+            return self._targeted_api(db,accounts,source)
         kwargs = dict(authority=source,stream_id=self.portal_stream,clock=self.clock)
         if self._synthetic_ib_enabled or db.execute("SELECT 1 FROM c65_projection_ib LIMIT 1").fetchone():
             return IBChanges(db,accounts,synthetic_ib_enabled=self._synthetic_ib_enabled,
@@ -762,12 +844,83 @@ class SyntheticInbox:
         cls = ProtectedCardDelivery if material else Reservations
         return cls(db,accounts,**kwargs)
 
+    def verify_committed_account_scope(self, raw, *, stream_id, watermark, delivery_commit, connection):
+        """Check already applied D66 account scope on the authenticated link.
+
+        A match is correlation evidence for the challenge adapter. It does
+        not create a session or mint/renew A04 freshness.
+        """
+        return self._verify_committed_account_evidence(raw, stream_id=stream_id, watermark=watermark,
+                delivery_commit=delivery_commit, connection=connection)
+
+    def _verify_committed_account_evidence(self, raw, *, stream_id, watermark, delivery_commit,
+                                           connection, check_current=None):
+        require(type(raw) is bytes and 0 < len(raw) <= 8192
+                and type(watermark) is int and watermark > 0)
+        uuid(stream_id)
+        uuid(delivery_commit)
+        event = _load(raw)
+        require(_pack(event) == raw and event.get("event_type") == "authorization.snapshot")
+        self._live_transport(connection)
+        with _slot_lock(self.path.parent), self._db() as db:
+            require(not os.path.lexists(self.pending))
+            mark = _read_guard(self.guard)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                require(mark.get("status") == "committed" and mark == _mark(db))
+                state = mark["state"]
+                self._identity(db,state)
+                self._transport(db,connection)
+                require((event["installation_id"],event["peer_id"],event["security_epoch_id"],
+                         event["contract_version"],event["stream_id"])
+                        == (*self.binding.identity(),self.desktop_stream)
+                        and stream_id == self.desktop_stream and watermark == state["watermark"])
+                latest = self._desktop_receipt(db,watermark)
+                require(latest is not None and latest[2] == delivery_commit)
+                prior = self._desktop_receipt(db,event["stream_sequence"])
+                require(prior is not None and prior[:2] == (event["event_id"],_digest(event)))
+                account = event["payload"]
+                require(account["enabled"] is True and not emergency_stopped(db))
+                current = db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,
+                          m.role,m.group_id,m.state,m.local_deny,p.group_id
+                     FROM accounts a JOIN account_authorization m USING(account_id)
+                     JOIN publishers p ON p.publisher_id=a.publisher_id
+                    WHERE a.account_id=?""",(account["account_id"],)).fetchone()
+                require(current == (account["publisher_id"],account["auth_revision"],1,account["role"],
+                                    account["group_id"],"active",0,account["group_id"]))
+                issued, expires = (datetime.fromisoformat(account[k].replace("Z","+00:00"))
+                                    for k in ("issued_at","expires_at"))
+                def authority_cutoff():
+                    if check_current is None:
+                        require(issued <= self.clock() < expires)
+                    else:
+                        # Historical evidence is only identity/provenance;
+                        # the dedicated normal card adapter supplies a new
+                        # live, role-bound proof for the current request.
+                        require(issued <= self.clock() and issued < expires and watermark == 4)
+                        check_current(account)
+
+                authority_cutoff()
+                self._independent_fixture_marker("verify", None, mark)
+                self._transport(db,connection)
+                authority_cutoff()
+                return True
+            finally:
+                db.rollback()
+
     def committed_receipt(self, request_raw, response_raw, *, connection):
         """Separate local fixture witness of the exact durable response.
 
         Not returned by the wire listener. A synthetic test may transfer this
         proof out-of-band; it is not an independent production guard proof.
         """
+        return self._committed_receipt(request_raw,response_raw,connection=connection)
+
+    def committed_targeted_receipt(self, request_raw, response_raw, offer, *, connection):
+        require(callable(self._trusted_recipient) and type(offer) is bytes)
+        return self._committed_receipt(request_raw,response_raw,connection=connection,offer=offer)
+
+    def _committed_receipt(self, request_raw, response_raw, *, connection, offer=None):
         require(type(request_raw) is bytes and type(response_raw) is bytes)
         with _slot_lock(self.path.parent):
             self._live_transport(connection)
@@ -789,6 +942,19 @@ class SyntheticInbox:
                     require(db.execute("SELECT envelope_sha256,response FROM d21_requests WHERE request_id=?",
                         (request["request_id"],)).fetchone() == (_digest(request),response_raw))
                     batch,ack = request["body"]["batch"],response["result"]["ack"]
+                    if self._trusted_recipient is not None and any(
+                            event["event_type"] == "reservation.grant" for event in batch["events"]):
+                        require(offer is not None)
+                    if offer is not None:
+                        target,expected = decode_targeted_offer(offer)
+                        require(expected == batch and
+                                (target.desktop_id,target.installation_id,target.epoch_id)
+                                == self.binding.identity()[:3])
+                        recipient = db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
+                            FROM c64_reservation_recipients WHERE card_id=? AND generation=?""",
+                            (target.card_id,target.generation)).fetchone()
+                        require(recipient == (target.account_id,target.publisher_id,target.group_id,
+                                              target.authorization_revision))
                     prior = db.execute("SELECT batch_sha256,commit_id,ack FROM d21_batches WHERE first_sequence=? AND last_sequence=?",
                         (batch["from_sequence"],batch["to_sequence"])).fetchone()
                     require(prior == (_digest(batch),ack["commit_id"],_pack(ack)))
@@ -796,11 +962,15 @@ class SyntheticInbox:
                         require(self._desktop_receipt(db,event["stream_sequence"])
                                 == (event["event_id"],_digest(event),ack["commit_id"]))
                     self._transport(db,connection)
+                    self._independent_fixture_marker("verify", None, mark)
+                    self._transport(db,connection)
                     witness = dict(desktop_id=self.binding.desktop_id,portal_id=self.binding.portal_id,
                         epoch_id=self.binding.epoch_id,contract_version=self.binding.contract_version,
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
                         request_sha256=_digest(request),response_sha256=_digest(response),
                         batch_sha256=_digest(batch),ack=ack,guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
+                    if offer is not None:
+                        witness["targeted_offer_sha256"] = hashlib.sha256(offer).hexdigest()
                     return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
                 finally:
                     db.rollback()
@@ -869,6 +1039,7 @@ class SyntheticInbox:
                 finally:
                     db.rollback()
                 require(not os.path.lexists(self.pending) and _read_guard(self.guard) == mark and _mark(db) == mark)
+                self._independent_fixture_marker("verify", None, mark)
                 self._live_transport(connection)
                 return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
 

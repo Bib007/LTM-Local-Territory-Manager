@@ -1,8 +1,8 @@
-# Private, staged test only: no registry image and no published host port.
+# Normal private Portal Beta 1. No published host port or embedded credentials.
 FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 LABEL io.hass.type="addon" \
-      io.hass.version="0.1.4" \
-      io.hass.name="LTM Portal fictional Supervisor preview"
+      io.hass.version="0.1.6" \
+      io.hass.name="LTM Portal private fictional Beta 1"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONNOUSERSITE=1 HOME=/data/ltm2-private-home
 WORKDIR /opt/ltm
@@ -14,7 +14,6 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requireme
 COPY portal/ portal/
 # Bootstrap creates only this app's own directory, then permanently drops uid/gid.
 ENTRYPOINT ["python", "-m", "portal.container.haos_preview"]
-LABEL org.opencontainers.image.revision="09eaa0da6aeefce6f5dc8e21b53fde5e89efdb74"
 COPY scripts/ scripts/
 COPY shared/ shared/
 COPY content.mjs /opt/ltm/content.mjs
@@ -34,3 +33,7 @@ RUN set -eu; \
     chmod 0755 /usr/local/bin/cloudflared; \
     cloudflared --version
 ENV LTM_PUBLIC_BETA_PREVIEW=1
+
+COPY distrikt/app/ distrikt/app/
+ENV PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
+LABEL org.opencontainers.image.revision="d5d0d89133d99f9541be1cf0c672ca29c197890e"

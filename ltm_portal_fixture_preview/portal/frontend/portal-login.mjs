@@ -188,17 +188,18 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, showAvailable=false, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal))
+      || (mountCongregation !== null && (typeof mountCongregation!=='function' || mountProposal || mountStatistics || !showMine))
       || typeof editIb!=='boolean' || (editIb&&!mountIbList)
       || (mountIbNote !== null && (typeof mountIbNote !== 'function' || !mountIbList))
       || (readS12Back !== null && (typeof readS12Back !== 'function' || !renderS12 || !mountIbList))
       || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
       || (mountIbCases !== null && (typeof mountIbCases !== 'function' || !mountIbList))
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
-      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof showAvailable !== 'boolean' || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof returnOnly !== 'boolean' || typeof reviewOnReturn !== 'boolean' || (reviewOnReturn && (!returnOnly || !showActions)) || typeof showAvailable !== 'boolean' || typeof showClaim !== 'boolean' || (showClaim && !showAvailable) || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -216,6 +217,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
     ${mountStatistics && showMine ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-fixture-statistics" hidden></button>' : ''}
+    ${mountCongregation ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-congregation" hidden></button><section id="portal-congregation" class="mine-territories" data-congregation hidden></section>' : ''}
     ${mountStatistics ? '<section id="portal-fixture-statistics" class="mine-territories" data-fixture-stats hidden></section>' : ''}
     <p data-auth-status role="status" tabindex="-1"></p>
     ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
@@ -282,11 +284,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
-  const proposalRoot=q('[data-proposal],[data-fixture-stats]');
-  const mountFixturePanel=mountProposal??mountStatistics;
+  const proposalRoot=q('[data-proposal],[data-fixture-stats],[data-congregation]');
+  const mountAuxPanel=mountProposal??mountStatistics??mountCongregation;
   const statsToggle=q('[data-stats-toggle]');
   let statsOpen=false;
-  const fixtureOps=mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose','groups.publisher.fixture.receipt'];
+  const auxiliaryOps=mountCongregation?['groups.mine','statistics.congregation','groups.publisher.propose','groups.publisher.receipt']:
+    mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose','groups.publisher.fixture.receipt'];
   let proposalPanel=null,proposalPending=null;
   const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]');
@@ -441,14 +444,16 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       statsToggle.setAttribute('aria-expanded',String(statsOpen));
       statsToggle.textContent=statsOpen
         ? (lang==='en'?'Back to territories':'Tilbage til distrikter')
-        : (lang==='en'?'Show congregation statistics':'Vis menighedens statistik');
+        : mountCongregation ? (lang==='en'?'Group and statistics':'Gruppe og statistik')
+          : (lang==='en'?'Show congregation statistics':'Vis menighedens statistik');
     }
     const panelVisible=stage==='confirmed' && (!statsToggle || statsOpen);
     if (proposalRoot) {
       if (panelVisible && !proposalPanel) {
-        proposalPanel=mountFixturePanel(proposalRoot,{language:lang, send(operation,payload){
-          if (stage!=='confirmed' || !client || proposalPending || !fixtureOps.includes(operation))
-            throw new Error('No current proposal session');
+        proposalPanel=mountAuxPanel(proposalRoot,{language:lang, send(operation,payload){
+          if (stage!=='confirmed' || !client || proposalPending || (mountCongregation && !statsOpen)
+              || !auxiliaryOps.includes(operation))
+            throw new Error('No current panel session');
           const pending=client.send(operation,payload);
           proposalPending=pending;
           const settle=()=>{if(proposalPending===pending){proposalPending=null;if(statsToggle) paint();}};
@@ -482,7 +487,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(binding&&showActions&&type==='digital'){
         const group=document.createElement('div'), at=actionLanguage();
         group.className='territory-loan-choices';
-        for(const kind of ['return','retain']){
+        for(const kind of returnOnly ? ['return'] : ['return','retain']){
           const button=document.createElement('button');button.type='button';button.dataset.loanChoice=kind;
           button.dataset.loanIndex=String(index);button.textContent=at[kind];
           button.disabled=!!(actionRead||mapRead||mineRead||availableRead||actionMessage==='problem');
@@ -553,11 +558,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   async function loadMap(row) {
     if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft||mapBackTimer) return;
-    const opening=!!mapHistoryKey&&!mapRow;
+    const opening=!mapRow;
     if (opening) {
       // Keep the list position only in this mounted view, not in history or storage.
       mapReturnScroll={left:window.scrollX,top:window.scrollY};
-      if (!ownsMapEntry()) {
+      if (mapHistoryKey&&!ownsMapEntry()) {
         try { window.history.pushState({ltmFictionalMap:mapHistoryKey},''); } catch {}
       }
     }
@@ -583,7 +588,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(!disposed&&client===current&&stage==='confirmed') {
         // A cancelled read still repaints to re-enable actions. Preserve the
         // focus that closeMap just restored rather than replacing it with body.
-        const index=mapHistoryKey&&!mapRow ? mineRows.indexOf(row) : -1;
+        const index=!mapRow ? mineRows.indexOf(row) : -1;
         const selector=index<0 ? null : '[data-map-index="'+index+'"]';
         const keepFocus=selector&&mineList.querySelector(selector)===document.activeElement;
         paint();
@@ -630,7 +635,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         const detail=document.createElement('span');
         detail.textContent=value; row.append(detail);
       }
-      if (claim && item.binding) {
+      if (showClaim && claim && item.binding) {
         const button=document.createElement('button');
         button.type='button';button.dataset.claimIndex=String(index);
         button.textContent=t.claim;button.disabled=busy||claimBlocked||!!claimRow;
@@ -916,7 +921,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     actionRefresh.disabled=!!(mineRead||mapRead||actionRead||availableRead);
     actionQuestion.textContent=actionDraft?(t[actionDraft.kind]+' · '+actionDraft.row.number):'';
     actionDescription.textContent=actionDraft?t[actionDraft.kind+'Intro']:'';
-    actionComplete.parentElement.hidden=actionDraft?.kind!=='return';
+    actionComplete.parentElement.hidden=(returnOnly && !reviewOnReturn) || actionDraft?.kind!=='return';
     actionComplete.disabled=!!actionRead;
     actionConfirm.textContent=t[actionDraft?.kind==='return'?'confirmReturn':'confirmRetain'];
     actionConfirm.disabled=actionCancel.disabled=!!actionRead;
@@ -925,12 +930,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function clearActions() {
     actionVersion++;
     actionDraft=null;actionMessage='';
-    if(actions) {actionComplete.checked=true;paintActions();}
+    if(actions) {actionComplete.checked=!returnOnly;paintActions();}
   }
   function prepareAction(row,kind) {
     if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
       stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionMessage==='problem') return;
-    actionDraft={row,kind};actionMessage='';actionComplete.checked=true;paint();
+    actionDraft={row,kind};actionMessage='';actionComplete.checked=!returnOnly;paint();
     actionQuestion.focus({preventScroll:true});
   }
   async function submitAction() {
@@ -938,7 +943,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     const current=client,version=++actionVersion,{row,kind}=actionDraft;
     const live=()=>!disposed&&client===current&&version===actionVersion&&stage==='confirmed';
     const body={...row.binding,idempotency_key:crypto.randomUUID()};
-    if(kind==='return') body.complete=actionComplete.checked;
+    if(kind==='return') body.complete=(!returnOnly || reviewOnReturn) && actionComplete.checked;
     const request=Promise.resolve().then(()=>current.send(kind==='return'?'loans.return':'loans.retain',body));
     actionRead=request;paintActions();
     let refresh=false;

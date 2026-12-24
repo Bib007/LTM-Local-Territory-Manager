@@ -20,6 +20,7 @@ from .card_assignments import _load, _pack, _revision, _time
 from .content_transport import ProtectedResult, Route, VerifiedEnvelope
 from .reservations import Reservations, _time_from_evidence
 from .s12_pdf import validate_asset
+from .sync_identity import journal_peer
 
 MAX_SYNC = 8 * 1024 * 1024
 REQUEST_KEYS = frozenset(("card_id", "loan_id", "card_revision", "loan_revision",
@@ -433,15 +434,40 @@ class ProtectedCardDelivery(Reservations):
         return binding, data, complete
 
     def _return_request(self, session, evidence):
-        require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
-                and evidence.operation == "loans.return"
-                and _digest(evidence.body) == evidence.payload_sha256
-                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
-                    == (session.installation_id,session.epoch_id,session.auth_revision)
+        from .paired_beta_local_action import PairedBetaLocalAction
+        if type(evidence) is PairedBetaLocalAction:
+            require(self._contract_version == V2)
+            evidence.verify(session, "loans.return", peer=(journal_peer(self._db), session.installation_id,
+                            session.epoch_id), stream_id=self._stream_id)
+        else:
+            require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
+                    and evidence.operation == "loans.return"
+                    and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
+                    == (session.installation_id,session.epoch_id,session.auth_revision))
+        require(_digest(evidence.body) == evidence.payload_sha256
                 and self._clock().timestamp() < evidence.expires_at)
         uuid(evidence.request_id)
         uuid(evidence.operation_id)
         binding, data, complete = self._return_body(evidence.body)
+        if type(evidence) is PairedBetaLocalAction and evidence.owned_login_revision is not None:
+            from .haos_deployment import isolated_owned_cards_image
+            from .haos_owned_card_revision import first_card_authorization_revision
+
+            login_revision = evidence.owned_login_revision
+            require(isolated_owned_cards_image() and not complete
+                    and binding["auth_revision"] == evidence.original.auth_revision == login_revision
+                    and session.auth_revision == first_card_authorization_revision(login_revision))
+            # The signed B62 body and its digest remain unchanged for receipts.
+            binding = dict(binding,auth_revision=session.auth_revision)
+        if type(evidence) is PairedBetaLocalAction and evidence.reviewed_login_revision is not None:
+            from .haos_deployment import isolated_owned_login_image
+            from .contract_version import V1
+
+            require(not isolated_owned_login_image() and evidence.owned_login_revision is None
+                    and type(evidence.reviewed_login_revision) is int
+                    and binding["auth_revision"] == evidence.original.auth_revision == evidence.reviewed_login_revision
+                    and evidence.original.contract_version == V1)
+            binding = dict(binding,auth_revision=session.auth_revision)
         require(binding["auth_revision"] == session.auth_revision and binding["generation"] is not None)
         return binding, data, complete
 
@@ -488,7 +514,13 @@ class ProtectedCardDelivery(Reservations):
                     and self._closed_result(session,binding,receipt) == result
                     and not self._db.execute("SELECT 1 FROM c17_material WHERE card_id=?",
                                              (binding["card_id"],)).fetchone())
-            return self._fresh_all(proofs, expiry=_time_from_evidence(evidence))
+            until = self._fresh_all(proofs, expiry=_time_from_evidence(evidence))
+            from .paired_beta_local_action import PairedBetaLocalAction
+            if type(evidence) is PairedBetaLocalAction:
+                until = min(until, evidence.verify(session, "loans.return",
+                    peer=(journal_peer(self._db), session.installation_id, session.epoch_id),
+                    stream_id=self._stream_id))
+            return until
         check()
         if final_checks is not None:
             final_checks.append(check)

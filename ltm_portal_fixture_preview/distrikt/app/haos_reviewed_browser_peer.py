@@ -1,0 +1,51 @@
+"""Supply one acknowledged card to a waiting normal Portal browser read."""
+from time import monotonic
+
+from assignment_sync import _capture_snapshot
+from desktop_outbox import _targeted_journal_offer, canonical, delivery_high, require
+from portal.card_delivery import MAX_SYNC
+from portal.haos_card_delivery_transport import _frame
+from portal.haos_card_startup import _BROWSER_READ
+from portal.haos_peer_transport import _read
+
+
+def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
+    from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
+
+    require(monotonic() < deadline)
+    peers.authorize_transport(link,credential_id)
+    link.settimeout(deadline-monotonic())
+    link.sendall(_BROWSER_READ)
+    hint = _read(link,1,deadline)
+    if hint == b"0":
+        return False
+    require(hint == b"1")
+    with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as store:
+        owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
+        require((owned,registry,credential) == (link,peers,credential_id))
+        outbox = store._desktop_outbox
+        with outbox.lock:
+            current = outbox.verify()
+            require(current["stream_sequence"] == delivery_high(outbox.db) == 4)
+            offer = _targeted_journal_offer(outbox.db,current,2)
+        evidence = _capture_snapshot(store,peers,link,credential_id,targeted=offer,
+                                     owned_card_profile=True,terminal_return=True)
+        require(evidence["state"] == current)
+        authorize()
+        _frame(link,b"T",MAX_SYNC,deadline,offer)
+        _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
+        compare()
+        result = _read(link,1,deadline)
+        require(result in (b"1",b"2"))
+        authorize()
+    return "return_ready" if result == b"2" else True
+
+
+def supply_pending_card_read(*, deadline):
+    """Offer data only on an explicit pending request from the paired Portal."""
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from portal.haos_pair_setup import DESKTOP
+
+    if not (DESKTOP/"card-journal"/".workspace.d20-guard.json").is_file():
+        return False
+    return _run_pending_exchange(_answer_reviewed_read,deadline=deadline)
