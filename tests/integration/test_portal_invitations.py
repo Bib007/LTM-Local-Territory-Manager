@@ -68,6 +68,13 @@ class Issuance(unittest.TestCase):
             verify_desktop_decision=live.__contains__, _enrollment_role="group_overseer")
         staff_issuer.issue(staff)
 
+        # The public callback registered in PasskeyAuth must use the same
+        # redemption verifier, not just configure an unused staff adapter.
+        context, envelope, result = object(), object(), object()
+        with patch.object(normal._redeemer, "verify_grant", return_value=result) as dispatch:
+            self.assertIs(normal.verify_grant(context, envelope), result)
+            dispatch.assert_called_once_with(context, envelope)
+
         self.db.execute("BEGIN")
         try:
             self.assertGreater(normal._redeemer._authorize(staff), self.clock())

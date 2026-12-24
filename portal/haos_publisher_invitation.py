@@ -68,7 +68,7 @@ class HAOSPublisherInvitations:
         return PublisherInvitation(BETA_ORIGIN, token, decision.account_id)
 
     def verify_grant(self, context, evidence):
-        return self._issuer.verify_grant(context, evidence)
+        return self._redeemer.verify_grant(context, evidence)
 
 
 def issue_guarded_publisher_invitation(store, gate, decision, *, read_desktop,
