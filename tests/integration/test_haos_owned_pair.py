@@ -561,6 +561,52 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
             from portal.haos_account_runtime import open_existing_haos_beta_login,serve_owned_peer_transport
             from portal.haos_browser_login import create_haos_browser_login
+            from portal.haos_card_scope import pin_reviewed_card_scope
+            from portal.haos_targeted_reservation import TargetedReservationBinding
+
+            card_pair = replace(binding,contract_version="2.0.0")
+            target = TargetedReservationBinding(card_pair.desktop_id,portal_id,epoch_id,
+                str(uuid4()),1,str(uuid4()),1,1,enabled.account_id,enabled.publisher_id,enabled.group_id,2)
+
+            def check_reviewed_card_scope(*, revoke):
+                with (patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")),
+                      patch.object(haos_peer_transport,"PORT",fixture.free_port()),
+                      open_existing_haos_beta_login() as runtime,
+                      serve_owned_peer_transport(runtime),
+                      ThreadPoolExecutor(max_workers=1) as work):
+                    def answer(operation):
+                        result = work.submit(operation)
+                        end = monotonic()+2
+                        while not result.done() and monotonic() < end:
+                            demand = runtime._scope_broker._pending
+                            if demand is not None and not demand.claimed:
+                                self.assertEqual(haos_peer_transport.answer_portal_access_once(local),"verified")
+                                break
+                            sleep(.005)
+                        return result.result(timeout=2)
+
+                    envelope = pin_reviewed_card_scope(runtime,target,card_pair=card_pair,deadline=monotonic()+6)
+                    scope = answer(envelope.__enter__)
+                    try:
+                        self.assertEqual(scope.current().account_id,enabled.account_id)
+                        if revoke:
+                            local.mutate("publisher.save",{"id":person,"name":"TEST Anna","group":"TEST Other"})
+                            with self.assertRaises(AccessDenied):
+                                answer(scope.before_receipt)
+                            with self.assertRaises(AccessDenied):
+                                scope.current()
+                        else:
+                            original = scope.current()
+                            self.assertIsNone(answer(scope.before_receipt))
+                            self.assertEqual(scope.current(),original)
+                            with self.assertRaises(AccessDenied):
+                                scope.before_receipt()
+                    finally:
+                        envelope.__exit__(None,None,None)
+                    with self.assertRaises(AccessDenied):
+                        scope.current()
+
+            check_reviewed_card_scope(revoke=False)
 
             with patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")):
                 with patch.object(haos_peer_transport,"PORT",fixture.free_port()):
@@ -596,7 +642,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertEqual(runtime.descriptor(),descriptor)
                         check_login(runtime,relogin=True)
                         self.assertEqual(runtime.pointer().revision,created_version.revision+3)
-            local.mutate("publisher.save",{"id":person,"name":"TEST Anna","group":"TEST Other"})
+            check_reviewed_card_scope(revoke=True)
             self.assertFalse(journal.read_portal_access(local,account_id=observed.account_id,**access_args).enabled)
             moved = select_publisher(local,admin,token,desktop_settings,{"publisher_id":person})
             denied = journal.record_portal_access(local,admin,token,expected=moved,enable=False,**access_args)

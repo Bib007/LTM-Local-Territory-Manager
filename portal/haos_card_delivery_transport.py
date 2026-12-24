@@ -33,6 +33,7 @@ def send_reviewed_card_frames(link, *, offer, snapshot, request, compare_version
     _frame(link,b"T",MAX_SYNC,deadline,offer)
     _frame(link,b"O",MAX_SYNC,deadline,snapshot)
     _frame(link,b"Q",MAX_SYNC,deadline,request)
+    require(_frame(link,b"A",1,deadline) == b"1")
     compare_versions()  # Portal's guarded admission is waiting on this check.
     response = _frame(link,b"E",MAX_SYNC,deadline)
     compare_versions()  # A lost or ambiguous state leaves the offer pending.
@@ -44,13 +45,25 @@ def send_reviewed_card_frames(link, *, offer, snapshot, request, compare_version
     return response, proof
 
 
-def receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls, witness_key,
-                                 witnessed_card_revision, lookup_live_scope, deadline):
-    """Read one offer, perform the guarded product intake, then publish proof."""
-    from .haos_card_journal import _negotiate_portal_card_journal
+def receive_reviewed_card_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
+                                 deadline):
+    """Use only the normal role-owned account runtime for a card receipt."""
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_reviewed_card_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_reviewed_card_frames(link,registry=registry,binding=binding,credential_id=credential_id,
+        tls=tls,witness_key=witness_key,deadline=deadline,
+        pin_scope=lambda target: pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
+def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls, witness_key,
+                                  deadline, pin_scope):
+    """Read one offer, perform guarded intake, then publish the exact proof."""
+    from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
     from .haos_targeted_reservation import decode_targeted_offer
 
-    require(callable(lookup_live_scope) and monotonic() < deadline)
+    require(callable(pin_scope) and monotonic() < deadline)
     require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
                 credential_id=credential_id),binding=binding) == credential_id)
     offer = _frame(link,b"T",MAX_SYNC,deadline)
@@ -58,20 +71,22 @@ def receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls,
     request = _frame(link,b"Q",MAX_SYNC,deadline)
     target,_ = decode_targeted_offer(offer)
 
-    # This resolver is application-owned. It must recheck the original live
-    # authority locally, without network I/O under the journal writer lock.
-    # An account ID supplied by the opposite app confers no authority.
-    def current():
-        return lookup_live_scope(target.account_id)
-
-    initial = current()
-    response, proof = receive_reviewed_card(request,offer,snapshot,registry=registry,binding=binding,
-        credential_id=credential_id,tls=tls,connection=link,witness_key=witness_key,
-        witnessed_card_revision=witnessed_card_revision,read_live_scope=current,deadline=deadline)
-    _frame(link,b"E",MAX_SYNC,deadline,response)
-    _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,
-                                   tls=tls,deadline=deadline)
-    require(current() == initial and monotonic() < deadline)
-    require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
-                credential_id=credential_id),binding=binding) == credential_id)
-    _frame(link,b"R",16384,deadline,_pack(proof))
+    with pin_scope(target) as scope:
+        initial = scope.current()
+        witnessed_card_revision = read_card_account_revision(link,registry=registry,binding=binding,
+            credential_id=credential_id,tls=tls,scope=initial)
+        require(witnessed_card_revision == target.authorization_revision and scope.current() == initial)
+        _frame(link,b"A",1,deadline,b"1")
+        response, proof = receive_reviewed_card(request,offer,snapshot,registry=registry,binding=binding,
+            credential_id=credential_id,tls=tls,connection=link,witness_key=witness_key,
+            witnessed_card_revision=witnessed_card_revision,read_live_scope=scope.current,deadline=deadline)
+        _frame(link,b"E",MAX_SYNC,deadline,response)
+        _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,
+                                       tls=tls,deadline=deadline)
+        # Re-read Desktop membership on its original V1 account channel,
+        # outside both card journal locks, before releasing the V2 receipt.
+        scope.before_receipt()
+        require(scope.current() == initial and monotonic() < deadline)
+        require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
+                    credential_id=credential_id),binding=binding) == credential_id)
+        _frame(link,b"R",16384,deadline,_pack(proof))

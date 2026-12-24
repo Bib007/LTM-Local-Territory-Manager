@@ -130,3 +130,28 @@ def verify_desktop_card_journal(connection, *, store, authorize_transport, deadl
         negotiate_congregation_card_marker("desktop", connection, local_journal=current,
                                             authorize=authorize, deadline=deadline)
         return current()["guard_revision"]
+
+
+def read_card_account_revision(connection, *, registry, binding, credential_id, tls, scope):
+    """Read the exact committed D66 revision, independent of the V1 login revision.
+
+    This is only local evidence. Addressed intake must still compare the
+    independent journal versions and the original applied D66 receipt.
+    """
+    from .haos_card_activation import _authorize_portal
+    from .haos_peer_transport import VerifiedDesktopScope
+
+    require(type(scope) is VerifiedDesktopScope and scope.enabled is True and scope.invitation is None
+            and (scope.installation_id,scope.epoch_id) == (binding.portal_id,binding.epoch_id))
+    with _open_portal_card_snapshot(registry,binding) as (db,current):
+        mark = current()
+        require(mark["state"]["watermark"] == 1)  # Only the first addressed-card handoff is enabled here.
+        _authorize_portal(db,connection,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
+        row = db.execute("""SELECT a.auth_revision FROM accounts a
+            JOIN account_authorization x ON x.account_id=a.account_id
+            JOIN publishers p ON p.publisher_id=a.publisher_id
+            WHERE a.account_id=? AND a.publisher_id=? AND a.enabled=1 AND x.local_deny=0
+              AND x.role='publisher' AND x.state='active' AND x.group_id=? AND p.group_id=?""",
+            (scope.account_id,scope.publisher_id,scope.group_id,scope.group_id)).fetchone()
+        require(row is not None and type(row[0]) is int and 0 < row[0] < 2**53 and current() == mark)
+        return row[0]

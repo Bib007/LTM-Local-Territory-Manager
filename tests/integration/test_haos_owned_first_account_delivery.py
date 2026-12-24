@@ -232,7 +232,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
     def _normal_card_write(self, inbox, *, root, marker, tls, connection, scope, binding,
                            credential, key, request, offer, snapshot, packed, normal_front,
                            desktop_link, desktop_peers):
-        from contextlib import ExitStack
+        from contextlib import ExitStack, contextmanager
         from time import monotonic
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -289,7 +289,7 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                 self.assertNotIn(b"PRIVATE-NOTES",packed)
                 with self.assertRaises(AccessDenied):
                     receive_reviewed_card(request,offer,packed,read_live_scope=lambda:replace(scope,enabled=False),**args)
-                from portal.haos_card_delivery_transport import receive_reviewed_card_frames, send_reviewed_card_frames
+                from portal.haos_card_delivery_transport import _receive_reviewed_card_frames, send_reviewed_card_frames
                 card_channel = BetaDataVersion(client.origin,"desktop","d"*43,channel="cards")
                 comparisons = []
 
@@ -301,13 +301,15 @@ class OwnedFirstAccountDeliveryTests(unittest.TestCase):
                     comparisons.append(_negotiate_pointers(card_channel,desktop_link,authorize=authorize,
                         local_journal=lambda:snapshot["state"],deadline=args["deadline"]))
 
-                def lookup(account_id):
-                    self.assertEqual(account_id,scope.account_id)
-                    return scope
+                @contextmanager
+                def test_scope(target):
+                    self.assertEqual(target.account_id,scope.account_id)
+                    yield SimpleNamespace(current=lambda:scope,before_receipt=lambda:None)
 
                 with ThreadPoolExecutor(max_workers=1) as pool:
-                    incoming = pool.submit(receive_reviewed_card_frames,connection,lookup_live_scope=lookup,
-                                           **{k:v for k,v in args.items() if k != "connection"})
+                    incoming = pool.submit(_receive_reviewed_card_frames,connection,pin_scope=test_scope,
+                                           **{k:v for k,v in args.items()
+                                              if k not in ("connection","witnessed_card_revision")})
                     try:
                         response, receipt = send_reviewed_card_frames(desktop_link,offer=offer,snapshot=packed,
                             request=request,compare_versions=compare,authorize=authorize,deadline=args["deadline"])

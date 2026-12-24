@@ -372,7 +372,8 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
             thread.join()
 
 
-def _relay(listener, desktop, portal, deadline, *, port=PORT):
+def _relay(listener, desktop, portal, deadline, *, port=None):
+    port = PORT if port is None else port
     listener.settimeout(3)
     accepted, _ = listener.accept()
     with accepted, socket.create_connection((portal, port), timeout=3,
