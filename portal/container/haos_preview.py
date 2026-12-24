@@ -139,7 +139,8 @@ def _device_login_modes(options=Path("/data/options.json"), *, public_supported=
     if public_supported:
         allowed.add("public_beta_login")
     if transport_supported:
-        allowed.update(("congregation_peer_transport", "peer_fingerprint", "version_origin", "version_token"))
+        allowed.update(("congregation_peer_transport", "peer_fingerprint", "version_origin", "version_token",
+                        "card_version_token"))
     if type(value) is not dict or set(value) - allowed:
         raise ValueError("Unexpected Supervisor options")
     private = value.get("private_device_login") is True

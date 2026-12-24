@@ -161,6 +161,35 @@ def _install_marker(root, config, token):
         require(existing == marker)
 
 
+def _install_card_marker(root, config, token):
+    """Prepare a separate card credential; never provision or reuse login's."""
+    require(not isolated_owned_login_image() and config.data_version_origin == "https://" + _version_host())
+    account = BetaDataVersion.from_haos_file(root, role=config.role)
+    require(account is not None and account.origin == config.data_version_origin)
+    marker = BetaDataVersion(config.data_version_origin, config.role, token, channel="cards")
+    require(marker._token != account._token)
+    existing = BetaDataVersion.from_haos_file(root, role=config.role, channel="cards")
+    if existing is None:
+        _save(root / "beta-card-data-version.json", json.dumps({
+            "role": config.role, "origin": marker.origin, "token": token,
+        }).encode())
+    else:
+        require(existing == marker)
+
+
+def _prepare_card_marker_option(root, config, options):
+    token = options.get("card_version_token")
+    if not token:
+        return
+    try:
+        # A bad card setting does not take down the independent login route.
+        _install_card_marker(root, config, token)
+    except (OSError, ValueError, TypeError):
+        print("Kortversion er ikke klargjort: kontrollér den separate beta-nøgle.", flush=True)
+    else:
+        print("Kortversionens lokale nøgle er klargjort. Kortlagerets versioner skal stadig verificeres.", flush=True)
+
+
 def _provision_once(config, setup_key, desktop, portal):
     """First pairing only. No overwrite, recovery, release or retry."""
     from http.client import HTTPSConnection
@@ -293,6 +322,7 @@ def pair_from_options(role, options, *, listening=lambda: None):
             require(x509.load_pem_x509_certificate(trusted.read_bytes()).fingerprint(
                 hashes.SHA256()).hex() == pin(peer))
         _install_marker(root, current, token)
+        _prepare_card_marker_option(root, current, options)
         return "existing"
     folder, own = _identity(root, role)
     print("LTM " + role + " · offentligt fingeraftryk: " + sha256(own).hexdigest(), flush=True)
@@ -319,6 +349,10 @@ def pair_from_options(role, options, *, listening=lambda: None):
             sock.bind((desktop, 0))
             sock.connect((portal, SETUP_PORT))
             _connect(sock, role, folder, own, peer, version, token=token, setup_key=setup_key)
+    if options.get("card_version_token"):
+        config = HAOSDeployment.load(root, role=role)
+        require(config is not None)
+        _prepare_card_marker_option(root, config, options)
     return "paired"
 
 @contextmanager

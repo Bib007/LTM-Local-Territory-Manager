@@ -70,3 +70,18 @@ Portal frontend over a real loopback HTTPS connection and trusts only a
 disposable test certificate authority. There is no request interception for
 this path. It still runs the bounded fictional service, not the normal
 application endpoints or a Home Assistant Supervisor installation.
+
+For normal HAOS Beta, enter each role's separate card credential in its
+existing pairing settings as `card_version_token`. This prepares local
+credentials only. Do not initialize a live marker until the two exact
+card journals have been provisioned and their genuine revision-1 pointers
+have been verified on the signed pair. Never use account pointers or the
+earlier CI fixture pointers as the card baseline.
+
+An authorized operator can then initialize only the separate card marker:
+`python3 -m scripts.provision_haos_card_witness --operator-provision --provisioner-file /private/card-provisioner --pointers-file /private/initial-card-pair.json`.
+Both files must be owned and private. The JSON file contains exactly
+`desktop` and `portal` pointers, each with `revision` and `digest` only.
+The tool never replaces a marker, never retries a write, and does not
+deploy the Worker or change DNS. A lost response requires reconciliation
+before another action.
