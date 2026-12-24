@@ -1,0 +1,481 @@
+"""Private bridge for the exact normal paired apps in disposable Supervisor."""
+import base64
+import json
+import re
+
+from haos_supervisor_owned_startup import (
+    DESK, PORT, SLUGS, ROOTS, PINS, SETUP_READY, VERSION_READY, DESKTOP_HTTP_READY,
+    DESKTOP_LOOPBACK, InstalledOwnedPair,
+)
+from haos_supervisor_portal_passkey import HOST, REQUEST
+
+_START = "/config/ltm-deployment/paired-origin"
+_VERSIONS = {DESK: "2.0.0-beta.1", PORT: "0.1.6"}
+from haos_normal_browser_journey import _GET
+_ORIGIN = """
+import os, stat
+from pathlib import Path
+from scripts.ltm2_public_beta_login import SOCKET_NAME
+
+base = Path('/config/ltm-deployment/paired-origin')
+uid = os.getuid()
+def owned(path, kind):
+    item = path.lstat()
+    assert kind(item.st_mode) and item.st_uid == uid and item.st_mode & 0o077 == 0
+
+owned(base, stat.S_ISDIR)
+paths = [child for child in base.glob('paired-run-*') if (child/SOCKET_NAME).is_socket()]
+assert len(paths) == 1
+path = paths[0]
+owned(path, stat.S_ISDIR)
+# The real normal origin creates an immutable TLS identity in its own
+# runtime directory. Never read or copy keys, credentials or profile data.
+owned(path/'origin-ca.pem', stat.S_ISREG)
+sock = (path/SOCKET_NAME).lstat()
+assert stat.S_ISSOCK(sock.st_mode) and sock.st_uid == uid
+assert not os.path.lexists(path/'portal-device-login.json')
+print(path)
+"""
+_NO_FIXTURE = """
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+assert all(not os.path.lexists(root/name) for name in (
+    'ci-owned-login', 'ci-owned-cards', 'ci-local-peer', 'ci-restart.json',
+    'fresh-fictional-profile', 'paired-existing-fictional-profile',
+    'supervisor-loopback-only',
+))
+"""
+
+
+class NormalInstalledTransport(InstalledOwnedPair):
+    """Reuse the nested-host fence; never use its fixture runtime discovery."""
+
+    def __init__(self, outer, *, expected_revision):
+        if not re.fullmatch(r"[a-f0-9]{40}", expected_revision):
+            raise ValueError("An exact candidate revision is required")
+        self.expected_revision = expected_revision
+        super().__init__(outer)
+
+    def verify_installed(self):
+        for role, version in _VERSIONS.items():
+            slug = "local_" + SLUGS[role]
+            info = json.loads(self.run("ha", "apps", "info", slug, "--raw-json").stdout)
+            data = info.get("data") or {}
+            if (info.get("result") != "ok" or data.get("slug") != slug
+                    or data.get("version") != version or data.get("state") != "started"):
+                raise ValueError("Wrong installed app identity, version or state")
+            actual = json.loads(self.run("docker", "inspect", self.app(role),
+                                         "--format", "{{json .Config.Labels}}").stdout)
+            bindings = json.loads(self.run("docker", "inspect", self.app(role),
+                                           "--format", "{{json .HostConfig.PortBindings}}").stdout)
+            if (actual.get("org.opencontainers.image.revision") != self.expected_revision
+                    or any(bindings.values() if bindings else ())):
+                raise ValueError("Wrong image revision or an unexpected host port")
+            self.command(role, "python3", "-c", _NO_FIXTURE,
+                         "/opt/ltm" if role == PORT else "/opt/distrikt")
+
+    def runtime(self):
+        path = self.await_result(PORT, _ORIGIN)
+        if not re.fullmatch(re.escape(_START) + r"/paired-run-[a-zA-Z0-9_]{8}", path):
+            raise ValueError("The normal private Portal origin was not found")
+        return path
+
+    def _checked_origin(self):
+        self.verify_installed()
+        runtime = self.runtime()
+        status, _, span = self.private_request(runtime, "GET", "/", {}, b"")
+        if (status != 200 or b"data-reviewed-card-actions" not in span
+                or b"data-owned-card-actions" in span
+                or b"/haos-login.mjs" not in span):
+            raise ValueError("The installed origin did not expose the normal guarded card UI")
+        return runtime
+
+    def _save_setup_input(self, role, name, data):
+        if name not in ("marker-ca.pem", "operator-card-input.key", "directory-statistics-review.json"):
+            raise ValueError("Unexpected disposable setup input")
+        program = """
+import os, sys
+from pathlib import Path
+from portal.storage import _private, _safe_ancestors
+root=Path(sys.argv[1])
+_private(root,directory=True)
+_safe_ancestors(root)
+name=sys.argv[2]
+assert name in ("marker-ca.pem","operator-card-input.key","directory-statistics-review.json")
+with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as target:
+    raw=sys.stdin.buffer.read(4097)
+    assert (name=="marker-ca.pem" and len(raw)<=4096 and raw.startswith(b"-----BEGIN CERTIFICATE-----")
+            or name=="operator-card-input.key" and len(raw)==32
+            or name=="directory-statistics-review.json" and 0<len(raw)<=1024)
+    target.write(raw)
+    target.flush()
+    os.fsync(target.fileno())
+"""
+        self.command(role,"python3","-c",program,ROOTS[role],name,data=data)
+
+    def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca):
+        """Pair only the two installed normal apps with distinct disposable credentials."""
+        roles = {DESK, PORT, "provisioner"}
+        if (set(account_tokens) != roles or set(card_tokens) != roles
+                or len(set(account_tokens.values()) | set(card_tokens.values())) != 6
+                or not all(re.fullmatch(r"[A-Za-z0-9_-]{43}",v)
+                           for v in [*account_tokens.values(),*card_tokens.values()])):
+            raise ValueError("The two isolated witness channels must use different role tokens")
+        self.verify_installed()
+        for role in (DESK, PORT):
+            self._save_setup_input(role,"marker-ca.pem",ca)
+        pins = {role:self.await_result(role,PINS,ROOTS[role]) for role in (DESK,PORT)}
+        if len(set(pins.values())) != 2 or not all(re.fullmatch(r"[a-f0-9]{64}",v) for v in pins.values()):
+            raise ValueError("Normal installed peers must have different public fingerprints")
+
+        shared = dict(congregation_peer_transport=True,version_origin="https://ltm-beta-version.test")
+        portal = dict(shared, peer_fingerprint=pins[DESK], version_token=account_tokens[PORT],
+                      card_version_token=card_tokens[PORT], directory_version_token=directory_tokens[PORT],
+                      paired_local_origin=True,
+                      private_device_login=False, public_beta_login=False)
+        desktop = dict(shared, peer_fingerprint=pins[PORT], version_token=account_tokens[DESK],
+                       card_version_token=card_tokens[DESK], directory_version_token=directory_tokens[DESK],
+                       access_host="homeassistant.local",
+                       password="ci-fictional-beta10-only", private_pc_browser=False, drift_status=False)
+        self.options(PORT,portal)
+        self.restart(PORT)
+        self.await_result(PORT,SETUP_READY,seconds=25)
+        self.options(DESK,dict(desktop,version_setup_key=account_tokens["provisioner"]))
+        self.restart(DESK)
+        initial = self.paired_credential()
+        self.await_result(DESK,VERSION_READY)
+        self.options(DESK,desktop)
+        self.await_result(DESK,DESKTOP_HTTP_READY,seconds=25)
+        self._prepare_v2_cards()
+        self._provision_private_witness("cards",card_tokens["provisioner"])
+        for role in (DESK,PORT):
+            self.command(role,"python3","-m","portal.haos_setup","prepare-directory-journal",
+                         "--role",role,"--fictional-beta-only")
+        self._provision_private_witness("directory",directory_tokens["provisioner"])
+        self.restart(PORT)
+        self.runtime()
+        if self.paired_credential() != initial:
+            raise ValueError("Card setup unexpectedly changed the independent account pairing")
+        self._verified_account_pair = initial
+
+    def _prepare_v2_cards(self):
+        import subprocess
+        import time
+        from secrets import token_bytes
+        from uuid import uuid4
+        from portal.haos_pair_cli import line_input
+        from haos_supervisor_owned_startup import UIDS
+
+        streams = (str(uuid4()),str(uuid4()))
+        receipt_key = token_bytes(32)
+        for role in (DESK,PORT):
+            name = "operator-card-input.key"
+            self._save_setup_input(role,name,receipt_key)
+            path = ROOTS[role]+"/"+name
+            try:
+                self.command(role,"python3","-m","portal.haos_setup","prepare-card-journal",
+                             "--role",role,"--desktop-stream",streams[0],"--portal-stream",streams[1],
+                             "--receipt-key-file",path)
+            finally:
+                self.command(role,"rm","-f","--",path)
+        with subprocess.Popen([*self.base,"docker","exec","-i","--user",f"{UIDS[PORT]}:{UIDS[PORT]}",
+                               self.app(PORT),"python3","-m","portal.haos_setup","pair-card-portal"],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                              bufsize=0) as signer:
+            try:
+                challenge = line_input(signer.stdout,time.time()+25)
+                response = self.command(DESK,"python3","-m","portal.haos_setup","prove-card-desktop",
+                                         data=json.dumps(challenge).encode()+b"\n").stdout
+                signer.stdin.write(response)
+                signer.stdin.flush()
+                receipt = line_input(signer.stdout,time.time()+25)
+                if signer.wait(timeout=10) != 0:
+                    raise ValueError("Normal Portal did not commit the independent card pairing")
+                self.command(DESK,"python3","-m","portal.haos_setup","finish-card-desktop",
+                             data=json.dumps(receipt).encode()+b"\n")
+            finally:
+                if signer.poll() is None:
+                    signer.kill()
+        self.restart(PORT)
+        self.runtime()
+
+    def _provision_private_witness(self, channel, token):
+        commands = {"cards":("card-witness-pointers","/v1/card-marker"),
+                    "directory":("directory-witness-pointers","/v1/directory-marker")}
+        command, path = commands[channel]
+        program = """
+from http.client import HTTPSConnection
+import json,sys
+from portal.beta_data_version import LOCAL_TEST_WITNESS, marker_tls, _pointer, _TOKEN
+from portal.haos_deployment import local_beta_store_identity
+from portal.haos_pair_setup import DESKTOP
+assert local_beta_store_identity()
+data=json.loads(sys.stdin.buffer.read(1025))
+pair,token,path=data["pair"],data["token"],data["path"]
+assert path in ("/v1/card-marker","/v1/directory-marker")
+assert set(pair)=={"portal","desktop"} and all(_pointer(v) and v["revision"]==1 for v in pair.values())
+assert _TOKEN.fullmatch(token)
+body=json.dumps({"op":"provision","pair":pair},separators=(",",":")).encode()
+conn=HTTPSConnection(LOCAL_TEST_WITNESS,443,timeout=5,context=marker_tls(DESKTOP,LOCAL_TEST_WITNESS))
+try:
+    conn.request("POST",path,body,{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+    with conn.getresponse() as result:
+        assert result.status==201 and json.loads(result.read(129))=={"state":"provisioned"}
+finally:
+    conn.close()
+"""
+        pair = json.loads(self.command(DESK,"python3","-m","portal.haos_setup",
+                                      command,timeout=12).stdout)
+        self.command(DESK,"python3","-c",program,data=json.dumps(
+            {"pair":pair,"token":token,"path":path}).encode())
+        if channel == "cards":
+            self.restart(DESK)
+
+    def browser_bridge(self):
+        self._browser_runtime = self._checked_origin()
+
+        def request(method, path, headers, body):
+            return self.private_request(self._browser_runtime, method, path, headers, body)
+
+        return request
+
+    def restart_pair(self):
+        self.restart(PORT)
+        self.restart(DESK)
+        self._browser_runtime = self._checked_origin()
+        if self.paired_credential() != self._verified_account_pair:
+            raise ValueError("Restart changed the installed account pairing")
+
+    def private_request(self, runtime, method, path, headers, body):
+        if not ((method == "GET" and path in _GET and body == b"")
+                or (method == "POST" and path == "/v1/content" and type(body) is bytes
+                    and 0 < len(body) <= 8 * 1024 * 1024)):
+            raise ValueError("Unexpected normal Portal request")
+        # No proxy-supplied identity headers. The nested process pins the
+        # exact origin with its private CA and requires ordinary TLS verification.
+        allowed = {"cookie", "content-type", "origin", "sec-fetch-site", "sec-fetch-mode"}
+        safe = [(key, value) for key, value in headers.items()
+                if key.lower() in allowed and not any(ch in value for ch in "\r\n")]
+        payload = json.dumps([method, path, safe, base64.b64encode(body).decode()]).encode()
+        raw = self.command(PORT, "python3", "-c", REQUEST, runtime, HOST, data=payload)
+        status, header, response = json.loads(raw.stdout)
+        return status, header, base64.b64decode(response, validate=True)
+
+
+_DESKTOP_OPERATOR = DESKTOP_LOOPBACK + r"""
+packet=json.load(sys.stdin)
+assert type(packet) is dict and packet.keys() in (
+    {"action","administrator","bootstrap","number"},
+    {"action","administrator","card","publisher"},
+    {"action","administrator","publisher"},
+    {"action","administrator","publisher","decision"})
+assert re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7",packet["administrator"])
+name="TEST HAOS Admin"
+
+def login():
+    return call("/api/login",{"name":name,"password":packet["administrator"]})
+
+def change(action,data):
+    snapshot=call("/api/state")["profile"]["snapshot"]
+    receipt=call("/api/mutate",{"action":action,"data":data,"profile_snapshot":snapshot})
+    expect(receipt.get("ok") is True,action)
+    return receipt["result"]
+
+def invite(publisher):
+    review=call("/api/portal/publisher-preview",{"publisher_id":publisher})
+    expect(review.get("publisher_id")==publisher and review.get("access_action") is True,"invitation-preview")
+    expect(call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]})==
+           {"status":"received"},"invitation-receipt")
+    expect(call("/api/portal/publisher-access",{"publisher_id":publisher,"enabled":True})==
+           {"status":"enabled"},"publisher-access")
+
+if packet["action"]=="prepare":
+    expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-card")
+    expect(packet["bootstrap"] in ("ci-fictional-beta10-only","ci-fictional-candidate-only"),
+           "fictional-bootstrap-only")
+    expect(call("/api/login",{"password":packet["bootstrap"]}).get("ok") is True,"initial-login")
+    csrf=csrf_token()
+    expect(call("/api/profiles/activate",{"confirmation":"AKTIVÉR PROFILER","name":name,
+                 "password":packet["administrator"]}).get("ok") is True,"profile-activation")
+    expect(login().get("ok") is True,"profile-login")
+    csrf=csrf_token()
+    change("portal.setup.enable",{})
+    change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
+    publisher=change("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
+    staff=change("publisher.save",{"name":"TEST-HAOS Leder","group":"TEST-NORD","group_role":"overseer"})["id"]
+    card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS normal card",
+                 "kind":"By","temporary":False})["id"]
+    change("geo.boundary",{"card_id":card,
+        "polygon":[[9.75,55.55],[9.755,55.55],[9.755,55.555],[9.75,55.555],[9.75,55.55]]})
+    invite(staff)
+    print(json.dumps({"card":card,"publisher":publisher,"staff":staff},separators=(",",":")))
+else:
+    expect(login().get("ok") is True,"profile-login")
+    csrf=csrf_token()
+    action=packet["action"]
+    if action=="invite":
+        invite(packet["publisher"])
+        print(json.dumps({"status":"invited"}))
+        raise SystemExit(0)
+    if action=="statistics-review":
+        from datetime import datetime,timedelta,timezone
+        from hashlib import sha256
+        from pathlib import Path
+        from zoneinfo import ZoneInfo
+        sys.path.insert(0,"/opt/distrikt/app")
+        from profile_features import summaries
+        from portal.content_profile import canonical
+        from portal.haos_card_provision import configured_card_binding
+        state=call("/api/state")
+        assert all(str(card["number"]).startswith("TEST-") for card in state["cards"]+state["archived_cards"])
+        assert all(person["name"].startswith(("TEST-","TEST ","Fiktiv ")) for person in state["publishers"])
+        now=datetime.now(timezone.utc)
+        today=now.astimezone(ZoneInfo("Europe/Copenhagen")).date().isoformat()
+        result=summaries({**state,"revision":1,"today":today},exclude_planned=True)
+        payload={"projection_version":"1.0.0","statistics_revision":1,"as_of":today,
+           "periods":result["periods"],"territory_totals":{key:result["territory_totals"][key]
+               for key in ("visit_points","unknown_visit_cards","complete_visit_points","temporary_cards")}}
+        binding,_=configured_card_binding("desktop")
+        print(canonical(dict(fictional_only=True,desktop=binding.desktop_id,portal=binding.portal_id,
+             epoch=binding.epoch_id,revision=1,as_of=today,sha256=sha256(canonical(payload)).hexdigest(),
+             valid_until=(now+timedelta(minutes=30)).isoformat(),
+             reviews=["small_cells","complements","prior_releases","visible_group_and_loans"])).decode())
+        raise SystemExit(0)
+    if action in ("group","statistics"):
+        result=call("/api/portal/directory-publish",{"publisher_id":packet["publisher"],
+            "kind":"group.status.project" if action=="group" else "congregation.statistics.project"})
+        expect(result.get("state")=="delivered","normal-directory-delivery")
+        print(json.dumps(result))
+        raise SystemExit(0)
+    if action in ("proposal-review","ib-review"):
+        endpoint="/api/portal/"+("directory-proposal" if action=="proposal-review" else "fictional-ib-review")
+        request={"publisher_id":packet["publisher"]}
+        if "decision" in packet:request["decision"]=packet["decision"]
+        print(json.dumps(call(endpoint,request)))
+        raise SystemExit(0)
+    expect(action=="issue","normal-test-issue")
+    confirmation=call("/api/portal/card-preview",{"card_id":packet["card"],"publisher_id":packet["publisher"]})
+    result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
+    expect(result=={"status":"received"},"card-receipt")
+    print(json.dumps({"status":"received"},separators=(",",":")))
+"""
+
+
+def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
+    """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
+    from secrets import token_urlsafe
+    from time import monotonic, sleep
+    from haos_normal_browser_journey import run_normal_browser_journey
+
+    if type(transport) is not NormalInstalledTransport:
+        raise ValueError("Exact installed normal transport is required")
+    response = transport.browser_bridge()
+    administrator = "Test!" + token_urlsafe(24) + "7"
+    packet = dict(action="prepare", administrator=administrator, bootstrap="ci-fictional-beta10-only",
+                  number=number)
+    result = transport.command(DESK, "python3", "-c", _DESKTOP_OPERATOR, "8788",
+                               data=json.dumps(packet).encode(),timeout=90)
+    chosen = json.loads(result.stdout)
+    if type(chosen) is not dict or set(chosen) != {"card", "publisher","staff"}:
+        raise ValueError("The normal Desktop operator did not select the fictional roster and card")
+
+    def operator(action,publisher,**fields):
+        packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
+        raw=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                              data=json.dumps(packet).encode(),timeout=60)
+        return json.loads(raw.stdout)
+
+    def invitation():
+        accounts = json.loads(transport.command(PORT,"python3","-m","portal.haos_invitation_handoff",
+                                                "--pending").stdout)
+        if (type(accounts) is not list or len(accounts) != 1
+                or not re.fullmatch(r"[a-f0-9-]{36}",accounts[0])):
+            raise ValueError("Expected one private normal Portal invitation")
+        return json.loads(transport.command(PORT,"python3","-m","portal.haos_invitation_handoff",
+                                            "--take",accounts[0]).stdout)
+
+    staff_handoff=invitation()
+    review=operator("statistics-review",chosen["staff"])
+    from portal.content_profile import canonical
+    approval = canonical(review)
+    for role in (DESK,PORT):
+        transport._save_setup_input(role,"directory-statistics-review.json",approval)
+    operator("statistics",chosen["staff"])
+    from haos_normal_browser_journey import exercise_normal_staff_views
+    exercise_normal_staff_views(context,private_response=response,invitation=staff_handoff,
+                                publish_group=lambda:operator("group",chosen["staff"]),
+                                review=lambda **fields:operator("proposal-review",chosen["staff"],**fields))
+    operator("invite",chosen["publisher"])
+    handoff=invitation()
+
+    def issue(card_number):
+        if card_number != number:
+            raise ValueError("Wrong test card")
+        packet = dict(action="issue", administrator=administrator,card=chosen["card"],publisher=chosen["publisher"])
+        result = transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                                   data=json.dumps(packet).encode(),timeout=60)
+        return json.loads(result.stdout)["status"]
+
+    def last_receipt(card_number):
+        if card_number != number:
+            raise ValueError("Wrong receipt card")
+        until = monotonic()+20
+        while monotonic()<until:
+            result = transport.command(DESK,"python3","-m","portal.haos_setup","card-return-receipt",
+                                       "--card-number",number,check=False)
+            if result.returncode == 0:
+                value = json.loads(result.stdout)
+                if value == {"card":number,"receipts":1,"completions":1}:
+                    return value
+            sleep(.25)  # Only read again. Never repeat claim, return or receipt import.
+        raise ValueError("Desktop did not confirm the original normal return")
+
+    return run_normal_browser_journey(context, private_response=response, invitation=handoff,
+        card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
+        read_desktop_receipt=last_receipt, review_ib=lambda **fields:operator("ib-review",chosen["publisher"],**fields))
+
+
+def main():
+    import os
+    from pathlib import Path
+    import sys
+    from playwright.sync_api import sync_playwright
+
+    if len(sys.argv) != 4:
+        raise SystemExit(64)
+    outer, revision, work = sys.argv[1:]
+    transport = NormalInstalledTransport(outer,expected_revision=revision)
+    folder = Path(work)
+    if (folder.name != "normal-witness" or not folder.is_absolute()
+            or folder.is_symlink() or folder.stat().st_mode & 0o077):
+        raise SystemExit("Expected private disposable normal-witness inputs")
+    with (folder/"operator.json").open("rb") as source:
+        setup = json.loads(source.read(2049))
+    with (folder/"ca.crt").open("rb") as source:
+        ca = source.read(4097)
+    roles = {DESK, PORT, "provisioner"}
+    if (len(ca)>4096 or type(setup) is not dict or set(setup)!={"account","cards","directory"}
+            or any(type(values) is not dict or set(values) != roles for values in setup.values())):
+        raise SystemExit("Invalid normal witness inputs")
+    all_tokens = [value for channel in setup.values() for value in channel.values()]
+    if (any(type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{43}",value)
+            for value in all_tokens) or len(set(all_tokens)) != 9):
+        raise SystemExit("Normal witness roles must be isolated across all three channels")
+    transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
+            args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
+        with browser.new_context(service_workers="block") as context:
+            result = run_installed_journey(transport,context)
+        browser.close()
+    if result != {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True}:
+        raise RuntimeError("The installed normal journey did not complete")
+    print("Normal installed Portal used the same key after restart and Desktop recorded exactly one return.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        raise SystemExit(f"Normal installed Supervisor check stopped: {type(error).__name__}.") from None

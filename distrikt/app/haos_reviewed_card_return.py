@@ -1,5 +1,4 @@
 """Private Desktop fetch of an addressed, completed Portal return."""
-from datetime import datetime, timezone
 from time import monotonic
 from uuid import UUID, uuid5
 
@@ -28,10 +27,11 @@ def _exchange_return(store, *, peers, connection, credential_id, authorize, comp
                                  owned_card_profile=True,terminal_return=True)
     require(snapshot["state"] == current and (target.desktop_id,target.installation_id,target.epoch_id)
             == binding.identity()[:3])
-    expiry = datetime.fromisoformat(snapshot["events"][0]["payload"]["expires_at"].replace("Z","+00:00"))
-
     def unexpired():
-        require(monotonic() < deadline and datetime.now(timezone.utc) < expiry and authorize() == binding)
+        # This is an import of the exact committed Portal receipt, not first
+        # delivery. Portal must recheck the current scoped account; Desktop
+        # still verifies the original bytes, live transport and new witness.
+        require(monotonic() < deadline and authorize() == binding)
 
     origin = batch["events"][-1]
     ids = {key:str(uuid5(UUID(origin["event_id"]),"ltm-haos-terminal-return:"+key))

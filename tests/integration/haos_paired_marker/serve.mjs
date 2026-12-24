@@ -29,41 +29,57 @@ if (Object.keys(bindings).length !== keys.length || keys.some(k => !format.test(
 // Use the very same gateway and atomic state transitions as the Worker.
 // Only Cloudflare's SQLite/storage API is adapted for the nested CI image.
 process.umask(0o077);
-const db = new DatabaseSync("/var/lib/marker/fixture.sqlite3");
-const storage = {
-  sql: { exec(query, ...values) {
-    const statement = db.prepare(query);
-    if (statement.columns().length) return { toArray: () => statement.all(...values) };
-    statement.run(...values);
-    return { toArray: () => [] };
-  } },
-  transactionSync(operation) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = operation();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  },
-};
-initialize(storage.sql);
-const markerName = "haos-beta-pair-v1";
-const env = { ...bindings, LTM_WITNESS_ENABLED: "1", LTM_WITNESS_HOST: host,
+function isolatedStorage(path) {
+  const db = new DatabaseSync(path);
+  const domain = {
+    sql: { exec(query, ...values) {
+      const statement = db.prepare(query);
+      if (statement.columns().length) return { toArray: () => statement.all(...values) };
+      statement.run(...values);
+      return { toArray: () => [] };
+    } },
+    transactionSync(operation) {
+      db.exec("BEGIN IMMEDIATE");
+      try { const result = operation(); db.exec("COMMIT"); return result; }
+      catch (error) { db.exec("ROLLBACK"); throw error; }
+    },
+  };
+  initialize(domain.sql);
+  return domain;
+}
+
+const mode = process.env.LTM_ISOLATED_HAOS_WITNESS_MODE ?? "prepared";
+const accepted = new Map([["haos-beta-pair-v1", isolatedStorage("/var/lib/marker/fixture.sqlite3")]]);
+let cards = {}, directory = {};
+if (mode === "normal") {
+  cards = JSON.parse(await input("card-role-digests.json"));
+  directory = JSON.parse(await input("directory-role-digests.json"));
+  const valid = (values, prefix) => {
+    const names = keys.map(key => key.replace("LTM_", prefix));
+    return Object.keys(values).length === names.length && names.every(key => format.test(values[key] ?? ""));
+  };
+  const combined = [...Object.values(bindings), ...Object.values(cards), ...Object.values(directory)];
+  if (host !== "ltm-beta-version.test" || !valid(cards, "LTM_CARD_") ||
+      !valid(directory, "LTM_DIRECTORY_") || new Set(combined).size !== combined.length)
+    throw new Error("The normal isolated witness requires independent card and directory roles");
+  accepted.set("haos-beta-cards-v1", isolatedStorage("/var/lib/marker/cards-fixture.sqlite3"));
+  accepted.set("haos-beta-directory-v1", isolatedStorage("/var/lib/marker/directory-fixture.sqlite3"));
+}
+const env = { ...bindings, ...cards, ...directory, LTM_WITNESS_ENABLED: "1", LTM_WITNESS_HOST: host,
+  LTM_CARD_WITNESS_ENABLED: mode === "normal" ? "1" : "0",
+  LTM_DIRECTORY_WITNESS_ENABLED: mode === "normal" ? "1" : "0",
   MARKER: {
     idFromName(name) {
-      if (name !== markerName) throw new Error("Unrecognized isolated marker");
+      if (!accepted.has(name)) throw new Error("Unrecognized isolated marker");
       return name;
     },
     get(name) {
-      if (name !== markerName) throw new Error("Unrecognized isolated marker");
+      if (!accepted.has(name)) throw new Error("Unrecognized isolated marker");
       return { async fetch(url, request) {
         if (url !== "https://marker.invalid/fixture" || request.method !== "POST"
             || typeof request.body !== "string" || request.body.length > 1024)
           return Response.json({state:"invalid"}, {status:400});
-        return markerOperation(storage, JSON.parse(request.body));
+        return markerOperation(accepted.get(name), JSON.parse(request.body));
       } };
     },
   },
@@ -86,9 +102,8 @@ async function provisionOnce() {
 }
 
 try {
-  const mode = process.env.LTM_ISOLATED_HAOS_WITNESS_MODE ?? "prepared";
   if (mode === "prepared") await provisionOnce();
-  else if (mode !== "operator") throw new Error("Unrecognized isolated witness mode");
+  else if (!["operator","normal"].includes(mode)) throw new Error("Unrecognized isolated witness mode");
   const server = createServer({
     key: await input("witness.key"),
     cert: await input("witness.crt"),
@@ -103,7 +118,9 @@ try {
       res.end(JSON.stringify({state}));
     };
     try {
-      if (req.method !== "POST" || req.url !== "/v1/marker" || req.headers.host !== host)
+      if (req.method !== "POST" || req.headers.host !== host ||
+          !(req.url === "/v1/marker" || (mode === "normal" &&
+            ["/v1/card-marker","/v1/directory-marker"].includes(req.url))))
         return reply(404, "not_found");
       const length = req.headers["content-length"];
       if (!/^[1-9][0-9]{0,3}$/.test(length ?? "") || Number(length) > 1024
@@ -117,7 +134,7 @@ try {
         chunks.push(chunk);
       }
       if (size !== Number(length)) return reply(400, "invalid");
-      const response = await dispatch(origin + "/v1/marker", {
+      const response = await dispatch(origin + req.url, {
         method: "POST", headers: {"content-type": "application/json",
           authorization: req.headers.authorization ?? ""}, body: Buffer.concat(chunks),
       });
@@ -142,5 +159,6 @@ try {
   });
   await new Promise(resolve => server.close(resolve));
 } finally {
+  cardDb?.close();
   db.close();
 }

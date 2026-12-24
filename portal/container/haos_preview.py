@@ -140,7 +140,7 @@ def _device_login_modes(options=Path("/data/options.json"), *, public_supported=
         allowed.add("public_beta_login")
     if transport_supported:
         allowed.update(("congregation_peer_transport", "peer_fingerprint", "version_origin", "version_token",
-                        "card_version_token"))
+                        "card_version_token", "directory_version_token", "paired_local_origin"))
     if type(value) is not dict or set(value) - allowed:
         raise ValueError("Unexpected Supervisor options")
     private = value.get("private_device_login") is True
@@ -453,8 +453,18 @@ def _paired_slot_present(folder):
 
 
 def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsal,
-                     device_login, public_beta, paired_state_present=False):
+                     device_login, public_beta, paired_state_present=False, local_beta=False):
     """One startup owner; disabling pairing must not reopen an old login."""
+    if local_beta:
+        from portal.haos_deployment import isolated_owned_login_image
+        if (not paired_candidate or not congregation_transport or rehearsal or device_login
+                or public_beta or isolated_owned_login_image() or (root / "ci-local-peer").exists()):
+            raise ValueError("The normal local origin requires a paired Beta without another login")
+        from portal.haos_invitation_handoff import open_congregation_login
+        from portal.container.haos_public_beta_tunnel import serve_local_congregation_origin
+
+        return {"open_owned_accounts":open_congregation_login,
+                "open_owned_origin":serve_local_congregation_origin}, False
     isolated = _isolated_owned_login(root, paired_candidate=paired_candidate,
         congregation_transport=congregation_transport, rehearsal=rehearsal,
         device_login=device_login, public_beta=public_beta)
@@ -482,18 +492,20 @@ if __name__ == "__main__":
     if args not in ([], ["--v2-storage-rehearsal"]):
         raise SystemExit("Unknown private Supervisor app variant")
     rehearsal = bool(args)
-    device_login = public_beta = congregation_transport = False
+    device_login = public_beta = congregation_transport = local_beta = False
     paired_candidate = os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
     if not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1":
         device_login, public_beta = _device_login_modes(
             public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1",
             transport_supported=paired_candidate)
-        congregation_transport = (paired_candidate and
-            _supervisor_options(Path("/data/options.json")).get("congregation_peer_transport") is True)
+        options = _supervisor_options(Path("/data/options.json"))
+        congregation_transport = paired_candidate and options.get("congregation_peer_transport") is True
+        local_beta = paired_candidate and options.get("paired_local_origin") is True
     login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
         paired_candidate=paired_candidate,congregation_transport=congregation_transport,
         rehearsal=rehearsal,device_login=device_login,public_beta=public_beta,
-        paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")))
+        paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")),
+        local_beta=local_beta)
     initialize_private_home(rehearsal=rehearsal)
     pairing_options = None
     if congregation_transport:

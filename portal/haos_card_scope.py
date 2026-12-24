@@ -35,7 +35,7 @@ class CardAccountTarget:
 
     def match_current_scope(self, scope, *, card_pair):
         self.checked()
-        require(type(scope) is VerifiedDesktopScope and scope.enabled is True
+        require(type(scope) is VerifiedDesktopScope and scope.enabled is True and scope.role == "publisher"
                 and scope.invitation is None and type(scope.binding) is Binding
                 and scope.binding.checked().contract_version == "1.0.0"
                 and card_pair.checked().contract_version == V2

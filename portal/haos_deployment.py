@@ -73,9 +73,17 @@ def isolated_owned_cards_image():
     return True
 
 
+def local_beta_store_identity():
+    """Recognize only this process's documented Supervisor local app names."""
+    from socket import gethostname
+
+    return os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and gethostname().replace("_", "-") in (
+        "local-distrikt-beta", "local-ltm-portal-fixture-preview")
+
+
 def beta_app_ids():
-    """The local Supervisor Store assigns distinct DNS names in CI."""
-    if isolated_owned_login_image():
+    """Keep the fixed names of this Store. TLS pins still authenticate both peers."""
+    if isolated_owned_login_image() or local_beta_store_identity():
         return "local_distrikt_beta","local_ltm_portal_fixture_preview"
     return DESKTOP_APP,PORTAL_APP
 

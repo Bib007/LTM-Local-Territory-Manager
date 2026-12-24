@@ -40,7 +40,7 @@ export function readIbDisplay(result,editable=false) {
 
 let listSerial=0;
 
-export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) {
+export function mountProtectedIbList(root, {read, edit=null, language='da', allowDelete=true}={}) {
   if (!root?.ownerDocument || typeof read !== 'function') throw new TypeError('Trusted IB reader required');
   const doc = root.ownerDocument, listId='portal-ib-address-'+(++listSerial);
   const title = doc.createElement('h3');
@@ -95,7 +95,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
         };
         input.addEventListener('input',()=>{entry.draft=input.value;update();});
         async function request(deleting) {
-          if(blocked||entry.state||!binding||disposed||!rows.includes(entry)) return;
+          if(blocked||entry.state||!binding||disposed||!rows.includes(entry)||(deleting&&!allowDelete)) return;
           if(deleting?!window.confirm(t.confirm):change.disabled) return;
           const version=generation;
           entry.state='pending';update();
@@ -112,7 +112,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da'}={}) 
         }
         change.addEventListener('click',()=>request(false));
         remove.addEventListener('click',()=>request(true));
-        updateRows.push(update);row.append(input,change,remove,feedback);
+        updateRows.push(update);row.append(input,change);if(allowDelete)row.append(remove);row.append(feedback);
       } else {
         row.append(doc.createTextNode(entry.address + ' · '),date);
       }

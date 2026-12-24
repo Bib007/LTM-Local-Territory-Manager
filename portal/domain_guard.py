@@ -52,6 +52,14 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
         require(type(inbox) is _CongregationIntake and connection is not None
                 and (inbox._incoming_offer.get() is not None
                      or inbox._normal_card_action.get() in ("available", "mine", "claim", "detail", "s12", "return")
+                     # Only closed normal congregation actions may enter.
+                     # The dedicated trusted adapter pins the source after
+                     # verifying the live V1 request and signed V2 pair.
+                     or ((view := inbox._normal_congregation_view.get()) is not None
+                         and view[1] is source
+                         and ((commit_id is None and view[0] in (
+                             "group_mine", "congregation_statistics", "publisher_proposal_read"))
+                              or (commit_id is not None and view[0] == "publisher_proposal_write")))
                      or (commit_id is not None and (inbox._return_check.get() is not None
                          or inbox._first_account.get() is not None))))
     main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")

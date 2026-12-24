@@ -799,11 +799,21 @@ function portalPublisherPreview(setup){
   <button type="button" data-publisher-confirm hidden>${ui('Gem valget lokalt')}</button>
   <button type="button" data-publisher-access="enabled" hidden>${ui('Aktivér Portal-adgang')}</button>
   <button type="button" data-publisher-access="disabled" hidden>${ui('Spær Portal-adgang')}</button>
+  <button type="button" data-directory-publish="group.status.project" hidden>${ui('Send fiktiv gruppe til Portal')}</button>
+  <button type="button" data-directory-publish="congregation.statistics.project" hidden>${ui('Send gennemgået fiktiv statistik')}</button>
+  <button type="button" data-directory-proposal="fetch" hidden>${ui('Hent fiktivt forslag')}</button>
+  <button type="button" data-directory-proposal="processed_in_desktop" hidden>${ui('Markér forslag som behandlet')}</button>
+  <button type="button" data-directory-proposal="rejected_in_desktop" hidden>${ui('Afvis forslag')}</button>
+  <button type="button" data-fictional-ib="fetch" hidden>${ui('Hent fiktiv IB-sag')}</button>
+  <button type="button" data-fictional-ib="approved" hidden>${ui('Godkend fiktiv IB-dato')}</button>
+  <button type="button" data-fictional-ib="rejected" hidden>${ui('Afvis fiktiv IB-dato')}</button>
   <p class="hint" role="status" data-publisher-preview></p>
  </form>${portalCardIssue(setup,people)}`;
 }
+const directoryReviews = new WeakMap(), fictionalIbReviews = new WeakMap();
 function hidePortalPublisherAccess(form){
- for(const button of form.querySelectorAll('[data-publisher-access]')){
+ directoryReviews.delete(form);fictionalIbReviews.delete(form);
+ for(const button of form.querySelectorAll('[data-publisher-access],[data-directory-publish],[data-directory-proposal],[data-fictional-ib]')){
   button.hidden=true;
   delete button.dataset.publisherId;
  }
@@ -825,6 +835,88 @@ document.addEventListener('click',async event=>{
  }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
  finally{for(const item of actions)item.disabled=false;}
 });
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-fictional-ib]');
+ if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
+ const form=button.form, select=form.elements.publisher_id, publisherId=button.dataset.publisherId;
+ if(select.value!==publisherId)return;
+ const output=form.querySelector('[data-publisher-preview]'), action=button.dataset.fictionalIb;
+ const actions=[...form.querySelectorAll('[data-fictional-ib]')], reviewed=fictionalIbReviews.get(form);
+ const request={publisher_id:publisherId};
+ if(action!=='fetch'){
+  if(!reviewed||reviewed.publisherId!==publisherId||!window.confirm(button.textContent+'?'))return;
+  request.decision={case_id:reviewed.case_id,digest:reviewed.digest,status:action};
+ }
+ for(const item of actions)item.disabled=true;
+ try{
+  const result=await(await api('/api/portal/fictional-ib-review',request)).json();
+  if(!form.isConnected||select.value!==publisherId)return;
+  fictionalIbReviews.delete(form);
+  const item=result.case;
+  const decisionButtons=actions.filter(control=>control.dataset.fictionalIb!=='fetch');
+  decisionButtons.forEach(control=>{control.hidden=true;});
+  if(item===null){output.textContent=I18n.text('Ingen fiktiv IB-sag afventer.');return;}
+  if(typeof item?.card_number!=='string'||typeof item?.new_date!=='string'||
+     typeof item.case_id!=='string'||!/^[a-f0-9]{64}$/.test(item.digest))throw new Error('Ukendt IB-kvittering');
+  if(item.status==='pending_admin'){
+   fictionalIbReviews.set(form,{publisherId,case_id:item.case_id,digest:item.digest});
+   decisionButtons.forEach(control=>{control.hidden=false;control.dataset.publisherId=publisherId;});
+   output.textContent=item.card_number+' · '+I18n.text('Ønsket fiktiv IB-dato')+': '+item.new_date;
+  }else if(['approved','rejected'].includes(item.status)){
+   output.textContent=I18n.text('IB-afgørelsen er gemt og kvitteret i Portal.');
+  }else{throw new Error('Ukendt IB-kvittering');}
+ }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
+ finally{for(const item of actions)item.disabled=false;}
+});
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-directory-proposal]');
+ if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
+ const form=button.form, select=form.elements.publisher_id, publisherId=button.dataset.publisherId;
+ if(select.value!==publisherId)return;
+ const output=form.querySelector('[data-publisher-preview]');
+ const actions=[...form.querySelectorAll('[data-directory-proposal]')], action=button.dataset.directoryProposal;
+ const request={publisher_id:publisherId}, reviewed=directoryReviews.get(form);
+ if(action!=='fetch'){
+  if(!reviewed||reviewed.publisherId!==publisherId||!window.confirm(button.textContent+'?'))return;
+  request.decision={proposal_id:reviewed.proposal_id,digest:reviewed.digest,outcome:action};
+ }
+ for(const item of actions)item.disabled=true;
+ try{
+  const result=await(await api('/api/portal/directory-proposal',request)).json();
+  if(!form.isConnected||select.value!==publisherId)return;
+  directoryReviews.delete(form);
+  const proposal=result.proposal;
+  const decisionButtons=actions.filter(item=>item.dataset.directoryProposal!=='fetch');
+  decisionButtons.forEach(item=>{item.hidden=true;});
+  if(proposal===null){output.textContent=I18n.text('Ingen fiktive forslag afventer.');return;}
+  if(typeof proposal?.name!=='string'||typeof proposal?.reason!=='string'
+     ||typeof proposal.proposal_id!=='string'||!/^[a-f0-9]{64}$/.test(proposal.digest))throw new Error('Ukendt kvittering');
+  if(proposal.status==='stored_in_desktop'){
+   directoryReviews.set(form,{publisherId,proposal_id:proposal.proposal_id,digest:proposal.digest});
+   decisionButtons.forEach(item=>{item.hidden=false;item.dataset.publisherId=publisherId;});
+   output.textContent=proposal.name+' · '+proposal.reason;
+  }else if(['processed_in_desktop','rejected_in_desktop'].includes(proposal.status)){
+   output.textContent=I18n.text('Afgørelsen er gemt og kvitteret i Portal.');
+  }else{throw new Error('Ukendt kvittering');}
+ }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
+ finally{for(const item of actions)item.disabled=false;}
+});
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-directory-publish]');
+ if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
+ const form=button.form, select=form.elements.publisher_id, publisherId=button.dataset.publisherId;
+ if(select.value!==publisherId||!window.confirm(button.textContent+'?'))return;
+ const output=form.querySelector('[data-publisher-preview]');
+ const actions=[...form.querySelectorAll('[data-directory-publish]')];
+ for(const item of actions)item.disabled=true;
+ try{
+  const result=await(await api('/api/portal/directory-publish',{publisher_id:publisherId,kind:button.dataset.directoryPublish})).json();
+  if(form.isConnected&&select.value===publisherId&&result.state==='delivered'){
+   output.textContent=I18n.text('Portal har kvitteret for den fiktive visning.');
+  }
+ }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
+ finally{for(const item of actions)item.disabled=false;}
+});
 document.addEventListener('submit',async event=>{
  const form=event.target;
  if(form.id!=='portalPublisherPreviewForm')return;
@@ -842,12 +934,25 @@ document.addEventListener('submit',async event=>{
  try{
   const result=await(await api('/api/portal/publisher-preview',{publisher_id:chosen})).json();
   if(form.isConnected&&select.value===chosen&&result.status==='preview_only'){
-   output.textContent=`${result.name} · ${result.group}. ${I18n.text('Ingen invitation er sendt.')}`;
+   const portalRole=result.portal_role==='group_assistant'?I18n.text('Gruppeassistent'):
+    result.portal_role==='group_overseer'?I18n.text('Gruppetjener'):'';
+   output.textContent=`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text('Ingen invitation er sendt.')}`;
    if(result.access_action===true){
     for(const action of form.querySelectorAll('[data-publisher-access]')){
      action.dataset.publisherId=chosen;
      action.hidden=false;
     }
+   }
+   if(result.directory_action===true){
+    for(const action of form.querySelectorAll('[data-directory-publish],[data-directory-proposal="fetch"]')){
+     action.dataset.publisherId=chosen;
+     action.hidden=false;
+    }
+   }
+   if(result.fictional_ib_action===true){
+    const action=form.querySelector('[data-fictional-ib="fetch"]');
+    action.dataset.publisherId=chosen;
+    action.hidden=false;
    }
    if(typeof result.confirmation==='string'){
     confirm.dataset.permit=result.confirmation;

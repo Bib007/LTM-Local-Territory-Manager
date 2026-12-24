@@ -20,11 +20,28 @@ class PublisherSelection:
     publisher_id: str
     name: str
     group: str
+    portal_role: str = "publisher"
 
     def preview(self):
         # The browser only sees what is necessary to confirm the selection.
-        return {"publisher_id": self.publisher_id, "name": self.name, "group": self.group,
-                "origin": BETA_ORIGIN, "status": "preview_only"}
+        result = {"publisher_id": self.publisher_id, "name": self.name, "group": self.group,
+                  "origin": BETA_ORIGIN, "status": "preview_only"}
+        if self.portal_role in ("group_assistant", "group_overseer"):
+            result["portal_role"] = self.portal_role
+        return result
+
+
+def reviewed_portal_role(store, row):
+    """Only the normal, explicitly approved fictional workspace can assign staff."""
+    from haos_normal_desktop_issue import _fictional_source
+    from portal.haos_deployment import isolated_owned_login_image
+    from portal.haos_pair_setup import DESKTOP
+
+    if (row is None or isolated_owned_login_image() or not _fictional_source(store, DESKTOP)
+            or not row.get("name", "").startswith("TEST-") or not row.get("group", "").startswith("TEST-")):
+        return "publisher"
+    return {"assistant": "group_assistant", "overseer": "group_overseer"}.get(
+        row.get("group_role"), "publisher")
 
 
 @contextmanager
@@ -48,7 +65,7 @@ def verified_selection(store, accounts, token, settings, request, *, extra_right
         if row is None or row.get("id") != selected or not row.get("name") or not row.get("group"):
             raise ValueError("Forkynderen skal være aktiv og høre til en tjenestegruppe.")
         yield PublisherSelection(settings.installation, admin["id"], admin["revision"],
-                                  selected, row["name"], row["group"])
+                                  selected, row["name"], row["group"], reviewed_portal_role(store, row))
 
 
 def select_publisher(store, accounts, token, settings, request):
@@ -170,8 +187,17 @@ def bind_haos_publisher_selection(server, deployment_root):
 
     def preview(token, request):
         settings = HAOSDeployment.load(deployment_root, role="desktop")
-        result = confirm.prepare(token, select_publisher(store, accounts, token, settings, request))
-        return dict(result,access_action=True) if access is not None else result
+        selected = select_publisher(store, accounts, token, settings, request)
+        result = confirm.prepare(token, selected)
+        if access is not None:
+            result["access_action"] = True
+        ready = getattr(server,"haos_directory_available",None)
+        if callable(ready) and ready():
+            if selected.portal_role in ("group_assistant","group_overseer"):
+                result["directory_action"] = True
+            elif callable(getattr(server,"haos_fictional_ib_review",None)):
+                result["fictional_ib_action"] = True
+        return result
 
     def commit(token,request):
         with server.portal_probe_lock:

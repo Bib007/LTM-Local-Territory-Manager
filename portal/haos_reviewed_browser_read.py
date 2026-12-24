@@ -43,8 +43,11 @@ class _ReviewedBrowserRead:
         from .haos_deployment import BETA_ORIGIN
 
         require(evidence.origin == BETA_ORIGIN and sha256(evidence.body).hexdigest() == evidence.payload_sha256)
-        cutoff = min(self._source.check(),datetime.fromtimestamp(evidence.expires_at,timezone.utc),
-                     datetime.fromisoformat(self._source.snapshot["events"][0]["payload"]["expires_at"].replace("Z","+00:00")))
+        # The acknowledged D66 event is provenance, not a renewed grant.
+        # Both the new per-operation scope and the original B62 request must
+        # stay alive through commit and publication.
+        require(hasattr(self._source, "_reviewed_live_access"))
+        cutoff = min(self._source.check(),datetime.fromtimestamp(evidence.expires_at,timezone.utc))
         # The card journal has an independently witnessed revision. This
         # binds only the local domain call, not the browser envelope or key.
         paired = Session(session.account_id,session.publisher_id,session.installation_id,session.epoch_id,
@@ -163,9 +166,8 @@ def open_reviewed_browser_read(snapshot, offer, *, registry, binding, credential
     inbox = _CongregationIntake(registry=registry,binding=binding,credential_id=credential_id,
         slot=slot,tls=tls,witness_key=witness_key,marker=marker,trusted_recipient=recipient_for)
     with marker.desktop_offer(source.snapshot["state"]):
-        require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
-            stream_id=slot["desktop_stream"],watermark=4,
-            delivery_commit=source.snapshot["directory_delivery_commit"],connection=connection))
+        inbox.bind_reviewed_history(source,target=target,connection=connection,
+                                    read_live_scope=read_live_scope,deadline=deadline)
     front = source.snapshot["events"][2]["payload"]["card"]
     return _ReviewedBrowserRead(inbox=inbox,source=source,target=target,connection=connection,
         read_scope=read_live_scope,deadline=deadline,initial=initial,front=front)

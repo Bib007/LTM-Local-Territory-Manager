@@ -119,6 +119,30 @@ def _tunnel_inputs(config):
     return credentials, info.get("TunnelID")
 
 @contextmanager
+def serve_local_congregation_origin(runtime):
+    """Normal guarded login on a private Unix TLS socket, with no public connector."""
+    from portal.haos_deployment import isolated_owned_login_image
+    from portal.storage import _private_directory
+    from scripts.ltm2_private_device_login import BUNDLE, MAX_BUNDLE
+    from scripts.ltm2_public_beta_login import serve_guarded_origin
+
+    if isolated_owned_login_image():
+        raise ValueError("An isolated fixture login cannot use the normal local origin")
+    slot = Path("/config/ltm-deployment/paired-origin")
+    _private_directory(slot)
+    with BUNDLE.open("rb") as source:
+        bundle = source.read(MAX_BUNDLE+1)
+    if not 1 <= len(bundle) <= MAX_BUNDLE:
+        raise ValueError("Invalid staged login bundle")
+    with tempfile.TemporaryDirectory(dir=slot,prefix="paired-run-") as home:
+        work = Path(home)
+        certificate,key,ca = _ephemeral_origin_identity(work)
+        with serve_guarded_origin(runtime,bundle=bundle,certificate=certificate,key=key,
+                                  ca_bundle=ca,runtime_directory=work) as endpoint:
+            yield endpoint
+
+
+@contextmanager
 def serve_congregation_beta(runtime, *, config=CONFIG):
     """Use the existing Beta connector, serving the already paired account worker."""
     from portal.haos_deployment import isolated_owned_login_image

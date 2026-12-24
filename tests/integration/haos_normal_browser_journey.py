@@ -1,0 +1,199 @@
+"""One real Playwright journey for the normal guarded Portal in disposable HAOS.
+
+The calling Supervisor harness supplies an in-app Unix TLS bridge and normal
+Desktop UI operator; this helper does not start apps, seed a login, publish
+an origin, or accept a fixture login as equivalent evidence.
+"""
+import re
+from re import fullmatch
+from time import monotonic, sleep
+from urllib.parse import parse_qs, urlsplit
+
+from portal.haos_deployment import BETA_ORIGIN
+
+_GET = frozenset(("/", "/haos-sign-in", "/device-content.mjs", "/haos-login.mjs",
+                 "/portal-login.mjs", "/passkey.mjs", "/portal.css", "/s12-front.mjs",
+                 "/protected-ib-list.mjs","/ib-case-summary.mjs","/haos-congregation-view.mjs",
+                 "/group-roster.mjs","/group-roster-view.mjs","/group-publisher-proposal.mjs",
+                 "/congregation-stats-view.mjs"))
+
+
+def run_normal_browser_journey(context, *, private_response, invitation, card_number,
+                                issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib):
+    """Normal private login, claim, restart and return; exact Desktop receipt is required."""
+    if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib))):
+        raise ValueError("The isolated installed app transport and operator are required")
+    if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
+        raise ValueError("Expected the protected Portal operator handoff")
+    start = invitation["link"]
+    url = urlsplit(start)
+    fields = parse_qs(url.fragment, strict_parsing=True)
+    if (f"{url.scheme}://{url.netloc}" != BETA_ORIGIN or url.path != "/" or url.query
+            or set(fields) != {"account", "device-key"} or any(len(v) != 1 for v in fields.values())
+            or not fullmatch(r"[a-f0-9-]{36}", fields["account"][0])
+            or not fullmatch(r"[a-f0-9]{64}", fields["device-key"][0])
+            or not fullmatch(r"[a-f0-9]{64}", invitation["code"])
+            or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
+        raise ValueError("Expected the exact Beta host and fictional operator data")
+
+    page = context.new_page()
+    page.set_default_timeout(16000)
+    cdp = context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    authenticator = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+        "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
+    }})["authenticatorId"]
+
+    def private_only(route):
+        req = route.request
+        address = urlsplit(req.url)
+        path = address.path or "/"
+        if (f"{address.scheme}://{address.netloc}" != BETA_ORIGIN or address.query
+                or not ((req.method == "GET" and path in _GET) or
+                        (req.method == "POST" and path == "/v1/content"))):
+            route.abort()
+            return
+        status, headers, body = private_response(req.method, path, req.all_headers(),
+                                                req.post_data_buffer or b"")
+        route.fulfill(status=status, headers=headers, body=body)
+
+    def visit():
+        page.goto(start)
+        page.locator("#language").select_option("en")
+        page.locator("#portal-login[data-reviewed-card-actions]").wait_for()
+        if page.locator("#portal-login[data-owned-card-actions]").count():
+            raise ValueError("The fixture card runtime cannot verify the normal app")
+
+    def confirm():
+        page.get_by_role("button", name="Continue on this device", exact=True).click()
+        page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
+
+    def keys():
+        return [entry["credentialId"] for entry in cdp.send("WebAuthn.getCredentials", {
+            "authenticatorId": authenticator,
+        })["credentials"]]
+
+    page.route("**/*", private_only)
+    try:
+        visit()
+        page.get_by_role("button", name="I have an invitation", exact=True).click()
+        page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
+        page.get_by_role("button", name="Verify invitation", exact=True).click()
+        page.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        confirm()
+        credential = keys()
+        if len(credential) != 1:
+            raise ValueError("Expected one new fictional passkey")
+        if issue_card_in_desktop(card_number) != "received":
+            raise ValueError("Desktop did not confirm the original delivery")
+        began = monotonic()
+        page.get_by_role("button", name="Load available territories", exact=True).click()
+        name = f"Territory {card_number}"
+        page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
+        page.get_by_role("button", name="Confirm assignment", exact=True).click()
+        page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
+
+        page.goto("about:blank")
+        context.clear_cookies()
+        restart_apps()
+        # One deliberate wait proves that the first, short receipt/authority
+        # window isn't being passed off as normal continued account access.
+        sleep(max(0, 65 - (monotonic()-began)))
+        visit()
+        page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+        confirm()
+        if keys() != credential:
+            raise ValueError("The restarted app did not use the same passkey")
+        page.get_by_role("button", name=f"View map · {name}", exact=True).click()
+        page.locator("[data-map-body]").wait_for()
+        page.get_by_role("button", name="Show S-12 front", exact=True).click()
+        page.locator("#portal-s12-front canvas").wait_for()
+        page.get_by_role("button",name="Show S-12 back",exact=True).click()
+        page.locator("#portal-s12-back").get_by_text("Fiktiv Testvej 1",exact=True).wait_for()
+        page.get_by_role("button",name="Show approved addresses",exact=True).click()
+        page.locator("[data-map-ib] input[type=date]").fill("2026-12-02")
+        page.get_by_role("button",name="Request date change",exact=True).click()
+        page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
+        reviewed=review_ib()["case"]
+        if reviewed is None or reviewed["status"]!="pending_admin" or reviewed["card_number"]!=card_number:
+            raise ValueError("Desktop did not retrieve the exact fictional IB case")
+        resolved=review_ib(decision={"case_id":reviewed["case_id"],"digest":reviewed["digest"],"status":"approved"})["case"]
+        if resolved is None or (resolved["case_id"],resolved["status"])!=(reviewed["case_id"],"approved"):
+            raise ValueError("Desktop did not verify Portal's fictional IB decision receipt")
+        page.get_by_role("button",name="Load my case status",exact=True).click()
+        page.locator("[data-map-ib-cases]").get_by_text("Approved",exact=False).wait_for()
+        page.locator("[data-map-close]").click()
+        page.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
+        page.get_by_label("Mark as completed", exact=True).check()
+        page.get_by_role("button", name="Confirm return", exact=True).click()
+        page.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
+
+        receipt = read_desktop_receipt(card_number)
+        if (type(receipt) is not dict or set(receipt) != {"card", "receipts", "completions"}
+                or receipt != {"card": card_number, "receipts": 1, "completions": 1}):
+            raise ValueError("Desktop has not confirmed exactly one durable return and completion")
+        return {"same_passkey": True, "claim": True, "reviewed_return": True, "desktop_receipts": 1, "fictional_ib":True}
+    except Exception as error:
+        # Never log Playwright's URLs, rendered data, or invocation arguments.
+        raise RuntimeError(f"Normal installed card journey did not complete: {type(error).__name__}") from None
+    finally:
+        page.close()
+
+def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review):
+    """Normal group staff signs in, sees only their group, and checks a real receipt."""
+    page=context.new_page()
+    page.set_default_timeout(16000)
+    cdp=context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    cdp.send("WebAuthn.addVirtualAuthenticator",{"options":{
+        "protocol":"ctap2","transport":"internal","hasResidentKey":True,
+        "hasUserVerification":True,"isUserVerified":True,"automaticPresenceSimulation":True,
+    }})
+
+    def private_only(route):
+        req=route.request
+        address=urlsplit(req.url)
+        path=address.path or "/"
+        if (f"{address.scheme}://{address.netloc}" != BETA_ORIGIN or address.query
+                or not ((req.method=="GET" and path in _GET) or
+                        (req.method=="POST" and path=="/v1/content"))):
+            route.abort()
+            return
+        status,headers,body=private_response(req.method,path,req.all_headers(),req.post_data_buffer or b"")
+        route.fulfill(status=status,headers=headers,body=body)
+
+    page.route("**/*",private_only)
+    try:
+        page.goto(invitation["link"])
+        page.locator("#language").select_option("en")
+        page.get_by_role("button",name="I have an invitation",exact=True).click()
+        page.get_by_label("Invitation code",exact=True).fill(invitation["code"])
+        page.get_by_role("button",name="Verify invitation",exact=True).click()
+        page.get_by_text("Invitation verified. Now create a passkey.",exact=True).wait_for()
+        page.get_by_role("button",name="Continue on this device",exact=True).click()
+        page.locator("#portal-login[data-auth-state=confirmed][data-reviewed-proposals]").wait_for()
+        page.get_by_role("button",name="Group and statistics",exact=True).click()
+        page.get_by_role("button",name="Congregation statistics",exact=True).click()
+        page.locator("#portal-congregation dl").wait_for()
+        publish_group()
+        page.get_by_role("button",name="My group",exact=True).click()
+        page.get_by_text("TEST-HAOS Helene",exact=True).wait_for()
+        page.get_by_label("Name",exact=True).fill("TEST-HAOS Forslag")
+        page.get_by_label("Short reason",exact=True).fill("Fictional normal HAOS proposal")
+        page.get_by_role("button",name="Save proposal",exact=True).click()
+        page.get_by_text("Saved in Portal. Waiting for Desktop.",exact=True).wait_for()
+        saved=review()["proposal"]
+        if saved is None or saved["status"]!="stored_in_desktop":
+            raise ValueError("The exact normal proposal did not reach Desktop")
+        decided=review(decision={"proposal_id":saved["proposal_id"],"digest":saved["digest"],
+                                 "outcome":"processed_in_desktop"})["proposal"]
+        if decided is None or (decided["proposal_id"],decided["status"])!=(saved["proposal_id"],"processed_in_desktop"):
+            raise ValueError("Normal proposal decision was not witnessed by Portal")
+        page.get_by_role("button",name="Check receipt",exact=True).click()
+        page.get_by_text(re.compile("Processed.*Desktop")).wait_for()
+    except Exception as error:
+        raise RuntimeError(f"Normal installed staff journey did not complete: {type(error).__name__}") from None
+    finally:
+        page.close()
+        context.clear_cookies()

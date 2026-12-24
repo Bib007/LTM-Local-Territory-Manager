@@ -764,6 +764,9 @@ class SyntheticInbox(TargetedInboxMixin):
                     self._check_owned_writer(owner)
                 self._publish_check(db,mark,connection,source,window,deadline,domain=True)
 
+    def _domain_account_freshness(self, db, source, operation):
+        return sync_directory.account_freshness(db,source,self.clock)
+
     def _evaluate_guarded_action(self, db, source, operation, session, *, evidence, group_id):
         """Evaluate a closed action only within the verified D21 writer scope.
 
@@ -776,7 +779,7 @@ class SyntheticInbox(TargetedInboxMixin):
         main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
         require(Path(main) == self.path)
         ib_operation = operation in IB_OPERATIONS or operation in ("ib.cases","ib_list","ib_display")
-        accounts = AccountAdministration(db,freshness_for=sync_directory.account_freshness(db,source,self.clock))
+        accounts = AccountAdministration(db,freshness_for=self._domain_account_freshness(db,source,operation))
         api = self._api(db,accounts,source,
             material=operation in ("detail","s12","retain","return","physical_retain"))
         policy = AccessPolicy(db,api,clock=self.clock)
@@ -847,6 +850,11 @@ class SyntheticInbox(TargetedInboxMixin):
         A match is correlation evidence for the challenge adapter. It does
         not create a session or mint/renew A04 freshness.
         """
+        return self._verify_committed_account_evidence(raw, stream_id=stream_id, watermark=watermark,
+                delivery_commit=delivery_commit, connection=connection)
+
+    def _verify_committed_account_evidence(self, raw, *, stream_id, watermark, delivery_commit,
+                                           connection, check_current=None):
         require(type(raw) is bytes and 0 < len(raw) <= 8192
                 and type(watermark) is int and watermark > 0)
         uuid(stream_id)
@@ -882,10 +890,20 @@ class SyntheticInbox(TargetedInboxMixin):
                                     account["group_id"],"active",0,account["group_id"]))
                 issued, expires = (datetime.fromisoformat(account[k].replace("Z","+00:00"))
                                     for k in ("issued_at","expires_at"))
-                require(issued <= self.clock() < expires)
+                def authority_cutoff():
+                    if check_current is None:
+                        require(issued <= self.clock() < expires)
+                    else:
+                        # Historical evidence is only identity/provenance;
+                        # the dedicated normal card adapter supplies a new
+                        # live, role-bound proof for the current request.
+                        require(issued <= self.clock() and issued < expires and watermark == 4)
+                        check_current(account)
+
+                authority_cutoff()
                 self._independent_fixture_marker("verify", None, mark)
                 self._transport(db,connection)
-                require(issued <= self.clock() < expires)
+                authority_cutoff()
                 return True
             finally:
                 db.rollback()

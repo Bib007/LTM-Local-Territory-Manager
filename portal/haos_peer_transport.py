@@ -62,6 +62,7 @@ class VerifiedDesktopScope:
     desktop_pointer: VersionPointer
     invitation: Decision | None = None
     binding: Binding | None = None
+    role: str = "publisher"
 
 
 def _send_scope_frame(link, data, deadline):
@@ -87,7 +88,13 @@ def _read_scope_frame(link, deadline):
 def _scope_body(result):
     if result is None:
         return None
-    return {key:getattr(result,key) for key in ("account_id","publisher_id","group_id","revision","enabled")}
+    from .access_policy import GROUP_ROLES
+    body = {key:getattr(result,key) for key in ("account_id","publisher_id","group_id","revision","enabled")}
+    role = getattr(result, "role", "publisher")
+    require(role in (GROUP_ROLES | {"publisher"}))
+    if role != "publisher":
+        body["role"] = role
+    return body
 
 
 def _query_desktop_scope(link, task, *, authorize, portal_pointer, current, peer, identity, deadline):
@@ -108,7 +115,9 @@ def _query_desktop_scope(link, task, *, authorize, portal_pointer, current, peer
     require(reply.keys() == {"challenge","scope"} and reply["challenge"] == challenge)
     scope = reply["scope"]
     if scope is not None:
-        require(type(scope) is dict and scope.keys() == {"account_id","publisher_id","group_id","revision","enabled"}
+        from .access_policy import GROUP_ROLES
+        require(type(scope) is dict and scope.keys()-{"role"} == {"account_id","publisher_id","group_id","revision","enabled"}
+                and ("role" not in scope or type(scope["role"]) is str and scope["role"] in GROUP_ROLES)
                 and scope["account_id"] == account and uuid(scope["publisher_id"]) == scope["publisher_id"]
                 and uuid(scope["group_id"]) == scope["group_id"] and type(scope["revision"]) is int
                 and 0 < scope["revision"] < 2**53 and type(scope["enabled"]) is bool)
@@ -169,7 +178,7 @@ def _enrollment_receipt(decision):
 
 def _addresses():
     result = []
-    apps = beta_app_ids() if isolated_owned_login_image() else (DESKTOP_APP,PORTAL_APP)
+    apps = beta_app_ids()
     for app in apps:
         entries = socket.getaddrinfo(app.replace("_", "-"), PORT, socket.AF_INET, socket.SOCK_STREAM)
         values = {row[4][0] for row in entries}

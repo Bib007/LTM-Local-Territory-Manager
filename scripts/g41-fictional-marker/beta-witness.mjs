@@ -31,6 +31,7 @@ async function readJSON(request) {
 
 const ACCOUNT = { prefix: "LTM_", marker: "haos-beta-pair-v1" };
 const CARDS = { prefix: "LTM_CARD_", marker: "haos-beta-cards-v1" };
+const DIRECTORY = { prefix: "LTM_DIRECTORY_", marker: "haos-beta-directory-v1" };
 
 function hashes(env, channel) {
   const values = ROLES.map((role) => env[`${channel.prefix}${role.toUpperCase()}_TOKEN_SHA256`]);
@@ -56,18 +57,25 @@ export default {
       return reply(404, "not_found");
     }
     const isCards = url.pathname === "/v1/card-marker";
-    if (url.pathname !== "/v1/marker" && (!isCards || env.LTM_CARD_WITNESS_ENABLED !== "1")) {
+    const isDirectory = url.pathname === "/v1/directory-marker";
+    if (!(url.pathname === "/v1/marker" ||
+          (isCards && env.LTM_CARD_WITNESS_ENABLED === "1") ||
+          (isDirectory && env.LTM_DIRECTORY_WITNESS_ENABLED === "1"))) {
       return reply(404, "not_found");
     }
     const accountHashes = hashes(env, ACCOUNT);
-    const cardHashes = isCards ? hashes(env, CARDS) : null;
-    // The card channel has a separate enrollment ceremony. An incomplete
-    // configuration or any shared credential must never enable it.
-    if (isCards && (!accountHashes || !cardHashes || cardHashes.some((v) => accountHashes.includes(v)))) {
+    const cardHashes = (isCards || isDirectory) ? hashes(env, CARDS) : null;
+    const directoryHashes = isDirectory ? hashes(env, DIRECTORY) : null;
+    // Every configured writer/provisioner is unique, including across channels.
+    // The directory capsule never advances or resets the earlier card journal.
+    const distinct = (...groups) => groups.every(Boolean) &&
+      new Set(groups.flat()).size === groups.length * ROLES.length;
+    if ((isCards && !distinct(accountHashes, cardHashes)) ||
+        (isDirectory && !distinct(accountHashes, cardHashes, directoryHashes))) {
       return reply(401, "denied");
     }
-    const channel = isCards ? CARDS : ACCOUNT;
-    const role = caller(request, isCards ? cardHashes : accountHashes);
+    const channel = isDirectory ? DIRECTORY : isCards ? CARDS : ACCOUNT;
+    const role = caller(request, isDirectory ? directoryHashes : isCards ? cardHashes : accountHashes);
     if (!role) return reply(401, "denied");
     if (request.headers.get("content-type") !== "application/json") return reply(400, "invalid");
     let data;
@@ -79,7 +87,7 @@ export default {
       return reply(403, "denied");
     }
 
-    // Two fixed journals. No requester can supply a namespace or reset one.
+    // Fixed, independent journals. No requester can supply a namespace or reset one.
     const marker = env.MARKER.get(env.MARKER.idFromName(channel.marker));
     const result = await marker.fetch("https://marker.invalid/fixture", {
       method: "POST", body: JSON.stringify(data),

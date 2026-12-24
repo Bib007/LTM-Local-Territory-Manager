@@ -139,6 +139,17 @@ def negotiate_congregation_card_marker(role, connection, *, local_journal=None, 
     V2 connection on every invocation of authorize. This never provisions,
     adopts a journal, or authorizes a card operation.
     """
+    return _negotiate_normal_marker("cards", role, connection, local_journal=local_journal,
+                                    local_pointer=local_pointer, authorize=authorize, deadline=deadline)
+
+
+def negotiate_congregation_directory_marker(role, connection, *, local_pointer, authorize, deadline):
+    """Check only the separately provisioned D66 journal on its private V2 link."""
+    return _negotiate_normal_marker("directory", role, connection, local_journal=None,
+                                    local_pointer=local_pointer, authorize=authorize, deadline=deadline)
+
+
+def _negotiate_normal_marker(channel, role, connection, *, local_journal, local_pointer, authorize, deadline):
     from portal.beta_data_version import BetaDataVersion
     from portal.contract_version import V2
     from portal.haos_deployment import HAOSDeployment, isolated_owned_login_image
@@ -147,10 +158,11 @@ def negotiate_congregation_card_marker(role, connection, *, local_journal=None, 
 
     roots = {"desktop": DESKTOP, "portal": PORTAL}
     require(type(role) is str and role in roots and not isolated_owned_login_image()
+            and channel in ("cards","directory")
             and type(deadline) in (float, int) and monotonic() < deadline)
     settings = HAOSDeployment.load(roots[role], role=role)
-    client = BetaDataVersion.from_haos_file(roots[role], role=role, channel="cards")
-    require(settings is not None and client is not None and client.channel == "cards"
+    client = BetaDataVersion.from_haos_file(roots[role], role=role, channel=channel)
+    require(settings is not None and client is not None and client.channel == channel
             and client.role == role and settings.data_version_origin == client.origin)
     binding = authorize()
     require(type(binding) is Binding and binding.checked().contract_version == V2
@@ -169,16 +181,17 @@ def _negotiate_pointers(client, connection, *, local_journal, authorize, deadlin
     role = client.role
     other = "portal" if role == "desktop" else "desktop"
     require((callable(local_journal) and local_pointer is None) or
-            (client.channel == "cards" and local_journal is None and callable(local_pointer)))
+            (client.channel in ("cards","directory") and local_journal is None and callable(local_pointer)))
     if local_pointer is None:
         local_pointer = lambda: _pointer(role, local_journal())
     authorize()
     own = local_pointer()
     require(valid_pointer(own))
-    if client.channel == "cards":
-        purpose, prefix = "haos-beta-card-version", b"LTMG41\x02"
-    else:
-        purpose, prefix = "haos-beta-data-version", b"LTMG41\x01"
+    purpose, prefix = {
+        "account": ("haos-beta-data-version", b"LTMG41\x01"),
+        "cards": ("haos-beta-card-version", b"LTMG41\x02"),
+        "directory": ("haos-beta-directory-version", b"LTMG41\x03"),
+    }[client.channel]
     payload = _pack({"purpose": purpose, "side": role, "pointer": own})
     transport_deadline = monotonic() + 2
     if deadline is not None:

@@ -30,9 +30,15 @@ _OWNED_CARD_ACTIONS = frozenset(("cards.claim","loans.return"))
 
 
 class _PublisherAuthority(AccountAdministration):
+    def __init__(self, db, *, freshness_for, fictional_staff=False):
+        super().__init__(db, freshness_for=freshness_for)
+        from .access_policy import GROUP_ROLES
+
+        self._roles = (GROUP_ROLES | {"publisher"}) if fictional_staff else {"publisher"}
+
     def authorization(self, account_id):
         current = super().authorization(account_id)
-        return current if current is not None and current.role == "publisher" else None
+        return current if current is not None and current.role in self._roles else None
 
 
 class _HAOSLoginTransport(ContentTransport):
@@ -69,6 +75,11 @@ class _VersionedLogin(_HAOSLoginTransport):
         self._owned_card_view = None
         self._reviewed_card_lease = None
         self._reviewed_card_reader = None
+        self._reviewed_ib_display = None
+        self._directory_views = None
+        self._directory_statistics = None
+        self._normal_proposals = None
+        self._normal_fictional_ib = None
 
     def _bind_reviewed_card_reads(self, lease):
         from .haos_deployment import isolated_owned_login_image
@@ -100,9 +111,48 @@ class _VersionedLogin(_HAOSLoginTransport):
         self._paired_beta_intent = ReviewedHAOSIntentAdmission(self)
         self._routes.update(self._paired_beta_intent.routes())
 
+    def _bind_directory_statistics(self):
+        from .haos_congregation_views import HAOSDirectoryStoredViews
+
+        require(self._directory_statistics is None)
+        statistics = HAOSDirectoryStoredViews(self)
+        require(not self._routes.keys() & statistics.routes.keys())
+        self._directory_statistics = statistics
+        self._routes.update(statistics.routes)
+        from .haos_publisher_proposals import HAOSNormalProposalRoutes
+        proposals = HAOSNormalProposalRoutes(self)
+        require(not self._routes.keys() & proposals.routes.keys())
+        self._normal_proposals = proposals
+        self._routes.update(proposals.routes)
+        from .haos_ib_anchor import HAOSFictionalIBRoutes
+        fictional_ib = HAOSFictionalIBRoutes(self)
+        require(not self._routes.keys() & fictional_ib.routes.keys())
+        self._normal_fictional_ib = fictional_ib
+        self._routes.update(fictional_ib.routes)
+
+    def _bind_directory_views(self, *, open_directory):
+        from .haos_congregation_views import HAOSDirectoryViews
+
+        require(self._directory_views is None)
+        views = HAOSDirectoryViews(self,open_directory=open_directory)
+        require(not self._routes.keys() & views.routes.keys())
+        self._directory_views = views
+        self._routes.update(views.routes)
+
+    def _bind_reviewed_ib_display(self, *, read_current_projection, read_guarded_ib):
+        from .haos_reviewed_ib import ReviewedIBDisplay
+
+        require(self._reviewed_ib_display is None and "ib.entries" not in self._routes)
+        display = ReviewedIBDisplay(self,read_current_projection=read_current_projection,
+                                    read_guarded_ib=read_guarded_ib)
+        self._reviewed_ib_display = display
+        self._routes["ib.entries"] = display.route
+
     def _uses_reviewed_reads(self, operation):
-        return self._reviewed_card_lease is not None and operation in (
+        return self._reviewed_card_lease is not None and (operation in (
             "cards.available","cards.mine","cards.detail","cards.s12","cards.claim","loans.return")
+            or operation == "ib.entries" and self._reviewed_ib_display is not None
+            or self._normal_fictional_ib is not None and operation in self._normal_fictional_ib.routes)
 
     def _bind_isolated_card_reads(self, lease):
         """Install the closed three-operation read whitelist, never card writes."""
@@ -182,7 +232,7 @@ class _VersionedLogin(_HAOSLoginTransport):
         if (state.account_id,state.publisher_id,state.group_id,state.revision,state.role,
                 installation,epoch,state.enabled,state.local_deny) != (
                     decision.account_id,decision.publisher_id,decision.group_id,decision.revision,
-                    "publisher",decision.installation_id,decision.epoch_id,True,False):
+                    decision.role,decision.installation_id,decision.epoch_id,True,False):
             return None
         # B11 stores this bound on the browser context, not on the current
         # Desktop decision. Using the transport deadline here consumes an
@@ -207,8 +257,11 @@ class _VersionedLogin(_HAOSLoginTransport):
                                    (ctx.session_id,)).fetchone()
         elif m["operation"] in ("session.rotate","session.logout"):
             return uuid(ctx.account_id)
-        elif self._uses_reviewed_reads(m["operation"]) or (
-                self._owned_card_lease is not None and self._uses_owned_card_lease(m["operation"])):
+        elif (self._uses_reviewed_reads(m["operation"])
+                or (self._directory_views is not None and m["operation"] in self._directory_views.routes)
+                or (self._directory_statistics is not None and m["operation"] in self._directory_statistics.routes)
+                or (self._normal_proposals is not None and m["operation"] in self._normal_proposals.routes)
+                or (self._owned_card_lease is not None and self._uses_owned_card_lease(m["operation"]))):
             require(ctx.kind == "authenticated")
             return uuid(ctx.account_id)
         else:
@@ -356,7 +409,8 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
         if keys is None:
             from .haos_login_keys import load_keys
             keys = load_keys(account_store)
-        authority = _PublisherAuthority(db, freshness_for=freshness_for)
+        authority = _PublisherAuthority(db, freshness_for=freshness_for,
+                                        fictional_staff=reviewed_read_lease is not None)
         invitations = HAOSPublisherInvitations(account_store.peers.deployment, authority,
                                                verify_desktop_decision=verify_desktop_decision,
                                                clock=clock)

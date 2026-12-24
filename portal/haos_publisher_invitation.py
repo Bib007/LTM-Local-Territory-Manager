@@ -5,7 +5,7 @@ does not create accounts, establish Desktop trust, or invent freshness.
 """
 from dataclasses import dataclass, field
 
-from .access_policy import require
+from .access_policy import GROUP_ROLES, require
 from .haos_deployment import BETA_ORIGIN, HAOSDeployment
 from .invitations import Decision, Invitations, PURPOSE
 
@@ -26,10 +26,12 @@ class HAOSPublisherInvitations:
     transaction; a Portal browser session or transport check is insufficient.
     """
 
-    def __init__(self, settings, authority, *, verify_desktop_decision, clock=None):
+    def __init__(self, settings, authority, *, verify_desktop_decision, clock=None, _enrollment_role="publisher"):
         require(type(settings) is HAOSDeployment and settings.role == "portal"
                 and settings.browser_origin == BETA_ORIGIN
                 and callable(verify_desktop_decision))
+        require(_enrollment_role in (GROUP_ROLES | {"publisher"}))
+        self._enrollment_role = _enrollment_role
         self._authority = authority
         self._verify_desktop_decision = verify_desktop_decision
         self._issuer = Invitations(authority._db, authority, verify_admin=self._authorize, clock=clock)
@@ -39,7 +41,7 @@ class HAOSPublisherInvitations:
         if self._verify_desktop_decision(decision) is not True:
             return False
         state = self._authority.authorization(decision.account_id)
-        return (state is not None and state.role == "publisher"
+        return (state is not None and state.role == self._enrollment_role
                 and state.publisher_id == decision.publisher_id
                 and state.revision == decision.revision)
 

@@ -51,6 +51,15 @@ def main(args=None):
     card.add_argument("--desktop-stream", required=True)
     card.add_argument("--portal-stream", required=True)
     card.add_argument("--receipt-key-file", required=True, type=Path)
+    for command in ("pair-card-portal", "prove-card-desktop", "finish-card-desktop"):
+        actions.add_parser(command, allow_abbrev=False)
+    actions.add_parser("card-witness-pointers", allow_abbrev=False)
+    directory = actions.add_parser("prepare-directory-journal", allow_abbrev=False)
+    directory.add_argument("--role", choices=("desktop","portal"),required=True)
+    directory.add_argument("--fictional-beta-only", action="store_true",required=True)
+    actions.add_parser("directory-witness-pointers", allow_abbrev=False)
+    receipt = actions.add_parser("card-return-receipt", allow_abbrev=False)
+    receipt.add_argument("--card-number", required=True)
     peer = actions.add_parser("initialize-peer")
     peer.add_argument("--admin-key", required=True, type=Path)
     portal_pair = actions.add_parser("pair-portal")
@@ -69,6 +78,42 @@ def main(args=None):
             prepare_configured_card_journal(request.role, desktop_stream=request.desktop_stream,
                 portal_stream=request.portal_stream, receipt_key=key)
             print("Det tomme kortlager og kvitteringsnøglen er gemt. V2-parring er ikke udført.")
+            return 0
+        if request.command in ("pair-card-portal", "prove-card-desktop", "finish-card-desktop"):
+            from .haos_card_operator import finish_card_desktop, pair_card_portal, prove_card_desktop
+
+            def exchange(packet):
+                return console_exchange(packet, time.time()+60)
+
+            if request.command == "pair-card-portal":
+                print(json.dumps(pair_card_portal(exchange), separators=(",", ":")), flush=True)
+            elif request.command == "prove-card-desktop":
+                print(json.dumps(prove_card_desktop(line_input(sys.stdin, time.time()+60)),
+                                 separators=(",", ":")), flush=True)
+            else:
+                finish_card_desktop(line_input(sys.stdin, time.time()+60))
+                print("Kortparringen er gemt; den skal stadig bekræftes over den private forbindelse.")
+            return 0
+        if request.command == "card-witness-pointers":
+            from .haos_card_startup import collect_initial_card_pointers
+
+            print(json.dumps(collect_initial_card_pointers(), separators=(",", ":")))
+            return 0
+        if request.command == "prepare-directory-journal":
+            from .haos_directory_operator import prepare_directory_slot
+
+            prepare_directory_slot(request.role,approve_fictional=request.fictional_beta_only)
+            print("Fiktivt gruppelager er klargjort; ingen gruppefunktion er aktiveret.")
+            return 0
+        if request.command == "directory-witness-pointers":
+            from .haos_directory_operator import collect_directory_baselines
+
+            print(json.dumps(collect_directory_baselines(),separators=(",",":")))
+            return 0
+        if request.command == "card-return-receipt":
+            from distrikt.app.haos_card_receipt_status import read_fictional_card_receipt
+
+            print(json.dumps(read_fictional_card_receipt(request.card_number), separators=(",", ":")))
             return 0
         if request.command == "initialize-desktop-approvals":
             from haos_publisher_approvals import DesktopPublisherApprovals

@@ -18,7 +18,29 @@ _EXPECTED = {"verify": "verified", "prepare": "held", "finish": "committed"}
 _CHANNELS = {
     "account": ("beta-data-version.json", "/v1/marker"),
     "cards": ("beta-card-data-version.json", "/v1/card-marker"),
+    "directory": ("beta-directory-data-version.json", "/v1/directory-marker"),
 }
+
+
+LOCAL_TEST_WITNESS = "ltm-beta-version.test"
+
+
+def marker_tls(directory, host):
+    """Use the owned disposable lab CA only for the fixed local .test host."""
+    from .haos_deployment import isolated_owned_login_image, local_beta_store_identity
+    from .storage import _private, _safe_ancestors
+
+    if host != LOCAL_TEST_WITNESS or not local_beta_store_identity() or isolated_owned_login_image():
+        return ssl.create_default_context()
+    directory = Path(directory)
+    _safe_ancestors(directory)
+    ca = directory / "marker-ca.pem"
+    _private(ca)
+    # No public roots or verification bypass in the disposable witness path.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(cafile=str(ca))
+    return context
 
 
 def _pointer(value):
@@ -98,7 +120,10 @@ class BetaDataVersion:
         if (type(config) is not dict or config.keys() != {"origin", "role", "token"}
                 or config["role"] != role or type(config["origin"]) is not str):
             raise ValueError("Wrong beta data-version configuration for this app")
-        return cls(config["origin"], role, config["token"], channel=channel)
+        result = cls(config["origin"], role, config["token"], channel=channel)
+        if result._host == LOCAL_TEST_WITNESS:
+            object.__setattr__(result, "_tls", marker_tls(directory,result._host))
+        return result
 
     def __call__(self, request):
         if type(request) is not dict:

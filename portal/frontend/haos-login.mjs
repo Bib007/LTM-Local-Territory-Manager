@@ -36,7 +36,24 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
     const testActions = protectedCards && root.hasAttribute('data-owned-card-actions');
     const reviewedActions = reviewedCards && root.hasAttribute('data-reviewed-card-actions');
     const cardActions = testActions || reviewedActions;
+    const directory = reviewedCards && root.hasAttribute('data-reviewed-directory')
+      ? await import('/haos-congregation-view.mjs') : null;
+    const ib = reviewedCards && root.hasAttribute('data-reviewed-ib-display')
+      ? await import('/protected-ib-list.mjs') : null;
+    const mountCongregation = directory ? (panel, options) => directory.mountHAOSCongregationView(
+      panel, {...options, group:root.hasAttribute('data-reviewed-group'), statistics:true,
+              proposals:root.hasAttribute('data-reviewed-proposals')}) : null;
+    const editableIb = !!ib && root.hasAttribute('data-reviewed-ib-cases');
+    const caseSummary = editableIb ? await import('/ib-case-summary.mjs') : null;
+    const mountIbList = ib ? (panel, options) => ib.mountProtectedIbList(panel,{...options,allowDelete:!editableIb}) : null;
+    const readS12Back = ib ? response => {
+      const current = ib.readIbDisplay(response,editableIb);
+      if (current.state !== 'ready') throw new Error('Unconfirmed S-12 back');
+      return current.entries;
+    } : null;
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
+      mountCongregation, mountIbList, readS12Back, editIb:editableIb,
+      mountIbCases:caseSummary?.mountIbCaseSummary ?? null,
       showMap:protectedCards,showClaim:cardActions,showActions:cardActions,returnOnly:cardActions,reviewOnReturn:reviewedActions,
       renderS12:reviewedCards ? renderS12Front : null,createReadyClient: async () => {
       const client = await makeClient();

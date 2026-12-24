@@ -11,7 +11,7 @@ import time
 from time import monotonic
 from uuid import uuid4
 
-from haos_publisher_selection import PublisherSelection, verified_selection
+from haos_publisher_selection import PublisherSelection, reviewed_portal_role, verified_selection
 from portal.access_policy import require
 from portal.haos_deployment import HAOSDeployment
 from portal.haos_version_gate import HAOSVersionGate, VersionPointer
@@ -27,6 +27,25 @@ _ACCESS = """CREATE TABLE portal_access (
     actor TEXT NOT NULL
 ) STRICT"""
 
+_STAFF_APPROVAL = """CREATE TABLE portal_staff_approval (
+    sequence INTEGER PRIMARY KEY REFERENCES approvals(sequence),
+    role TEXT NOT NULL CHECK(role IN ('group_assistant','group_overseer'))
+) STRICT"""
+
+
+def _staff_approval_table(db):
+    schema = db.execute("SELECT sql FROM sqlite_master WHERE name='portal_staff_approval' AND type='table'").fetchone()
+    require(schema is None or schema == (_STAFF_APPROVAL,))
+    return schema is not None
+
+
+def _approved_role(db, sequence):
+    if _staff_approval_table(db):
+        row = db.execute("SELECT role FROM portal_staff_approval WHERE sequence=?", (sequence,)).fetchone()
+        if row is not None:
+            return row[0]
+    return "publisher"
+
 
 @dataclass(frozen=True)
 class PublisherAccess:
@@ -36,6 +55,7 @@ class PublisherAccess:
     group_id: str
     revision: int
     enabled: bool
+    role: str = "publisher"
 
 
 
@@ -47,6 +67,7 @@ class Approval:
     sequence: int
     issued: int
     expires: int
+    role: str = "publisher"
 
 
 class DesktopPublisherApprovals:
@@ -136,9 +157,16 @@ class DesktopPublisherApprovals:
         seq, expires = previous_seq + 1, now + APPROVAL_SECONDS
         db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?)",
                    (seq, actual.publisher_id, actual.actor, actual.actor_revision, now, expires, int(guarded)))
+        role = actual.portal_role if guarded else "publisher"
+        if role != "publisher":
+            require(role in ("group_assistant", "group_overseer"))
+            if not _staff_approval_table(db):
+                db.execute(_STAFF_APPROVAL)
+            db.execute("INSERT INTO portal_staff_approval VALUES (?,?)", (seq, role))
+        require(_approved_role(db, seq) == role)
         db.execute("UPDATE state SET sequence=?,high_water=?,version=version+? WHERE singleton=1",
                    (seq, now, int(guarded)))
-        return Approval(ids[0], ids[1], ids[3], seq, now, expires)
+        return Approval(ids[0], ids[1], ids[3], seq, now, expires, role)
 
     def approve(self, store, accounts, token, *, expected):
         """Save a local draft approval, never issue or export it to Portal."""
@@ -284,7 +312,10 @@ class DesktopPublisherApprovals:
             local_id,publisher,group,group_name,revision,enabled = row
             person = store.get("publishers",local_id)
             config = store.get("settings","config") or {}
-            current = (enabled == 1 and person is not None and bool(person.get("name"))
+            last = db.execute("SELECT sequence FROM approvals WHERE local_id=? AND guarded=1 "
+                              "ORDER BY sequence DESC LIMIT 1", (local_id,)).fetchone()
+            role = _approved_role(db, last[0]) if last is not None else "publisher"
+            current = (last is not None and reviewed_portal_role(store, person) == role and enabled == 1 and person is not None and bool(person.get("name"))
                        and person.get("group") == group_name
                        and config.get("portal_opt_in") is True
                        and config.get("portal_browser_origin") == self.settings.browser_origin)
@@ -304,7 +335,7 @@ class DesktopPublisherApprovals:
                         and original == (invitation.sequence,invitation.issued,invitation.expires)
                         and invitation.issued <= self.clock() < invitation.expires):
                     return None
-            return PublisherAccess(account_id,publisher,group,revision,current)
+            return PublisherAccess(account_id,publisher,group,revision,current,role)
 
     def approve_peer(self, store, accounts, token, *, expected):
         """Require the guarded invitation receiver before making a local approval."""
@@ -439,6 +470,7 @@ class DesktopPublisherApprovals:
                         and row[:3] == (approval.account_id, approval.publisher_id, approval.group_id)
                         and row[3:6] == (actual.group, actual.actor, actual.actor_revision)
                         and row[6:] == (approval.sequence, approval.issued, approval.expires)
+                        and _approved_role(db, approval.sequence) == approval.role == actual.portal_role
                         and approval.issued <= int(self.clock()) < approval.expires)
 
                 yield db
@@ -461,6 +493,7 @@ class DesktopPublisherApprovals:
             self.settings.installation, current.group_id,
             Decision(current.account_id, current.publisher_id, portal_id, epoch_id, 1, PURPOSE,
                      current.sequence, current.issued, current.expires),
+            role=current.role,
         ))
 
     def _pointer(self, db):
@@ -476,6 +509,10 @@ class DesktopPublisherApprovals:
         if self._access_table(db):
             check.update(b"portal-access-1\0")
             for row in db.execute("SELECT local_id,revision,enabled,actor FROM portal_access ORDER BY local_id"):
+                check.update(json.dumps(row,ensure_ascii=True,separators=(",", ":")).encode()+b"\n")
+        if _staff_approval_table(db):
+            check.update(b"portal-staff-approval-1\0")
+            for row in db.execute("SELECT sequence,role FROM portal_staff_approval ORDER BY sequence"):
                 check.update(json.dumps(row,ensure_ascii=True,separators=(",", ":")).encode()+b"\n")
         return VersionPointer("desktop", version, check.hexdigest())
 

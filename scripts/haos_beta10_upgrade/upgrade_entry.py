@@ -400,10 +400,15 @@ def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
         yield store
 
 
-def launch(volume, *, port=8788, options=None):
+def launch(volume, *, port=8788, options=None, normal_private_beta=False):
     _paired_import_root()
     fresh_profile = (STAGE / FRESH_STAGE).is_file()
-    same_profile = (STAGE / PAIRED_EXISTING_STAGE).is_file()
+    same_profile = normal_private_beta or (STAGE / PAIRED_EXISTING_STAGE).is_file()
+    if normal_private_beta and any((STAGE / name).exists() for name in
+            (FRESH_STAGE, PAIRED_EXISTING_STAGE, "ci-owned-login", "ci-local-peer",
+             "ci-restart.json", "supervisor-loopback-only")):
+        raise ValueError("A normal private Beta has no rehearsal options")
+
     if same_profile and (fresh_profile or options is None or os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE")!="1"
                          or (STAGE/"ci-restart.json").is_file() or (STAGE/"ci-owned-login").is_file()):
         raise ValueError("Use only the normal paired fictional upgrade package")
@@ -507,6 +512,9 @@ def launch(volume, *, port=8788, options=None):
             else:
                 from haos_normal_desktop_issue import bind_fictional_card_issue
                 bind_fictional_card_issue(server,deployment_root)
+                if normal_private_beta:
+                    from haos_directory_projection import bind_normal_directory_publication
+                    bind_normal_directory_publication(server,deployment_root)
 
             def ready_for_scope():
                 with store.lock:

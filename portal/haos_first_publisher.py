@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import json
 from datetime import datetime, timezone
 
-from .access_policy import emergency_stopped, require, uuid
+from .access_policy import GROUP_ROLES, emergency_stopped, require, uuid
 from .account_administration import AccountAdministration, AccountCommand
 from .haos_account_store import HAOSAccountStore
 from .haos_account_version import guarded_account_change
@@ -18,10 +18,12 @@ class PublisherEnrollment:
     desktop_id: str
     group_id: str
     decision: Decision
+    role: str = "publisher"
 
     def checked(self):
         uuid(self.desktop_id)
         uuid(self.group_id)
+        require(type(self.role) is str and self.role in (GROUP_ROLES | {"publisher"}))
         d = self.decision
         require(type(d) is Decision and d.purpose == PURPOSE and d.revision == 1
                 and all(type(value) is int and 0 < value < 2**53
@@ -40,36 +42,40 @@ def encode_publisher_enrollment(enrollment):
     """Serialize only the opaque IDs and the original approval window."""
     require(type(enrollment) is PublisherEnrollment)
     d = enrollment.checked().decision
-    return json.dumps({
+    payload = {
         "kind": _HANDOFF_KIND, "desktop_id": enrollment.desktop_id,
         "group_id": enrollment.group_id, "account_id": d.account_id,
         "publisher_id": d.publisher_id, "installation_id": d.installation_id,
         "epoch_id": d.epoch_id, "sequence": d.sequence, "issued": d.issued,
         "expires": d.expires,
-    }, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+    }
+    if enrollment.role != "publisher":
+        payload["role"] = enrollment.role
+    return json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
 def decode_publisher_enrollment(raw):
     """Parse a bounded message. Parsing is not authorization or freshness."""
     require(type(raw) is bytes and 0 < len(raw) <= _MAX_HANDOFF_BYTES)
     payload = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
-    require(type(payload) is dict and payload.keys() == {
+    require(type(payload) is dict and payload.keys()-{"role"} == {
         "kind", "desktop_id", "group_id", "account_id", "publisher_id",
         "installation_id", "epoch_id", "sequence", "issued", "expires",
     } and payload["kind"] == _HANDOFF_KIND)
     value = PublisherEnrollment(payload["desktop_id"], payload["group_id"], Decision(
         payload["account_id"], payload["publisher_id"], payload["installation_id"],
         payload["epoch_id"], 1, PURPOSE, payload["sequence"], payload["issued"], payload["expires"],
-    ))
+    ), role=payload.get("role", "publisher"))
     require(encode_publisher_enrollment(value) == raw)
     return value
 
 
 def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment,
-                     freshness_for, deadline, clock=None, _owned_db=None):
+                     freshness_for, deadline, clock=None, _owned_db=None, _allow_fictional_staff=False):
     """Use a trusted current Desktop receipt, not a browser or mTLS assertion.
 
-    This operation is restricted to *new* ordinary publisher accounts. It
+    This operation is restricted to new accounts. Staff require the explicit
+    normal fictional beta runtime and an independently checked Desktop role. It
     cannot activate, link, move groups, or change roles of an existing
     account. Publication of the code waits for the independent commit.
     """
@@ -77,12 +83,14 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
     require(type(store) is HAOSAccountStore and type(enrollment) is PublisherEnrollment
             and callable(verify_enrollment) and callable(freshness_for))
     enrollment.checked()
+    require(type(_allow_fictional_staff) is bool
+            and (enrollment.role == "publisher" or _allow_fictional_staff))
     d = enrollment.decision
     require(enrollment.desktop_id == store.peers.deployment.installation
             and store.peers.installation_identity() == (d.installation_id, d.epoch_id))
     create = AccountCommand("create",d.account_id,d.publisher_id,0,1)
     activate = AccountCommand("snapshot",d.account_id,d.publisher_id,1,1,
-                              role="publisher",group_id=enrollment.group_id,enabled=True)
+                              role=enrollment.role,group_id=enrollment.group_id,enabled=True)
 
     def verify():
         stamp = now()
@@ -117,7 +125,8 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
         authority.apply(create)
         authority.apply(activate)
         invitations = HAOSPublisherInvitations(store.peers.deployment, authority, clock=now,
-                                                verify_desktop_decision=verify_invitation)._issuer
+                                                verify_desktop_decision=verify_invitation,
+                                                _enrollment_role=enrollment.role)._issuer
         token, cutoff = invitations._issue_locked(d)
         verify()
         require(now() < cutoff)
@@ -141,7 +150,7 @@ def _issued_scope(enrollment, recheck, clock):
     def issue_only(state, installation, epoch):
         if ((state.account_id,state.publisher_id,state.group_id,state.revision,state.role,
                 state.enabled,state.local_deny,installation,epoch) != (
-                    d.account_id,d.publisher_id,enrollment.group_id,d.revision,"publisher",True,False,
+                    d.account_id,d.publisher_id,enrollment.group_id,d.revision,enrollment.role,True,False,
                     d.installation_id,d.epoch_id)
                 or not start <= clock() < end or recheck() is not True):
             return None
@@ -150,7 +159,7 @@ def _issued_scope(enrollment, recheck, clock):
     return issue_only
 
 def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, clock=None, _owned_db=None,
-                               issuance_scope_only=False):
+                               issuance_scope_only=False, _allow_fictional_staff=False):
     """Connect the private transport to the one-account guarded write.
 
     The transport supplies the independently checked Desktop version and
@@ -164,7 +173,8 @@ def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, cloc
     require(type(store) is HAOSAccountStore and type(gate) is HAOSVersionGate
             and callable(freshness_for) and callable(on_committed))
     gate.require_role("portal")
-    require(type(issuance_scope_only) is bool)
+    require(type(issuance_scope_only) is bool and type(_allow_fictional_staff) is bool
+            and (not _allow_fictional_staff or issuance_scope_only and _owned_db is not None))
 
     def receive(enrollment, desktop_pointer, recheck, deadline):
         require(type(desktop_pointer) is VersionPointer and desktop_pointer.role == "desktop"
@@ -175,7 +185,8 @@ def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, cloc
         invitation = enroll_and_issue(store, gate, enrollment,
             read_desktop=lambda: desktop_pointer,
             verify_enrollment=lambda candidate: candidate == enrollment and recheck() is True,
-            freshness_for=issue, deadline=deadline, clock=now, _owned_db=_owned_db)
+            freshness_for=issue, deadline=deadline, clock=now, _owned_db=_owned_db,
+            _allow_fictional_staff=_allow_fictional_staff)
         on_committed(invitation)
         return True
 

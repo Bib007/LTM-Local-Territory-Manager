@@ -1,0 +1,50 @@
+{
+  "name": "LTM Portal · privat fiktiv HAOS-visning",
+  "description": "Privat HAOS Beta 1 til fiktive data. Login og transport er slået fra, indtil de aktiveres.",
+  "version": "0.1.6",
+  "slug": "ltm_portal_fixture_preview",
+  "arch": [
+    "amd64",
+    "aarch64"
+  ],
+  "stage": "experimental",
+  "startup": "application",
+  "boot": "manual_only",
+  "backup": "cold",
+  "init": true,
+  "ingress": true,
+  "ingress_port": 8099,
+  "ingress_panel": false,
+  "watchdog": "http://[HOST]:[PORT:8099]/health",
+  "tmpfs": true,
+  "options": {
+    "private_device_login": false,
+    "public_beta_login": false,
+    "congregation_peer_transport": false,
+    "paired_local_origin": false
+  },
+  "schema": {
+    "private_device_login": "bool",
+    "public_beta_login": "bool",
+    "congregation_peer_transport": "bool",
+    "peer_fingerprint": "str?",
+    "version_origin": "str?",
+    "version_token": "password?",
+    "card_version_token": "password?",
+    "directory_version_token": "password?",
+    "paired_local_origin": "bool"
+  },
+  "host_network": false,
+  "ports": {
+    "8443/tcp": null
+  },
+  "ports_description": {
+    "8443/tcp": "Privat HTTPS til fiktiv Portal-login"
+  },
+  "map": [
+    {
+      "type": "app_config",
+      "read_only": false
+    }
+  ]
+}

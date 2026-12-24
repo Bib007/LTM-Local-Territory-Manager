@@ -234,7 +234,7 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
             from types import SimpleNamespace
             from time import monotonic, sleep
             from portal.beta_data_version import BetaDataVersion
-            from portal.haos_card_startup import probe_desktop_card_startup
+            from portal.haos_card_startup import collect_initial_card_pointers, probe_desktop_card_startup
 
             _save(self.roots["portal"]/"portal-card-admin.pub",approval.public_key().public_bytes(
                 serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
@@ -285,6 +285,12 @@ class EmptyNormalCardJournalTests(unittest.TestCase):
                     finally:
                         operator_copy.rename(secret)
                     self.assertEqual(secret.read_bytes(), self.opts["receipt_key"])
+                    self.assertFalse(observed)
+                    initial = collect_initial_card_pointers()
+                    self.assertEqual(initial["desktop"], desktop)
+                    self.assertEqual(initial["portal"]["revision"], 1)
+                    self.assertEqual(set(initial["portal"]), {"revision", "digest"})
+                    self.assertFalse(observed)
                     self.assertEqual(probe_desktop_card_startup(),"verified_baseline")
                     initial_guard = guard.read_bytes()
                     secret.unlink()

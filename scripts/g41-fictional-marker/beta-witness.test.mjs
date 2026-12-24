@@ -67,10 +67,11 @@ test("the beta endpoint compares the current pair after restart and limits write
   assert.equal((await send("provisioner", { op: "provision", pair: start })).status, 409);
 });
 
-test("card and account revisions never share credentials, state, or pending writes", async (t) => {
+test("card, directory and account revisions never share credentials, state, or pending writes", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "ltm-beta-channels-"));
   const root = fileURLToPath(new URL(".", import.meta.url));
-  const names = ["desktop", "portal", "provisioner", "card_desktop", "card_portal", "card_provisioner"];
+  const names = ["desktop", "portal", "provisioner", "card_desktop", "card_portal", "card_provisioner",
+    "directory_desktop", "directory_portal", "directory_provisioner"];
   const tokens = Object.fromEntries(names.map((name) => [name, randomBytes(32).toString("base64url")]));
   const hash = (token) => createHash("sha256").update(token).digest("hex");
   let mf;
@@ -87,6 +88,7 @@ test("card and account revisions never share credentials, state, or pending writ
         LTM_WITNESS_ENABLED: "1",
         LTM_WITNESS_HOST: "witness.example.test",
         LTM_CARD_WITNESS_ENABLED: "1",
+        LTM_DIRECTORY_WITNESS_ENABLED: "1",
         ...overrides,
       },
     }), resourcePersistencePath: persist });
@@ -98,7 +100,11 @@ test("card and account revisions never share credentials, state, or pending writ
   })).status;
   const cards = { desktop: { revision: 1, digest: "d".repeat(64) }, portal: { revision: 1, digest: "e".repeat(64) } };
   const accountPath = "/v1/marker";
+  const directoryPath = "/v1/directory-marker";
+  const directory = { desktop: { revision: 1, digest: "1".repeat(64) },
+    portal: { revision: 1, digest: "2".repeat(64) } };
   startWorker({ LTM_CARD_DESKTOP_TOKEN_SHA256: hash(tokens.desktop) });
+  assert.equal(await send("directory_provisioner", { op: "provision", pair: directory }, directoryPath), 401);
   assert.equal(await send("desktop", { op: "verify", pair: cards }), 401);
   assert.equal(await send("provisioner", { op: "provision", pair: start }, accountPath), 201);
   await mf.dispose();
@@ -106,6 +112,9 @@ test("card and account revisions never share credentials, state, or pending writ
   assert.equal(await send("desktop", { op: "verify", pair: cards }), 401);
   assert.equal(await send("card_desktop", { op: "verify", pair: start }, accountPath), 401);
   assert.equal(await send("card_provisioner", { op: "provision", pair: cards }), 201);
+  assert.equal(await send("card_provisioner", { op: "provision", pair: directory }, directoryPath), 401);
+  assert.equal(await send("directory_provisioner", { op: "provision", pair: directory }, directoryPath), 201);
+  assert.equal(await send("directory_portal", { op: "verify", pair: cards }, directoryPath), 409);
   assert.equal(await send("card_portal", { op: "prepare", pair: cards, ...held }), 403);
   assert.equal(await send("card_desktop", { op: "prepare", pair: cards, ...held }), 200);
   assert.equal(await send("card_portal", { op: "verify", pair: cards }), 409);
@@ -115,6 +124,8 @@ test("card and account revisions never share credentials, state, or pending writ
   await mf.dispose();
   startWorker();
   assert.equal(await send("card_portal", { op: "verify", pair: updated }), 200);
+  assert.equal(await send("directory_portal", { op: "verify", pair: directory }, directoryPath), 200);
+  assert.equal(await send("directory_provisioner", { op: "provision", pair: directory }, directoryPath), 409);
   assert.equal(await send("card_portal", { op: "verify", pair: cards }), 409);
   assert.equal(await send("portal", { op: "verify", pair: start }, accountPath), 200);
   assert.equal(await send("card_portal", { op: "verify", pair: updated, account: "not metadata" }), 400);

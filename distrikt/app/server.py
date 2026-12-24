@@ -81,6 +81,10 @@ class Server(ThreadingHTTPServer):
         self.haos_card_offer_preview=None
         self.haos_card_offer_issue=None
         self.haos_card_offer_available=None
+        self.haos_directory_publish=None
+        self.haos_directory_review=None
+        self.haos_fictional_ib_review=None
+        self.haos_directory_available=None
         self.fictional_haos_sync=fictional_haos_sync  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
@@ -520,6 +524,19 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_access(self.profile_token(), data))
+            if self.path=='/api/portal/fictional-ib-review':
+                review=self.server.haos_fictional_ib_review
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(review)):
+                    raise PermissionError()
+                return self.send(review(self.profile_token(),data))
+            if self.path in ('/api/portal/directory-publish','/api/portal/directory-proposal'):
+                publish=(self.server.haos_directory_publish if self.path.endswith('publish')
+                         else self.server.haos_directory_review)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(publish)):
+                    raise PermissionError()
+                return self.send(publish(self.profile_token(),data))
             if self.path in ('/api/portal/card-preview','/api/portal/card-issue'):
                 offer = (self.server.haos_card_offer_preview if self.path.endswith('preview')
                          else self.server.haos_card_offer_issue)

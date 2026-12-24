@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/ltm2-private-supervisor-portal.yml'
       - 'tests/integration/haos_supervisor_portal_update.sh'
+      - 'tests/integration/haos_normal_witness.sh'
+      - 'tests/integration/haos_normal_browser_journey.py'
+      - 'tests/integration/haos_supervisor_normal_transport.py'
       - 'scripts/haos_beta10_upgrade/upgrade_entry.py'
       - 'tests/integration/haos_supervisor_operator_pair.py'
       - 'tests/integration/haos_supervisor_owned_startup.py'
@@ -80,6 +83,7 @@ jobs:
               '[supervisor-ci] paired-owned-cards '*) args+=(--paired-owned-cards) ;;
               '[supervisor-ci] existing-desktop '*) args+=(--existing-desktop) ;;
               '[supervisor-ci] existing-portal '*) args+=(--existing-portal) ;;
+              '[supervisor-ci] normal-journey '*) args+=(--normal-journey) ;;
               *) exit 64 ;;
             esac
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then

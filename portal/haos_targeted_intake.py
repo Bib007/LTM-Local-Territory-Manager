@@ -36,6 +36,7 @@ class _CongregationIntake(SyntheticInbox):
         self._normal_card_action = ContextVar("ltm_normal_card_action", default=None)
         self._first_account = ContextVar("ltm_first_card_account", default=None)
         self._return_check = ContextVar("ltm_normal_return_check", default=None)
+        self._normal_congregation_view = ContextVar("ltm_normal_congregation_view", default=None)
         self._initialize(registry, binding, credential_id, slot["desktop_stream"], slot["portal_stream"],
                          tls=tls, witness_key=witness_key, synthetic_ib_enabled=False,
                          fixture_marker=marker.participant("portal"), trusted_recipient=trusted_recipient)
@@ -87,6 +88,30 @@ class _CongregationIntake(SyntheticInbox):
             return response,receipt
         finally:
             self._first_account.reset(token)
+
+    def bind_reviewed_history(self, source, *, target, connection, read_live_scope, deadline):
+        """Authenticate a fresh actor against the exact previously committed offer."""
+        from .haos_card_source import ReviewedCardSource
+
+        require(type(source) is ReviewedCardSource and source._registry is self.registry
+                and source.binding == self.binding and source.credential_id == self.credential_id)
+
+        def verify(check):
+            return self._verify_committed_account_evidence(_pack(source.snapshot["events"][0]),
+                stream_id=self.desktop_stream, watermark=4, connection=connection,
+                delivery_commit=source.snapshot["directory_delivery_commit"], check_current=check)
+
+        source.bind_current_access(target=target, read_live_scope=read_live_scope,
+                                   deadline=deadline, verify_history=verify)
+
+    def _domain_account_freshness(self, db, source, operation):
+        from .haos_card_source import ReviewedCardSource
+
+        if (type(source) is ReviewedCardSource and hasattr(source, "_reviewed_live_access")
+                and operation in ("available", "mine", "detail", "s12", "claim", "return")
+                and self._normal_card_action.get() == operation):
+            return source.current_account_freshness
+        return super()._domain_account_freshness(db, source, operation)
 
     def returned_card_poll(self, request, *, connection, source, scope, recheck):
         from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
@@ -285,6 +310,7 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
                                witness_key, source, desktop_state, delivered_account, read_live_scope,
                                witnessed_card_revision, deadline):
     """Export the exact witnessed claim and return; never release paper ownership."""
+    from .haos_card_source import ReviewedCardSource
     from .haos_peer_transport import VerifiedDesktopScope
 
     require(callable(read_live_scope) and type(deadline) in (float, int) and monotonic() < deadline)
@@ -317,8 +343,14 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
     inbox = _CongregationIntake(registry=registry, binding=binding, credential_id=credential_id,
         slot=slot, tls=tls, witness_key=witness_key, marker=marker, trusted_recipient=current_recipient)
     with marker.desktop_offer(desktop_state):
-        require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
-            stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account, connection=connection))
+        require(delivered_account == source.snapshot["directory_delivery_commit"])
+        if type(source) is ReviewedCardSource:
+            inbox.bind_reviewed_history(source,target=target,connection=connection,
+                                        read_live_scope=read_live_scope,deadline=deadline)
+        else:
+            require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
+                stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account,
+                connection=connection))
         return inbox.returned_card_poll(request, connection=connection, source=source, scope=scope, recheck=recheck)
 
 

@@ -65,7 +65,7 @@ class TargetedReservationBinding:
         from .peer_pairing import Binding
 
         self.checked()
-        require(type(scope) is VerifiedDesktopScope and scope.enabled is True
+        require(type(scope) is VerifiedDesktopScope and scope.enabled is True and scope.role == "publisher"
                 and scope.invitation is None and type(scope.binding) is Binding
                 and type(card_pair) is Binding and card_pair.contract_version == V2)
         login_pair = scope.binding.checked()

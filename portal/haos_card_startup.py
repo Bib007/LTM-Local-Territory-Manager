@@ -29,6 +29,12 @@ _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
+_BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
+_DIRECTORY_POINTERS = b"LTM-D66--POINTERS-1"
+_DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
+_DIRECTORY_PUBLISH = b"LTM-D66--PUBLISH--1"
+_DIRECTORY_PROPOSAL = b"LTM-D66--PROPOSAL-1"
+_DIRECTORY_IB = b"LTM-D66--IB-CASE--1"
 _ADMITTED = "verified_baseline"
 
 
@@ -101,6 +107,76 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 return binding
 
             inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
+            if request == _DIRECTORY_POINTERS:
+                from .card_assignments import _pack
+                from .haos_card_delivery_transport import _frame
+                from .haos_directory_portal import initial_portal_directory_pointer
+                from .haos_pair_setup import PORTAL
+
+                require(BetaDataVersion.from_haos_file(PORTAL,role="portal",channel="directory") is not None)
+                authorize()
+                pointer = initial_portal_directory_pointer(PORTAL/"directory-journal",binding).request_value()
+                authorize()
+                _frame(link,b"P",256,deadline,_pack(pointer))
+                return
+            if request in (_DIRECTORY_DELIVER,_DIRECTORY_PUBLISH,_DIRECTORY_PROPOSAL,_DIRECTORY_IB):
+                from .access_policy import uuid
+                from .haos_card_delivery_transport import _frame
+                from .haos_directory_portal import (PortalDirectoryProjectionJournal,
+                    approved_fictional_disclosure, current_portal_directory_pointer)
+                from .haos_directory_transport import portal_ib_poll,portal_proposal_poll,receive_directory_publication
+                from .haos_pair_setup import PORTAL
+                from .haos_version_gate import HAOSVersionGate, VersionPointer
+                from scripts.ltm2_fictional_pair_marker import negotiate_congregation_directory_marker
+
+                require(server.runtime is not None)
+                gate = HAOSVersionGate.load(PORTAL,role="portal",channel="directory")
+                account = uuid(_frame(link,b"S",36,deadline).decode("ascii"))
+                current_subject = server.runtime.normal_directory_subject(account,deadline=deadline,
+                                                                           publisher_ib=request == _DIRECTORY_IB)
+                if request == _DIRECTORY_IB:
+                    from .haos_card_journal import _negotiate_portal_card_journal
+                    card_marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+
+                def compare():
+                    return negotiate_congregation_directory_marker(
+                        "portal",link,authorize=authorize,deadline=deadline,
+                        local_pointer=lambda:current_portal_directory_pointer(PORTAL/"directory-journal",
+                                                                              binding,authorize=authorize))._pair
+
+                if request == _DIRECTORY_PUBLISH:
+                    before = compare()
+                    require(_frame(link,b"W",1,deadline) == b"1")
+                    after = compare()
+                    require(after["portal"] == before["portal"]
+                            and after["desktop"]["revision"] == before["desktop"]["revision"]+1)
+                    current_subject()
+                    authorize()
+                    _frame(link,b"A",1,deadline,b"1")
+                    return
+
+                def open_journal(pointer):
+                    require(type(pointer) is VersionPointer and pointer.role == "desktop")
+                    return PortalDirectoryProjectionJournal(gate=gate,binding=binding,read_desktop=lambda:pointer,
+                                                            authorize=authorize,deadline=deadline)
+
+                if request == _DIRECTORY_IB:
+                    from .haos_ib_anchor import verify_active_portal_anchor
+
+                    def verify_case(anchor):
+                        return verify_active_portal_anchor(anchor,registry=server.registry,binding=binding,
+                            scope=current_subject(),card_marker=card_marker,authorize=authorize)
+
+                    portal_ib_poll(link,compare=compare,open_journal=open_journal,read_current_scope=current_subject,
+                                   verify_active_anchor=verify_case,authorize=authorize,deadline=deadline)
+                elif request == _DIRECTORY_PROPOSAL:
+                    portal_proposal_poll(link,compare=compare,open_journal=open_journal,
+                        read_current_scope=current_subject,authorize=authorize,deadline=deadline)
+                else:
+                    receive_directory_publication(link,binding=binding,authorize=authorize,open_journal=open_journal,
+                        compare=compare,read_current_scope=current_subject,deadline=deadline,
+                        verify_disclosure=lambda raw:approved_fictional_disclosure(PORTAL,binding,raw))
+                return
             if request == _BROWSER_READ:
                 from .card_delivery import MAX_SYNC
                 from .haos_card_delivery_transport import _frame
@@ -153,7 +229,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
                 authorize()
                 return
-            require(request == _REQUEST)
+            require(request in (_REQUEST, _BASELINE_POINTERS))
             if not os.path.lexists(server.registry.path.with_name(".d21-guard.json")):
                 # The operator installs this technical key locally alongside
                 # the card configuration. It is not a browser access key.
@@ -164,6 +240,18 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 with open(private_key_path(secret),"rb") as file:
                     initialize_portal_card_baseline(link,receipt_key=file.read(33),**inputs)
                 authorize()
+            if request == _BASELINE_POINTERS:
+                # A local operator needs the two exact blank pointers before
+                # initializing the independent witness for the first time.
+                # This authenticated exchange publishes no data and grants
+                # no account, card, or write access.
+                from .card_assignments import _pack
+                from .haos_card_delivery_transport import _frame
+
+                pointer = read_portal_card_baseline(link,**inputs)
+                authorize()
+                _frame(link,b"P",256,deadline,_pack(pointer))
+                return
             negotiate_congregation_card_marker("portal",link,authorize=authorize,deadline=deadline,
                 local_pointer=lambda:read_portal_card_baseline(link,**inputs))
             authorize()
@@ -208,10 +296,20 @@ def serve_portal_card_startup(*, runtime=None):
 
 def probe_desktop_card_startup():
     """Only report verified when both signed baselines and the witness agree."""
+    return _desktop_baseline_exchange(prepare_witness=False)
+
+
+def collect_initial_card_pointers():
+    """Explicit local operation; return only revision-one witness inputs."""
+    return _desktop_baseline_exchange(prepare_witness=True)
+
+
+def _desktop_baseline_exchange(*, prepare_witness):
     from .haos_pair_setup import DESKTOP
     from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
 
     if not _card_marker_configured(DESKTOP,"desktop"):
+        require(not prepare_witness)
         return "not_configured"
     module = desktop_module("haos_peer_registry")
     peers, account = module.HAOSDesktopCardPeerRegistry(), module.HAOSDesktopPeerRegistry()
@@ -235,11 +333,29 @@ def probe_desktop_card_startup():
 
                 authorize()
                 link.settimeout(2)
-                link.sendall(_REQUEST)
-                negotiate_congregation_card_marker("desktop",link,authorize=authorize,deadline=deadline,
-                    local_pointer=lambda:read_desktop_card_baseline(link,peers=peers,binding=binding,
-                                                                    credential_id=credential))
-                require(_read(link,len(_VERIFIED),deadline) == _VERIFIED)
+                link.sendall(_BASELINE_POINTERS if prepare_witness else _REQUEST)
+
+                def local_pointer():
+                    return read_desktop_card_baseline(link,peers=peers,binding=binding,credential_id=credential)
+
+                if prepare_witness:
+                    import json
+                    from .beta_data_version import _pointer
+                    from .card_assignments import _pack
+                    from .haos_card_delivery_transport import _frame
+                    from .haos_deployment import _unique
+
+                    own = local_pointer()
+                    raw = _frame(link,b"P",256,deadline)
+                    remote = json.loads(raw,object_pairs_hook=_unique)
+                    require(_pack(remote) == raw and _pointer(remote) and remote["revision"] == 1
+                            and local_pointer() == own)
+                    result = {"desktop":own,"portal":remote}
+                else:
+                    negotiate_congregation_card_marker("desktop",link,authorize=authorize,deadline=deadline,
+                                                        local_pointer=local_pointer)
+                    require(_read(link,len(_VERIFIED),deadline) == _VERIFIED)
+                    result = _ADMITTED
                 authorize()
             relay.result(timeout=max(.1,deadline-monotonic()))
-    return _ADMITTED
+    return result

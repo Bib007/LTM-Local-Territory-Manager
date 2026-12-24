@@ -136,7 +136,12 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
             require(prior is not None and (commit is None if pending_owned_card else commit is not None))
             now = datetime.now(timezone.utc)
-            require(datetime.fromisoformat(body["issued_at"]) <= now < datetime.fromisoformat(body["expires_at"]))
+            issued, expires = (datetime.fromisoformat(body[k]) for k in ("issued_at","expires_at"))
+            require(issued <= now and issued < expires)
+            if not terminal_return:
+                require(now < expires)  # First delivery still needs the original live D66 proof.
+            # The terminal/normal browser exchange carries an already acknowledged
+            # prefix as history. Portal requires a separate current account check.
             owned = {"directory_delivery_commit":(prior if pending_owned_card else commit)[0]}
         require(len(events) == current["stream_sequence"] and outbox.verify() == current)
     require(peer_store.authorize_transport(connection, credential_id) == binding)

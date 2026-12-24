@@ -27,7 +27,7 @@ AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
 DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "cards.s12",
                     "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                     "requests.status", "groups.mine", "groups.proposals", "groups.publisher.propose",
-                    "groups.publisher.fixture.receipt", "statistics.congregation", "ib.address.reports", "ib.note.requests",
+                    "groups.publisher.fixture.receipt", "groups.publisher.receipt", "statistics.congregation", "ib.address.reports", "ib.note.requests",
                     "ib.delete.requests", "ib.date.requests", "ib.cases", "ib.cases.mine", "ib.entries"))
 MUTATIONS = frozenset(("cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                       "groups.proposals", "groups.publisher.propose", "ib.address.reports", "ib.note.requests",
@@ -534,15 +534,32 @@ class ContentTransport:
             return {"closed": True}, self._clear_session_cookie()
         p.require(ctx.kind == "authenticated" and op in self._routes)
         route = self._routes[op]
-        if op=="groups.publisher.propose":
-            p.require(route is self._publisher_proposal_route)
+        if op in ("groups.publisher.propose","groups.publisher.receipt"):
+            normal = getattr(self,"_normal_proposals",None)
+            if op == "groups.publisher.propose" and route is self._publisher_proposal_route:
+                p.require(normal is None)
+            else:
+                from .haos_publisher_proposals import HAOSNormalProposalRoutes
+                p.require(type(normal) is HAOSNormalProposalRoutes and normal.owner is self
+                          and normal.routes.get(op) is route)
         if op.startswith("ib."):
             # Preserve B62 default-off, even for an accidentally registered
-            # route. Only the exact guarded synthetic C65 adapter may opt in.
+            # route. Only the exact guarded C65 adapter or approved
+            # read-only composition may opt in.
             from .ib import IBChanges
             authority = self._b11._authority
             paired_view = getattr(self, "_paired_beta_request_view", None)
-            if op == "ib.entries" and paired_view is not None:
+            display = getattr(self, "_reviewed_ib_display", None)
+            normal_ib = getattr(self,"_normal_fictional_ib",None)
+            if normal_ib is not None and op in ("ib.entries","ib.date.requests","ib.cases.mine"):
+                from .haos_ib_anchor import HAOSFictionalIBRoutes
+                p.require(type(normal_ib) is HAOSFictionalIBRoutes and normal_ib.owner is self
+                          and normal_ib.routes.get(op) is route)
+            elif op == "ib.entries" and display is not None:
+                from .haos_reviewed_ib import ReviewedIBDisplay
+                p.require(type(display) is ReviewedIBDisplay and display.owner is self
+                          and display.route is route)
+            elif op == "ib.entries" and paired_view is not None:
                 from .paired_beta_read import PairedBetaRequestView
                 p.require(type(paired_view) is PairedBetaRequestView
                           and paired_view.owns_ib_display(route))
@@ -563,10 +580,10 @@ class ContentTransport:
             self._check_evidence_deadline(evidence)
             result = fn(policy, session, evidence)
             self._check_evidence_deadline(evidence)
-            if op in ("groups.publisher.fixture.receipt", "cards.detail", "cards.s12", "loans.retain", "groups.mine", "groups.publisher.propose", "statistics.congregation") or op.startswith("ib."):
+            if op in ("groups.publisher.fixture.receipt", "groups.publisher.receipt", "cards.detail", "cards.s12", "loans.retain", "groups.mine", "groups.publisher.propose", "statistics.congregation") or op.startswith("ib."):
                 p.require(type(result) is ProtectedResult)
             if type(result) is ProtectedResult:
-                p.require((op in ("groups.publisher.fixture.receipt", "cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain",
+                p.require((op in ("groups.publisher.fixture.receipt", "groups.publisher.receipt", "cards.detail", "cards.s12", "cards.mine", "cards.available", "cards.claim", "loans.return", "loans.retain",
                                          "groups.mine", "groups.publisher.propose", "statistics.congregation") or op.startswith("ib.")) and callable(result.final_check))
                 guard = result.final_check
                 def final_check():
@@ -703,9 +720,15 @@ class ContentTransport:
                     if m["server_encryption_kid"] in self._retiring:
                         p.require(mono < self._retiring[m["server_encryption_kid"]][1])
                 self._hold_original_publication_deadline(m, bounds)
-                intent = getattr(self, "_paired_beta_intent", None)
-                act_after_commit = (intent is not None and evidence is not None
-                    and evidence.operation in ("cards.claim", "loans.return")
+                operation = evidence.operation if evidence is not None else None
+                if operation == "groups.publisher.propose":
+                    intent = getattr(self,"_normal_proposals",None)
+                elif operation == "ib.date.requests":
+                    intent = getattr(self,"_normal_fictional_ib",None)
+                else:
+                    intent = getattr(self,"_paired_beta_intent",None)
+                act_after_commit = (intent is not None and operation in (
+                    "cards.claim", "loans.return", "groups.publisher.propose", "ib.date.requests")
                     and result.get("status") == "awaiting_verification")
                 if not act_after_commit:
                     return response  # contextmanager commits BEFORE the caller receives it.
@@ -714,7 +737,14 @@ class ContentTransport:
             # or resealing cannot prove success; never claim a Desktop receipt.
             from .paired_beta_intent import PairedBetaIntentAdmission
             from .haos_reviewed_browser_intent import ReviewedHAOSIntentAdmission
-            p.require(type(intent) in (PairedBetaIntentAdmission,ReviewedHAOSIntentAdmission))
+            if operation == "groups.publisher.propose":
+                from .haos_publisher_proposals import HAOSNormalProposalRoutes
+                p.require(type(intent) is HAOSNormalProposalRoutes and intent.owner is self)
+            elif operation == "ib.date.requests":
+                from .haos_ib_anchor import HAOSFictionalIBRoutes
+                p.require(type(intent) is HAOSFictionalIBRoutes and intent.owner is self)
+            else:
+                p.require(type(intent) in (PairedBetaIntentAdmission,ReviewedHAOSIntentAdmission))
             try:
                 result = intent.execute(req)
                 with self._b11._transaction(None, origin, token):

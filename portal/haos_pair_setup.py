@@ -30,7 +30,10 @@ SETUP_PORT = 9246
 
 
 def _version_host():
-    return "ltm-beta-version.test" if isolated_owned_login_image() else "betaversion.localterritorymanager.com"
+    from .beta_data_version import LOCAL_TEST_WITNESS
+    from .haos_deployment import local_beta_store_identity
+
+    return LOCAL_TEST_WITNESS if isolated_owned_login_image() or local_beta_store_identity() else "betaversion.localterritorymanager.com"
 DESKTOP = Path("/data/ltm-deployment")
 PORTAL = Path("/config/ltm-deployment")
 
@@ -190,13 +193,40 @@ def _prepare_card_marker_option(root, config, options):
         print("Kortversionens lokale nøgle er klargjort. Kortlagerets versioner skal stadig verificeres.", flush=True)
 
 
+def _prepare_directory_marker_option(root, config, options):
+    """Store one separate directory credential, without provisioning or enabling a route."""
+    token = options.get("directory_version_token")
+    if not token:
+        return
+    try:
+        require(not isolated_owned_login_image() and config.data_version_origin == "https://" + _version_host())
+        account = BetaDataVersion.from_haos_file(root, role=config.role)
+        cards = BetaDataVersion.from_haos_file(root, role=config.role, channel="cards")
+        directory = BetaDataVersion(config.data_version_origin, config.role, token, channel="directory")
+        require(account is not None and cards is not None
+                and account.origin == cards.origin == directory.origin
+                and len({account._token,cards._token,directory._token}) == 3)
+        existing = BetaDataVersion.from_haos_file(root, role=config.role, channel="directory")
+        if existing is None:
+            _save(root / "beta-directory-data-version.json", json.dumps({
+                "role":config.role, "origin":directory.origin, "token":token,
+            }).encode())
+        else:
+            require(existing == directory)
+    except (OSError, ValueError, TypeError):
+        print("Gruppeversion er ikke klargjort: kontrollér den separate beta-nøgle.", flush=True)
+    else:
+        print("Gruppeversionens lokale nøgle er klargjort; ingen gruppefunktion er aktiveret.", flush=True)
+
+
 def _provision_once(config, setup_key, desktop, portal):
     """First pairing only. No overwrite, recovery, release or retry."""
     from http.client import HTTPSConnection
     require(config.role == "desktop" and config.data_version_origin == "https://" + _version_host()
             and _TOKEN.fullmatch(setup_key) and all(_pointer(p) and p["revision"] == 1 for p in (desktop, portal)))
+    from .beta_data_version import marker_tls
     connection = HTTPSConnection(_version_host(), timeout=5,
-                                 context=ssl.create_default_context())
+                                 context=marker_tls(DESKTOP,_version_host()))
     try:
         body = json.dumps({"op":"provision", "pair":{"desktop":desktop, "portal":portal}},
                           separators=(",", ":")).encode()
@@ -323,6 +353,7 @@ def pair_from_options(role, options, *, listening=lambda: None):
                 hashes.SHA256()).hex() == pin(peer))
         _install_marker(root, current, token)
         _prepare_card_marker_option(root, current, options)
+        _prepare_directory_marker_option(root, current, options)
         return "existing"
     folder, own = _identity(root, role)
     print("LTM " + role + " · offentligt fingeraftryk: " + sha256(own).hexdigest(), flush=True)
@@ -349,10 +380,11 @@ def pair_from_options(role, options, *, listening=lambda: None):
             sock.bind((desktop, 0))
             sock.connect((portal, SETUP_PORT))
             _connect(sock, role, folder, own, peer, version, token=token, setup_key=setup_key)
-    if options.get("card_version_token"):
+    if options.get("card_version_token") or options.get("directory_version_token"):
         config = HAOSDeployment.load(root, role=role)
         require(config is not None)
         _prepare_card_marker_option(root, config, options)
+        _prepare_directory_marker_option(root, config, options)
     return "paired"
 
 @contextmanager

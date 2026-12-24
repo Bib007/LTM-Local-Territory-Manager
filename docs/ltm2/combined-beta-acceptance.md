@@ -7,9 +7,9 @@ Prøven skal ikke gentage tidligere loginforsøg eller ændre 1.16 Stable.
 
 | Del | Verificeret | Mangler på den samlede kandidat |
 | --- | --- | --- |
-| Eksisterende Betaportal | 0.1.4 er tilgængelig på samme HAOS-app-repository. Testlogin og genlogin er tidligere bekræftet af ejeren på den separate beta-origin. I [pakkeskifteprøven](https://github.com/Bib007/LTM-Local-Territory-Manager/pull/459) bevarede 0.1.4 sin registrering og det fiktive testkort efter udskiftning af appfilerne. | Den kørende version skal aflæses ved prøven. Automatiseret pakkeskift er ikke Supervisor-opdatering. 0.1.4 har TEST-001 og S-12-forside, ikke parret aflevering, S-12-bagside eller IB. |
-| Desktop/server | Papirudlån, mappe og genstart er afprøvet i den fiktive Store. [Efterkontrollen](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/50946026405) viste, at et reserveret kort ikke kan genbruges som papir, mens et almindeligt papirkort stadig virker. | Versionsløftet på det eksisterende Desktop Beta-spor og genstart/rollback på den faktiske Supervisor. Se [Isoleret opgraderingsprøve](private-haos-beta1-supervisor-check.md). Stable skal ikke flyttes, opdateres eller bruges til testen. |
-| Bindeled mellem apps | I [isoleret Supervisor](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51428754263) parrede de installerede prøveapps og bevarede parring, fiktiv invitation og virtuel adgangsnøgle efter genstart. Versionskontrollen prøvede et isoleret lager. | Den normale betaopsætning skal bruge den godkendte, særskilte dataversionstjeneste kun til revisionsnumre og kontrolsummer. Kort, personer, IB og adgangsnøgler bliver i HAOS. Afprøv det faktiske kortforløb før et punkt markeres bestået. |
+| Portal Beta | In-place-opgraderingen 0.1.4 → 0.1.6 og genstart bestod i [isoleret Supervisor](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51590237883). Det fiktive forhåndsvisningslager blev bevaret. | Prøven godkendte ikke den gamle forhåndsvisningsnøgle til en parret konto. Verificér den normale installerede parring og det parrede startlink. |
+| Desktop Beta | 1.16.0-beta.10 → 2.0.0-beta.1 bestod i [isoleret Supervisor](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51579666033) med samme fiktive profil, adgangskode, genstart og separat backup/gendannelse. | Brug ikke Stable som prøve. Verificér på den samlede kandidat, at samme profil forbliver urørt af den separate kortjournal. |
+| Parret login og kort | Normalt parret testlogin med samme fiktive adgangsnøgle og privat HTTPS bestod i [komponentprøven](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51593625482). | Kør den samlede rejse på de to normalt installerede apps. Witness må kun modtage revisionsnumre og kontrolsummer. En komponentprøve erstatter ikke den installerede kortrejse. |
 | Mobil og adgang | Chromium/WebKit og afgrænsede fysiske loginprøver dækker forskellige ting. | Den samlede kandidat på iPhone/Safari, Android/Chrome og PC. Beskyttet IB og S-12-bagside kræver fortsat godkendt vej. |
 
 ## Klargøring før den fysiske prøve
@@ -34,10 +34,11 @@ Prøven skal ikke gentage tidligere loginforsøg eller ændre 1.16 Stable.
 - Før Desktop Beta opdateres, verificér en selvstændig Beta-kopi og en
   afprøvet tilbagevej. En Supervisor-backup er ikke nok for Beta 10's
   ekskluderede data. Ingen kopiering mellem Beta og Stable.
-- Genbrug en allerede registreret beta-adgangsnøgle til samme konto.
-  Kun en ny konto skal bruge den personlige invitation ved første login.
-  Hvis en normal opdatering beder om en ny nøgle til samme konto, notér
-  det som afvigelse frem for at nulstille kontoen.
+- Genbrug den eksisterende **parrede** adgangsnøgle og det samme startlink
+  til samme konto. En nøgle fra den gamle, særskilte forhåndsvisning er
+  ikke en parret konto og flyttes ikke automatisk. Hvis den normale
+  opdatering beder om en ny nøgle til en allerede parret konto, notér det
+  som afvigelse frem for at nulstille kontoen.
 
 ## Prøven, når den samlede kandidat er klar
 

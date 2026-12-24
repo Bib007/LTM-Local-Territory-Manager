@@ -49,6 +49,38 @@ class HAOSAccountRuntime:
                 and result.enabled is True and result.invitation is None and self.pointer() == before)
         return result
 
+    def normal_directory_subject(self, account_id, *, deadline, publisher_ib=False):
+        """One short current group-staff decision, not a browser session."""
+        from .access_policy import GROUP_ROLES, uuid
+        from .account_administration import AccountAdministration
+        from .haos_deployment import isolated_owned_login_image
+        from .haos_peer_transport import VerifiedDesktopScope
+        from .haos_version_gate import VersionPointer
+
+        require(not self._closed and not isolated_owned_login_image() and not self._login._fictional_session
+                and self._scope_broker is not None and uuid(account_id) == account_id and monotonic() < deadline)
+        before = self.pointer()
+        require(type(before) is VersionPointer and before.role == "portal")
+        result = self._scope_broker.request(account_id,timeout=min(3,deadline-monotonic()),portal_pointer=before)
+        require(type(publisher_ib) is bool and type(result) is VerifiedDesktopScope and result.account_id == account_id
+                and result.enabled is True and result.invitation is None
+                and result.role in ({"publisher"} if publisher_ib else GROUP_ROLES))
+
+        def observed():
+            require(not self._login._db.in_transaction)
+            return _pointer(self._login._db),AccountAdministration(self._login._db).state(account_id)
+
+        def current():
+            require(monotonic() < deadline)
+            version,state = self._invoke(observed)
+            require(version == before and state is not None and state.enabled is True and state.local_deny is False
+                    and (state.account_id,state.publisher_id,state.group_id,state.revision,state.role)
+                        == (result.account_id,result.publisher_id,result.group_id,result.revision,result.role))
+            return result
+
+        current()
+        return current
+
     def exchange(self, origin, token, body, *, peer=None):
         try:
             return self._invoke(self._login.exchange, origin, token, body, peer=peer)
@@ -68,7 +100,8 @@ class HAOSAccountRuntime:
 @contextmanager
 def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decision,
                               freshness_for,on_committed=None,clock=None,scope_broker=None,fictional_session=False,
-                              issuance_scope_only=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None):
+                              issuance_scope_only=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None,
+                              open_directory=None, reviewed_ib_providers=None, directory_statistics=False):
     """Keep TEMP sessions and durable account writes on the same owned connection.
 
     Missing authority is not replaced with the enrollment message, the TLS
@@ -83,9 +116,18 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
                 verify_desktop_decision=verify_desktop_decision,freshness_for=freshness_for,clock=clock,
                 scope_broker=scope_broker,fictional_session=fictional_session,_card_lease=_card_lease,
                 _card_actions=_card_actions,reviewed_read_lease=reviewed_read_lease))
+            require(type(directory_statistics) is bool and (not directory_statistics or open_directory is None))
+            if open_directory is not None:
+                login._bind_directory_views(open_directory=open_directory)
+            elif directory_statistics:
+                login._bind_directory_statistics()
+            if reviewed_ib_providers is not None:
+                require(type(reviewed_ib_providers) is tuple and len(reviewed_ib_providers) == 2)
+                login._bind_reviewed_ib_display(read_current_projection=reviewed_ib_providers[0],
+                                                 read_guarded_ib=reviewed_ib_providers[1])
             receiver = None if on_committed is None else guarded_publisher_receiver(
                 store,gate,freshness_for=freshness_for,on_committed=on_committed,clock=clock,_owned_db=login._db,
-                issuance_scope_only=issuance_scope_only)
+                issuance_scope_only=issuance_scope_only, _allow_fictional_staff=reviewed_read_lease is not None)
             return HAOSAccountRuntime(executor,login,receiver,scope_broker)
 
         runtime = None
@@ -158,6 +200,15 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
     except (OSError,ValueError,TypeError):
         use_cards = False  # A card configuration error must not break account login.
     reviewed_read_lease = HAOSReviewedBrowserLease() if use_cards else None
+    from .beta_data_version import BetaDataVersion
+    try:
+        use_statistics = (use_cards and _normal_sink is not None
+                          and (store.folder.parent/"directory-journal"/"inbox.sqlite3").is_file()
+                          and BetaDataVersion.from_haos_file(store.folder.parent,role="portal",
+                                                            channel="directory") is not None)
+    except (OSError,ValueError,TypeError):
+        use_statistics = False  # A separate directory fault must not interrupt normal sign-in.
+
 
     def unavailable(*_):
         raise PermissionError("The live paired account check is required")
@@ -167,7 +218,8 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
                 verify_desktop_decision=unavailable,freshness_for=unavailable,
                 scope_broker=broker,fictional_session=fictional_session,on_committed=sink,
                 issuance_scope_only=sink is not None,_card_lease=_isolated_card_lease,
-                _card_actions=_isolated_card_actions,reviewed_read_lease=reviewed_read_lease) as runtime:
+                _card_actions=_isolated_card_actions,reviewed_read_lease=reviewed_read_lease,
+                directory_statistics=use_statistics) as runtime:
             yield runtime
     finally:
         broker.close()
