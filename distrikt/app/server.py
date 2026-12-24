@@ -718,7 +718,27 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             payload=error_payload(profile_error(e))
             if str(e)=='Edit snapshot is unavailable':payload['code']='edit_base_unavailable'
             self.send(payload,status=400)
-        except Exception:self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
+        except Exception as error:
+            if (self.path in ('/api/portal/directory-proposal','/api/portal/fictional-ib-review')
+                    and callable(self.server.haos_directory_available)):
+                known_files={'haos_directory_projection.py','haos_directory_transport.py',
+                             'haos_directory_receipts.py','haos_reviewed_card_sender.py',
+                             'haos_peer_transport.py','haos_version_gate.py','ltm2_fictional_pair_marker.py',
+                             'haos_card_delivery_transport.py','storage.py','server.py'}
+                known_errors={'TimeoutError','ConnectionResetError','BrokenPipeError','ConnectionRefusedError',
+                              'OperationalError','ProgrammingError','AttributeError','NameError','RuntimeError',
+                              'FileNotFoundError','OSError','SSLError'}
+                trace=error.__traceback__
+                point='server.py:1'
+                while trace is not None:
+                    filename=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                    if filename in known_files:
+                        point=f'{filename}:{trace.tb_lineno}'
+                    trace=trace.tb_next
+                label=type(error).__name__
+                if label not in known_errors:label='InternalFailure'
+                print(f'LTM-DESKTOP-REVIEW-CHECKPOINT {point} {label}',flush=True)
+            self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
 
 def running(data):
     try:

@@ -529,8 +529,16 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
             raise ValueError("Unexpected normal Desktop browser operation")
         transport.checkpoint = "normal-operator-" + action
         packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
-        raw=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
-                              data=json.dumps(packet).encode(),timeout=60)
+        try:
+            raw=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                                  data=json.dumps(packet).encode(),timeout=60)
+        except subprocess.CalledProcessError:
+            if action in ("proposal-review","ib-review"):
+                result=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
+                allowed=re.compile(rb"(?m)^LTM-DESKTOP-REVIEW-CHECKPOINT [a-z0-9_]+\.py:[1-9][0-9]{0,4} (?:TimeoutError|ConnectionResetError|BrokenPipeError|ConnectionRefusedError|OperationalError|ProgrammingError|AttributeError|NameError|RuntimeError|FileNotFoundError|OSError|SSLError|InternalFailure)$")
+                reports=allowed.findall(result.stdout + b"\n" + result.stderr)
+                if reports:print(reports[-1].decode("ascii"),flush=True)
+            raise
         return json.loads(raw.stdout)
 
     def invitation():
