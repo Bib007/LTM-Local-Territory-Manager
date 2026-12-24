@@ -79,6 +79,8 @@ POST={
  '/api/portal/publisher-preview':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/publisher-confirm':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/publisher-access':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/fixture-owned-card-scope':('settings.manage','users.manage','roles.manage',
+                                      'publishers.view','cards.view','loans.view','loans.issue'),
  '/api/portal/fixture-proposal-decision':('settings.manage','users.manage','roles.manage'),
  '/api/open-data':('settings.manage',), '/api/shutdown':('settings.manage',),
 }

@@ -52,6 +52,31 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         with post("/api/login", {"name":"TEST Admin", "password":"TEST-Password-12345"}) as response:
             headers["Cookie"] = response.headers["Set-Cookie"].split(";",1)[0]
         headers["X-Distrikt-Token"] = server.profiles.csrf(headers["Cookie"].split("=",1)[1])
+
+        # Profile admission must reach the CI-only handler, not expose the
+        # operation on an ordinary Desktop or bypass the caller's CSRF/rights.
+        scope_route = "/api/portal/fixture-owned-card-scope"
+        with self.assertRaises(HTTPError) as ordinary:
+            post(scope_route, {"publisher_id":selected})
+        self.assertEqual(ordinary.exception.code, 404)
+        def local_scope(token, data):
+            self.assertEqual(token, headers["Cookie"].split("=",1)[1])
+            self.assertEqual(data, {"publisher_id":selected})
+            return {"scope":"fictitious test fixture"}
+        server.isolated_owned_card_scope = local_scope
+        with post(scope_route, {"publisher_id":selected}) as response:
+            self.assertEqual(json.load(response), {"scope":"fictitious test fixture"})
+        csrf = headers.pop("X-Distrikt-Token")
+        with self.assertRaises(HTTPError) as denied_scope:
+            post(scope_route, {"publisher_id":selected})
+        self.assertEqual(denied_scope.exception.code, 403)
+        headers["X-Distrikt-Token"] = csrf
+        del server.isolated_owned_card_scope
+        from profile_policy import route as check_rights
+        with self.assertRaises(PermissionError):
+            check_rights({"settings.manage","users.manage","roles.manage","publishers.view"},
+                         scope_route,post=True)
+
         for action, data in (("portal.setup.enable", {}), ("portal.setup.address", {"origin":BETA_ORIGIN})):
             with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
                 snapshot = json.load(response)["profile"]["snapshot"]
