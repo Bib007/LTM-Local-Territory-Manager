@@ -55,7 +55,28 @@ class NormalInstalledTransport(InstalledOwnedPair):
         if not re.fullmatch(r"[a-f0-9]{40}", expected_revision):
             raise ValueError("An exact candidate revision is required")
         self.expected_revision = expected_revision
+        self.checkpoint = 'verify-installed-apps'
         super().__init__(outer)
+
+    def await_result(self, role, program, *args, seconds=50):
+        # Report only fixed phase names and whitelisted Python error classes.
+        # Do not emit command stdout or raw stderr: either can contain CI credentials.
+        from time import monotonic, sleep
+
+        until = monotonic() + seconds
+        last_kind = "NoProbeResult"
+        while monotonic() < until:
+            reply = self.command(role, "python3", "-c", program, *args, check=False)
+            if not reply.returncode:
+                return reply.stdout.decode().strip()
+            kinds = re.findall(
+                rb"(?m)^(ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|"
+                rb"AssertionError|ValueError|OSError|RuntimeError)(?::|$)", reply.stderr,
+            )
+            last_kind = kinds[-1].decode("ascii") if kinds else "NonzeroProbe"
+            sleep(.5)
+        print(f"Normal installed check checkpoint: {self.checkpoint}, {role}, {last_kind}.", flush=True)
+        raise TimeoutError("The installed normal application did not reach its expected checkpoint")
 
     def verify_installed(self):
         for role, version in _VERSIONS.items():
@@ -125,6 +146,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self.verify_installed()
         for role in (DESK, PORT):
             self._save_setup_input(role,"marker-ca.pem",ca)
+        self.checkpoint = 'read-local-pairing-identity'
         pins = {role:self.await_result(role,PINS,ROOTS[role]) for role in (DESK,PORT)}
         if len(set(pins.values())) != 2 or not all(re.fullmatch(r"[a-f0-9]{64}",v) for v in pins.values()):
             raise ValueError("Normal installed peers must have different public fingerprints")
@@ -140,19 +162,25 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
                        password="ci-fictional-beta10-only", private_pc_browser=False, drift_status=False)
         self.options(PORT,portal)
         self.restart(PORT)
+        self.checkpoint = 'portal-pairing-listener'
         self.await_result(PORT,SETUP_READY,seconds=25)
         self.options(DESK,dict(desktop,version_setup_key=account_tokens["provisioner"]))
         self.restart(DESK)
+        self.checkpoint = 'normal-account-pair'
         initial = self.paired_credential()
+        self.checkpoint = 'independent-account-marker'
         self.await_result(DESK,VERSION_READY)
         self.options(DESK,desktop)
+        self.checkpoint = 'desktop-http-after-pairing'
         self.await_result(DESK,DESKTOP_HTTP_READY,seconds=25)
+        self.checkpoint = 'normal-card-pair-or-origin'
         self._prepare_v2_cards()
         self._provision_private_witness("cards",card_tokens["provisioner"])
         for role in (DESK,PORT):
             self.command(role,"python3","-m","portal.haos_setup","prepare-directory-journal",
                          "--role",role,"--fictional-beta-only")
         self._provision_private_witness("directory",directory_tokens["provisioner"])
+        self.checkpoint = 'normal-origin-after-directory-witness'
         self.restart(PORT)
         self.runtime()
         if self.paired_credential() != initial:
@@ -233,6 +261,7 @@ finally:
             self.restart(DESK)
 
     def browser_bridge(self):
+        self.checkpoint = 'normal-browser-origin'
         self._browser_runtime = self._checked_origin()
 
         def request(method, path, headers, body):
@@ -241,6 +270,7 @@ finally:
         return request
 
     def restart_pair(self):
+        self.checkpoint = 'paired-restart'
         self.restart(PORT)
         self.restart(DESK)
         self._browser_runtime = self._checked_origin()
