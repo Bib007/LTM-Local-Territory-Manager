@@ -4,6 +4,11 @@ on:
     branches: [develop]
     paths: ['distrikt/**', 'scripts/**', 'homeassistant/**', '.github/workflows/ha-status.yml', 'docs/BETA*.md', '.github/workflows/windows-installer.yml', '.github/workflows/beta.yml']
   workflow_dispatch:
+    inputs:
+      ltm2_candidate_sha:
+        description: 'Exact integrated develop-2.0.0 commit (HAOS preparation only)'
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -13,6 +18,7 @@ jobs:
   security:
     uses: ./.github/workflows/security.yml
   ha-status-blueprint:
+    if: github.ref == 'refs/heads/develop'
     uses: ./.github/workflows/ha-status.yml
   checks:
     if: github.ref == 'refs/heads/develop'
@@ -184,3 +190,62 @@ jobs:
           if ! gh release view "v$BETA_VERSION" >/dev/null 2>&1; then
             gh release create "v$BETA_VERSION" "dist/LTM-HA-v$BETA_VERSION.zip" "dist/LTM-HA-v$BETA_VERSION.zip.sha256" "dist/LTM-v$BETA_VERSION.zip" "dist/LTM-v$BETA_VERSION.zip.sha256" "direct/$installer" "direct/$installer.sha256" --target "$GITHUB_SHA" --prerelease --latest=false --title "LTM $BETA_VERSION · HA-beta" --notes-file docs/BETA-NOTES.md
           fi
+
+  ltm2-haos-candidate:
+    # Explicit manual preparation only; never publish either channel.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop-2.0.0'
+    needs: [security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact integrated candidate
+        env:
+          EXPECTED_SHA: ${{ inputs.ltm2_candidate_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
+          test -f scripts/stage_private_haos_beta10_upgrade.py
+          test -f scripts/stage_haos_device_preview.py
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Stage existing HAOS app identities from the same commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git fetch --no-tags origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          bundle="$RUNNER_TEMP/ltm2-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          out="$RUNNER_TEMP/ltm2-haos-preparation"
+          mkdir "$out"
+          python -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --commit "$GITHUB_SHA" --output "$out/desktop"
+          portal_stage="$(python -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection --bundle "$bundle" --expected-revision "$GITHUB_SHA" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
+          cp -a "$(dirname "$portal_stage")" "$out/portal"
+          # Both builders are rehearsal-only. Never promote these outputs.
+          jq -e --arg sha "$GITHUB_SHA" '.source_revision == $sha and .slug == "distrikt_beta" and .version == "2.0.0-beta.1" and .fictional_only == true and .publishable == false' "$out/desktop/offline-stage.json"
+          jq -e --arg sha "$GITHUB_SHA" '.source_revision == $sha and .app_slug == "ltm_portal_fixture_preview" and .version == "0.1.6" and .fictional_only == true and .publishable == false' "$out/portal/ltm_portal_fixture_preview/stage.json"
+          tar -C "$out" -czf "$RUNNER_TEMP/LTM-Desktop-2.0.0-beta.1-HAOS-preparation.tar.gz" desktop
+          tar -C "$out" -czf "$RUNNER_TEMP/LTM-Portal-0.1.6-HAOS-preparation.tar.gz" portal
+          (cd "$RUNNER_TEMP" && sha256sum LTM-Desktop-2.0.0-beta.1-HAOS-preparation.tar.gz LTM-Portal-0.1.6-HAOS-preparation.tar.gz > HAOS-preparation-SHA256.txt)
+          printf '## HAOS preparation only\nSource: %s\nBoth existing identities staged; neither package is publishable. No installed-app acceptance or release is claimed.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ltm2-haos-preparation-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/LTM-Desktop-2.0.0-beta.1-HAOS-preparation.tar.gz
+            ${{ runner.temp }}/LTM-Portal-0.1.6-HAOS-preparation.tar.gz
+            ${{ runner.temp }}/HAOS-preparation-SHA256.txt
+          if-no-files-found: error
+          retention-days: 7

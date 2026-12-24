@@ -1,18 +1,13 @@
 # LTM
 
-- Brug `develop` til udvikling og Beta. `main` er Stable, og `beta` genereres af Beta-udgivelsen.
-- Test med midlertidige mapper og fiktive data. Åbn aldrig en rigtig brugers data til test.
-- Udgiv fra den kontrollerede commit. Genbrug ikke eksisterende udgivelsesfiler. Bevar separate Stable- og Beta-installationer, login og data.
-- Udgivelse af den separate Mac-server kræver dens egen fysiske prøve på Apple Silicon med LAN/VPN og genstart.
-
-The owner authorized the consolidated 1.12.19 Stable and matching 1.12.19-beta.1 release on 8 November 2026 and confirmed physical Mac/Windows installation and data preservation. Keep Stable/Beta folders, login cookies and native installer identities separate.
-
-Keep generated release assets immutable. Publish from the exact checked commit only after its required checks pass. Mac-server remains gated on its separate physical Apple Silicon LAN/VPN/restart test; desktop approval does not satisfy that test.
-
-Every Beta/Stable release MUST follow [docs/VERSIONERING.md](docs/VERSIONERING.md). Beta X.Y.Z-beta.N and Stable X.Y.Z share a base; publishing requires the automated policy check in scripts/version_policy.py, a unique immutable tag and verification against the latest Stable/Beta. Do not bypass the gate or publish an untested Stable hotfix directly; sync main into develop before the next Beta.
-
-Never read or modify a real user's territory data to run tests; use temporary fictional fixtures.
-
+## Release tracks and current priority
+- For 1.x: develop is the regular development/Beta source, main is Stable, and beta is the generated HA Desktop update channel. Preserve the existing release process.
+- For 2.0: develop-2.0.0 is the integration branch. Do not merge 2.0 into develop or main just to trigger an old release workflow. The first target is one installable, private, fictional-only HAOS Beta 1 for the existing Desktop Beta and Betaportal installations.
+- On 2.0 tasks, [Beta 1 scope and release procedure](docs/ltm2/BETA1-SCOPE.md) is the current owner-approved priority. Older prompts/plans that forbid even preparing an installable beta or require all backlog work before Beta 1 are superseded for this scope. Publication and changing an actual HAOS installation still require explicit owner approval.
+- Fix a failing product path before adding another isolated test. Work in one integration stream, currently the existing candidate PR, not unrelated parallel feature PRs. Every next change must unblock a required Beta 1 journey, packaging/update, or a concrete data/access defect; park all other work. Do not turn a progress note into a new PR.
+- Distinguish implemented, integrated, verified and released. A skipped check is not evidence; a fixture or source archive is not an installable release. Close/move completed Drive rows only on their actual acceptance evidence, and keep the remaining Beta 1 blockers separate from the later backlog.
+- Test only with fictional data, temporary storage and separate Beta identities. Never read or modify real territory data for testing. Preserve authentication, separation, anti-rollback and data integrity. Do not relax access rules to force a release.
+- Keep package/tag versions immutable, require the checked commit and [version policy](docs/VERSIONERING.md). Keep Stable/Beta installations, login and data separate. Never publish without required checks or the approved release path. HAOS 2.0 does not require Mac or Windows builds; those tracks retain their own required checks, including the physical Mac-server LAN/VPN/restart check.
 
 # Focused work and limited AI allowance
 
