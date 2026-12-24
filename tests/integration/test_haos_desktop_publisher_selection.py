@@ -77,6 +77,45 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             check_rights({"settings.manage","users.manage","roles.manage","publishers.view"},
                          scope_route,post=True)
 
+        # Registering the route never enables a paired operation on ordinary Desktop.
+        for endpoint, handler, extra_rights in (
+            ("directory-publish", "haos_directory_publish", set()),
+            ("directory-proposal", "haos_directory_review", set()),
+            ("fictional-ib-review", "haos_fictional_ib_review", {"ib.view", "ib.edit"}),
+        ):
+            with self.subTest(paired_route=endpoint):
+                path = "/api/portal/" + endpoint
+                body = {"publisher_id": selected}
+                if endpoint == "directory-publish":
+                    body["kind"] = "congregation.statistics.project"
+                with self.assertRaises(HTTPError) as ordinary:
+                    post(path, body)
+                self.assertEqual(ordinary.exception.code, 403)
+
+                rights = {"settings.manage", "users.manage", "roles.manage", "publishers.view"} | extra_rights
+                check_rights(rights, path, post=True)
+                for right in rights:
+                    with self.assertRaises(PermissionError):
+                        check_rights(rights - {right}, path, post=True)
+                with self.assertRaises(PermissionError):
+                    check_rights(rights, path, post=False)
+
+                def checked_handler(token, payload):
+                    self.assertEqual(token, headers["Cookie"].split("=", 1)[1])
+                    self.assertEqual(payload, body)
+                    return {"routed": True}
+
+                with patch.object(server, handler, checked_handler):
+                    with post(path, body) as response:
+                        self.assertEqual(json.load(response), {"routed": True})
+                    csrf = headers.pop("X-Distrikt-Token")
+                    try:
+                        with self.assertRaises(HTTPError) as refused:
+                            post(path, body)
+                        self.assertEqual(refused.exception.code, 403)
+                    finally:
+                        headers["X-Distrikt-Token"] = csrf
+
         for action, data in (("portal.setup.enable", {}), ("portal.setup.address", {"origin":BETA_ORIGIN})):
             with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
                 snapshot = json.load(response)["profile"]["snapshot"]

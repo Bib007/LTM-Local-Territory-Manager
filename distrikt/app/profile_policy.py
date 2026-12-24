@@ -83,6 +83,12 @@ POST={
                              'publishers.view','cards.view','loans.view','loans.issue'),
  '/api/portal/card-issue':('settings.manage','users.manage','roles.manage',
                            'publishers.view','cards.view','loans.view','loans.issue'),
+ # First authenticate the local operator; the paired handlers then recheck
+ # the chosen publisher, current access and the exact operation independently.
+ '/api/portal/directory-publish':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/directory-proposal':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/fictional-ib-review':('settings.manage','users.manage','roles.manage','publishers.view',
+                                  'ib.view','ib.edit'),
  '/api/portal/fixture-owned-card-scope':('settings.manage','users.manage','roles.manage',
                                       'publishers.view','cards.view','loans.view','loans.issue'),
  '/api/portal/fixture-proposal-decision':('settings.manage','users.manage','roles.manage'),
