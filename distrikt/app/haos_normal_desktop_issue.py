@@ -76,6 +76,12 @@ def _snapshot(store, card_id):
                   "in_folder":False,"archived":False,"planned":False}
 
 
+
+def _fictional_source(store, deployment):
+    return (store.root == deployment.parent/"ltm-2.0-beta-fictional"/"workspace"
+            or (getattr(store,"_haos_approved_existing_profile",False) is True
+                and store.root == deployment.parent/"distrikt-beta"))
+
 def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
                                   expected, paper_removed, gate, portal_pointer, deadline):
     """Fence original paper record, then stage the same minimized card.
@@ -87,7 +93,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
     from haos_publisher_approvals import DesktopPublisherApprovals
     from portal.haos_pair_setup import DESKTOP
 
-    require(store.root == DESKTOP.parent/"ltm-2.0-beta-fictional"/"workspace"
+    require(_fictional_source(store,DESKTOP)
             and store._desktop_outbox is None and card_store.root == DESKTOP/"card-journal"/"workspace"
             and getattr(card_store,"_haos_card_exchange",None) is not None
             and type(journal) is DesktopPublisherApprovals and journal.root == DESKTOP
@@ -164,7 +170,7 @@ def bind_fictional_card_issue(server, deployment_root):
     from portal.haos_version_gate import HAOSVersionGate, VersionPointer
 
     store,accounts = server.store,server.accounts
-    if isolated_owned_login_image() or store.root != deployment_root.parent/"ltm-2.0-beta-fictional"/"workspace":
+    if isolated_owned_login_image() or not _fictional_source(store,deployment_root):
         return
     # Keep a confirmed card off paper even when the ordinary profile is
     # restored or the Portal configuration is temporarily unavailable.

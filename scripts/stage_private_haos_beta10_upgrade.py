@@ -29,7 +29,10 @@ def git(*args):
     return subprocess.check_output(("git", *args), cwd=ROOT, timeout=40)
 
 
-def stage(commit, output, *, paired_connection=False, supervisor_offline=False, ci_restart=None, fresh_fictional_profile=False, ci_owned_login=False, ci_owned_cards=False):
+def stage(commit, output, *, paired_connection=False, supervisor_offline=False, ci_restart=None, fresh_fictional_profile=False, ci_owned_login=False, ci_owned_cards=False, paired_existing_profile=False):
+    if paired_existing_profile and (not paired_connection or fresh_fictional_profile or supervisor_offline
+                                    or ci_restart is not None or ci_owned_login or ci_owned_cards):
+        raise ValueError("The normal same-app upgrade uses neither a fresh profile nor a CI variant")
     if fresh_fictional_profile and (not paired_connection or supervisor_offline or ci_restart is not None):
         raise ValueError("The fresh fictional profile is a separate private PC beta package")
     if ci_owned_cards and not ci_owned_login:
@@ -110,6 +113,8 @@ def stage(commit, output, *, paired_connection=False, supervisor_offline=False, 
                 (app / file).write_bytes(git("show", f"{commit}:tests/integration/{file}"))
         if fresh_fictional_profile:
             (app / "fresh-fictional-profile").write_text("2.0 beta: fictional data only\n", encoding="ascii")
+        if paired_existing_profile:
+            (app / "paired-existing-fictional-profile").write_text("Approved same-app fictional upgrade only\n",encoding="ascii")
         if ci_owned_login:
             (app / "ci-owned-login").write_bytes(b"isolated owned login only\n")
         if ci_owned_cards:
@@ -141,6 +146,7 @@ ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
 """ if paired_connection else "") + (
             "COPY supervisor-loopback-only ./supervisor-loopback-only\n" if supervisor_offline else "") + (
             "COPY ci-restart.json haos_cold_restart_proof.py ci-local-peer " + " ".join(CI_FIXTURE_FILES) + " ./\n" if ci_restart is not None else "") + ("COPY fresh-fictional-profile ./fresh-fictional-profile\nUSER 0:0\n" if fresh_fictional_profile
+       else "COPY paired-existing-fictional-profile ./paired-existing-fictional-profile\nUSER 0:0\n" if paired_existing_profile
        else "USER 10002:10002\n") + ("COPY ci-owned-login ./ci-owned-login\n" if ci_owned_login else "") + ("COPY ci-owned-cards ./ci-owned-cards\n" if ci_owned_cards else "") + """CMD ["/opt/distrikt/run.sh"]
 """)
         dockerfile = app / "Dockerfile"
@@ -149,14 +155,16 @@ ENV PYTHONPATH=/opt/distrikt:/opt/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
             "# Offline LTM Beta 10 update rehearsal only\n\n"
             "Not an Add-on Store repository to add or publish. No real upgrade, public ports, or automatic start.\n"
             + ("Starts a clean fictional profile and leaves the Beta 10 profile closed.\n"
-               if fresh_fictional_profile else "An independently prepared one-shot fictional upgrade receipt is mandatory.\n")
+               if fresh_fictional_profile else "The normal paired runtime reopens the existing approved fictional Beta profile.\n"
+               if paired_existing_profile else "An independently prepared one-shot fictional upgrade receipt is mandatory.\n")
         )
         manifest = {"fictional_only": True, "publishable": False, "source_revision": commit,
                     "legacy_revision": FROZEN, "data_path": "/data/ltm-2.0-beta-fictional/workspace"
                     if fresh_fictional_profile else "/data/distrikt-beta",
                     "slug": "distrikt_beta", "version": VERSION,
                     **({"isolated_owned_login": True} if ci_owned_login else {}),
-                    **({"paired_probe_only": True, "paired_writes_default": False} if paired_connection else {}),
+                    **({"paired_probe_only": not paired_existing_profile, "paired_writes_default": False} if paired_connection else {}),
+                    **({"paired_existing_fictional_profile":True,"uses_beta10_data":True} if paired_existing_profile else {}),
                     **({"supervisor_loopback_only": True} if supervisor_offline else {}),
                     **({"fresh_fictional_profile": True, "uses_beta10_data": False} if fresh_fictional_profile else {}),
                     "files": {p.relative_to(output).as_posix(): sha256(p.read_bytes()).hexdigest()
@@ -179,10 +187,11 @@ if __name__ == "__main__":
                      help="Immutable loopback-only Desktop listener, for isolated Supervisor CI")
     cli.add_argument("--ci-restart", nargs=2, metavar=("RUN", "PUBLIC_KEY"))
     cli.add_argument("--fresh-fictional-profile", action="store_true")
+    cli.add_argument("--paired-existing-profile", action="store_true")
     cli.add_argument("--ci-owned-login", action="store_true")
     cli.add_argument("--ci-owned-cards", action="store_true")
     opts = cli.parse_args()
     print(stage(opts.commit, opts.output, paired_connection=opts.paired_connection,
                 supervisor_offline=opts.supervisor_offline, ci_restart=opts.ci_restart,
                 fresh_fictional_profile=opts.fresh_fictional_profile, ci_owned_login=opts.ci_owned_login,
-                ci_owned_cards=opts.ci_owned_cards))
+                ci_owned_cards=opts.ci_owned_cards,paired_existing_profile=opts.paired_existing_profile))
