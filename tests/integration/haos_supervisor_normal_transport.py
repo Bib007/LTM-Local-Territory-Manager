@@ -14,27 +14,47 @@ _START = "/config/ltm-deployment/paired-origin"
 _VERSIONS = {DESK: "2.0.0-beta.1", PORT: "0.1.6"}
 from haos_normal_browser_journey import _GET
 _ORIGIN = """
-import os, stat
+import errno, os, re, socket, stat
 from pathlib import Path
 from scripts.ltm2_public_beta_login import SOCKET_NAME
 
 base = Path('/config/ltm-deployment/paired-origin')
 uid = os.getuid()
-def owned(path, kind):
+def owned(path, kind, label):
     item = path.lstat()
-    assert kind(item.st_mode) and item.st_uid == uid and item.st_mode & 0o077 == 0
+    assert kind(item.st_mode) and item.st_uid == uid and item.st_mode & 0o077 == 0, label
 
-owned(base, stat.S_ISDIR)
-paths = [child for child in base.glob('paired-run-*') if (child/SOCKET_NAME).is_socket()]
-assert len(paths) == 1
-path = paths[0]
-owned(path, stat.S_ISDIR)
+owned(base, stat.S_ISDIR, "origin-parent-mode")
+live = []
+for child in base.glob('paired-run-*'):
+    if not re.fullmatch(r'paired-run-[a-zA-Z0-9_]{8}', child.name):
+        continue
+    owned(child, stat.S_ISDIR, "origin-directory-mode")
+    endpoint = child / SOCKET_NAME
+    try:
+        info = endpoint.lstat()
+    except FileNotFoundError:
+        continue
+    assert stat.S_ISSOCK(info.st_mode) and info.st_uid == uid, "origin-socket-identity"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(.75)
+        try:
+            peer.connect(str(endpoint))
+        except OSError as error:
+            # An interrupted teardown can leave its old socket inode in
+            # the volume. It is not a running Portal and is not removed.
+            if error.errno in (errno.ENOENT, errno.ECONNREFUSED):
+                continue
+            raise
+    live.append(child)
+assert len(live) == 1, "origin-live-count"
+path = live[0]
 # The real normal origin creates an immutable TLS identity in its own
 # runtime directory. Never read or copy keys, credentials or profile data.
-owned(path/'origin-ca.pem', stat.S_ISREG)
+owned(path/'origin-ca.pem', stat.S_ISREG, "origin-ca-mode")
 sock = (path/SOCKET_NAME).lstat()
 assert stat.S_ISSOCK(sock.st_mode) and sock.st_uid == uid
-assert not os.path.lexists(path/'portal-device-login.json')
+assert not os.path.lexists(path/'portal-device-login.json'), "origin-fixture-marker"
 print(path)
 """
 _NO_FIXTURE = """
@@ -119,7 +139,9 @@ class NormalInstalledTransport(InstalledOwnedPair):
                 rb"(?m)^(ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|"
                 rb"AssertionError|ValueError|OSError|RuntimeError)(?::|$)", reply.stderr,
             )
-            last_kind = kinds[-1].decode("ascii") if kinds else "NonzeroProbe"
+            stages = re.findall(rb"(?m)^AssertionError: (origin-live-count|origin-socket-identity|origin-parent-mode|origin-directory-mode|origin-ca-mode|origin-fixture-marker)$",reply.stderr)
+            last_kind = (stages[-1].decode("ascii") if stages else
+                         kinds[-1].decode("ascii") if kinds else "NonzeroProbe")
             sleep(.5)
         print(f"Normal installed check checkpoint: {self.checkpoint}, {role}, {last_kind}.", flush=True)
         raise TimeoutError("The installed normal application did not reach its expected checkpoint")
