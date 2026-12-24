@@ -15,17 +15,18 @@ DEPLOYMENT_ROOT = Path("/data/ltm-deployment")
 class HAOSDesktopPeerRegistry(_DesktopPeerRegistry):
     # A fixture registry copied into this directory is not a valid installation.
     application_id = 0x4C544D48
+    peer_directory = "desktop-peer"
 
     def __init__(self):
         self.deployment = self._settings()
-        root = DEPLOYMENT_ROOT / "desktop-peer"
+        root = DEPLOYMENT_ROOT / self.peer_directory
         super().__init__(root, admin_key_file=root / "admin.key")
 
     @classmethod
     def initialize_local_admin(cls):
         """One-time prepare; leave any occupied or partially written slot alone."""
         cls._settings()
-        root = DEPLOYMENT_ROOT / "desktop-peer"
+        root = DEPLOYMENT_ROOT / cls.peer_directory
         root.mkdir(mode=0o700)
         key = root / "admin.key"
         fd = os.open(key, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
@@ -68,4 +69,25 @@ class HAOSDesktopPeerRegistry(_DesktopPeerRegistry):
     def _identity(self, db):
         identity = super()._identity(db)
         require(identity[0] == self.deployment.installation)
+        return identity
+
+class HAOSDesktopCardPeerRegistry(HAOSDesktopPeerRegistry):
+    """Separate live V2 transport authority; the account pair is never adopted."""
+    application_id = 0x4C544D43
+    peer_directory = "desktop-card-peer"
+
+    @staticmethod
+    def _settings():
+        from portal.haos_deployment import isolated_owned_login_image
+
+        require(not isolated_owned_login_image())
+        return HAOSDesktopPeerRegistry._settings()
+
+    def provision(self, binding, *, nonce, deadline, signature):
+        require(type(binding) is LocalBinding and binding.contract_version == "2.0.0")
+        return super().provision(binding,nonce=nonce,deadline=deadline,signature=signature)
+
+    def _identity(self, db):
+        identity = super()._identity(db)
+        require(identity[3] == "2.0.0")
         return identity
