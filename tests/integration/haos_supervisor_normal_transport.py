@@ -551,7 +551,16 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
     for role in (DESK,PORT):
         transport.checkpoint = "normal-statistics-review-input-" + role
         transport._save_setup_input(role,"directory-statistics-review.json",approval)
-    operator("statistics",chosen["staff"])
+    try:
+        operator("statistics",chosen["staff"])
+    except subprocess.CalledProcessError:
+        allowed = re.compile(rb"(?m)^LTM-DIRECTORY-(?:DESKTOP (?:selection|initial-witness|desktop-access|read-journal|commit-projection|publication-ack|deliver-projection)|PORTAL (?:open-request|live-subject|initial-witness|publication-ack|receive-projection))$")
+        for role in (DESK,PORT):
+            result = transport.run("docker","logs","--tail","45",transport.app(role),check=False)
+            reports = allowed.findall(result.stdout + b"\n" + result.stderr)
+            if reports:
+                print(reports[-1].decode("ascii"),flush=True)
+        raise
     from haos_normal_browser_journey import exercise_normal_staff_views
     exercise_normal_staff_views(context,private_response=response,invitation=staff_handoff,
                                 publish_group=lambda:operator("group",chosen["staff"]),

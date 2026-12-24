@@ -185,71 +185,86 @@ def publish_directory_view_from_desktop(store,accounts,token,*,publisher_id,kind
     from time import monotonic
     from haos_publisher_selection import verified_selection
 
-    require(kind in ("group.status.project","congregation.statistics.project")
-            and _fictional_source(store,DESKTOP) and monotonic() < deadline)
-    approvals = DesktopPublisherApprovals(DESKTOP)
-    account_gate = HAOSVersionGate.load(DESKTOP,role="desktop")
-    directory_gate = HAOSVersionGate.load(DESKTOP,role="desktop",channel="directory")
-    # Read the account pointer before holding any unrelated local writer.
-    with probe_lock:
-        portal = read_verified_portal_pointer()
-    require(type(portal) is VersionPointer and portal.role == "portal")
-    rights = frozenset(("reports.view",)) if kind == "congregation.statistics.project" else frozenset()
-    with verified_selection(store,accounts,token,approvals.settings,{"publisher_id":publisher_id},
-                            extra_rights=rights) as selected:
-        require(selected.portal_role in GROUP_ROLES)
-        with approvals._open() as db:
-            row = db.execute("SELECT account_id,group_name FROM people WHERE local_id=?",(publisher_id,)).fetchone()
-            require(row is not None and row[1] == selected.group)
-            account = row[0]
+    phase = "selection"
 
-    def read_access():
-        result = approvals.read_portal_access(store,account_id=account,gate=account_gate,read_portal=lambda:portal,
-                                              deadline=deadline)
-        require(type(result) is PublisherAccess and result.enabled is True and result.role == selected.portal_role)
-        return result
-
-    def exchange(link, *, peers, credential_id, witness_key, deadline):
-        initial = peers.binding(credential_id)
-        binding = Binding(*(getattr(initial,key) for key in Binding.__dataclass_fields__)).checked()
-        local = DESKTOP/"directory-journal"
-
-        def authorize():
-            require(peers.authorize_transport(link,credential_id) == initial and monotonic() < deadline)
-            return binding
-
-        def compare():
-            return negotiate_congregation_directory_marker("desktop",link,authorize=authorize,
-                deadline=deadline,local_pointer=lambda:current_desktop_directory_pointer(
-                    local,binding,authorize=authorize))._pair
-
-        authorize()
-        link.settimeout(deadline-monotonic())
-        link.sendall(_DIRECTORY_PUBLISH)
-        _frame(link,b"S",36,deadline,account.encode("ascii"))
-        before = compare()
-        remote = VersionPointer("portal",**before["portal"])
+    try:
+        require(kind in ("group.status.project","congregation.statistics.project")
+                and _fictional_source(store,DESKTOP) and monotonic() < deadline)
+        approvals = DesktopPublisherApprovals(DESKTOP)
+        account_gate = HAOSVersionGate.load(DESKTOP,role="desktop")
+        directory_gate = HAOSVersionGate.load(DESKTOP,role="desktop",channel="directory")
+        # Read the account pointer before holding any unrelated local writer.
+        with probe_lock:
+            portal = read_verified_portal_pointer()
+        require(type(portal) is VersionPointer and portal.role == "portal")
+        rights = frozenset(("reports.view",)) if kind == "congregation.statistics.project" else frozenset()
         with verified_selection(store,accounts,token,approvals.settings,{"publisher_id":publisher_id},
-                                extra_rights=rights) as current:
-            require(current == selected)
-            journal = DesktopDirectoryReceipts(gate=directory_gate,binding=binding,read_pair=lambda:remote,
-                                              recheck=authorize,deadline=deadline)
-            access = read_access()
-            revision = journal.current_group_revision(access.group_id)
-            disclosure = (lambda payload:approved_fictional_disclosure(DESKTOP,binding,
-                canonical(payload))) if rights else None
-            result = publish_normal_directory_views(store,approvals,journal,kind=kind,read_access=read_access,
-                                                    directory_revision=max(1,revision),verify_disclosure=disclosure)
-        _frame(link,b"W",1,deadline,b"1")
-        after = compare()
-        require(after["portal"] == before["portal"] and after["desktop"]["revision"] == before["desktop"]["revision"]+1
-                and _frame(link,b"A",1,deadline) == b"1" and authorize() == binding)
-        return result
+                                extra_rights=rights) as selected:
+            require(selected.portal_role in GROUP_ROLES)
+            with approvals._open() as db:
+                row = db.execute("SELECT account_id,group_name FROM people WHERE local_id=?",(publisher_id,)).fetchone()
+                require(row is not None and row[1] == selected.group)
+                account = row[0]
 
-    result = _run_pending_exchange(exchange,deadline=deadline)
-    sent = send_committed_directory_view(kind=kind,read_access=read_access,deadline=deadline)
-    require((sent["kind"],sent["revision"]) == (result["kind"],result["revision"]))
-    return {"state":"delivered","kind":sent["kind"],"revision":sent["revision"]}
+        def read_access():
+            result = approvals.read_portal_access(store,account_id=account,gate=account_gate,read_portal=lambda:portal,
+                                                  deadline=deadline)
+            require(type(result) is PublisherAccess and result.enabled is True and result.role == selected.portal_role)
+            return result
+
+        def exchange(link, *, peers, credential_id, witness_key, deadline):
+            nonlocal phase
+            initial = peers.binding(credential_id)
+            binding = Binding(*(getattr(initial,key) for key in Binding.__dataclass_fields__)).checked()
+            local = DESKTOP/"directory-journal"
+
+            def authorize():
+                require(peers.authorize_transport(link,credential_id) == initial and monotonic() < deadline)
+                return binding
+
+            def compare():
+                return negotiate_congregation_directory_marker("desktop",link,authorize=authorize,
+                    deadline=deadline,local_pointer=lambda:current_desktop_directory_pointer(
+                        local,binding,authorize=authorize))._pair
+
+            authorize()
+            link.settimeout(deadline-monotonic())
+            link.sendall(_DIRECTORY_PUBLISH)
+            _frame(link,b"S",36,deadline,account.encode("ascii"))
+            phase = "initial-witness"
+            before = compare()
+            remote = VersionPointer("portal",**before["portal"])
+            with verified_selection(store,accounts,token,approvals.settings,{"publisher_id":publisher_id},
+                                    extra_rights=rights) as current:
+                require(current == selected)
+                journal = DesktopDirectoryReceipts(gate=directory_gate,binding=binding,read_pair=lambda:remote,
+                                                  recheck=authorize,deadline=deadline)
+                phase = "desktop-access"
+                access = read_access()
+                phase = "read-journal"
+                revision = journal.current_group_revision(access.group_id)
+                disclosure = (lambda payload:approved_fictional_disclosure(DESKTOP,binding,
+                    canonical(payload))) if rights else None
+                phase = "commit-projection"
+                result = publish_normal_directory_views(store,approvals,journal,kind=kind,read_access=read_access,
+                                                        directory_revision=max(1,revision),verify_disclosure=disclosure)
+            phase = "publication-ack"
+            _frame(link,b"W",1,deadline,b"1")
+            after = compare()
+            require(after["portal"] == before["portal"] and after["desktop"]["revision"] == before["desktop"]["revision"]+1
+                    and _frame(link,b"A",1,deadline) == b"1" and authorize() == binding)
+            return result
+
+        result = _run_pending_exchange(exchange,deadline=deadline)
+        phase = "deliver-projection"
+        sent = send_committed_directory_view(kind=kind,read_access=read_access,deadline=deadline)
+        require((sent["kind"],sent["revision"]) == (result["kind"],result["revision"]))
+        return {"state":"delivered","kind":sent["kind"],"revision":sent["revision"]}
+
+    except (OSError, ValueError, TypeError, RuntimeError):
+        # Fixed unattended-service checkpoint; never log accounts or payloads.
+        print(f"LTM-DIRECTORY-DESKTOP {phase}",flush=True)
+        raise
 
 
 def bind_normal_directory_publication(server, deployment_root):

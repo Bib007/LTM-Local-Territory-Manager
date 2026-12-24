@@ -129,53 +129,63 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 from .haos_version_gate import HAOSVersionGate, VersionPointer
                 from scripts.ltm2_fictional_pair_marker import negotiate_congregation_directory_marker
 
-                require(server.runtime is not None)
-                gate = HAOSVersionGate.load(PORTAL,role="portal",channel="directory")
-                account = uuid(_frame(link,b"S",36,deadline).decode("ascii"))
-                current_subject = server.runtime.normal_directory_subject(account,deadline=deadline,
-                                                                           publisher_ib=request == _DIRECTORY_IB)
-                if request == _DIRECTORY_IB:
-                    from .haos_card_journal import _negotiate_portal_card_journal
-                    card_marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                phase = "open-request"
+                try:
+                    require(server.runtime is not None)
+                    gate = HAOSVersionGate.load(PORTAL,role="portal",channel="directory")
+                    account = uuid(_frame(link,b"S",36,deadline).decode("ascii"))
+                    phase = "live-subject"
+                    current_subject = server.runtime.normal_directory_subject(account,deadline=deadline,
+                                                                               publisher_ib=request == _DIRECTORY_IB)
+                    if request == _DIRECTORY_IB:
+                        from .haos_card_journal import _negotiate_portal_card_journal
+                        card_marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
 
-                def compare():
-                    return negotiate_congregation_directory_marker(
-                        "portal",link,authorize=authorize,deadline=deadline,
-                        local_pointer=lambda:current_portal_directory_pointer(PORTAL/"directory-journal",
-                                                                              binding,authorize=authorize))._pair
+                    def compare():
+                        return negotiate_congregation_directory_marker(
+                            "portal",link,authorize=authorize,deadline=deadline,
+                            local_pointer=lambda:current_portal_directory_pointer(PORTAL/"directory-journal",
+                                                                                  binding,authorize=authorize))._pair
 
-                if request == _DIRECTORY_PUBLISH:
-                    before = compare()
-                    require(_frame(link,b"W",1,deadline) == b"1")
-                    after = compare()
-                    require(after["portal"] == before["portal"]
-                            and after["desktop"]["revision"] == before["desktop"]["revision"]+1)
-                    current_subject()
-                    authorize()
-                    _frame(link,b"A",1,deadline,b"1")
-                    return
+                    if request == _DIRECTORY_PUBLISH:
+                        phase = "initial-witness"
+                        before = compare()
+                        phase = "publication-ack"
+                        require(_frame(link,b"W",1,deadline) == b"1")
+                        after = compare()
+                        require(after["portal"] == before["portal"]
+                                and after["desktop"]["revision"] == before["desktop"]["revision"]+1)
+                        current_subject()
+                        authorize()
+                        _frame(link,b"A",1,deadline,b"1")
+                        return
 
-                def open_journal(pointer):
-                    require(type(pointer) is VersionPointer and pointer.role == "desktop")
-                    return PortalDirectoryProjectionJournal(gate=gate,binding=binding,read_desktop=lambda:pointer,
-                                                            authorize=authorize,deadline=deadline)
+                    def open_journal(pointer):
+                        require(type(pointer) is VersionPointer and pointer.role == "desktop")
+                        return PortalDirectoryProjectionJournal(gate=gate,binding=binding,read_desktop=lambda:pointer,
+                                                                authorize=authorize,deadline=deadline)
 
-                if request == _DIRECTORY_IB:
-                    from .haos_ib_anchor import verify_active_portal_anchor
+                    if request == _DIRECTORY_IB:
+                        from .haos_ib_anchor import verify_active_portal_anchor
 
-                    def verify_case(anchor):
-                        return verify_active_portal_anchor(anchor,registry=server.registry,binding=binding,
-                            scope=current_subject(),card_marker=card_marker,authorize=authorize)
+                        def verify_case(anchor):
+                            return verify_active_portal_anchor(anchor,registry=server.registry,binding=binding,
+                                scope=current_subject(),card_marker=card_marker,authorize=authorize)
 
-                    portal_ib_poll(link,compare=compare,open_journal=open_journal,read_current_scope=current_subject,
-                                   verify_active_anchor=verify_case,authorize=authorize,deadline=deadline)
-                elif request == _DIRECTORY_PROPOSAL:
-                    portal_proposal_poll(link,compare=compare,open_journal=open_journal,
-                        read_current_scope=current_subject,authorize=authorize,deadline=deadline)
-                else:
-                    receive_directory_publication(link,binding=binding,authorize=authorize,open_journal=open_journal,
-                        compare=compare,read_current_scope=current_subject,deadline=deadline,
-                        verify_disclosure=lambda raw:approved_fictional_disclosure(PORTAL,binding,raw))
+                        portal_ib_poll(link,compare=compare,open_journal=open_journal,read_current_scope=current_subject,
+                                       verify_active_anchor=verify_case,authorize=authorize,deadline=deadline)
+                    elif request == _DIRECTORY_PROPOSAL:
+                        portal_proposal_poll(link,compare=compare,open_journal=open_journal,
+                            read_current_scope=current_subject,authorize=authorize,deadline=deadline)
+                    else:
+                        phase = "receive-projection"
+                        receive_directory_publication(link,binding=binding,authorize=authorize,open_journal=open_journal,
+                            compare=compare,read_current_scope=current_subject,deadline=deadline,
+                            verify_disclosure=lambda raw:approved_fictional_disclosure(PORTAL,binding,raw))
+                except (OSError, ValueError, TypeError, RuntimeError):
+                    # No account, payload, peer address or traceback leaves this worker.
+                    print(f"LTM-DIRECTORY-PORTAL {phase}",flush=True)
+                    raise
                 return
             if request == _BROWSER_READ:
                 from .card_delivery import MAX_SYNC
