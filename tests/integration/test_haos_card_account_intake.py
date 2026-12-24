@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import os
@@ -81,7 +82,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                     initialize_portal_card_baseline(server,tls=tls,registry=normal,binding=binding,
                                                     credential_id=cred,receipt_key=key)
                 _desktop_base(workspace,binding,ds,ps,key)
-                source = desk_root/"local-profile"
+                source = desk_root.parent/"ltm-2.0-beta-fictional"/"workspace"
                 settings = HAOSDeployment.load(desk_root,role="desktop")
                 pointer = VersionPointer("portal",1,"a"*64)
                 gate = HAOSVersionGate(settings,BetaDataVersion(origin,"desktop","v"*43))
@@ -164,7 +165,8 @@ class CardAccountIntakeTests(unittest.TestCase):
 
                     with (patch.object(haos_pair_setup,"DESKTOP",desk_root),
                           patch.object(haos_pair_setup,"PORTAL",portal_root),
-                          patch.object(BetaDataVersion,"__call__",lambda _,packet:marker._send(packet)),
+                          patch.object(BetaDataVersion,"__call__",lambda adapter,packet:
+                                       True if adapter.channel=="account" else marker._send(packet)),
                           ThreadPoolExecutor(max_workers=1) as pool):
                         before = examine()
                         self.assertEqual(before,([],[],[(0,)],[(0,1)]))
@@ -194,6 +196,42 @@ class CardAccountIntakeTests(unittest.TestCase):
                         self.assertEqual(checked,[recipient,recipient])
                         self.assertEqual(len(compares),5)
                         self.assertEqual(examine(), ([(account,publisher,2,1)],[(publisher,group)],[(0,)],[(1,2)]))
+
+                        from haos_card_offer import inspect_card_offer
+                        from haos_normal_desktop_issue import freeze_fictional_desktop_card
+
+                        card = profile.mutate("card.save",{"number":"700","name":"Beta territory"})["id"]
+                        with profile.transaction():
+                            original = profile.require("cards",card)
+                            profile.put("cards",dict(original,geo_polygon=[[9.75,55.55],[9.752,55.55],[9.752,55.553]]))
+                        expected_offer = inspect_card_offer(profile,credentials,journal_writer,operator,
+                                                             card_id=card,publisher_id=person)
+                        status = freeze_fictional_desktop_card(store,profile,credentials,journal_writer,operator,
+                            publisher_id=person,expected=expected_offer,paper_removed=True,gate=gate,
+                            portal_pointer=pointer,deadline=monotonic()+5)
+                        self.assertEqual(status,"awaiting_card_receipt")
+                        self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],4)
+                        self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
+                                         ("reserved",))
+                        with self.assertRaisesRegex(ValueError,"spærret for papir"):
+                            profile.mutate("loan.issue",{"card_id":card,"publisher_id":person,"from_box":True})
+                        self.assertIsNone(profile.active_loan(card))
+                        free = profile.mutate("card.save",{"number":"701","name":"Still on paper"})["id"]
+                        profile.mutate("loan.issue",{"card_id":free,"publisher_id":person,"from_box":True,
+                                                     "date":date.today().isoformat()})
+                        self.assertIsNotNone(profile.active_loan(free))
+                        # A profile snapshot from before handoff lacks the
+                        # marker in its row, but not the independent local fence.
+                        restored = root/"restored-fictional-paper"
+                        from haos_normal_desktop_issue import _paper_fence
+                        with closing(Store(restored)) as earlier:
+                            with earlier.transaction():
+                                preimage = dict(profile.require("cards",card))
+                                preimage.pop("haos_portal_hold")
+                                earlier.put("cards",preimage)
+                            earlier._haos_paper_fence = lambda card_id:_paper_fence(desk_root,card_id)
+                            with self.assertRaisesRegex(ValueError,"spærret for papir"):
+                                earlier.mutate("loan.issue",{"card_id":card,"from_box":True})
 
                     # The exact acknowledged prefix is still held locally after closing.
                     committed = first_receipt["commit_id"]

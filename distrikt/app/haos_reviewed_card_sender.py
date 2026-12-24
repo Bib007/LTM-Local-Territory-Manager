@@ -67,7 +67,7 @@ def _exchange_reviewed_card(store, *, peers, connection, credential_id, authoriz
     return attempt,response,proof,unexpired
 
 
-def send_committed_reviewed_card(connection, *, peers, credential_id, witness_key, deadline):
+def send_committed_reviewed_card(connection, *, peers, credential_id, witness_key, deadline, _prepare=None):
     """Send and durably settle one already frozen first assignment.
 
     This does not select a card or remove it from paper circulation. It refuses
@@ -88,6 +88,10 @@ def send_committed_reviewed_card(connection, *, peers, credential_id, witness_ke
         owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
         require((owned,registry,credential) == (connection,peers,credential_id)
                 and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
+        if _prepare is not None:
+            require(callable(_prepare))
+            _prepare(store)
+            authorize()
         attempt,response,proof,unexpired = _exchange_reviewed_card(store,peers=peers,connection=connection,
             credential_id=credential_id,authorize=authorize,compare_versions=compare,
             witness_key=witness_key,deadline=deadline)

@@ -1,0 +1,226 @@
+"""One fictional Desktop card, moved out of paper before using Portal."""
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+import json
+from time import monotonic
+from uuid import uuid4
+
+from desktop_outbox import require
+from geography import valid_polygon
+from haos_card_offer import CardOfferCandidate, _eligible_card
+
+
+@dataclass(frozen=True)
+class _HeldFictionalCard:
+    card: dict
+    handoff_id: str
+    recheck: object
+
+
+def _persist_paper_fence(root, card_id, handoff_id):
+    """Keep the one-card fence outside the profile that Beta backup restores."""
+    from desktop_outbox import canonical
+    from portal.storage import _private, _safe_ancestors
+    import os
+
+    _safe_ancestors(root)
+    _private(root,directory=True)
+    path = root/"paper-handoff.json"
+    payload = canonical({"card_id":card_id,"handoff_id":handoff_id})
+    fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as target:
+        target.write(payload)
+        target.flush()
+        os.fsync(target.fileno())
+    fd = os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _paper_fence(root, card_id):
+    from desktop_outbox import canonical, checked_uuid
+    from portal.storage import _private, _safe_ancestors
+    import os
+
+    path = root/"paper-handoff.json"
+    _safe_ancestors(root)
+    if not os.path.lexists(path):
+        return False
+    _private(path)
+    with path.open("rb") as source:
+        raw = source.read(1025)
+    require(0 < len(raw) <= 1024)
+    parsed = json.loads(raw)
+    require(type(parsed) is dict and parsed.keys()=={"card_id","handoff_id"} and canonical(parsed)==raw
+            and type(parsed["card_id"]) is str and 0 < len(parsed["card_id"]) <= 64
+            and checked_uuid(parsed["handoff_id"])==parsed["handoff_id"])
+    return parsed["card_id"] == card_id
+
+
+def _snapshot(store, card_id):
+    require(store.db.in_transaction and store._desktop_outbox is None)
+    card = store.require("cards",card_id)
+    _eligible_card(store,card_id)
+    require(card.get("haos_portal_hold") is None)
+    require(store.db.execute("""SELECT 1 FROM ib.records WHERE deleted_at IS NULL
+        AND json_extract(payload,'$.card_id')=? LIMIT 1""",(card_id,)).fetchone() is None)
+    polygon = card.get("geo_polygon")
+    require(type(polygon) is list)
+    if polygon and polygon[0] == polygon[-1]:
+        polygon = polygon[:-1]
+    outline = valid_polygon(polygon,limit=5000)
+    return card, {"id":card_id,"name":card.get("name") or "","number":card["number"],
+                  "geo_polygon":outline,"last_completed":card.get("last_completed") or None,
+                  "in_folder":False,"archived":False,"planned":False}
+
+
+def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
+                                  expected, paper_removed, gate, portal_pointer, deadline):
+    """Fence original paper record, then stage the same minimized card.
+
+    A cross-store interruption leaves the original unavailable to paper;
+    never automatically unlock when the outcome is uncertain.
+    """
+    from desktop_directory import read_delivered_account_scope
+    from haos_publisher_approvals import DesktopPublisherApprovals
+    from portal.haos_pair_setup import DESKTOP
+
+    require(store.root == DESKTOP.parent/"ltm-2.0-beta-fictional"/"workspace"
+            and store._desktop_outbox is None and card_store.root == DESKTOP/"card-journal"/"workspace"
+            and getattr(card_store,"_haos_card_exchange",None) is not None
+            and type(journal) is DesktopPublisherApprovals and journal.root == DESKTOP
+            and type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline)
+    authorize = card_store._haos_card_exchange[3]
+    require(authorize().desktop_id == journal.settings.installation)
+    with journal.checked_live_card_target(store,accounts,token,publisher_id=publisher_id,
+            gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (access,verify):
+        require(expected == CardOfferCandidate(expected.card_id,access.account_id,access.publisher_id,
+                                               access.group_id,store.revision))
+        evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
+            publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True)
+        grant = json.loads(evidence.event)["payload"]
+        expires = datetime.fromisoformat(grant["expires_at"].replace("Z","+00:00"))
+        verify()
+        handoff_id = str(uuid4())
+        with store.transaction():
+            original,reviewed = _snapshot(store,expected.card_id)
+            require(datetime.now(timezone.utc) < expires)
+            store.put("cards",dict(original,haos_portal_hold=handoff_id))
+        _persist_paper_fence(DESKTOP,expected.card_id,handoff_id)
+
+        def recheck():
+            require(monotonic() < deadline and datetime.now(timezone.utc) < expires
+                    and store.require("cards",expected.card_id).get("haos_portal_hold") == handoff_id
+                    and store.active_loan(expected.card_id) is None and _paper_fence(DESKTOP,expected.card_id))
+
+        proof = _HeldFictionalCard(reviewed,handoff_id,recheck)
+        outbox = card_store._desktop_outbox
+        with card_store.transaction():
+            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof)
+            card_store.put("cards",reviewed)
+        card_revision = _eligible_card(card_store,expected.card_id)
+        require(type(card_revision) is int)
+        with card_store.transaction():
+            recheck()
+            reviewed_candidate = replace(expected,workspace_revision=card_store.revision)
+            outbox.stage_reviewed_haos_assignment(card_store,reviewed_candidate,expected_revision=card_revision,
+                paper_removed=True,authorization_revision=grant["auth_revision"])
+        return "awaiting_card_receipt"
+
+
+def issue_one_fictional_card(store, accounts, journal, token, *, publisher_id, expected, paper_removed,
+                             gate, portal_pointer, deadline):
+    """Stage approval, receive its receipt, then fence and send one selected card."""
+    from distrikt.app.haos_card_account_sender import send_committed_first_card_account
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange, send_committed_reviewed_card
+    from haos_card_authorization import stage_normal_first_card_account
+
+    require(type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline)
+    args = dict(publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer)
+
+    def verify_account(link, **wire):
+        return send_committed_first_card_account(link,**wire,_prepare=lambda checked:stage_normal_first_card_account(
+            checked,store,accounts,journal,token,deadline=wire["deadline"],**args))
+
+    def issue(link, **wire):
+        return send_committed_reviewed_card(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
+            checked,store,accounts,journal,token,expected=expected,paper_removed=True,deadline=wire["deadline"],**args))
+
+    _run_pending_exchange(verify_account,deadline=deadline)
+    return _run_pending_exchange(issue,deadline=deadline)
+
+
+def bind_fictional_card_issue(server, deployment_root):
+    """Offer the first Beta handoff only in the distinct fictional profile."""
+    from secrets import token_urlsafe
+    from threading import Lock
+
+    from haos_card_offer import inspect_card_offer
+    from haos_publisher_approvals import DesktopPublisherApprovals
+    from portal.haos_deployment import isolated_owned_login_image
+    from portal.haos_peer_transport import read_verified_portal_pointer
+    from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+
+    store,accounts = server.store,server.accounts
+    if isolated_owned_login_image() or store.root != deployment_root.parent/"ltm-2.0-beta-fictional"/"workspace":
+        return
+    # Keep a confirmed card off paper even when the ordinary profile is
+    # restored or the Portal configuration is temporarily unavailable.
+    store._haos_paper_fence = lambda card_id:_paper_fence(deployment_root,card_id)
+    if (not (deployment_root/"beta-card-data-version.json").is_file()
+            or not (deployment_root/"card-startup-receipt.key").is_file()):
+        return
+    journal = DesktopPublisherApprovals(deployment_root)
+    mutex, active = Lock(), Lock()
+    pending = {}
+
+    def available():
+        import os
+        return not os.path.lexists(deployment_root/"paper-handoff.json")
+
+    def prepare(token, request):
+        require(available() and type(request) is dict and request.keys() == {"card_id","publisher_id"})
+        target = inspect_card_offer(store,accounts,journal,token,card_id=request["card_id"],
+                                    publisher_id=request["publisher_id"])
+        with store.lock:
+            card = store.require("cards",target.card_id)
+            recipient = store.require("publishers",request["publisher_id"])
+            require(target.workspace_revision == store.revision and card.get("haos_portal_hold") is None
+                    and card.get("geo_polygon"))
+        with mutex:
+            time = monotonic()
+            for stale in [key for key,entry in pending.items() if entry[-1] <= time]:
+                pending.pop(stale)
+            require(len(pending) < 16)
+            permit = token_urlsafe(24)
+            pending[permit] = (token,request["publisher_id"],target,time+60)
+        return {"confirmation":permit,"card":str(card["number"]),"publisher":recipient["name"]}
+
+    def send(token, request):
+        require(type(request) is dict and request.keys() == {"confirmation","paper_removed"}
+                and type(request["confirmation"]) is str and request["paper_removed"] is True)
+        with mutex:
+            item = pending.get(request["confirmation"])
+            require(item is not None and item[0] == token and monotonic() < item[-1])
+            pending.pop(request["confirmation"])
+        _,publisher_id,target,_ = item
+        require(active.acquire(blocking=False))
+        try:
+            require(available())
+            gate = HAOSVersionGate.load(deployment_root,role="desktop")
+            pointer = read_verified_portal_pointer()
+            require(type(pointer) is VersionPointer and pointer.role == "portal")
+            result = issue_one_fictional_card(store,accounts,journal,token,publisher_id=publisher_id,
+                expected=target,paper_removed=True,gate=gate,portal_pointer=pointer,deadline=monotonic()+14)
+            require(result["contiguous_sequence"] == 4)
+            return {"status":"received"}
+        except (OSError,ValueError,TypeError,RuntimeError):
+            current = store.get("cards",target.card_id)
+            return {"status":"receipt_unknown" if current and current.get("haos_portal_hold") else "not_sent"}
+        finally:
+            active.release()
+
+    server.haos_card_offer_preview,server.haos_card_offer_issue = prepare,send
+    server.haos_card_offer_available = available

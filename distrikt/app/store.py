@@ -124,6 +124,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             from geography import card_street_rows
             from territory_helper_import import grouped_import_addresses
             for c in self.all('cards'):
+                if c.get('haos_portal_hold') is not None:
+                    continue
                 if c.get('geo_addresses'):
                     rows=card_street_rows(c,self.get('settings','config'))
                     if rows!=c.get('addresses'):
@@ -320,7 +322,18 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         except Exception:
             return False
 
+    def _check_paper_handoff(self, card_id):
+        """Do not edit or issue paper for a card committed to the beta handoff."""
+        if not card_id:
+            return
+        saved = self.get("cards",card_id,deleted=True)
+        witness = getattr(self,"_haos_paper_fence",None)
+        if (saved and saved.get("haos_portal_hold") is not None) or (witness is not None and witness(card_id)):
+            raise ValueError("Kortet er spærret for papirudlån, mens Portal har det.")
+
     def _track_record_write(self,module,ident):
+        if module == "cards":
+            self._check_paper_handoff(ident)
         # Reuse the workflow preimage when available; also support direct
         # Store.transaction() calls where workflow tracking is disabled.
         self.workflow_track(module,ident)
@@ -373,6 +386,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
     def put(self, module, item):
         self._assert_access()
         if module=='loans' and item.get('card_id') and not item.get('returned'):
+            self._check_paper_handoff(item['card_id'])
             card=self.get('cards',item['card_id'])
             if card and card.get('planned'):
                 raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
@@ -829,6 +843,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     issue_data['publisher_id'] = self.require('loans', result['id'])['publisher_id']
                 return {'id': results[0], 'ids': results}
             c = self.require('cards', data['card_id'])
+            self._check_paper_handoff(c['id'])
             if c.get('archived'):raise ValueError('Kortet er arkiveret efter sammenlægning.')
             if c.get('planned'):raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
             if self.active_loan(c['id']):

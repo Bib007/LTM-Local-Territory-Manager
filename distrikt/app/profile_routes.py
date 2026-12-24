@@ -93,6 +93,10 @@ class ProfileRuntime:
                     and setup.get('origin') == 'https://betaportal.localterritorymanager.com'
                     and 'publishers.view' in user['permissions']):
                 setup['can_preview_publisher']=True
+                ready=getattr(self.server,'haos_card_offer_available',None)
+                if callable(ready) and ready() and {
+                        'cards.view','loans.view','loans.issue'} <= set(user['permissions']):
+                    setup['can_issue_beta_card']=True
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe

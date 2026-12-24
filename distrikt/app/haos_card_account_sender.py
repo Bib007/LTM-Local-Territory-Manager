@@ -54,7 +54,7 @@ def _send_sealed_account(store, *, peers, connection, credential_id, authorize, 
     return _accept_committed_ack(attempt,response,proof,recheck=unexpired)
 
 
-def send_committed_first_card_account(connection, *, peers, credential_id, witness_key, deadline):
+def send_committed_first_card_account(connection, *, peers, credential_id, witness_key, deadline, _prepare=None):
     """Run the exact first Account exchange on an existing private HAOS card link.
 
     Does not create an approval, select a recipient, reserve any card or
@@ -75,5 +75,9 @@ def send_committed_first_card_account(connection, *, peers, credential_id, witne
         owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
         require((owned,registry,credential) == (connection,peers,credential_id)
                 and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
+        if _prepare is not None:
+            require(callable(_prepare))
+            _prepare(store)
+            authorize()
         return _send_sealed_account(store,peers=peers,connection=connection,credential_id=credential_id,
             authorize=authorize,compare_versions=compare,witness_key=witness_key,deadline=deadline)

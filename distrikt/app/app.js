@@ -751,6 +751,41 @@ const PortalProbeDisplay={
   else this.timers.set(output,setTimeout(expire,Math.ceil(time)));
  }
 };
+function portalCardIssue(setup,people){
+ if(setup.can_issue_beta_card!==true)return '';
+ const cards=(state.cards||[]).filter(card=>!card.planned&&!card.in_folder&&!card.haos_portal_hold&&!(state.loans||[]).some(loan=>loan.card_id===card.id&&!loan.returned));
+ if(!cards.length)return '';
+ return `<form id="portalCardIssueForm" class="settingsField">
+  <h3>${ui('Udlever ét testkort til Portal')}</h3>
+  <label>${ui('Distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
+   ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
+  <label>${ui('Forkynder til Portal')} <select name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
+   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label>
+  <button type="submit">${ui('Kontrollér valget')}</button>
+  <p class="hint" role="status" data-portal-card-result></p>
+ </form>`;
+}
+document.addEventListener('submit',async event=>{
+ const form=event.target;
+ if(form.id!=='portalCardIssueForm')return;
+ event.preventDefault();
+ const output=form.querySelector('[data-portal-card-result]'),button=form.querySelector('button');
+ if(button.disabled||!form.reportValidity())return;
+ button.disabled=true;
+ try{
+  const card=form.elements.card_id.value, person=form.elements.publisher_id.value;
+  const preview=await(await api('/api/portal/card-preview',{card_id:card,publisher_id:person})).json();
+  if(!form.isConnected||form.elements.card_id.value!==card||form.elements.publisher_id.value!==person)return;
+  if(!window.confirm(preview.card+' · '+preview.publisher+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
+  const result=await(await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
+  if(!form.isConnected)return;
+  output.textContent=I18n.text(({received:'Portal har kvitteret for kortet.',
+   receipt_unknown:'Kvitteringen mangler. Kortet er fortsat spærret for papirudlån.',
+   not_sent:'Kortet blev ikke sendt.'})[result.status]||'Portal kunne ikke bekræfte kortet.');
+  if(result.status!=='not_sent'){form.elements.card_id.disabled=true;return;}
+ }catch(error){if(form.isConnected)output.textContent=error.message;}
+ finally{button.disabled=false;}
+});
 function portalPublisherPreview(setup){
  if(setup.can_preview_publisher!==true)return '';
  const people=(state.publishers||[]).filter(person=>person.group);
@@ -765,7 +800,7 @@ function portalPublisherPreview(setup){
   <button type="button" data-publisher-access="enabled" hidden>${ui('Aktivér Portal-adgang')}</button>
   <button type="button" data-publisher-access="disabled" hidden>${ui('Spær Portal-adgang')}</button>
   <p class="hint" role="status" data-publisher-preview></p>
- </form>`;
+ </form>${portalCardIssue(setup,people)}`;
 }
 function hidePortalPublisherAccess(form){
  for(const button of form.querySelectorAll('[data-publisher-access]')){

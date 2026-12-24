@@ -78,6 +78,9 @@ class Server(ThreadingHTTPServer):
         self.haos_publisher_preview=None
         self.haos_publisher_confirm=None
         self.haos_publisher_access=None
+        self.haos_card_offer_preview=None
+        self.haos_card_offer_issue=None
+        self.haos_card_offer_available=None
         self.fictional_haos_sync=fictional_haos_sync  # Installed only by an explicitly provisioned HAOS beta.
         self.readable=ReadableExport(store)
         self.setup_jobs=SetupJobs(store)
@@ -517,6 +520,13 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_access(self.profile_token(), data))
+            if self.path in ('/api/portal/card-preview','/api/portal/card-issue'):
+                offer = (self.server.haos_card_offer_preview if self.path.endswith('preview')
+                         else self.server.haos_card_offer_issue)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(offer)):
+                    raise PermissionError()
+                return self.send(offer(self.profile_token(),data))
             if self.path=='/api/portal/fixture-owned-card-scope':
                 isolated_scope=getattr(self.server,'isolated_owned_card_scope',None)
                 if isolated_scope is None or self.client_address[0]!='127.0.0.1':

@@ -401,6 +401,9 @@ def launch(volume, *, port=8788, options=None):
             if isolated_owned_login_image():
                 from scripts.ltm2_haos_desktop_sync import bind_owned_card_scope_export
                 bind_owned_card_scope_export(server,deployment_root)
+            else:
+                from haos_normal_desktop_issue import bind_fictional_card_issue
+                bind_fictional_card_issue(server,deployment_root)
 
             def ready_for_scope():
                 with store.lock:

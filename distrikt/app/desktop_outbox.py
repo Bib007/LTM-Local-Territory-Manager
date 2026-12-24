@@ -841,6 +841,32 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
+    def _stage_held_haos_card(self, local_id, handoff_id, proof):
+        from haos_normal_desktop_issue import _HeldFictionalCard
+        from portal.haos_deployment import isolated_owned_login_image
+        from portal.haos_pair_setup import DESKTOP
+
+        ticket = self.active
+        try:
+            require(type(proof) is _HeldFictionalCard and proof.card["id"] == local_id
+                    and proof.handoff_id == checked_uuid(handoff_id)
+                    and self.root == DESKTOP/"card-journal"/"workspace" and not isolated_owned_login_image()
+                    and self._fixture_marker is not None and ticket is not None
+                    and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
+                    and self.db.in_transaction and not ticket.denied and not ticket.changes
+                    and ticket.held_haos_card is ticket.first_card_account is ticket.assignment is ticket.directory
+                        is ticket.delivery is ticket.inbound is None
+                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == 1
+                    and not ticket.ownership
+                    and self.db.execute("SELECT 1 FROM cards.records LIMIT 1").fetchone() is None)
+            proof.recheck()
+            ticket.held_haos_card = proof
+            ticket.ownership[local_id] = "desktop"
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def _stage_first_haos_account(self, account):
         from haos_card_authorization import _InitialCardAccount
         from portal.haos_deployment import isolated_owned_login_image
@@ -1000,6 +1026,7 @@ class _Ticket:
         self.ib_scope = None
         self.directory = None
         self.first_card_account = None
+        self.held_haos_card = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -1141,6 +1168,16 @@ class _Ticket:
             self._append_event(current,"authorization.snapshot",account.payload())
             require(self.db.execute("""INSERT INTO main.d66_directory_admin
                 SELECT event_id,? FROM main.d20_events WHERE sequence=1""",(account.actor,)).rowcount == 1)
+        frozen = self.held_haos_card
+        if frozen is not None:
+            key = ("cards",frozen.card["id"])
+            require(set(changed) == {key} and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is self.ib_decision is self.first_card_account is None)
+            old,new = changed[key]
+            require(old is None and new is not None and new[2:] == [None,None]
+                    and json.loads(new[1]) == frozen.card)
+            self.db.execute("INSERT INTO main.d20_cards VALUES(?,?, 'desktop',1,0,NULL,NULL)",
+                            (frozen.card["id"],frozen.handoff_id))
         # Apply the explicit retain cycle exactly once, independently of
         # whether the serialized loan row itself changed.
         for ident in completed:
@@ -1268,6 +1305,8 @@ class _Ticket:
     def _assignment_deadline(self):
         if self.first_card_account is not None:
             self.first_card_account.checked()
+        if self.held_haos_card is not None:
+            self.held_haos_card.recheck()
         if self.inbound is not None:
             require(not self.owner.internal and self.db.in_transaction and not self.denied)
             self.inbound.poll.final_check()
