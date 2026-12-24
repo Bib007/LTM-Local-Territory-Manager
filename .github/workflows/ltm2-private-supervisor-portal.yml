@@ -77,6 +77,7 @@ jobs:
               '[supervisor-ci] paired-targeted '*) args+=(--paired-targeted) ;;
               '[supervisor-ci] paired-owned-login '*) args+=(--paired-owned-login) ;;
               '[supervisor-ci] paired-owned-cards '*) args+=(--paired-owned-cards) ;;
+              '[supervisor-ci] existing-desktop '*) args+=(--existing-desktop) ;;
               *) exit 64 ;;
             esac
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then

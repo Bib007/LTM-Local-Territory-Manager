@@ -59,7 +59,7 @@ def rehearse(work: Path) -> None:
     print("Historical Desktop verified both the cold copy and portable ZIP restore.")
 
 
-def prepare(work: Path, volume: Path, candidate: str) -> None:
+def prepare(work: Path, volume: Path, candidate: str, *, keep_profile=False) -> None:
     if work != Path("/rehearsal") or volume != Path("/fixture-data") or not re.fullmatch(r"[a-f0-9]{40}", candidate):
         raise ValueError("Run only against the two fixed disposable CI mounts.")
     original = volume / "distrikt-beta"
@@ -76,20 +76,32 @@ def prepare(work: Path, volume: Path, candidate: str) -> None:
                     "backup_sha256": sha256(archive).hexdigest()} or inventory(original) != verified["profile"]:
         raise ValueError("The exact backed-up profile or verified ZIP changed.")
 
-    # Only the verified copy is repointed to the service UID. Save the original
-    # bytes and ownership separately; the isolated app mount itself must be
-    # writable to its service UID so it can consume the one-shot receipt.
+    # For normal same-app upgrade, retain the original directory and files.
+    # This ownership change is restricted to the verified fictional CI mount.
     os.umask(0o077)
-    shadow.mkdir(mode=0o700)
-    for name in verified["profile"]:
-        dest = shadow / name
-        shutil.copyfile(cold / name, dest)
-        os.chown(dest, SERVICE_UID, SERVICE_UID)
-    if inventory(shadow) != verified["profile"]:
-        raise ValueError("The private copy does not match the rollback evidence.")
-    os.chown(shadow, SERVICE_UID, SERVICE_UID)
-    original.rename(retired)
-    shadow.rename(original)
+    if keep_profile:
+        for name in verified["profile"]:
+            dest = original / name
+            os.chmod(dest, 0o600)
+            os.chown(dest, SERVICE_UID, SERVICE_UID, follow_symlinks=False)
+        os.chmod(original, 0o700)
+        os.chown(original, SERVICE_UID, SERVICE_UID, follow_symlinks=False)
+        if inventory(original) != verified["profile"]:
+            raise ValueError("The prior profile differs from its verified cold copy.")
+    else:
+        # Only the verified copy is repointed to the service UID. Save the original
+        # bytes and ownership separately; the isolated app mount itself must be
+        # writable to its service UID so it can consume the one-shot receipt.
+        shadow.mkdir(mode=0o700)
+        for name in verified["profile"]:
+            dest = shadow / name
+            shutil.copyfile(cold / name, dest)
+            os.chown(dest, SERVICE_UID, SERVICE_UID)
+        if inventory(shadow) != verified["profile"]:
+            raise ValueError("The private copy does not match the rollback evidence.")
+        os.chown(shadow, SERVICE_UID, SERVICE_UID)
+        original.rename(retired)
+        shadow.rename(original)
     os.chmod(volume, 0o700)
     os.chown(volume, SERVICE_UID, SERVICE_UID)
     with backup.open("xb") as file:
@@ -104,7 +116,8 @@ def prepare(work: Path, volume: Path, candidate: str) -> None:
 if __name__ == "__main__":
     if len(sys.argv) == 2:
         rehearse(Path(sys.argv[1]))
-    elif len(sys.argv) == 5 and sys.argv[1] == "--prepare":
-        prepare(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    elif len(sys.argv) == 5 and sys.argv[1] in ("--prepare", "--prepare-existing"):
+        prepare(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4],
+                keep_profile=sys.argv[1] == "--prepare-existing")
     else:
         raise SystemExit(64)

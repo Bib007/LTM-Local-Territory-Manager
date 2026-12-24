@@ -3,7 +3,7 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
@@ -14,7 +14,7 @@ if [[ $fresh_profile == --paired-targeted ]]; then
      $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
-elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards ]]; then
+elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
      $(git log -1 --format=%s) == "[supervisor-ci] ${fresh_profile#--} "* ]] || exit 64
 else
@@ -302,12 +302,14 @@ if [[ -n $paired_full ]]; then
   paired_witness_start "$name" "$temp" "$outer_id"
 fi
 reload_test_store
+if [[ $fresh_profile != --existing-desktop ]]; then
 if ! wait_for 45 store_offers "$app" 0.1.4; then
   echo 'The local Store did not offer the exact historical Portal build.' >&2
   exit 1
 fi
 ha apps install "$app"
 ha apps start "$app"
+fi
 app_info() {
   ha apps info "$app" --raw-json | jq -e '
     if .result != "ok" then error("Supervisor app info unavailable")
@@ -344,15 +346,6 @@ require_portal_home() {
     return 1
   fi
 }
-require_portal_home
-cold="$(
-  docker exec "$name" docker exec --user 10001:10001 "$nested_app" sh -ec '
-    f=/data/ltm2-private-home/ci-supervisor-fixture
-    test ! -e "$f"
-    printf "%s\n" "fictional beta app data only" > "$f"
-    sha256sum "$f"
-  '
-)"
 require_app_state() {
   local revision=$1 snapshot
   snapshot="$(app_info)"
@@ -362,6 +355,16 @@ require_app_state() {
     return 1
   fi
 }
+if [[ $fresh_profile != --existing-desktop ]]; then
+require_portal_home
+cold="$(
+  docker exec "$name" docker exec --user 10001:10001 "$nested_app" sh -ec '
+    f=/data/ltm2-private-home/ci-supervisor-fixture
+    test ! -e "$f"
+    printf "%s\n" "fictional beta app data only" > "$f"
+    sha256sum "$f"
+  '
+)"
 require_app_state 0.1.4
 echo 'Installed Portal 0.1.4 started and wrote its fictional canary.'
 python3 tests/integration/haos_supervisor_portal_passkey.py "$name" "$nested_app" "$temp" $fresh_profile &
@@ -379,6 +382,7 @@ if [[ -n $paired_full ]]; then
 fi
 ha apps stop "$app"
 echo 'Stopped the installed app; preparing the replacement Store sources.'
+fi
 replace_store_source() {
   # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
   # relying on /tmp surviving bootstrap or on a cross-mount rename.
@@ -415,7 +419,7 @@ update_visible() {
   app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
     .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
 }
-if [[ -z $paired_full ]]; then
+if [[ -z $paired_full && $fresh_profile != --existing-desktop ]]; then
 replace_store_source "$stage" config.json
 if ! wait_for 45 update_visible 0.1.4; then
   echo 'The local Store did not offer the exact staged Portal update.' >&2
@@ -440,8 +444,10 @@ if [[ -n $fresh_profile ]]; then
   printf '%s\n' "$nested_app" > "$temp/start-restart.tmp"
   mv -- "$temp/start-restart.tmp" "$temp/start-restart"
 fi
-wait "$passkey_browser"
-passkey_browser=
+if [[ -n $passkey_browser ]]; then
+  wait "$passkey_browser"
+  passkey_browser=
+fi
 fi
 
 # Continue in the same disposable Supervisor. Prove the exact Desktop package
@@ -449,7 +455,17 @@ fi
 
 # Make the temporary authorization key on the outer runner only. The
 # staged image receives the public half; neither app volume gets the key.
-if [[ -z $fresh_profile ]]; then
+if [[ $fresh_profile == --existing-desktop ]]; then
+  desktop_root="$temp/desktop-candidate"
+  desktop_stage="$(
+    umask 022
+    python3 -m scripts.stage_private_haos_beta10_upgrade --private-fictional --paired-connection --paired-existing-profile \
+      --commit "$(git rev-parse HEAD)" --output "$desktop_root"
+  )/distrikt"
+  [[ -f "$desktop_stage/paired-existing-fictional-profile" && ! -e "$desktop_stage/fresh-fictional-profile" ]]
+  [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+  grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
+elif [[ -z $fresh_profile ]]; then
 restart_public="$(python3 - "$temp/restart-signing.key" <<'PYKEY'
 from pathlib import Path
 import sys
@@ -539,8 +555,11 @@ desktop_digest() {
   ' bash "$desktop_volume" "${1:-distrikt-beta}"
 }
 desktop_before="$(desktop_digest)"
+if [[ $fresh_profile == --existing-desktop ]]; then
+  existing_inode="$(docker exec "$name" stat -c '%d:%i' "$desktop_volume/distrikt-beta")"
+fi
 echo 'Installed Desktop Beta 10 started; captured the stopped fictional profile digest.'
-if [[ -n $fresh_profile ]]; then
+if [[ -n $fresh_profile && $fresh_profile != --existing-desktop ]]; then
   # The separate Stable app's synthetic sibling path must stay untouched.
   stable_canary="${desktop_volume%/*}/local_distrikt/distrikt/ci-stable-canary"
   docker exec "$name" bash -euc '
@@ -664,6 +683,16 @@ if ! wait_for 45 update_visible 1.16.0-beta.10; then
 fi
 ha apps update "$app"
 app_info | jq -e --arg version "$wanted" '.version == $version' >/dev/null
+if [[ $fresh_profile == --existing-desktop ]]; then
+  # Enable normal paired startup but leave the app port unmapped.
+  timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
+    test -n "$SUPERVISOR_TOKEN"
+    wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
+      --header "Content-Type: application/json" \
+      --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
+  ' sh '{"options":{"password":"ci-fictional-beta10-only","access_host":"homeassistant.local","drift_status":false,"congregation_peer_transport":true,"private_pc_browser":false}}' |
+    jq -e '.result == "ok"' >/dev/null
+fi
 # A refused start is required here; don't equate a failed start or any arbitrary
 # exit with the explicit application gate, and don't create a proof here.
 ha apps start "$app" || echo 'Supervisor reported that Desktop did not start.'
@@ -692,6 +721,11 @@ echo 'Supervisor updated Desktop to 2.0.0-beta.1; launch refused without verifie
 # handing it the verified receipt for a byte-identical fresh fictional copy.
 candidate_image="$(docker exec "$name" docker inspect --format '{{.Image}}' "$nested_app")"
 [[ $candidate_image =~ ^sha256:[0-9a-f]{64}$ ]]
+prepare_variant=--prepare
+if [[ $fresh_profile == --existing-desktop ]]; then
+  prepare_variant=--prepare-existing
+
+fi
 revision="$(git rev-parse HEAD)"
 # The exact candidate defaults to UID 10002. Only this offline evidence
 # helper runs as root; the Supervisor starts the unchanged non-root app.
@@ -700,9 +734,11 @@ docker exec "$name" docker run --rm --network none --user 0:0 --cap-drop ALL \
   --security-opt no-new-privileges --entrypoint python3 \
   --mount "type=bind,src=$rollback_dir,dst=/rehearsal,readonly" \
   --mount "type=bind,src=$desktop_volume,dst=/fixture-data" "$candidate_image" \
-  -B /rehearsal/rehearse.py --prepare /rehearsal /fixture-data "$revision"
+  -B /rehearsal/rehearse.py "$prepare_variant" /rehearsal /fixture-data "$revision"
 [[ $(desktop_digest) == "$desktop_before" ]]
-[[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+if [[ $fresh_profile != --existing-desktop ]]; then
+  [[ $(desktop_digest .ci-before-positive-start) == "$desktop_before" ]]
+fi
 ha apps start "$app"
 if ! wait_for 35 desktop_running; then
   echo 'Desktop failed to start after verified fictional rollback preparation.' >&2
@@ -733,6 +769,39 @@ if ! wait_for 25 desktop_ping; then
   exit 1
 fi
 require_app_state "$wanted"
+if [[ $fresh_profile == --existing-desktop ]]; then
+  kept_access() {
+    docker exec "$name" cmp -s "$desktop_volume/distrikt-beta/access.json" "$rollback_dir/cold/access.json" || return 1
+    docker exec "$name" docker exec --user 10002:10002 "$nested_app" python3 -c "
+from pathlib import Path
+from access import Access
+if not Access(Path('/data/distrikt-beta')).verify('ci-fictional-beta10-only'):
+    raise SystemExit(1)
+"
+  }
+  desktop_profile_inode() {
+    docker exec "$name" stat -c '%d:%i' "$desktop_volume/distrikt-beta"
+  }
+  desktop_existing_receipt() {
+    docker exec "$name" sh -ec '
+      test -s "$1/ltm-deployment/paired-existing-profile.json"
+      test -s "$1/distrikt-beta/.ltm-beta1-fictional-profile"
+      test ! -e "$1/fictional-beta10-proof.json"
+      test ! -e "$1/.ci-before-positive-start"
+    ' sh "$desktop_volume"
+  }
+  [[ $(desktop_mount) == "$desktop_volume" && $(desktop_profile_inode) == "$existing_inode" ]]
+  kept_access
+  desktop_existing_receipt
+  ha apps restart "$app"
+  wait_for 35 desktop_running && wait_for 25 desktop_ping || { report_app_startup; exit 1; }
+  require_app_state "$wanted"
+  [[ $(desktop_mount) == "$desktop_volume" && $(desktop_profile_inode) == "$existing_inode" ]]
+  kept_access
+  desktop_existing_receipt
+  echo 'Normal Desktop upgraded and restarted on the same fictional Beta 10 volume and profile. Verified prior access bytes and separate backup/restore. Portal, pairing, card journey and release were not tested.'
+  exit 0
+fi
 docker exec "$name" bash -ec '
   test ! -e "$1/fictional-beta10-proof.json"
   cmp -s "$1/distrikt-beta/access.json" "$1/.ci-before-positive-start/access.json"
