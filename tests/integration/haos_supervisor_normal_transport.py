@@ -378,7 +378,8 @@ if packet["action"]=="prepare":
     publisher=change("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
     staff=change("publisher.save",{"name":"TEST-HAOS Leder","group":"TEST-NORD","group_role":"overseer"})["id"]
     card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS normal card",
-                 "kind":"By","temporary":False})["id"]
+                 "kind":"By","temporary":False,
+                 "addresses":[{"road":"TEST-HAOS Vej","numbers":"1","count":1,"type":"Hus"}]})["id"]
     change("geo.boundary",{"card_id":card,
         "polygon":[[9.75,55.55],[9.755,55.55],[9.755,55.555],[9.75,55.555],[9.75,55.55]]})
     invite(staff)
