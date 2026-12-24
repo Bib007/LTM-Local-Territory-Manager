@@ -76,3 +76,52 @@ class OwnedCardSenderTests(unittest.TestCase):
 
     def test_changed_transport_does_not_confirm_the_read(self):
         self.send([b"1",b"1"],current=False)
+
+    def test_browser_read_does_not_call_back_into_the_locked_account_owner(self):
+        from contextlib import nullcontext
+        import json
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from uuid import uuid4
+
+        from portal.access_policy import AccessDenied
+        from portal.haos_peer_transport import VerifiedDesktopScope
+        from portal.haos_version_gate import VersionPointer
+        from portal.peer_pairing import Binding
+        from scripts import ltm2_haos_desktop_sync as tx
+
+        desk, portal, epoch, account, publisher, group = (str(uuid4()) for _ in range(6))
+        binding = Binding(desk,portal,epoch,"a"*64,"b"*64,"1.0.0")
+        scope = VerifiedDesktopScope(account,publisher,group,1,True,portal,epoch,
+                                    VersionPointer("desktop",1,"c"*64),binding=binding)
+        read = Mock(side_effect=AssertionError("Account worker cannot service this callback"))
+        db = Mock()
+        db.execute.return_value = [("one-person",publisher,account)]
+        store = SimpleNamespace(_desktop_outbox=SimpleNamespace(db=db),get=Mock(return_value={}))
+        args = dict(scope=scope,read_current_scope=read,card="one-card",person="one-person")
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            capsule = root / "card-peer"
+            capsule.mkdir(mode=0o700)
+            config = capsule / "haos-sync.json"
+            config.write_text(json.dumps({"profile":"ltm-haos-owned-card-read-1","receipt_key":"a"*64}))
+            config.chmod(0o600)
+            with (patch.dict(os.environ,{"LTM_PRIVATE_PAIR_CANDIDATE":"1"}),
+                  patch("portal.haos_deployment.isolated_owned_cards_image",return_value=True),
+                  patch.object(tx,"_HAOS_OWNED_CARD_DESKTOP",root / "workspace"),
+                  patch.object(tx,"delivery_high",return_value=4),
+                  patch("scripts.ltm2_haos_peer_bridge._metadata",return_value=(binding,"fixture")),
+                  patch.object(tx,"open_owned_haos_card_workspace",return_value=nullcontext(store)),
+                  patch.object(tx,"offer_owned_card_read",return_value=True) as offer):
+                self.assertTrue(tx.do_installed_owned_card_step(**args,operation="read"))
+                offer.assert_called_once_with(store,capsule=capsule)
+                read.assert_not_called()
+                with self.assertRaises(AccessDenied):
+                    tx.do_installed_owned_card_step(**(args|{"person":"unrelated"}),operation="read")
+                read.assert_not_called()
+                with self.assertRaises(AssertionError):
+                    tx.do_installed_owned_card_step(**args,operation="reservation")
+                read.assert_called_once()

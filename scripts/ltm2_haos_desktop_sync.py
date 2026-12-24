@@ -288,7 +288,12 @@ def do_installed_owned_card_step(*, scope, read_current_scope, card, person, ope
             and operation in ("account","reservation","read","sync-return","return-status")
             and callable(read_current_scope))
     bound = _scope_binding(scope)
-    require(read_current_scope() == scope)
+    # While the browser holds Portal's account owner, asking that owner for
+    # another pointer would deadlock. P serves only the already acknowledged
+    # local reservation. Portal's pending browser request separately holds
+    # and rechecks the fresh live account proof before publishing anything.
+    if operation != "read":
+        require(read_current_scope() == scope)
     capsule = _HAOS_OWNED_CARD_DESKTOP.parent / "card-peer"
     _safe_ancestors(capsule)
     _private(capsule,directory=True)
@@ -305,6 +310,11 @@ def do_installed_owned_card_step(*, scope, read_current_scope, card, person, ope
     receipt_key = bytes.fromhex(configuration["receipt_key"])
     with open_owned_haos_card_workspace() as owned:
         if operation == "read":
+            outbox = owned._desktop_outbox
+            require([tuple(row) for row in outbox.db.execute("SELECT * FROM d20_accounts LIMIT 2")]
+                    == [(person,scope.publisher_id,scope.account_id)]
+                    and owned.get("cards",card) is not None
+                    and delivery_high(outbox.db) == 4)
             return offer_owned_card_read(owned,capsule=capsule)
         if operation in ("sync-return","return-status"):
             if operation == "sync-return":

@@ -721,7 +721,11 @@ class OwnedCardBrowserProbe:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     response = pool.submit(self.desktop_read)
                     browser = send()
-                    if response.result() is not True:
+                    try:
+                        witnessed = response.result()
+                    except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+                        raise ValueError("Desktop did not complete the witnessed browser card request") from None
+                    if witnessed is not True:
                         raise ValueError("Desktop did not confirm the browser card request")
                     self._reads -= 1
                     self._remaining = 1 if self._reads else 0
