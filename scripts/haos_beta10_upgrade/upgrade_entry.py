@@ -146,9 +146,20 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
     if (type(interval) not in (int,float) or not 0 < interval <= 5
             or (after_answer is not None and not callable(after_answer))):
         raise ValueError("Invalid account-scope worker interval")
+    from concurrent.futures import ThreadPoolExecutor
+
     stop = threading.Event()
 
-    def work():
+    def follow():
+        try:
+            after_answer()
+        except (OSError,ValueError,RuntimeError):
+            # A different verified card operation may already own the
+            # private card socket. Never block or retry the account lookup.
+            pass
+
+    def work(card_worker):
+        pending = None
         while not stop.wait(interval):
             held = False
             try:
@@ -160,10 +171,11 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
                 result = answer()
                 lock.release()
                 held = False
-                if after_answer is not None and result == "verified":
-                    # Card lease uses a different authenticated link. Never
-                    # hold the account-worker lock while the browser reads.
-                    after_answer()
+                if card_worker is not None and result == "verified" and (pending is None or pending.done()):
+                    # The card exchange can need another live V1 answer
+                    # before releasing its receipt. No card read may delay
+                    # the only account worker, even when it fails to bind.
+                    pending = card_worker.submit(follow)
             except (OSError,ValueError,RuntimeError):
                 if stop.wait(interval):
                     return
@@ -171,15 +183,16 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
                 if held:
                     lock.release()
 
-    thread = threading.Thread(target=work,daemon=True,name="ltm-desktop-account-scope")
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join(timeout=8)
-        if thread.is_alive():
-            raise RuntimeError("The Desktop account scope worker did not stop")
+    with ExitStack() as tasks:
+        card_worker = (tasks.enter_context(ThreadPoolExecutor(max_workers=1,thread_name_prefix="ltm-card-read"))
+                       if after_answer is not None else None)
+        thread = threading.Thread(target=work,args=(card_worker,),daemon=True,name="ltm-desktop-account-scope")
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=8)
 
 
 @contextmanager

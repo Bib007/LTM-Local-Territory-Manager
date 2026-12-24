@@ -65,3 +65,29 @@ class AccessScopeBrokerTests(TestCase):
             self.assertTrue(called.wait(1))
         self.assertTrue(socket_lock.acquire(blocking=False))
         socket_lock.release()
+
+    def test_inflight_card_read_does_not_block_second_live_scope_answer(self):
+        from threading import Event,Lock
+        from scripts.haos_beta10_upgrade.upgrade_entry import serve_desktop_scope_queries
+
+        card_started, release_card, second_answer = Event(), Event(), Event()
+        card_reads = []
+
+        def answer():
+            if card_started.is_set():
+                second_answer.set()
+            return "verified"
+
+        def card_read():
+            card_reads.append(True)
+            card_started.set()
+            release_card.wait(2)
+            raise OSError("the other active card channel owns its port")
+
+        with serve_desktop_scope_queries(answer,lambda:True,Lock(),interval=.05,after_answer=card_read):
+            try:
+                self.assertTrue(card_started.wait(1))
+                self.assertTrue(second_answer.wait(1))
+                self.assertEqual(card_reads,[True])
+            finally:
+                release_card.set()
