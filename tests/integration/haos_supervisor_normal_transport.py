@@ -73,6 +73,10 @@ class NormalInstalledTransport(InstalledOwnedPair):
                 kind = names[-1].decode("ascii")
             elif b"Ops\xc3\xa6tningen stoppede." in stderr:
                 kind = "SetupRefused"
+            elif (step := re.search(rb"(?m)^LTM-NORMAL-MUTATION (enable-portal|save-portal-origin|"
+                                    rb"create-publisher|create-staff|create-card|save-card-boundary) "
+                                    rb"(http-[1-5][0-9]{2}|request-failed)$",stderr)):
+                kind = "/".join(value.decode("ascii") for value in step.groups())
             elif b"Lageret findes allerede." in stderr:
                 kind = "ExistingStore"
             else:
@@ -338,7 +342,16 @@ def login():
 
 def change(action,data):
     snapshot=call("/api/state")["profile"]["snapshot"]
-    receipt=call("/api/mutate",{"action":action,"data":data,"profile_snapshot":snapshot})
+    try:
+        receipt=call("/api/mutate",{"action":action,"data":data,"profile_snapshot":snapshot})
+    except SystemExit as error:
+        stages={"portal.setup.enable":"enable-portal","portal.setup.address":"save-portal-origin",
+                "publisher.save":"create-staff" if data.get("group_role")=="overseer" else "create-publisher",
+                "card.save":"create-card","geo.boundary":"save-card-boundary"}
+        result=re.fullmatch(r"LTM-DESKTOP-CI /api/mutate (http-[1-5][0-9]{2}|request-failed)",str(error))
+        if result and action in stages:
+            raise SystemExit(f"LTM-NORMAL-MUTATION {stages[action]} {result[1]}") from None
+        raise
     expect(receipt.get("ok") is True,action)
     return receipt["result"]
 
@@ -434,6 +447,7 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
     administrator = "Test!" + token_urlsafe(24) + "7"
     packet = dict(action="prepare", administrator=administrator, bootstrap="ci-fictional-beta10-only",
                   number=number)
+    transport.checkpoint = "normal-desktop-operator-setup"
     result = transport.command(DESK, "python3", "-c", _DESKTOP_OPERATOR, "8788",
                                data=json.dumps(packet).encode(),timeout=90)
     chosen = json.loads(result.stdout)
