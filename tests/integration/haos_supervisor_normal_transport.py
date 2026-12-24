@@ -2,6 +2,7 @@
 import base64
 import json
 import re
+import subprocess
 
 from haos_supervisor_owned_startup import (
     DESK, PORT, SLUGS, ROOTS, PINS, SETUP_READY, VERSION_READY, DESKTOP_HTTP_READY,
@@ -57,6 +58,27 @@ class NormalInstalledTransport(InstalledOwnedPair):
         self.expected_revision = expected_revision
         self.checkpoint = 'verify-installed-apps'
         super().__init__(outer)
+
+    def run(self, *args, **kwargs):
+        try:
+            return super().run(*args, **kwargs)
+        except subprocess.CalledProcessError as error:
+            # Never log commands, option bodies, stdout, or raw stderr.
+            stderr = error.stderr or b""
+            names = re.findall(
+                rb"(?m)^(ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|"
+                rb"AssertionError|ValueError|TypeError|OSError|RuntimeError)(?::|$)", stderr,
+            )
+            if names:
+                kind = names[-1].decode("ascii")
+            elif b"Ops\xc3\xa6tningen stoppede." in stderr:
+                kind = "SetupRefused"
+            elif b"Lageret findes allerede." in stderr:
+                kind = "ExistingStore"
+            else:
+                kind = "NonzeroCommand"
+            print(f"Normal installed command failed: {self.checkpoint}, {kind}.", flush=True)
+            raise
 
     def await_result(self, role, program, *args, seconds=50):
         # Report only fixed phase names and whitelisted Python error classes.
@@ -170,6 +192,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         initial = self.paired_credential()
         self.checkpoint = 'independent-account-marker'
         self.await_result(DESK,VERSION_READY)
+        self.checkpoint = 'remove-one-time-desktop-setup-key'
         self.options(DESK,desktop)
         self.checkpoint = 'desktop-http-after-pairing'
         self.await_result(DESK,DESKTOP_HTTP_READY,seconds=25)
@@ -177,6 +200,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self._prepare_v2_cards()
         self._provision_private_witness("cards",card_tokens["provisioner"])
         for role in (DESK,PORT):
+            self.checkpoint = f'prepare-normal-directory-journal-{role}'
             self.command(role,"python3","-m","portal.haos_setup","prepare-directory-journal",
                          "--role",role,"--fictional-beta-only")
         self._provision_private_witness("directory",directory_tokens["provisioner"])
@@ -199,9 +223,11 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         receipt_key = token_bytes(32)
         for role in (DESK,PORT):
             name = "operator-card-input.key"
+            self.checkpoint = f'prepare-card-operator-input-{role}'
             self._save_setup_input(role,name,receipt_key)
             path = ROOTS[role]+"/"+name
             try:
+                self.checkpoint = f'prepare-normal-card-journal-{role}'
                 self.command(role,"python3","-m","portal.haos_setup","prepare-card-journal",
                              "--role",role,"--desktop-stream",streams[0],"--portal-stream",streams[1],
                              "--receipt-key-file",path)
@@ -212,7 +238,9 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                               bufsize=0) as signer:
             try:
+                self.checkpoint = 'read-normal-portal-card-challenge'
                 challenge = line_input(signer.stdout,time.time()+25)
+                self.checkpoint = 'prove-normal-desktop-card-pair'
                 response = self.command(DESK,"python3","-m","portal.haos_setup","prove-card-desktop",
                                          data=json.dumps(challenge).encode()+b"\n").stdout
                 signer.stdin.write(response)
@@ -220,6 +248,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
                 receipt = line_input(signer.stdout,time.time()+25)
                 if signer.wait(timeout=10) != 0:
                     raise ValueError("Normal Portal did not commit the independent card pairing")
+                self.checkpoint = 'finish-normal-desktop-card-pair'
                 self.command(DESK,"python3","-m","portal.haos_setup","finish-card-desktop",
                              data=json.dumps(receipt).encode()+b"\n")
             finally:
@@ -253,8 +282,10 @@ try:
 finally:
     conn.close()
 """
+        self.checkpoint = f'read-normal-{channel}-witness-pointers'
         pair = json.loads(self.command(DESK,"python3","-m","portal.haos_setup",
                                       command,timeout=12).stdout)
+        self.checkpoint = f'provision-normal-{channel}-witness'
         self.command(DESK,"python3","-c",program,data=json.dumps(
             {"pair":pair,"token":token,"path":path}).encode())
         if channel == "cards":
