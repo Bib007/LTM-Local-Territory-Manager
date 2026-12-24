@@ -329,6 +329,7 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
     runtime. A Supervisor option cannot activate enrollment. If a
     configured runtime fails to start, do not report the listener as ready.
     """
+    from subprocess import SubprocessError
     from .haos_peer_transport import portal_transport_service
 
     require(open_owned_accounts is None or callable(open_owned_accounts))
@@ -364,9 +365,9 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                 state.peer_listener_started = True
                 state.pair_help = None
                 stopped.wait()
-        except (ValueError, OSError, TypeError, RuntimeError):
+        except (ValueError, OSError, TypeError, RuntimeError, SubprocessError):
             if paired and open_owned_accounts is not None:
-                state.pair_help = ("Parringen er gemt, men Portalens invitationsmodtager kunne ikke starte. "
+                state.pair_help = ("Parringen er gemt, men Portalens login eller invitationsmodtager kunne ikke starte. "
                                    "Ingen invitationer er åbnet.")
             else:
                 state.pair_help = ("Parring ikke bekræftet. Kontrollér begge fingeraftryk, versionsadressen "

@@ -317,3 +317,26 @@ Dette er endnu ikke en installeret kortfunktion. Prøven må hverken åbne
 IB eller aktivere fælleskort som erstatning, når det målrettede bevis
 mangler. Det separate versionspar for kort og den samme konto mangler
 fortsat at blive samlet og verificeret i Supervisor.
+
+### Normal parret Portal-opstart
+
+I den parrede Portal-kandidat vælger kombinationen af
+`congregation_peer_transport` og `public_beta_login` ét fælles
+kontolager til Desktop-godkendelser og browserlogin. Den fiktive
+loginproces startes ikke parallelt. Det samme eksisterende beta-domæne
+og den lokalt installerede tunnelkonfiguration bruges; opstart ændrer
+ikke DNS. Manglende login- eller tunnelopsætning stopper den nye rute.
+
+En invitation kan kun udstedes efter Desktops aktuelle godkendelse og
+den uafhængige versionskvittering. Den godkendte lokale Portal-operatør
+kan se ventende konto-ID'er med
+`python3 -m portal.haos_invitation_handoff --pending` og hente én
+invitation med `--take KONTO_ID`. Den engangskode står adskilt fra
+startlinket, udleveres kun én gang og sendes ikke automatisk med e-mail.
+Kør ikke kommandoen i en delt terminal eller et job med synlige logs.
+Ingen app-rute udleverer koden.
+
+Det normale kontolagers egne nøgler genbruges ved genstart; en nøgle fra
+den tidligere separate fiktive profil er ikke bekræftet som migreret.
+Normal installations-, login- og returprøve på udgivelsespakkerne er
+fortsat særskilt fra de lokale kontroller.

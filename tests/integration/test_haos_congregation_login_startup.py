@@ -1,0 +1,84 @@
+"""Normal paired startup selects one auth owner and a private invitation handoff."""
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from portal import haos_invitation_handoff as handoff
+from portal.access_policy import AccessDenied
+from portal.container.haos_preview import _login_launchers
+from portal.haos_deployment import BETA_ORIGIN
+from portal.haos_publisher_invitation import PublisherInvitation
+
+
+class CongregationLoginStartupTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory()))
+        self.account = str(uuid4())
+        self.code = "c" * 64
+        self.link = f"{BETA_ORIGIN}/#account={self.account}&device-key=" + "a" * 64
+
+    def test_normal_pairing_reuses_beta_switch_without_starting_legacy_login(self):
+        flags = dict(paired_candidate=True, congregation_transport=True, rehearsal=False,
+                     device_login=False, public_beta=True)
+        launcher, legacy = _login_launchers(self.home, **flags)
+        self.assertIs(launcher["open_owned_accounts"], handoff.open_congregation_login)
+        self.assertTrue(callable(launcher["open_owned_origin"]))
+        self.assertFalse(legacy)
+        self.assertEqual(_login_launchers(self.home, **{**flags, "congregation_transport": False}),
+                         ({}, True))
+        self.assertEqual(_login_launchers(self.home, **{**flags, "public_beta": False}),
+                         ({}, False))
+
+    def test_normal_worker_publishes_to_local_one_time_handoff_only(self):
+        ticks = [100]
+        box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: ticks[0])
+        invitation = PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200)
+        runtime = object()
+        seen = []
+
+        @contextmanager
+        def account_runtime(**options):
+            seen.append(options)
+            yield runtime
+
+        with patch.object(handoff, "_app_handoff", return_value=box), \
+                patch("portal.haos_account_runtime.open_existing_haos_beta_login", account_runtime), \
+                patch("portal.haos_browser_login.publisher_start_link", return_value=self.link) as linked:
+            with handoff.open_congregation_login() as owner:
+                self.assertIs(owner, runtime)
+                self.assertEqual(set(seen[0]), {"_normal_sink"})
+                seen[0]["_normal_sink"](invitation)
+                linked.assert_called_once_with(runtime, invitation)
+        self.assertEqual(box.pending(), [self.account])
+        self.assertNotIn(self.code, box.take(self.account)["link"])
+        with self.assertRaises(FileNotFoundError):
+            box.take(self.account)
+
+    def test_repeated_handoff_does_not_replace_code_and_expiry_removes_pending_copy(self):
+        ticks = [100]
+        box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: ticks[0])
+        invite = PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200)
+        box.put(invite, self.link)
+        with self.assertRaises(FileExistsError):
+            box.put(PublisherInvitation(BETA_ORIGIN, "d" * 64, self.account, 220), self.link)
+        self.assertEqual(box.take(self.account)["code"], self.code)
+        box.put(invite, self.link)
+        ticks[0] = 200
+        self.assertEqual(box.pending(), [])
+        with self.assertRaises(AccessDenied):
+            box.put(invite, self.link)
+
+    def test_rejects_mismatched_account_or_code_in_url(self):
+        box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: 100)
+        invite = PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200)
+        for link in (self.link.replace(self.account, str(uuid4())), self.link + "&code=" + self.code):
+            with self.assertRaises(AccessDenied):
+                box.put(invite, link)
+        self.assertEqual(box.pending(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

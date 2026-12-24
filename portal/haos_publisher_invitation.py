@@ -15,6 +15,7 @@ class PublisherInvitation:
     origin: str
     code: str = field(repr=False)
     account_id: str = field(repr=False)
+    expires_at: int | None = field(default=None, repr=False)
 
 
 class HAOSPublisherInvitations:

@@ -122,7 +122,7 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None):
 
 @contextmanager
 def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=None,
-                                  _isolated_card_lease=None, _isolated_card_actions=False):
+                                  _isolated_card_lease=None, _isolated_card_actions=False, _normal_sink=None):
     """Own the paired store for existing accounts without an invitation publisher.
 
     A staged operator or rehearsal can supply its private origin separately.
@@ -134,6 +134,12 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
     from .haos_peer_registry import HAOSPortalPeerRegistry
     from .haos_version_gate import HAOSVersionGate
 
+    if _normal_sink is not None:
+        from .haos_deployment import isolated_owned_login_image
+
+        require(callable(_normal_sink) and fictional_session is False and not isolated_owned_login_image()
+                and _isolated_sink is None and _isolated_card_lease is None and not _isolated_card_actions)
+    sink = _normal_sink if _normal_sink is not None else _isolated_sink
     require(type(_isolated_card_actions) is bool and (not _isolated_card_actions or _isolated_card_lease is not None))
     if _isolated_sink is not None or _isolated_card_lease is not None:
         from .haos_deployment import isolated_owned_login_image
@@ -151,8 +157,8 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
     try:
         with open_haos_account_runtime(store,gate,read_desktop=unavailable,
                 verify_desktop_decision=unavailable,freshness_for=unavailable,
-                scope_broker=broker,fictional_session=fictional_session,on_committed=_isolated_sink,
-                issuance_scope_only=_isolated_sink is not None,_card_lease=_isolated_card_lease,
+                scope_broker=broker,fictional_session=fictional_session,on_committed=sink,
+                issuance_scope_only=sink is not None,_card_lease=_isolated_card_lease,
                 _card_actions=_isolated_card_actions) as runtime:
             yield runtime
     finally:

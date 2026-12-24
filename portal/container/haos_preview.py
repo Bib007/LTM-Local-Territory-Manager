@@ -436,6 +436,23 @@ def _isolated_owned_login(root, *, paired_candidate, congregation_transport, reh
             "open_owned_origin":serve_isolated_paired_origin}
 
 
+def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsal,
+                     device_login, public_beta):
+    """One startup owner: preserve legacy modes, never run two Beta origins."""
+    isolated = _isolated_owned_login(root, paired_candidate=paired_candidate,
+        congregation_transport=congregation_transport, rehearsal=rehearsal,
+        device_login=device_login, public_beta=public_beta)
+    if isolated:
+        return isolated, False
+    if paired_candidate and congregation_transport and public_beta and not (rehearsal or device_login):
+        from portal.haos_invitation_handoff import open_congregation_login
+        from portal.container.haos_public_beta_tunnel import serve_congregation_beta
+
+        return {"open_owned_accounts":open_congregation_login,
+                "open_owned_origin":serve_congregation_beta}, False
+    return {}, public_beta
+
+
 if __name__ == "__main__":
     # No externally configured storage paths, proxy claims, credentials or ports.
     if os.getuid() != 0:
@@ -452,7 +469,7 @@ if __name__ == "__main__":
             transport_supported=paired_candidate)
         congregation_transport = (paired_candidate and
             _supervisor_options(Path("/data/options.json")).get("congregation_peer_transport") is True)
-    login = _isolated_owned_login(Path(__file__).resolve().parents[2],
+    login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
         paired_candidate=paired_candidate,congregation_transport=congregation_transport,
         rehearsal=rehearsal,device_login=device_login,public_beta=public_beta)
     initialize_private_home(rehearsal=rehearsal)
