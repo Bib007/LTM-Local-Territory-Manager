@@ -776,12 +776,16 @@ ha apps update "$app"
 app_info | jq -e --arg version "$wanted" '.version == $version' >/dev/null
 if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
   # Enable normal paired startup but leave the app port unmapped.
+  initial_opts='{"options":{"password":"ci-fictional-beta10-only","access_host":"homeassistant.local","drift_status":false,"congregation_peer_transport":true,"private_pc_browser":false}}'
+  if [[ -n $normal ]]; then
+    initial_opts="$(jq -c '.options.operator_fictional_beta10_import = false' <<< "$initial_opts")"
+  fi
   timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
     test -n "$SUPERVISOR_TOKEN"
     wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
       --header "Content-Type: application/json" \
       --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
-  ' sh '{"options":{"password":"ci-fictional-beta10-only","access_host":"homeassistant.local","drift_status":false,"congregation_peer_transport":true,"private_pc_browser":false}}' |
+  ' sh "$initial_opts" |
     jq -e '.result == "ok"' >/dev/null
 fi
 # A refused start is required here; don't equate a failed start or any arbitrary

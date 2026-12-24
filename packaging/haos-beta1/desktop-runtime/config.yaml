@@ -33,7 +33,7 @@ options:
 schema:
   private_pc_browser: bool
   congregation_peer_transport: bool
-  operator_fictional_beta10_import: bool
+  operator_fictional_beta10_import: bool?
   operator_beta10_record_sha256: str?
   peer_fingerprint: str?
   version_origin: str?
