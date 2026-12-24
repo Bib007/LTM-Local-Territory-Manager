@@ -233,16 +233,33 @@ def bind_fictional_card_issue(server, deployment_root):
             pending.pop(request["confirmation"])
         _,publisher_id,target,_ = item
         require(active.acquire(blocking=False))
+        phase = "availability"
         try:
             require(available())
+            phase = "version-settings"
             gate = HAOSVersionGate.load(deployment_root,role="desktop")
-            pointer = read_verified_portal_pointer()
+            phase = "account-pointer"
+            # Match the other operator actions: only the V1 pointer probe
+            # shares the worker's socket lock. Release it before V2 asks
+            # that worker to revalidate the publisher.
+            with server.portal_probe_lock:
+                pointer = read_verified_portal_pointer()
             require(type(pointer) is VersionPointer and pointer.role == "portal")
+            phase = "card-delivery"
             result = issue_one_fictional_card(store,accounts,journal,token,publisher_id=publisher_id,
                 expected=target,paper_removed=True,gate=gate,portal_pointer=pointer,deadline=monotonic()+14)
+            phase = "card-receipt"
             require(result["contiguous_sequence"] == 4)
             return {"status":"received"}
-        except (OSError,ValueError,TypeError,RuntimeError):
+        except (OSError,ValueError,TypeError,RuntimeError) as exc:
+            # Log source coordinates only; nothing from the card or wire.
+            from pathlib import Path
+            from traceback import extract_tb
+
+            sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                     for entry in extract_tb(exc.__traceback__)
+                     if Path(entry.filename).name.startswith(("haos_", "desktop_", "ltm2_"))]
+            print(f"LTM-NORMAL-CARD-CHECKPOINT desktop {phase} {' '.join(sites[-3:])}",flush=True)
             current = store.get("cards",target.card_id)
             return {"status":"receipt_unknown" if current and current.get("haos_portal_hold") else "not_sent"}
         finally:

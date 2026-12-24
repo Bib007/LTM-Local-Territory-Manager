@@ -230,19 +230,31 @@ class _CardCheck(socketserver.BaseRequestHandler):
                                                             receive_reviewed_return_frames)
                 from .haos_card_journal import _negotiate_portal_card_journal
 
-                require(server.runtime is not None)
-                authorize()
-                secret = server.registry.path.parent.parent / "card-startup-receipt.key"
-                with open(private_key_path(secret),"rb") as file:
-                    key = file.read(33)
-                require(len(key) == 32)
-                # Compare the version before the Desktop transmits any
-                # account material. This also rejects restored journals.
-                _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
-                receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
-                           _REVIEWED_RETURN:receive_reviewed_return_frames}[request]
-                receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
-                authorize()
+                phase = "version-marker"
+                try:
+                    require(server.runtime is not None)
+                    authorize()
+                    secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+                    with open(private_key_path(secret),"rb") as file:
+                        key = file.read(33)
+                    require(len(key) == 32)
+                    # Compare the version before the Desktop transmits any
+                    # account material. This also rejects restored journals.
+                    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
+                               _REVIEWED_RETURN:receive_reviewed_return_frames}[request]
+                    phase = "receive-and-recheck"
+                    receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
+                    authorize()
+                except (OSError,ValueError,TypeError,RuntimeError) as exc:
+                    from pathlib import Path
+                    from traceback import extract_tb
+
+                    sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                             for entry in extract_tb(exc.__traceback__)
+                             if Path(entry.filename).name.startswith(("haos_", "ltm2_"))]
+                    print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-3:])}",flush=True)
+                    raise
                 return
             require(request in (_REQUEST, _BASELINE_POINTERS))
             if not os.path.lexists(server.registry.path.with_name(".d21-guard.json")):

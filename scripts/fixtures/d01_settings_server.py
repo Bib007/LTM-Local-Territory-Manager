@@ -11,6 +11,10 @@ with tempfile.TemporaryDirectory(prefix='ltm-d01-') as root:
     store.mutate('card.save',{'number':'F101','name':'Fiktivt kort','temporary':True})
     store.mutate('setup.onboarding.save',{'answers':{'mode':'desk','boundary':'later','cards':'numbers','ib':'later'},'tour_completed':True})
     server=Server(('127.0.0.1',0),store,access_host='127.0.0.1' if os.environ.get('DISTRIKT_HOME_ASSISTANT')=='1' else None,password='Fiktiv-LAN-password-123')
+    if sys.argv[1:] == ['--no-release-feed']:
+        # A dashboard test exercises the real same-origin route but must
+        # not poll GitHub's release feed while its browser is reloading.
+        server.update_checker.check=lambda:None
     accounts=server.accounts
     accounts.bootstrap('Fiktiv admin','Fiktiv-password-123')
     admin=accounts.login('Fiktiv admin','Fiktiv-password-123','admin')

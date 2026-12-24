@@ -4,7 +4,7 @@ const assert=require('node:assert/strict'),path=require('node:path');
 const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');
 const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
- const child=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'fixtures/d01_settings_server.py')],{stdio:['ignore','pipe','inherit']});
+ const child=spawn(process.env.PYTHON||'python3',[path.join(__dirname,'fixtures/d01_settings_server.py'),'--no-release-feed'],{stdio:['ignore','pipe','inherit']});
  let browser;
  try{
   const fixture=await new Promise((resolve,reject)=>{

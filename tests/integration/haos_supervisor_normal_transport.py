@@ -595,8 +595,20 @@ def run_installed_journey(transport, context, *, number="TEST-HAOS-01"):
         if card_number != number:
             raise ValueError("Wrong test card")
         packet = dict(action="issue", administrator=administrator,card=chosen["card"],publisher=chosen["publisher"])
-        result = transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
-                                   data=json.dumps(packet).encode(),timeout=60)
+        try:
+            result = transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                                       data=json.dumps(packet).encode(),timeout=60)
+        except subprocess.CalledProcessError:
+            allowed = re.compile(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT "
+                rb"(?:desktop (?:availability|version-settings|account-pointer|card-delivery|card-receipt)"
+                rb"|portal (?:version-marker|receive-and-recheck))"
+                rb"(?: (?:haos_|desktop_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$")
+            for role in (DESK,PORT):
+                logs = transport.run("docker","logs","--tail","45",transport.app(role),check=False)
+                matches = allowed.findall(logs.stdout + b"\n" + logs.stderr)
+                if matches:
+                    print(matches[-1].decode("ascii"),flush=True)
+            raise
         return json.loads(result.stdout)["status"]
 
     def last_receipt(card_number):
