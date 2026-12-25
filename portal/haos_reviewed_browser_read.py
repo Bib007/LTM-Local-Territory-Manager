@@ -64,9 +64,15 @@ class _ReviewedBrowserRead:
     def _claim_or_return(self, session, evidence):
         from .reservations import Reservations
 
-        paired,recheck = self._authorize_browser(session,evidence,operations=("cards.claim","loans.return"))
+        paired,recheck = self._authorize_browser(session,evidence,operations=("cards.claim","loans.return","loans.retain"))
         if evidence.operation == "cards.claim":
             operation,fields = "claim",Reservations._claim_body(evidence.body)
+        elif evidence.operation == "loans.retain":
+            operation,(_,fields) = "retain",ProtectedCardDelivery._retain_body(evidence.body,physical=False)
+            from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+            # Leave one event slot for final return.
+            require(fields["auth_revision"] == session.auth_revision
+                    and fields["cycle_revision"] < NORMAL_CARD_HISTORY_LIMIT - 1)
         else:
             operation,(_,fields,_) = "return",ProtectedCardDelivery._return_body(evidence.body)
             require(fields["auth_revision"] == session.auth_revision)
@@ -91,7 +97,8 @@ class _ReviewedBrowserRead:
             int(recheck().timestamp()),recheck,reviewed_login_revision=session.auth_revision)
         result = self._inbox.publisher_card_action(operation,connection=self._connection,source=self._source,
                                                     session=paired,evidence=action,recheck=recheck)
-        self._return_ready = operation == "return" and result.get("closed") is True
+        self._return_ready = ((operation == "return" and result.get("closed") is True)
+                              or (operation == "retain" and result.get("retained") is True))
         return result
 
     def browser_read(self, session, evidence):
@@ -117,6 +124,10 @@ class _ReviewedBrowserRead:
             if operation == "mine":
                 require(all(r["loan_type"] == "digital" and r["auth_revision"] == paired.auth_revision for r in rows))
                 rows = [dict(r,auth_revision=session.auth_revision) for r in rows]
+                # If an earlier retain response was interrupted after commit,
+                # a normal reload reoffers its receipt to Desktop.
+                if any(r["cycle_revision"] > 1 for r in rows):
+                    self._return_ready = True
             if requested is None:
                 return {key:rows}
             require(len(rows) == 1 and all(rows[0].get(k)==v for k,v in requested.items()))

@@ -130,7 +130,7 @@ for(const portal_setup of [{state:'disabled'},{state:'setup',last_probe:'verifie
     assert.doesNotMatch(publisher.html, /type="email"|name="email"|portal_email|portal-account|invitation/i);
 }
 
-const adminRenderer=app.slice(app.indexOf('function portalMailSettings('), app.indexOf('function settingsPage()'));
+const adminRenderer=app.slice(app.indexOf('function securePortalMailEntry('), app.indexOf('function settingsPage()'));
 let allowAdmin=true;
 scope.ProfilesUI={pageAllowed: page=>page==='Portal'&&allowAdmin};
 scope.portalPublisherPreview=()=>'<form id="portalPublisherPreviewForm"></form>';
@@ -143,17 +143,62 @@ assert.match(admin, /Invitationer og adgang/);
 assert.match(admin, /portalAddressForm/);
 assert.match(admin, /data-portal-connection-test/);
 assert.equal((admin.match(/portalPublisherPreviewForm/g)||[]).length,1);
-assert.doesNotMatch(admin, /portalDisableForm|portalCardPlanForm|portalCardIssueForm|fiktiv/);
+assert.match(admin, /portalDisableForm/);
+assert.doesNotMatch(admin, /portalCardPlanForm|portalCardIssueForm|fiktiv/);
 assert.doesNotMatch(admin,/data-portal-mail-setting/);
+assert.doesNotMatch(admin,/data-portal-origin-policy/);
+scope.state.settings.portal_setup.can_manage_origin=true;
+assert.match(scope.portalAdminPage(),/data-portal-origin-policy/);
+assert.match(scope.portalAdminPage(),/data-portal-origin-action="save" disabled/);
 scope.state.settings.portal_setup.can_manage_invite_mail=true;
+scope.window={isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'}};
 assert.match(scope.portalAdminPage(),/data-portal-mail-setting="use_existing" hidden/);
 assert.doesNotMatch(scope.portalAdminPage(),/type="password"|api.key|credential/i);
+assert.match(scope.portalAdminPage(),/beskyttet lokal forbindelse/);
+scope.window={isSecureContext:true,location:{protocol:'http:',hostname:'127.0.0.1'}};
+assert.match(scope.portalAdminPage(),/type="password" maxlength="512"/);
+assert.doesNotMatch(scope.portalAdminPage(),/id="portalBrevoKey"[^>]+value=/);
+assert.match(scope.portalAdminPage(),/data-portal-mail-setting="configure"/);
 scope.state.settings.portal_setup.can_preview_publisher=false;
 assert.doesNotMatch(scope.portalAdminPage(),/portalPublisherPreviewForm/);
 allowAdmin=false;
 assert.equal(scope.portalAdminPage(),'');
 
 const test=require('node:test');
+test('new mail key is confirmed once, submitted only on a secure page and cleared',async()=>{
+ const begin=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest?.('[data-portal-mail-setting]');");
+ const finish=app.indexOf('const PORTAL_ORIGIN_NAMES',begin);
+ let click,requests=[];
+ const key={value:'fictional-provider-key-only-for-tests',focus(){}};
+ const controls=['status','use_existing','pause','resume','configure'].map(name=>({
+  dataset:{portalMailSetting:name},hidden:false,disabled:false,closest:()=>panel
+ }));
+ const output={};
+ const panel={isConnected:true,querySelector(selector){
+  if(selector==='#portalBrevoKey')return key;
+  if(selector==='[data-portal-mail-setting-result]')return output;
+  return controls.find(c=>selector.includes('"' + c.dataset.portalMailSetting + '"'));
+ },querySelectorAll:()=>controls};
+ const context={window:{isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'},confirm:()=>true},
+  document:{addEventListener:(_,handler)=>{click=handler;},getElementById:()=>null},
+  I18n:{text:x=>x},api:async(path,body)=>{
+   assert.equal(key.value,'');
+   requests.push([path,body.action,body.key]);
+   return {json:async()=>({mode:'reviewed'})};
+  }};
+ const secure=app.slice(app.indexOf('function securePortalMailEntry('),app.indexOf('function portalMailSettings('));
+ vm.runInNewContext(secure+app.slice(begin,finish),context);
+ const event={target:{closest:()=>controls[4]}};
+ await click(event);
+ assert.equal(requests.length,0);
+ context.window.isSecureContext=true;
+ context.window.location.hostname='127.0.0.1';
+ await click(event);
+ assert.deepEqual(requests,[['/api/portal/invite-mail-settings','configure','fictional-provider-key-only-for-tests']]);
+ assert.equal(key.value,'');
+ assert.match(output.textContent,/Ingen mail er sendt/);
+});
+
 test('IB inbox scopes replies to the selected review and does not retry an uncertain decision',async()=>{
  const begin=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest('[data-fictional-ib]');");
  assert.ok(begin>=0);

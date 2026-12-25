@@ -8,7 +8,7 @@ from desktop_outbox import delivery_config, require
 from store import Store
 
 
-def read_fictional_card_receipt(number):
+def read_fictional_card_receipt(number, *, retained=False):
     """Report durable local facts, never infer success from Portal or LAN health."""
     from portal.contract_version import V2
     from portal.haos_card_provision import read_card_slot
@@ -18,7 +18,7 @@ def read_fictional_card_receipt(number):
     from portal.peer_pairing import Binding
     from portal.storage import _private
 
-    require(type(number) is str and re.fullmatch(r"TEST-[A-Z0-9-]{1,32}", number)
+    require(type(retained) is bool and type(number) is str and re.fullmatch(r"TEST-[A-Z0-9-]{1,32}", number)
             and not isolated_owned_login_image())
     registry = desktop_module("haos_peer_registry").HAOSDesktopCardPeerRegistry()
     owner = registry.binding(registry.transport_credential())
@@ -43,6 +43,14 @@ def read_fictional_card_receipt(number):
                                        (local_id,)).fetchall()
         require(len(mapping) == 1)
         card_id = mapping[0][0]
+        if retained:
+            rows = candidate.db.execute("""SELECT local_loan_id,completion_id FROM main.d23_inbox
+                WHERE json_extract(envelope,'$.event_type')='digital.retain'
+                AND json_extract(envelope,'$.payload.card_id')=?""",(card_id,)).fetchall()
+            active = candidate.active_loan(local_id)
+            require(all(completion and active and active["id"] == loan for loan,completion in rows)
+                    and candidate._desktop_outbox.verify() == state and registry.binding(owner.credential_id) == owner)
+            return {"card":number,"retains":len(rows),"active":active is not None}
         rows = [r for r in candidate.db.execute("""SELECT envelope, local_loan_id, completion_id
             FROM main.d23_inbox WHERE json_extract(envelope,'$.event_type')='digital.return'
             AND json_extract(envelope,'$.payload.card_id')=?""", (card_id,))]

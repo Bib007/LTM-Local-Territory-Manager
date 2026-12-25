@@ -1,0 +1,186 @@
+"""Portal-owned, installation-scoped desired browser-origin mode."""
+import json
+import os
+from tempfile import NamedTemporaryFile
+from contextlib import contextmanager
+from threading import Event, Lock, Thread
+from uuid import UUID
+
+from .access_policy import require
+from .haos_invite_mail import _open_private
+from .storage import _private_directory, _slot_lock
+
+MODES = ("off", "local", "public")
+_MAX_GENERATION = (1 << 53) - 1
+
+
+def _uuid(value):
+    return type(value) is str and str(UUID(value)) == value
+
+
+def checked_intent(value):
+    require(type(value) is dict and value.keys() == {"mode", "generation", "operation"}
+            and type(value["mode"]) is str and value["mode"] in MODES
+            and type(value["generation"]) is int and 0 <= value["generation"] < _MAX_GENERATION
+            and _uuid(value["operation"]))
+    return dict(value)
+
+
+class PortalOriginPolicy:
+    def __init__(self, path, *, installation, epoch, eligible, initial):
+        require(_uuid(installation) and _uuid(epoch)
+                and type(eligible) is frozenset and eligible <= frozenset(MODES)
+                and "off" in eligible and initial in eligible)
+        self.path = path
+        self.identity = {"format": 1, "installation": installation, "epoch": epoch}
+        self.eligible = eligible
+        self.initial = initial
+
+    def _read(self, *, migrate=False):
+        try:
+            fd = _open_private(self.path / "origin-policy.json", os.O_RDONLY)
+        except FileNotFoundError:
+            initial = dict(self.identity, mode=self.initial, generation=0, operation=None)
+            if migrate:
+                self._save(initial, recheck=lambda: True)
+            return initial
+        with os.fdopen(fd, "rb") as stream:
+            raw = stream.read(1025)
+        require(len(raw) <= 1024)
+        value = json.loads(raw)
+        require(type(value) is dict and value.keys() == {*self.identity, "mode", "generation", "operation"}
+                and type(value["format"]) is int
+                and all(value[key] == expected for key, expected in self.identity.items())
+                and type(value["mode"]) is str and value["mode"] in MODES
+                and type(value["generation"]) is int and 0 <= value["generation"] <= _MAX_GENERATION
+                and (value["operation"] is None if value["generation"] == 0 else _uuid(value["operation"])))
+        return value
+
+    def _status(self, value):
+        # Eligibility may be removed by the operator. A previously selected
+        # mode must then be effectively off and never fall back to another.
+        return {"mode": value["mode"] if value["mode"] in self.eligible else "off",
+                "generation": value["generation"], "eligible": sorted(self.eligible)}
+
+    def status(self):
+        _private_directory(self.path)
+        with _slot_lock(self.path):
+            return self._status(self._read(migrate=True))
+
+    def apply(self, intent, *, recheck):
+        intent = checked_intent(intent)
+        require(callable(recheck))
+        _private_directory(self.path)
+        with _slot_lock(self.path):
+            prior = self._read()
+            require(intent["mode"] in self.eligible)
+            if intent["operation"] == prior["operation"]:
+                require(intent["generation"] + 1 == prior["generation"]
+                        and intent["mode"] == prior["mode"] and recheck() is True)
+                return self._status(prior)
+            require(intent["generation"] == prior["generation"])
+            value = dict(self.identity, mode=intent["mode"], generation=prior["generation"]+1,
+                         operation=intent["operation"])
+            self._save(value,recheck=recheck)
+            return self._status(value)
+
+    def _save(self, value, *, recheck):
+        staged = None
+        try:
+            with NamedTemporaryFile(dir=self.path, prefix=".origin-policy-", delete=False) as stream:
+                staged = stream.name
+                payload = json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Authorization belongs to this exact intent and is rechecked
+            # at the publish boundary, not when the app started.
+            require(recheck() is True)
+            os.replace(staged, self.path / "origin-policy.json")
+            staged = None
+            fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            if staged is not None:
+                os.unlink(staged)
+
+
+class PortalOriginController:
+    """One local worker owns at most one pre-provisioned origin lifecycle."""
+    def __init__(self, policy, launchers):
+        require(type(policy) is PortalOriginPolicy
+                and set(launchers) == policy.eligible - {"off"} and all(callable(v) for v in launchers.values()))
+        self.policy, self.launchers = policy, dict(launchers)
+        self.changed, self.stopped = Event(), Event()
+        self.lock = Lock()
+        self.active = "off"
+
+    def _active(self, mode):
+        with self.lock:
+            self.active = mode
+
+    def request(self, body, recheck):
+        if body == {"action":"status"}:
+            require(recheck() is True)
+            result = self.policy.status()
+        else:
+            require(type(body) is dict and body.keys() == {"action","intent"} and body["action"] == "configure")
+            result = self.policy.apply(body["intent"], recheck=recheck)
+            self.changed.set()
+        with self.lock:
+            return dict(result, active=self.active)
+
+    def _worker(self):
+        failed = None
+        try:
+            while not self.stopped.is_set():
+                desired = self.policy.status()
+                mode, generation = desired["mode"],desired["generation"]
+                if mode == "off" or failed == generation:
+                    self._active("off" if mode == "off" else "unavailable")
+                    self.changed.wait(0.25)
+                    self.changed.clear()
+                    continue
+                try:
+                    manager = self.launchers[mode]()
+                    health = manager.__enter__()
+                except (OSError,ValueError,TypeError,RuntimeError):
+                    failed = generation
+                    self._active("unavailable")
+                    continue
+                self._active(mode)
+                try:
+                    while not self.stopped.is_set():
+                        self.changed.wait(0.25)
+                        self.changed.clear()
+                        current = self.policy.status()
+                        if current["mode"] != mode:
+                            break
+                        if callable(health) and health() is not True:
+                            failed = current["generation"]
+                            break
+                finally:
+                    self._active("unavailable")
+                    # An uncertain teardown must never lead to a second launch.
+                    manager.__exit__(None,None,None)
+                if failed is None:
+                    self._active("off")
+        except (OSError,ValueError,TypeError,RuntimeError):
+            self._active("unavailable")
+        finally:
+            if self.stopped.is_set():
+                self._active("off")
+
+    @contextmanager
+    def run(self):
+        thread = Thread(target=self._worker,name="ltm-portal-origin-policy",daemon=True)
+        thread.start()
+        try:
+            yield self
+        finally:
+            self.stopped.set()
+            self.changed.set()
+            thread.join()

@@ -38,10 +38,11 @@ class InvitationHandoff:
         raw = json.dumps({"link": link, "code": invite.code, "expires_at": invite.expires_at},
                          separators=(",", ":"), ensure_ascii=True).encode("ascii")
         path = self.folder / (account + ".json")
-        require(type(invite.reissued) is bool)
+        require(type(invite.reissued) is bool and type(invite.reset) is bool
+                and (not invite.reset or invite.reissued))
         with _slot_lock(self.folder):
-            # A duplicate never overwrites a live handoff. A verified reissue
-            # may atomically replace an expired one without a restart.
+            # An ordinary reissue only replaces an expired copy. The reset
+            # receiver already revoked its older code in the guarded commit.
             require(self.clock() < invite.expires_at)
             with NamedTemporaryFile(dir=self.folder, prefix=".invite-", delete=False) as staging:
                 staged_path = Path(staging.name)
@@ -55,7 +56,7 @@ class InvitationHandoff:
                         if not invite.reissued:
                             raise
                         expires = self._read(path)["expires_at"]
-                        require(expires <= self.clock() < invite.expires_at)
+                        require((invite.reset or expires <= self.clock()) and self.clock() < invite.expires_at)
                         os.replace(staged_path, path)
                 finally:
                     staged_path.unlink(missing_ok=True)

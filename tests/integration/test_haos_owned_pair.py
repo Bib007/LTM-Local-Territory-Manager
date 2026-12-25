@@ -351,6 +351,85 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             self.assertEqual(db.execute("SELECT * FROM b12_credentials WHERE account_id=?",
                                         (fresh.account_id,)).fetchone(), credential)
 
+        # An explicit witnessed reset can supersede an unexpired redeemed
+        # handoff, but preserves identity, records and the attempt budget.
+        with accounts.open() as db:
+            import hashlib
+            db.execute("UPDATE c13_invitations SET token_hash=NULL,redemption_hash=? WHERE account_id=?",
+                       (hashlib.sha256(b"fictional redemption").digest(),fresh.account_id))
+            before_ids = db.execute("SELECT * FROM publishers WHERE publisher_id=?",(fresh.publisher_id,)).fetchall()
+        reset = replace(renewal, reset=True, decision=replace(renewal.decision, revision=2,
+                   sequence=renewal.decision.sequence+1, issued=renewal.decision.issued+1,
+                   expires=renewal.decision.expires+1))
+        from portal.haos_first_publisher import encode_publisher_enrollment
+        self.assertEqual(decode_publisher_enrollment(encode_publisher_enrollment(reset)),reset)
+        operations.clear()
+        with patch.object(BetaDataVersion, "__call__", side_effect=witness):
+            with self.assertRaises(AccessDenied):
+                retry(replace(reset, group_id=group))
+            self.assertEqual(operations, [])
+            replacement = retry(reset)
+            self.assertTrue(replacement.reset)
+            self.assertEqual(replacement.account_id, first_code.account_id)
+            self.assertNotEqual(replacement.code, renewed.code)
+            with self.assertRaises(AccessDenied):
+                retry(reset)
+            self.assertEqual([x["op"] for x in operations], ["verify","prepare","finish"])
+        with accounts.open() as db:
+            self.assertEqual(db.execute("SELECT auth_revision,enabled FROM accounts WHERE account_id=?",
+                                        (fresh.account_id,)).fetchone(),(2,1))
+            self.assertEqual(db.execute("SELECT revision,revoked FROM b12_credentials WHERE account_id=?",
+                                        (fresh.account_id,)).fetchall(),[(1,1)])
+            self.assertEqual(db.execute("SELECT * FROM publishers WHERE publisher_id=?",
+                                        (fresh.publisher_id,)).fetchall(),before_ids)
+            self.assertEqual(db.execute("SELECT revision,redemption_hash FROM c13_invitations WHERE account_id=?",
+                                        (fresh.account_id,)).fetchall(),[(2,None)])
+
+        # Existing reviewed staff accounts may reset through that same staff
+        # receiver, not through the ordinary mail or an unreviewed receiver.
+        for n, staff_role in enumerate(("group_assistant","group_overseer")):
+            staff_other = "group_overseer" if staff_role == "group_assistant" else "group_assistant"
+            staff_decision = replace(fresh,account_id=str(uuid4()),publisher_id=str(uuid4()),sequence=30+n*10)
+            staff = PublisherEnrollment(settings.installation,str(uuid4()),staff_decision,role=staff_role)
+
+            def reviewed_staff(candidate, *, reviewed=True):
+                stamp = datetime.fromtimestamp(candidate.decision.issued,timezone.utc)
+                return enroll_and_issue(accounts,gate,candidate,read_desktop=lambda:desktop_current,
+                    verify_enrollment=lambda approval:approval == candidate,deadline=2,clock=lambda:stamp,
+                    freshness_for=lambda _,i,e:Freshness(i,e,stamp,stamp+timedelta(minutes=10),True),
+                    _allow_fictional_staff=reviewed)
+
+            with self.subTest(role=staff_role), patch.object(BetaDataVersion,"__call__",side_effect=witness):
+                with self.assertRaises(AccessDenied):
+                    encode_publisher_enrollment(replace(staff,for_mail=True))
+                first = reviewed_staff(staff)
+                key = (("old-"+staff_role).encode(), b"fake-public", 7, staff_decision.account_id,
+                       staff_decision.publisher_id, portal_id, epoch_id, 1, BETA_ORIGIN,
+                       "betaportal.localterritorymanager.com", "0"*64, 0)
+                with accounts.open() as db:
+                    db.execute("INSERT INTO b12_credentials VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",key)
+                reset_staff = replace(staff,for_mail=True,reset=True,decision=replace(staff_decision,
+                   revision=2,sequence=staff_decision.sequence+1,issued=staff_decision.issued+1,
+                   expires=staff_decision.issued+601))
+                operations.clear()
+                with self.assertRaises(AccessDenied):
+                    reviewed_staff(reset_staff,reviewed=False)
+                with self.assertRaises(AccessDenied):
+                    reviewed_staff(replace(reset_staff,role=staff_other))
+                with self.assertRaises(AccessDenied):
+                    reviewed_staff(replace(reset_staff,group_id=group))
+                self.assertEqual(operations,[])
+                replacement = reviewed_staff(reset_staff)
+                self.assertTrue(replacement.reset)
+                self.assertEqual(replacement.account_id,first.account_id)
+                self.assertNotEqual(replacement.code,first.code)
+                with accounts.open() as db:
+                    self.assertEqual(db.execute("""SELECT a.auth_revision,a.enabled,b.role,b.group_id
+                        FROM accounts a JOIN account_authorization b USING(account_id) WHERE account_id=?""",
+                        (staff_decision.account_id,)).fetchall(),[(2,1,staff_role,staff.group_id)])
+                    self.assertEqual(db.execute("SELECT revision,revoked FROM b12_credentials WHERE account_id=?",
+                        (staff_decision.account_id,)).fetchall(),[(1,1)])
+
         # First-run setup cannot manufacture replacement keys for an account store.
         with redirect_stderr(StringIO()):
             self.assertEqual(setup(["prepare-first-login"]), 2)
@@ -804,6 +883,124 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             with self.assertRaises(AccessDenied):
                 journal.record_portal_access(local,admin,token,expected=current,enable=True,**access_args)
 
+            # Use the normal paired receiver and real guarded Desktop
+            # confirmation, but send only to an in-process fake mail inbox.
+            old_invitation = issued_in_portal[0]
+            original_publisher = local.require("publishers",person).copy()
+            workspace_revision = local.revision
+            rotated = []
+            box = InvitationHandoff(accounts.folder.parent / "publisher-invitations")
+
+            def commit_reset(invite):
+                self.assertFalse(held)
+                self.assertTrue(invite.reset)
+                box.put(invite, publisher_start_link(runtime,invite))
+                rotated.append(invite)
+
+            with (patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")),
+                  patch.object(haos_peer_transport,"PORT",fixture.free_port()),
+                  open_existing_haos_beta_login(_normal_sink=commit_reset) as runtime):
+                runtime._invitation_handoff = box.read_for_new_enrollment
+                with serve_owned_peer_transport(runtime):
+                    mailbox = Connection()
+                    mailer = BetaInviteMail(root/"beta-reset-test-mail",recipients=(),reviewed_address=True,
+                                            key=KEY,connect=lambda _:mailbox)
+                    confirm_reset = SelectionConfirmation.for_peer(journal,local,admin,mailer=mailer)
+                    preview = confirm_reset.prepare(token,current,reset=True)
+                    new_mail = "replacement@example.test"
+                    review = confirm_reset.commit(token,{"confirmation":preview["confirmation"],
+                                                         "review_recipient":new_mail})
+                    replacement = confirm_reset.commit(token,{"confirmation":review["confirmation"],
+                                                               "recipient":new_mail})
+                    self.assertEqual(replacement["status"],"mail_accepted")
+                    self.assertEqual(mailbox.posts[0]["to"],[{"email":new_mail}])
+                    self.assertEqual(rotated[0].account_id,old_invitation.account_id)
+                    self.assertNotEqual(rotated[0].code,old_invitation.code)
+                    self.assertEqual(local.require("publishers",person),original_publisher)
+                    self.assertEqual(local.revision,workspace_revision)
+
+                    app = create_haos_browser_login(runtime,bundle=b"export {};")
+                    with ThreadPoolExecutor(max_workers=1) as work:
+                        for invitation, deny, new_key, relogin, expected_checks in (
+                            (old_invitation,True,None,False,0),
+                            (old_invitation,True,None,True,1),
+                            (rotated[0],False,_FictionalAuthenticator(),False,4),
+                        ):
+                            login_test = work.submit(self._exercise_haos_sign_in,app,runtime,invitation,
+                                actual_clock,credential=new_key,relogin=relogin,expect_denied=deny)
+                            deadline = monotonic()+8
+                            checked = 0
+                            while not login_test.done() and monotonic() < deadline:
+                                demand = runtime._scope_broker._pending
+                                if demand is not None and not demand.claimed and checked < expected_checks:
+                                    self.assertEqual(haos_peer_transport.answer_portal_access_once(local),"verified")
+                                    checked += 1
+                                else:
+                                    sleep(.01)
+                            login_test.result(timeout=2)
+                            self.assertEqual(checked,expected_checks)
+
+        # Actual paired Desktop review only admits staff reset for the
+        # exact historical role, not for a recent local role change.
+        with patch.object(BetaDataVersion, "__call__", autospec=True, side_effect=independent):
+            staff_id = local.mutate("publisher.save",{"name":"TEST-Group assistant","group":"TEST-Nord",
+                "group_role":"assistant"})["id"]
+            selection = select_publisher(local,admin,token,desktop_settings,{"publisher_id":staff_id})
+            self.assertEqual(selection.portal_role,"group_assistant")
+            self.assertFalse(selection.mail_eligible)
+            self.assertTrue(selection.reset_mail_eligible)
+            staff_invites = []
+
+            def staff_received(invitation):
+                box.put(invitation,publisher_start_link(runtime,invitation))
+                staff_invites.append(invitation)
+
+            with (patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")),
+                  patch.object(haos_peer_transport,"PORT",fixture.free_port()),
+                  patch("portal.haos_card_startup._card_marker_configured",return_value=True),
+                  open_existing_haos_beta_login(_normal_sink=staff_received) as runtime):
+                runtime._invitation_handoff = box.read_for_new_enrollment
+                with serve_owned_peer_transport(runtime):
+                    staff_approval = journal.approve_peer(local,admin,token,expected=selection)
+                    self.assertIs(journal.deliver_peer(local,admin,token,expected=selection,approval=staff_approval),
+                                  haos_peer_transport.EnrollmentDelivery.RECEIVED)
+                    access = journal.record_portal_access(local,admin,token,expected=selection,enable=True,
+                        gate=desktop_gate,read_portal=runtime.pointer,deadline=2)
+                    self.assertEqual(journal.local_access_summary(local,admin,token,expected=selection),
+                                     ("enabled",staff_approval.issued))
+                    local.mutate("publisher.save",{"id":staff_id,"name":selection.name,"group":selection.group,"group_role":"overseer"})
+                    changed = select_publisher(local,admin,token,desktop_settings,{"publisher_id":staff_id})
+                    before = journal.pointer()
+                    with self.assertRaises(AccessDenied):
+                        journal.approve_peer(local,admin,token,expected=changed,for_mail=True,reset=True)
+                    self.assertEqual(journal.pointer(),before)
+                    self.assertFalse(held)
+                    local.mutate("publisher.save",{"id":staff_id,"name":selection.name,"group":selection.group,"group_role":"assistant"})
+                    selection = select_publisher(local,admin,token,desktop_settings,{"publisher_id":staff_id})
+                    mailbox = Connection()
+                    mailer = BetaInviteMail(root/"beta-staff-reset-test-mail",recipients=(),reviewed_address=True,
+                                            key=KEY,connect=lambda _:mailbox)
+                    confirm_staff = SelectionConfirmation.for_peer(journal,local,admin,mailer=mailer)
+                    self.assertNotIn("review_mail_address",confirm_staff.prepare(token,selection))
+                    reset_preview = confirm_staff.prepare(token,selection,reset=True)
+                    self.assertTrue(reset_preview["review_mail_address"])
+                    recipient = "replacement-staff@example.test"
+                    reviewed = confirm_staff.commit(token,{"confirmation":reset_preview["confirmation"],
+                                                            "review_recipient":recipient})
+                    sent = confirm_staff.commit(token,{"confirmation":reviewed["confirmation"],"recipient":recipient})
+                    self.assertEqual(sent["status"],"mail_accepted")
+                    self.assertEqual(mailbox.posts[0]["to"],[{"email":recipient}])
+                    self.assertEqual(staff_invites[-1].account_id,access.account_id)
+                    self.assertTrue(staff_invites[-1].reset)
+                    after = journal.read_portal_access(local,account_id=access.account_id,gate=desktop_gate,
+                                                        read_portal=runtime.pointer,deadline=2)
+                    self.assertEqual((after.role,after.group_id,after.revision),
+                                     ("group_assistant",access.group_id,access.revision+1))
+            with accounts.open() as db:
+                self.assertEqual(db.execute("""SELECT a.auth_revision,b.role,b.group_id FROM accounts a
+                    JOIN account_authorization b USING(account_id) WHERE account_id=?""",
+                    (access.account_id,)).fetchall(),[(2,"group_assistant",access.group_id)])
+
         with patch.object(BetaDataVersion, "__call__", side_effect=[True, True, False]):
             with self.assertRaises(AccessDenied):
                 guarded_account_change(accounts, gate, read_desktop=lambda: desktop_current,
@@ -858,7 +1055,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 self.assertFalse(endpoint.exists())
 
     def _exercise_haos_sign_in(self,app,login,invitation,clock,*,wait_for_operator=False,
-                               credential=None,relogin=False):
+                               credential=None,relogin=False,expect_denied=False):
         import asyncio
         import json
         from test_portal_haos_smoke import request
@@ -908,6 +1105,12 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                             clock=clock)
         client = Client(fixture_transport)
         client.begin()
+        if expect_denied:
+            from test_portal_passkeys import denied
+            response = (client.send("auth.options",{"account_id":account_id}) if relogin
+                         else client.send("auth.invitation.verify",{"invitation_token":code}))
+            self.assertTrue(denied(response))
+            return
         if not relogin:
             self.assertEqual(client.send("auth.invitation.verify", {"invitation_token":code})["kind"],
                              "recovery_only")

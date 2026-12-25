@@ -60,10 +60,18 @@ def _roster(store, approvals, issuer, stamp, revision):
                        "issued_date":when.isoformat(),"cycle_start":day(loan["cycle_start"]).isoformat()})
     for member in members.values():
         member["physical_loans"].sort(key=lambda row:row["card_id"])
-    return {"projection_version":"1.0.0","group_id":issuer.group_id,"group_revision":revision,
-            "as_of":date.isoformat(),"overdue_days":365,
-            "members":sorted(members.values(),key=lambda row:row["publisher_id"]),
-            "physical_cycles":sorted(cycles,key=lambda row:row["card_id"])}
+    value = {"projection_version":"1.0.0","group_id":issuer.group_id,"group_revision":revision,
+             "as_of":date.isoformat(),"overdue_days":365,
+             "members":sorted(members.values(),key=lambda row:row["publisher_id"]),
+             "physical_cycles":sorted(cycles,key=lambda row:row["card_id"])}
+    configured = store.require("settings","config").get("portal_group_overdue_months",{}).get(group,4)
+    require(type(configured) is int and 1 <= configured <= 24)
+    if configured != 4:
+        # The witnessed envelope binds the rule and cycles to the same group revision.
+        value.update(projection_version="1.1.0", overdue_policy={
+            "rule":"calendar_months", "months":configured, "group_revision":revision})
+        del value["overdue_days"]
+    return value
 
 
 def publish_normal_directory_views(store, approvals, receipts, *, kind, read_access, directory_revision,

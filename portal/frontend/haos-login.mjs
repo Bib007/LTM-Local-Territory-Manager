@@ -98,22 +98,28 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
               proposals:root.hasAttribute('data-reviewed-proposals')}) : null;
     const editableIb = !!ib && root.hasAttribute('data-reviewed-ib-cases');
     const caseSummary = editableIb ? await import('/ib-case-summary.mjs') : null;
+    const fixtureData = editableIb && root.hasAttribute('data-reviewed-ib-fixtures')
+      ? JSON.parse(root.getAttribute('data-reviewed-ib-fixtures')) : null;
+    const ibEntry = fixtureData ? await import('/ib-note.mjs') : null;
+    const mountIbNote = ibEntry ? (panel, options) => ibEntry.mountIbNote(panel,{
+      ...options,fixtureAddress:fixtureData.address,fixtureNote:fixtureData.note
+    }) : null;
     const mountIbList = ib ? (panel, options) => ib.mountProtectedIbList(panel,{
-      ...options,allowDelete:!editableIb,
+      ...options,allowDelete:editableIb,allowReadOnly:!!fixtureData,
       // Normal HAOS refs expire after 120 seconds on the server. Prompt for
       // refresh just before then; the server remains the source of authority.
       editAgeLimitMs:editableIb ? 115_000 : null,
     }) : null;
     const readS12Back = ib ? response => {
-      const current = ib.readIbDisplay(response,editableIb);
+      const current = ib.readIbDisplay(response,editableIb,!!fixtureData);
       if (current.state !== 'ready') throw new Error('Unconfirmed S-12 back');
       return current.entries;
     } : null;
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
       autoLoadAvailable:reviewedActions,
-      mountCongregation, mountIbList, readS12Back, editIb:editableIb,
+      mountCongregation, mountIbList, mountIbNote, readS12Back, editIb:editableIb,
       mountIbCases:caseSummary?.mountIbCaseSummary ?? null,
-      showMap:protectedCards,mapBrowserBack:reviewedCards,showClaim:cardActions,showActions:cardActions,returnOnly:cardActions,reviewOnReturn:reviewedActions,
+      showMap:protectedCards,mapBrowserBack:reviewedCards,showClaim:cardActions,showActions:cardActions,returnOnly:testActions&&!reviewedActions,reviewOnReturn:reviewedActions,
       renderS12:reviewedCards ? renderS12Front : null,createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();

@@ -140,10 +140,15 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
         if owned_card_profile:
             from datetime import datetime, timezone
             if terminal_return:
-                require(len(inbound) <= 2)
-                for seq,raw,_ in inbound:
+                from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+                require(len(inbound) <= NORMAL_CARD_HISTORY_LIMIT)
+                for index,(seq,raw,_) in enumerate(inbound,1):
                     saved = json.loads(raw)
-                    require(seq in (1,2) and saved["event_type"] == ("digital.claim","digital.return")[seq-1]
+                    kind = saved["event_type"]
+                    valid = (kind == "digital.claim" if seq == 1 else kind == "digital.retain"
+                             or (seq == len(inbound) and kind == "digital.return"))
+                    require(seq == index and valid
                             and (saved["payload"]["card_id"],saved["payload"]["generation"])
                                 == ((group_scope or recipient).card_id,(group_scope or recipient).generation))
                 # This exchange proves only the outbound prefix. Never send

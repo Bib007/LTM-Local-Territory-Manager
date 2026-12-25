@@ -119,7 +119,7 @@ def _tunnel_inputs(config):
     return credentials, info.get("TunnelID")
 
 @contextmanager
-def serve_local_congregation_origin(runtime):
+def serve_local_congregation_origin(runtime, *, manage=False):
     """Normal guarded login on a private Unix TLS socket, with no public connector."""
     from portal.haos_deployment import isolated_owned_login_image
     from portal.storage import _private_directory
@@ -139,11 +139,11 @@ def serve_local_congregation_origin(runtime):
         certificate,key,ca = _ephemeral_origin_identity(work)
         with serve_guarded_origin(runtime,bundle=bundle,certificate=certificate,key=key,
                                   ca_bundle=ca,runtime_directory=work) as endpoint:
-            yield endpoint
+            yield (lambda: endpoint.is_socket()) if manage else endpoint
 
 
 @contextmanager
-def serve_congregation_beta(runtime, *, config=CONFIG):
+def serve_congregation_beta(runtime, *, config=CONFIG, manage=False):
     """Use the existing Beta connector, serving the already paired account worker."""
     from portal.haos_deployment import isolated_owned_login_image
     from scripts.ltm2_private_device_login import BUNDLE, MAX_BUNDLE
@@ -172,7 +172,7 @@ def serve_congregation_beta(runtime, *, config=CONFIG):
         cleanup.callback(_stop, connector)
         if connector.poll() is not None:
             raise OSError("The Beta connector exited during paired startup")
-        yield endpoint
+        yield (lambda: connector.poll() is None and endpoint.is_socket()) if manage else endpoint
 
 
 def run(config=CONFIG):

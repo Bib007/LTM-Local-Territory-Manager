@@ -47,6 +47,24 @@ class InviteMailSettingsTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.path/"mail-settings.json").stat().st_mode),0o600)
         self.assertEqual(self.connection.posts,[])
 
+    def test_configure_from_scratch_and_rotate_without_resuming_or_sending(self):
+        manager = InviteMailSettings(self.path)
+        self.assertEqual(manager.state(), {"mode":"unconfigured"})
+        self.assertEqual(manager.configure(KEY), {"mode":"reviewed"})
+        reopened = InviteMailSettings(self.path)
+        self.assertEqual(reopened.mailer()._key,KEY)
+        self.assertEqual(reopened.pause(), {"mode":"paused","can_resume":True})
+        replacement = "replacement-key-only-for-tests"
+        self.assertEqual(reopened.configure(replacement), {"mode":"paused","can_resume":True})
+        with self.assertRaises(PermissionError):
+            reopened.configure("invalid")
+        after_rotation = InviteMailSettings(self.path)
+        self.assertIsNone(after_rotation.mailer())
+        self.assertNotIn(replacement, repr(after_rotation.state()))
+        self.assertEqual(after_rotation.resume(), {"mode":"reviewed"})
+        self.assertEqual(after_rotation.mailer()._key,replacement)
+        self.assertEqual(self.connection.posts,[])
+
     def test_unsafe_local_override_fails_closed_instead_of_using_legacy_sender(self):
         manager = InviteMailSettings(self.path,legacy_mailer=self.legacy)
         manager.state()

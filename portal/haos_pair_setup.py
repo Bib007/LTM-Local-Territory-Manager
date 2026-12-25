@@ -426,9 +426,30 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                     runtime = lifetime.enter_context(open_owned_accounts())
                     if stopped.is_set():
                         return
-                    lifetime.enter_context(serve_owned_peer_transport(runtime))
-                    if open_owned_origin is not None:
-                        lifetime.enter_context(open_owned_origin(runtime))
+                    controller = None
+                    if open_owned_origin is not None and not isolated_owned_login_image():
+                        from .haos_peer_registry import HAOSPortalPeerRegistry
+                        from .haos_origin_policy import PortalOriginController, PortalOriginPolicy
+                        from .container.haos_public_beta_tunnel import (serve_congregation_beta,
+                                                                        serve_local_congregation_origin)
+                        if open_owned_origin in (serve_congregation_beta,serve_local_congregation_origin):
+                            initial = "public" if open_owned_origin is serve_congregation_beta else "local"
+                            launchers = {"local":lambda:serve_local_congregation_origin(runtime,manage=True)}
+                            if initial == "public":
+                                launchers["public"] = lambda:serve_congregation_beta(runtime,manage=True)
+                            owner = HAOSPortalPeerRegistry.from_owned_admin_key()
+                            installation, epoch = owner.installation_identity()
+                            policy = PortalOriginPolicy(PORTAL / "origin-policy",installation=installation,epoch=epoch,
+                                eligible=frozenset({"off",*launchers}),initial=initial)
+                            controller = PortalOriginController(policy,launchers)
+                    if controller is not None:
+                        lifetime.enter_context(serve_owned_peer_transport(runtime,
+                            origin_policy_control=controller.request))
+                        lifetime.enter_context(controller.run())
+                    else:
+                        lifetime.enter_context(serve_owned_peer_transport(runtime))
+                        if open_owned_origin is not None:
+                            lifetime.enter_context(open_owned_origin(runtime))
                 state.peer_listener_started = True
                 state.pair_help = None
                 # A missing card slot or witness must not stop the established

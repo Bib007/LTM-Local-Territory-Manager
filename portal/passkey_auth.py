@@ -37,7 +37,7 @@ TOKEN_LIMIT = 20
 class PasskeyAuth:
     """Trusted callbacks; no connection creation, transaction control or wire API."""
 
-    def __init__(self, db, *, origin, rp_id, verify_grant=None, clock=None, monotonic=None):
+    def __init__(self, db, *, origin, rp_id, verify_grant=None, clock=None, monotonic=None, allow_reviewed_invitation_reset=False):
         self.db = db
         self.origin = _origin(origin)
         # Synthetic profile deliberately permits only the exact HTTPS host,
@@ -55,6 +55,8 @@ class PasskeyAuth:
         p.require(rp_id=="localhost" or "." in rp_id)
         self.rp_id = rp_id
         self.verify_grant = verify_grant
+        p.require(type(allow_reviewed_invitation_reset) is bool)
+        self._allow_reviewed_invitation_reset = allow_reviewed_invitation_reset
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.monotonic = monotonic or time.monotonic
         self.last_mono = self.last_utc = -1
@@ -208,9 +210,11 @@ class PasskeyAuth:
         state = self._state(ctx, result.account_id)
         p.require((state.publisher_id, state.revision) == (result.publisher_id, result.revision))
         if evidence.operation == "auth.invitation.verify":
-            # An invitation must never replace a previously registered account.
-            p.require(self.db.execute("SELECT 1 FROM b12_credentials WHERE account_id=?",
-                                     (state.account_id,)).fetchone() is None)
+            # The normal HAOS peer may issue a distinct reset only after
+            # revocation; an invitation never revokes a current passkey.
+            from .invitations import invitation_credentials_clear
+            p.require(invitation_credentials_clear(self.db,state.account_id,state.revision,
+                allow_revoked_replacement=self._allow_reviewed_invitation_reset))
         self.revoke_locked(state.account_id)
         mono, utc = self._times()
         until = min(utc+600, result.expires_at.timestamp())

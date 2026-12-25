@@ -30,6 +30,14 @@ class PublisherSelection:
         return self.portal_role == "publisher" and (self.fictional_workspace is True
                 or (self.name.startswith("TEST-") and self.group.startswith("TEST-")))
 
+    @property
+    def reset_mail_eligible(self):
+        # Staff can only replace an already approved account. The separate
+        # reviewed staff lane retains its existing labels and role checks.
+        return self.fictional_workspace is True and (self.mail_eligible or (
+            self.portal_role in ("group_assistant","group_overseer")
+            and self.name.startswith("TEST-") and self.group.startswith("TEST-")))
+
     def preview(self):
         # The browser only sees what is necessary to confirm the selection.
         result = {"publisher_id": self.publisher_id, "name": self.name, "group": self.group,
@@ -127,8 +135,9 @@ class SelectionConfirmation:
     @classmethod
     def for_peer(cls, journal, store, accounts, *, mailer=None):
         """Compose the Desktop confirmation with its guarded peer adapter."""
-        def mail(token, selected, recipient):
-            approval = journal.approve_peer(store, accounts, token, expected=selected, for_mail=True)
+        def mail(token, selected, recipient, *, reset=False):
+            approval = journal.approve_peer(store, accounts, token, expected=selected, for_mail=True,
+                                            **({"reset":True} if reset else {}))
             # The pinned paired endpoint releases a handoff only after a new
             # enrollment commit, never via an account ID supplied by the UI.
             result = journal.deliver_peer(store, accounts, token, expected=selected,
@@ -158,8 +167,16 @@ class SelectionConfirmation:
                 store, accounts, token, expected=selected, approval=approval),
         )
 
-    def prepare(self, session, selection):
+    def can_reset(self, selection):
+        return bool(self._mail is not None and selection.reset_mail_eligible
+                    and self._mail[0].reviewed_address)
+
+    def prepare(self, session, selection, *, reset=False):
+        if reset and not self.can_reset(selection):
+            raise PermissionError()
         result = selection.preview()
+        if reset:
+            result["reset"] = True
         if self._approve is None:
             return result
         with self._lock:
@@ -168,8 +185,8 @@ class SelectionConfirmation:
             if len(self._pending) >= 32:
                 raise ValueError("For mange åbne forhåndsvisninger. Prøv igen.")
             permit = secrets.token_urlsafe(24)
-            self._pending[permit] = (session, selection, now+60, None)
-        if self._test_mail_target(selection):
+            self._pending[permit] = (session, selection, now+60, None, reset)
+        if reset or self._test_mail_target(selection):
             mailer = self._mail[0] if self._mail is not None else None
             if mailer is None or not mailer.reviewed_address:
                 result["mail_recipients"] = mailer.choices() if mailer is not None else []
@@ -192,7 +209,7 @@ class SelectionConfirmation:
             if item is None or item[0] != session or item[2] <= self._tick():
                 raise PermissionError()
             if "review_recipient" in request:
-                if (self._mail is None or not self._test_mail_target(item[1])
+                if (self._mail is None or not (self.can_reset(item[1]) if item[4] else self._test_mail_target(item[1]))
                         or not self._mail[0].reviewed_address or item[1].fictional_workspace is not True
                         or item[3] is not None):
                     raise PermissionError()
@@ -200,18 +217,22 @@ class SelectionConfirmation:
                 self._mail[0].authorize(recipient)
                 reviewed = secrets.token_urlsafe(24)
                 self._pending.pop(permit)
-                self._pending[reviewed] = (*item[:3], recipient)
+                self._pending[reviewed] = (*item[:3], recipient, item[4])
                 return {"status": "recipient_reviewed", "confirmation": reviewed, "recipient": recipient}
             self._pending.pop(permit)
         if "recipient" in request:
-            if self._mail is None or not self._test_mail_target(item[1]):
+            if self._mail is None or not (self.can_reset(item[1]) if item[4] else self._test_mail_target(item[1])):
                 raise PermissionError()
             recipient = request["recipient"]
             self._mail[0].authorize(recipient)
             if self._mail[0].reviewed_address and item[3] != recipient:
                 raise PermissionError()
+            if item[4]:
+                if item[3] != recipient or not self.can_reset(item[1]):
+                    raise PermissionError()
+                return self._mail[1](session, item[1], recipient, reset=True)
             return self._mail[1](session, item[1], recipient)
-        if item[3] is not None:
+        if item[3] is not None or item[4]:
             raise PermissionError()
         approval = self._approve(session, item[1])
         if self._deliver is None:
@@ -300,7 +321,11 @@ def bind_haos_publisher_selection(server, deployment_root):
 
                 def manage_mail(token, request):
                     nonlocal confirm
-                    if type(request) is not dict or set(request) != {"action"}:
+                    if type(request) is not dict:
+                        raise PermissionError()
+                    action = request.get("action")
+                    if (type(action) is not str
+                            or set(request) != ({"action","key"} if action == "configure" else {"action"})):
                         raise PermissionError()
                     with _available_portal_lock(server.portal_probe_lock):
                         with accounts.authorized_session(token) as admin,store.lock:
@@ -310,17 +335,19 @@ def bind_haos_publisher_selection(server, deployment_root):
                                     or cfg.get("portal_browser_origin") != BETA_ORIGIN
                                     or not _reviewed_fictional_workspace(store)):
                                 raise PermissionError()
-                            action = request["action"]
                             if action == "status":
                                 return mail_settings.state()
-                            if action not in ("use_existing","pause","resume"):
+                            if action not in ("use_existing","pause","resume","configure"):
                                 raise PermissionError()
                             # Invalidate every existing confirmation before a storage write.
                             confirm = SelectionConfirmation.for_peer(journal,store,accounts)
                             handlers = {"use_existing":mail_settings.adopt_legacy,
-                                        "pause":mail_settings.pause,"resume":mail_settings.resume}
-                            result = handlers[action]()
-                            confirm = current_confirmation()
+                                        "pause":mail_settings.pause,"resume":mail_settings.resume,
+                                        "configure":lambda:mail_settings.configure(request["key"])}
+                            try:
+                                result = handlers[action]()
+                            finally:
+                                confirm = current_confirmation()
                             return result
 
                 if mail_settings is not None:
@@ -332,14 +359,25 @@ def bind_haos_publisher_selection(server, deployment_root):
 
     def preview(token, request):
         settings = HAOSDeployment.load(deployment_root, role="desktop")
-        selected = select_publisher(store, accounts, token, settings, request)
-        stage = journal.local_access_stage(store,accounts,token,expected=selected) if access is not None else None
-        # A recorded denial cannot be resumed by preparing another invitation.
-        # Full credential replacement needs its own witnessed recovery flow.
-        result = selected.preview() if stage == "disabled" else confirm.prepare(token, selected)
+        reset = type(request) is dict and set(request) == {"publisher_id","reset"} and request["reset"] is True
+        selected = select_publisher(store, accounts, token, settings,
+                                    {"publisher_id":request["publisher_id"]} if reset else request)
+        stage,last_approval = (journal.local_access_summary(store,accounts,token,expected=selected)
+                               if access is not None else (None,None))
+        # A normal invitation cannot undo a deny. Only an expressly
+        # reviewed mail reset advances the witnessed membership revision.
+        can_reset = stage in ("enabled","disabled") and confirm.can_reset(selected)
+        if reset and not can_reset:
+            raise PermissionError()
+        result = selected.preview() if stage == "disabled" and not reset else confirm.prepare(
+            token,selected,reset=reset)
+        if can_reset:
+            result["reset_action"] = True
         if stage is not None:
             result["access_stage"] = stage
             result["access_action"] = stage != "disabled"
+            if last_approval is not None:
+                result["last_desktop_approval_at"] = last_approval
         if stage == "disabled":
             return result
         ready = getattr(server,"haos_directory_available",None)

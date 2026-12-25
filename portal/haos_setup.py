@@ -60,6 +60,7 @@ def main(args=None):
     actions.add_parser("directory-witness-pointers", allow_abbrev=False)
     receipt = actions.add_parser("card-return-receipt", allow_abbrev=False)
     receipt.add_argument("--card-number", required=True)
+    receipt.add_argument("--retained",action="store_true")
     peer = actions.add_parser("initialize-peer")
     peer.add_argument("--admin-key", required=True, type=Path)
     portal_pair = actions.add_parser("pair-portal")
@@ -113,7 +114,7 @@ def main(args=None):
         if request.command == "card-return-receipt":
             from distrikt.app.haos_card_receipt_status import read_fictional_card_receipt
 
-            print(json.dumps(read_fictional_card_receipt(request.card_number), separators=(",", ":")))
+            print(json.dumps(read_fictional_card_receipt(request.card_number,retained=request.retained), separators=(",", ":")))
             return 0
         if request.command == "initialize-desktop-approvals":
             from haos_publisher_approvals import DesktopPublisherApprovals

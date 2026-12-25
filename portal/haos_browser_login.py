@@ -33,9 +33,9 @@ def _internal(login):
         views, ib = value._directory_views, value._reviewed_ib_display
         normal_ib = value._normal_fictional_ib
         if normal_ib is not None:
-            from .haos_ib_anchor import HAOSFictionalIBRoutes
+            from .haos_ib_anchor import HAOSFictionalIBRoutes, IB_MUTATIONS, IB_READS
             if (type(normal_ib) is not HAOSFictionalIBRoutes or normal_ib.owner is not value or ib is not None
-                    or set(normal_ib.routes) != {"ib.entries","ib.date.requests","ib.cases.mine"}
+                    or set(normal_ib.routes) != (IB_MUTATIONS|IB_READS)
                     or any(value._routes.get(op) is not route for op,route in normal_ib.routes.items())):
                 raise TypeError("Unexpected normal fictional IB composition")
             expected |= frozenset(normal_ib.routes)
@@ -127,8 +127,13 @@ def create_haos_browser_login(login, *, bundle):
         attrs += " data-reviewed-ib-display"
         extra_assets += ("protected-ib-list.mjs",)
         if editable_ib:
-            attrs += " data-reviewed-ib-cases"
-            extra_assets += ("ib-case-summary.mjs",)
+            import json
+            from html import escape
+            from .haos_ib_anchor import REPORT_ADDRESS, REPORT_NOTE
+
+            fixture_ib = escape(json.dumps({"address":REPORT_ADDRESS,"note":REPORT_NOTE}),quote=True)
+            attrs += f' data-reviewed-ib-cases data-reviewed-ib-fixtures="{fixture_ib}"'
+            extra_assets += ("ib-case-summary.mjs", "ib-note.mjs")
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise ValueError("A staged browser bundle is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)

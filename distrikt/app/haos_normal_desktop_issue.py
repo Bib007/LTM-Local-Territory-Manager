@@ -17,19 +17,17 @@ class _HeldFictionalCard:
     recheck: object
 
 
-def _persist_paper_fence(root, card_id, handoff_id):
-    """Keep the one-card fence outside the profile that Beta backup restores."""
+def _write_card_sidecar(root, name, payload):
+    """The same owned, append-once policy used by the independent paper fence."""
     from desktop_outbox import canonical
     from portal.storage import _private, _safe_ancestors
     import os
 
     _safe_ancestors(root)
     _private(root,directory=True)
-    path = root/"paper-handoff.json"
-    payload = canonical({"card_id":card_id,"handoff_id":handoff_id})
-    fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    fd = os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,"wb") as target:
-        target.write(payload)
+        target.write(canonical(payload))
         target.flush()
         os.fsync(target.fileno())
     fd = os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -39,24 +37,119 @@ def _persist_paper_fence(root, card_id, handoff_id):
         os.close(fd)
 
 
-def _paper_fence(root, card_id):
+def _persist_paper_fence(root, card_id, handoff_id):
+    """Keep the one-card fence outside the profile that Beta backup restores."""
+    _write_card_sidecar(root,"paper-handoff.json",{"card_id":card_id,"handoff_id":handoff_id})
+
+
+def _read_card_sidecar(root, name, keys):
     from desktop_outbox import canonical, checked_uuid
     from portal.storage import _private, _safe_ancestors
     import os
 
-    path = root/"paper-handoff.json"
+    path = root/name
     _safe_ancestors(root)
     if not os.path.lexists(path):
-        return False
+        return None
     _private(path)
-    with path.open("rb") as source:
+    fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as source:
         raw = source.read(1025)
     require(0 < len(raw) <= 1024)
     parsed = json.loads(raw)
-    require(type(parsed) is dict and parsed.keys()=={"card_id","handoff_id"} and canonical(parsed)==raw
+    require(type(parsed) is dict and parsed.keys()==keys and canonical(parsed)==raw
             and type(parsed["card_id"]) is str and 0 < len(parsed["card_id"]) <= 64
             and checked_uuid(parsed["handoff_id"])==parsed["handoff_id"])
-    return parsed["card_id"] == card_id
+    return parsed
+
+
+def _paper_fence(root, card_id):
+    parsed = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    return parsed is not None and parsed["card_id"] == card_id
+
+
+def _remember_confirmed_publication(root, card_id, *, group):
+    """Record the UI receipt after the transport has durably checked its ack.
+
+    This sidecar is display evidence only. Its absence, corruption or loss
+    never affects (or releases) the independently committed paper fence.
+    """
+    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    require(fence is not None and fence["card_id"] == card_id and type(group) is bool)
+    _write_card_sidecar(root,"portal-card-publication.json",
+                        dict(fence,audience="group" if group else "personal"))
+
+
+def _portal_publication_state(root):
+    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    if fence is None:
+        return None
+    try:
+        receipt = _read_card_sidecar(root,"portal-card-publication.json",{"card_id","handoff_id","audience"})
+    except (OSError,ValueError,TypeError,RuntimeError):
+        receipt = None
+    audience = (receipt and receipt["card_id"] == fence["card_id"]
+                and receipt["handoff_id"] == fence["handoff_id"] and receipt.get("audience"))
+    return fence["card_id"], audience if audience in ("group","personal") else "unconfirmed"
+
+
+def _record_adopted_card_progress(store, root):
+    """Project a verified receipt to the normal Desktop card view, never paper ownership."""
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    if fence is None:
+        return
+    outbox = store._desktop_outbox
+    with outbox.lock:
+        current = outbox.verify()
+        rows = outbox.db.execute("""SELECT i.sequence,i.envelope,i.local_loan_id
+            FROM main.d23_inbox i JOIN main.d20_cards c
+              ON c.card_id=json_extract(i.envelope,'$.payload.card_id')
+            WHERE c.local_id=? AND json_extract(i.envelope,'$.event_type') IN ('digital.retain','digital.return')
+            ORDER BY i.sequence DESC LIMIT 1""",(fence["card_id"],)).fetchall()
+        if not rows:
+            return
+        sequence,raw,loan_id = rows[0]
+        require(2 <= sequence <= NORMAL_CARD_HISTORY_LIMIT)
+        event = json.loads(raw)
+        retained = event["event_type"] == "digital.retain"
+        loan = store.require("loans",loan_id)
+        require(loan["card_id"] == fence["card_id"] and bool(loan["returned"]) != retained
+                and outbox.verify() == current)
+        previous_completed = store.require("cards",fence["card_id"]).get("last_completed")
+        date = loan["cycle_start"] if retained else loan["returned"]
+        from datetime import date as calendar_day
+        require(calendar_day.fromisoformat(date).isoformat() == date)
+        require(not previous_completed or calendar_day.fromisoformat(previous_completed).isoformat()==previous_completed)
+        status = dict(fence,sequence=sequence,state="retained" if retained else "returned",
+                      date=date,completed=previous_completed or None)
+        try:
+            _write_card_sidecar(root,f"portal-card-progress-{sequence}.json",status)
+        except FileExistsError:
+            require(_read_card_sidecar(root,f"portal-card-progress-{sequence}.json",set(status))==status)
+
+
+def _portal_progress_state(root, card_id):
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+    from datetime import date
+
+    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    if fence is None or fence["card_id"] != card_id:
+        return None
+    keys = {"card_id","handoff_id","sequence","state","date","completed"}
+    for sequence in range(NORMAL_CARD_HISTORY_LIMIT,1,-1):
+        progress = _read_card_sidecar(root,f"portal-card-progress-{sequence}.json",keys)
+        if progress is None:
+            continue
+        required_date = progress["date"]
+        completed = progress["completed"]
+        require(progress["card_id"] == card_id and progress["handoff_id"] == fence["handoff_id"]
+                and progress["sequence"] == sequence and progress["state"] in ("retained","returned")
+                and date.fromisoformat(required_date).isoformat() == required_date
+                and (completed is None or date.fromisoformat(completed).isoformat() == completed))
+        return {key:progress[key] for key in ("state","date","completed")}
+    return None
 
 
 def _snapshot(store, card_id):
@@ -235,6 +328,8 @@ def bind_fictional_paper_fence(store, deployment_root):
         return _paper_fence(deployment_root, card_id)
 
     store._haos_paper_fence = paper_is_held
+    store._haos_portal_publication_state = lambda: _portal_publication_state(deployment_root)
+    store._haos_portal_progress_state = lambda card_id: _portal_progress_state(deployment_root,card_id)
     return True
 
 
@@ -379,6 +474,7 @@ def bind_fictional_card_issue(server, deployment_root):
                 result = issue_one_fictional_group_card(store,accounts,journal,token,second_id=second,
                                                        deadline=monotonic()+27,**args)
                 require(result["contiguous_sequence"] == 5)
+            _remember_confirmed_publication(deployment_root,target.card_id,group=second is not None)
             return {"status":"received"}
         except (OSError,ValueError,TypeError,RuntimeError) as exc:
             # Log source coordinates only; nothing from the card or wire.
@@ -393,7 +489,7 @@ def bind_fictional_card_issue(server, deployment_root):
             held = current and current.get("haos_portal_hold")
             try:
                 held = held or _paper_fence(deployment_root,target.card_id)
-            except (OSError,ValueError,TypeError):
+            except (OSError,ValueError,TypeError,RuntimeError):
                 held = True
             return {"status":"receipt_unknown" if held else "not_sent"}
         finally:

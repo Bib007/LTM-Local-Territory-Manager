@@ -83,6 +83,31 @@ class ProfileRuntime:
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
             setup=result.get('settings',{}).get('portal_setup')
+            # All card operators must see the paper fence, even while Portal
+            # is paused. Only authorized Portal administrators see the audience
+            # class; neither the private handoff identifier nor names leave here.
+            read_publication = getattr(self.server.store,"_haos_portal_publication_state",None)
+            if callable(read_publication):
+                try:
+                    publication = read_publication()
+                except (OSError,ValueError,TypeError,RuntimeError):
+                    publication = None
+                held = {card["id"] for card in raw.get("cards",[]) if card.get("haos_portal_hold")}
+                if publication:
+                    held.add(publication[0])
+                for card in result.get("cards",[]):
+                    if card["id"] in held:
+                        card["haos_paper_blocked"] = True
+                    if (publication and card["id"] == publication[0] and setup and setup["state"] == "setup"
+                            and {"settings.manage","users.manage","roles.manage","cards.view","loans.view","loans.issue"}
+                                <= set(user["permissions"])):
+                        card["haos_portal_publication"] = publication[1]
+                        progress = getattr(self.server.store,"_haos_portal_progress_state",None)
+                        if callable(progress) and "history.view" in user["permissions"]:
+                            try:
+                                card["haos_portal_progress"] = progress(card["id"])
+                            except (OSError,ValueError,TypeError,RuntimeError):
+                                pass  # The independent hold never depends on display receipts.
             # Retain only the non-sensitive readiness enum for administrators
             # whose scoped settings already allow Portal setup.
             readiness = raw.get('haos_deployment_state')

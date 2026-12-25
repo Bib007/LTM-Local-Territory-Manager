@@ -406,11 +406,14 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     return request, response
 
 
-def _verify_terminal_return(inbox, offer, *, owned_scope=None):
+def _verify_terminal_return(inbox, offer, *, owned_scope=None, normal_review_history=False):
     """Recover only the exact already durable D21 claim and return, not a browser lease."""
     from portal.haos_shared_card_source import SharedCardSource
     from portal.haos_shared_card_intake import SharedCardIntake
 
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+    require(type(normal_review_history) is bool and (not normal_review_history or owned_scope is not None))
     events = offer.snapshot["events"]
     count = 4 if owned_scope is not None else 3
     if type(offer) is SharedCardSource:
@@ -422,14 +425,22 @@ def _verify_terminal_return(inbox, offer, *, owned_scope=None):
     with _slot_lock(inbox.path.parent), inbox._db() as db:
         require(not os.path.lexists(inbox.pending))
         mark = _read_guard(inbox.guard)
-        require(mark == _mark(db) and mark["state"]["watermark"] == count
-                and inbox._identity(db, mark["state"]) == 2)
+        require(mark == _mark(db) and mark["state"]["watermark"] == count)
+        portal_high = inbox._identity(db, mark["state"])
+        require(2 <= portal_high <= NORMAL_CARD_HISTORY_LIMIT if normal_review_history else portal_high == 2)
         inbox._independent_fixture_marker("verify", None, mark)
         for event in events:
             receipt = inbox._desktop_receipt(db,event["stream_sequence"])
             require(receipt is not None and receipt[:2] == (event["event_id"],sha256(_pack(event)).hexdigest()))
         rows = db.execute("SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id "
                           "WHERE e.stream_id=? ORDER BY e.stream_sequence", (inbox.portal_stream,)).fetchall()
+        if normal_review_history:
+            require(len(rows) == portal_high)
+            projection, = (event["payload"] for event in events if event["event_type"] == "card.projection.upsert")
+            history = [json.loads(row[0]) for row in rows]
+            _verify_normal_card_progress(history,projection,
+                actor=(owned_scope.account_id,owned_scope.publisher_id))
+            return history
         require(len(rows) == 2)
         claim, returned = (json.loads(row[0]) for row in rows)
         require((claim["event_type"], returned["event_type"]) == ("digital.claim", "digital.return"))
@@ -439,6 +450,28 @@ def _verify_terminal_return(inbox, offer, *, owned_scope=None):
         require(all(first[k] == last[k] == card[k] for k in ("card_id", "generation"))
                 and first["loan_id"] == last["loan_id"] and (first["account_id"], first["publisher_id"]) == actor)
         return [claim, returned]
+
+
+def _verify_normal_card_progress(history, projection, *, actor):
+    """Match one D21 claim and its ordered retains/return to the exact offer."""
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+    require(type(history) is list and 2 <= len(history) <= NORMAL_CARD_HISTORY_LIMIT)
+    first = history[0]["payload"]
+    require(history[0]["event_type"] == "digital.claim" and history[0]["stream_sequence"] == 1
+            and (first["card_id"],first["generation"]) == (projection["card_id"],projection["generation"])
+            and (first["account_id"],first["publisher_id"]) == actor
+            and first["loan_revision"] == first["cycle_revision"] == 1)
+    for count,event in enumerate(history[1:],1):
+        payload,kind = event["payload"],event["event_type"]
+        require(event["stream_sequence"] == count + 1
+                and (payload["card_id"],payload["generation"],payload["loan_id"])
+                    == (first["card_id"],first["generation"],first["loan_id"])
+                and payload["expected_loan_revision"] == payload["expected_cycle_revision"] == count)
+        if kind == "digital.retain":
+            require(payload["next_cycle_revision"] == count + 1)
+        else:
+            require(kind == "digital.return" and count == len(history)-1)
 
 
 def _first_offer(raw, inbox, request, window, *, allow_beta_actor=False):

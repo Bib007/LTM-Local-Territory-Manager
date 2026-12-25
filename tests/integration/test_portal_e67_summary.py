@@ -162,7 +162,14 @@ class AvailableInitialViewTests(unittest.TestCase):
                             refresh.click()
                             card = page.get_by_text("Distrikt T81", exact=True)
                             card.wait_for()
-                            page.get_by_text("Udleveret: 2026-12-25", exact=True).wait_for()
+                            if auto:
+                                visual_card = page.locator("[data-mine-list] .territory-list-card")
+                                visual_card.locator("dd").get_by_text("2026-12-25", exact=True).wait_for()
+                                self.assertFalse(page.locator("[data-auth-login]").is_visible())
+                                self.assertFalse("cards.detail" in page.evaluate("requests"))
+                                self.assertEqual(visual_card.locator("svg,canvas,img").count(), 0)
+                            else:
+                                page.get_by_text("Udleveret: 2026-12-25", exact=True).wait_for()
                             card_map = page.get_by_role("button", name="Vis kort · Distrikt T81")
                             card_map.click()
                             page.wait_for_function("typeof window.finishMap === 'function'")

@@ -42,10 +42,11 @@ class _PublisherAuthority(AccountAdministration):
 
 
 class _HAOSLoginTransport(ContentTransport):
-    def __init__(self, account_store, db, authority, *, keys, invitations, clock):
+    def __init__(self, account_store, db, authority, *, keys, invitations, clock, allow_reviewed_invitation_reset=False):
         self._account_store = account_store
         auth = PasskeyAuth(db, origin=BETA_ORIGIN, rp_id=BETA_RP,
-                           verify_grant=invitations.verify_grant, clock=clock)
+                           verify_grant=invitations.verify_grant, clock=clock,
+                           allow_reviewed_invitation_reset=allow_reviewed_invitation_reset)
         super().__init__(db, authority, origin=BETA_ORIGIN, keys=keys, clock=clock,
                          verify_passkey=auth.complete, verify_recovery=auth.recover,
                          challenge=auth.options, auth_rate=auth.charge,
@@ -150,7 +151,7 @@ class _VersionedLogin(_HAOSLoginTransport):
 
     def _uses_reviewed_reads(self, operation):
         return self._reviewed_card_lease is not None and (operation in (
-            "cards.available","cards.mine","cards.detail","cards.s12","cards.claim","loans.return")
+            "cards.available","cards.mine","cards.detail","cards.s12","cards.claim","loans.return","loans.retain")
             or operation == "ib.entries" and self._reviewed_ib_display is not None
             or self._normal_fictional_ib is not None and operation in self._normal_fictional_ib.routes)
 
@@ -411,14 +412,16 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
             keys = load_keys(account_store)
         authority = _PublisherAuthority(db, freshness_for=freshness_for,
                                         fictional_staff=reviewed_read_lease is not None)
+        allow_reviewed_reset = scope_broker is not None and not fictional_session
         invitations = HAOSPublisherInvitations(account_store.peers.deployment, authority,
                                                verify_desktop_decision=verify_desktop_decision,
                                                clock=clock,
-                                               _allow_fictional_staff_redemption=reviewed_read_lease is not None)
+                                               _allow_fictional_staff_redemption=reviewed_read_lease is not None,
+                                               _allow_revoked_replacement=allow_reviewed_reset)
         require((gate is None) == (read_desktop is None))
         factory = _HAOSLoginTransport if gate is None else _VersionedLogin
         transport = factory(account_store, db, authority, keys=keys,
-                            invitations=invitations, clock=clock)
+                            invitations=invitations, clock=clock, allow_reviewed_invitation_reset=allow_reviewed_reset)
         if gate is not None:
             transport.bind_version(gate,read_desktop,scope_broker,fictional_session=fictional_session)
             if reviewed_read_lease is not None:

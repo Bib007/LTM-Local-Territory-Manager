@@ -552,6 +552,26 @@ if packet["action"] in ("prepare","prepare-shared"):
     stage("profiles-active")
     change("portal.setup.enable",{})
     change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
+    state = call("/api/state")
+    if state.get("settings",{}).get("portal_setup",{}).get("can_manage_origin") is True:
+        from time import monotonic,sleep
+        def read_origin(mode):
+            deadline=monotonic()+12
+            while monotonic()<deadline:
+                observed=call("/api/portal/origin-policy",{"action":"status"})
+                if observed.get("mode")==observed.get("active")==mode:
+                    return observed
+                sleep(.25)
+            expect(False,"origin-policy-mode")
+        original=read_origin("local")
+        expect(original.get("eligible")==["local","off"],"origin-policy-eligible")
+        for mode, generation in (("off",original["generation"]),("local",original["generation"]+1)):
+            changed=call("/api/portal/origin-policy",{"action":"configure","mode":mode,"generation":generation})
+            expect(changed.get("mode")==mode and changed.get("generation")==generation+1,"origin-policy-receipt")
+            read_origin(mode)
+        stage("origin-control-verified")
+    else:
+        expect(state.get("version")=="2.0.0-beta.4","origin-policy-availability")
     publisher=change("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
     shared=packet["action"]=="prepare-shared"
     staff=change("publisher.save",{"name":"TEST-HAOS Anden" if shared else "TEST-HAOS Leder",
@@ -661,7 +681,6 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
 
     if type(transport) is not NormalInstalledTransport:
         raise ValueError("Exact installed normal transport is required")
-    response = transport.browser_bridge()
     administrator = "Test!" + token_urlsafe(24) + "7"
     packet = dict(action="prepare-shared" if shared else "prepare", administrator=administrator,
                   bootstrap="ci-fictional-beta10-only",
@@ -673,13 +692,14 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         # Docker transports can forward terminal diagnostics on either stream.
         # Classify only named, fixed phases; never emit the streams or packet.
         channels = (result.stdout or b"", result.stderr or b"")
-        phases = ("prepare-entered","bootstrap-login","profiles-active","publishers-saved",
+        phases = ("prepare-entered","bootstrap-login","profiles-active","origin-control-verified","publishers-saved",
                   "card-saved","boundary-saved","preview-start","preview-verified",
                   "invite-acknowledged","access-enabled")
         reached = [phase for phase in phases if any(
             b"LTM-NORMAL-STAGE "+phase.encode("ascii") in channel for channel in channels)]
         labels = ("normal-test-card","fictional-bootstrap-only","initial-login","csrf",
-                  "profile-activation","profile-login","portal.setup.enable","portal.setup.address",
+                  "profile-activation","profile-login","portal.setup.enable","portal.setup.address","origin-policy-availability",
+                  "origin-policy-mode","origin-policy-eligible","origin-policy-receipt",
                   "publisher.save","card.save","geo.boundary","invitation-preview","publisher-access")
         known = [label for label in labels if any(
             b"LTM-DESKTOP-CI "+label.encode("ascii")+b" unexpected-result" in channel
@@ -691,7 +711,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             known += ["/".join(item.decode("ascii") for item in mutations[-1])]
         endpoint_failures = re.findall(
             rb"(?m)^LTM-DESKTOP-CI /api/portal/"
-            rb"(publisher-preview|publisher-confirm|publisher-access) "
+            rb"(publisher-preview|publisher-confirm|publisher-access|origin-policy) "
             rb"(http-[1-5][0-9]{2}|request-failed)\r?$", b"\n".join(channels),
         )
         if endpoint_failures:
@@ -726,6 +746,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     chosen = json.loads(result.stdout)
     if type(chosen) is not dict or set(chosen) != {"card", "publisher","staff"}:
         raise ValueError("The normal Desktop operator did not select the fictional roster and card")
+    # The origin cycle intentionally replaced its private socket and CA.
+    response = transport.browser_bridge()
 
     def operator(action,publisher,**fields):
         if action not in ("statistics-review","statistics","group","proposal-review","invite","ib-review"):
@@ -785,14 +807,18 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 raise ValueError(f"Desktop {action} did not complete")
             return json.loads(result.stdout)
 
-        def shared_receipt():
-            transport.checkpoint = "normal-read-shared-return-receipt"
+        def shared_receipt(*,retained=False):
+            transport.checkpoint = ("normal-read-shared-retain-receipt" if retained
+                                    else "normal-read-shared-return-receipt")
+            extra = ("--retained",) if retained else ()
+            expected = ({"card":number,"retains":1,"active":True} if retained else
+                        {"card":number,"receipts":1,"completions":0})
             until = monotonic()+24
             sleep(2)
             while monotonic()<until:
                 result = transport.command(DESK,"python3","-m","portal.haos_setup","card-return-receipt",
-                        "--card-number",number,check=False)
-                if result.returncode == 0 and json.loads(result.stdout)=={"card":number,"receipts":1,"completions":1}:
+                        "--card-number",number,*extra,check=False)
+                if result.returncode == 0 and json.loads(result.stdout)==expected:
                     return
                 sleep(1)
             labels = re.compile(rb"(?m)^(?:LTM-RETURN-CHECKPOINT desktop"
@@ -803,7 +829,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 reports = labels.findall(logs.stdout + b"\n" + logs.stderr)
                 if reports:
                     print(reports[-1].decode("ascii"), flush=True)
-            raise ValueError("Desktop did not confirm the shared return")
+            raise ValueError("Desktop did not confirm the shared retained cycle or return")
 
         from haos_normal_browser_journey import run_shared_browser_journey
         result = run_shared_browser_journey(context, staff_context, private_response=response,

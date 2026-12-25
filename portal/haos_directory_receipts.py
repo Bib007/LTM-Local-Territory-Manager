@@ -167,11 +167,11 @@ class DesktopDirectoryReceipts:
             def verified():
                 require(read_current_issuer() == issuer and rev < 2**53)
                 payload = project(rev)
-                require(type(payload) is dict and payload.get("projection_version") == "1.0.0")
+                require(type(payload) is dict)
                 if grouped:
-                    require(payload.keys() == {"projection_version","group_id","group_revision",
-                                                 "as_of","overdue_days","members","physical_cycles"}
-                            and (payload["group_id"],payload["group_revision"]) == (scope,rev)
+                    from .congregation_view_routes import reviewed_roster_calendar_months
+                    reviewed_roster_calendar_months(payload)
+                    require((payload["group_id"],payload["group_revision"]) == (scope,rev)
                             and type(payload["members"]) is list and 0 < len(payload["members"]) <= 150)
                     for member in payload["members"]:
                         require(type(member) is dict and member.keys() == {
@@ -179,7 +179,8 @@ class DesktopDirectoryReceipts:
                             and type(member["display_name"]) is str and member["display_name"].startswith("TEST-"))
                         p.uuid(member["publisher_id"])
                 else:
-                    require(payload.keys() == {"projection_version","statistics_revision","as_of",
+                    require(payload.get("projection_version") == "1.0.0"
+                            and payload.keys() == {"projection_version","statistics_revision","as_of",
                                                 "periods","territory_totals"}
                             and payload["statistics_revision"] == rev
                             and verify_disclosure(payload) is True)
@@ -272,14 +273,21 @@ class DesktopDirectoryReceipts:
 
     def receive_fictional_ib(self, raw, *, verify_active_anchor, decision=None):
         """Persist the exact normal fictional IB proposal, with an optional admin decision."""
-        from .haos_ib_anchor import validate_ib_case
+        from .haos_ib_anchor import confirmed_ib_projection, ib_case_slot, validate_ib_case
 
         require(callable(verify_active_anchor) and type(raw) is bytes and 0 < len(raw) <= 4096)
         anchor = p.loads(raw)["anchor"]
         case = validate_ib_case(raw,anchor)
         require(verify_active_anchor(anchor) is True and anchor["epoch_id"] == self._binding.epoch_id)
         digest = sha256(raw).hexdigest()
-        identity = sha256(p.canonical(anchor)).hexdigest()
+        kind = case.get("kind","date")
+        identity = ib_case_slot(anchor,kind)
+        if kind in ("address","note"):
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            require(case["ib_date"] <= datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat())
+        if kind == "address":
+            require(decision is None)
         if decision is not None:
             require(type(decision) is dict and decision.keys() == {"case_id","digest","status","actor"}
                     and (decision["case_id"],decision["digest"]) == (case["case_id"],digest)
@@ -291,7 +299,8 @@ class DesktopDirectoryReceipts:
             encoded = raw.decode("utf-8")
             require(row is None or row[0] == encoded)
             if decision is None:
-                status,actor = ("pending_admin",None) if row is None else row[1:]
+                first = ("approved","verified-fictional-address") if kind == "address" else ("pending_admin",None)
+                status,actor = first if row is None else row[1:]
             else:
                 status,actor = decision["status"],decision["actor"]
                 require(row is not None and (row[1:] == ("pending_admin",None) or row[1:] == (status,actor)))
@@ -303,7 +312,11 @@ class DesktopDirectoryReceipts:
 
                 self._append(db,observed,apply)
             require(verify_active_anchor(anchor) is True)
-            return {"case_id":case["case_id"],"digest":digest,"status":status}
+            result = {"case_id":case["case_id"],"digest":digest,"status":status}
+            projection = confirmed_ib_projection(case,status)
+            if projection is not None:
+                result["projection"] = projection
+            return result
 
     def observe(self, raw, *, read_current_issuer):
         """Read only the exact current owner's already received proposal."""

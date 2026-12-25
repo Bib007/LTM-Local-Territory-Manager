@@ -551,8 +551,9 @@ class ContentTransport:
             paired_view = getattr(self, "_paired_beta_request_view", None)
             display = getattr(self, "_reviewed_ib_display", None)
             normal_ib = getattr(self,"_normal_fictional_ib",None)
-            if normal_ib is not None and op in ("ib.entries","ib.date.requests","ib.cases.mine"):
-                from .haos_ib_anchor import HAOSFictionalIBRoutes
+            if normal_ib is not None:
+                from .haos_ib_anchor import HAOSFictionalIBRoutes, IB_MUTATIONS, IB_READS
+                p.require(op in (IB_MUTATIONS|IB_READS))
                 p.require(type(normal_ib) is HAOSFictionalIBRoutes and normal_ib.owner is self
                           and normal_ib.routes.get(op) is route)
             elif op == "ib.entries" and display is not None:
@@ -721,14 +722,15 @@ class ContentTransport:
                         p.require(mono < self._retiring[m["server_encryption_kid"]][1])
                 self._hold_original_publication_deadline(m, bounds)
                 operation = evidence.operation if evidence is not None else None
+                from .haos_ib_anchor import IB_MUTATIONS
                 if operation == "groups.publisher.propose":
                     intent = getattr(self,"_normal_proposals",None)
-                elif operation == "ib.date.requests":
+                elif operation in IB_MUTATIONS:
                     intent = getattr(self,"_normal_fictional_ib",None)
                 else:
                     intent = getattr(self,"_paired_beta_intent",None)
-                act_after_commit = (intent is not None and operation in (
-                    "cards.claim", "loans.return", "groups.publisher.propose", "ib.date.requests")
+                act_after_commit = (intent is not None
+                    and operation in ({"cards.claim","loans.return","loans.retain","groups.publisher.propose"}|IB_MUTATIONS)
                     and result.get("status") == "awaiting_verification")
                 if not act_after_commit:
                     return response  # contextmanager commits BEFORE the caller receives it.
@@ -740,13 +742,15 @@ class ContentTransport:
             if operation == "groups.publisher.propose":
                 from .haos_publisher_proposals import HAOSNormalProposalRoutes
                 p.require(type(intent) is HAOSNormalProposalRoutes and intent.owner is self)
-            elif operation == "ib.date.requests":
+            elif operation in IB_MUTATIONS:
                 from .haos_ib_anchor import HAOSFictionalIBRoutes
                 p.require(type(intent) is HAOSFictionalIBRoutes and intent.owner is self)
             else:
-                p.require(type(intent) in (PairedBetaIntentAdmission,ReviewedHAOSIntentAdmission))
+                p.require(type(intent) in (PairedBetaIntentAdmission,ReviewedHAOSIntentAdmission)
+                          and (operation != "loans.retain" or type(intent) is ReviewedHAOSIntentAdmission))
             try:
-                result = intent.execute(req)
+                result = (intent.execute(req,operation) if operation in IB_MUTATIONS
+                          else intent.execute(req))
                 with self._b11._transaction(None, origin, token):
                     _, _, still_fresh = self._b11._policy(ctx)
                     self._b11._recheck(req, ("authenticated",), ctx,

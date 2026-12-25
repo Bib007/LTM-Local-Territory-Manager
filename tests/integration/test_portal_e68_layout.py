@@ -12,7 +12,7 @@ class MobileIbLayout(unittest.TestCase):
         html = """<!doctype html><html lang="da">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <link rel="stylesheet" href="/portal.css">
-          <main class="frame"><div id="portal-login"><section class="territory-map">
+          <body class="haos-portal"><main class="frame"><div id="portal-login" class="reviewed-portal-cards"><section class="territory-map">
           <section data-map-address></section><section data-map-note></section>
           <div data-map-ib></div></section></div></main></html>"""
 

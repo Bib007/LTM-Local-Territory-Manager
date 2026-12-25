@@ -105,6 +105,13 @@ class CongregationLoginStartupTests(unittest.TestCase):
         box.put(renewal, self.link)
         self.assertEqual(box.take(self.account)["code"], renewal.code)
 
+    def test_committed_reset_replaces_live_handoff_without_changing_account(self):
+        box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: 100)
+        box.put(PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200), self.link)
+        reset = PublisherInvitation(BETA_ORIGIN, "d" * 64, self.account, 220, reissued=True, reset=True)
+        box.put(reset, self.link)
+        self.assertEqual(box.take(self.account)["code"], reset.code)
+
     def test_rejects_mismatched_account_or_code_in_url(self):
         box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: 100)
         invite = PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200)

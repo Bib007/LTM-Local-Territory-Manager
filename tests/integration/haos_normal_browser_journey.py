@@ -153,6 +153,54 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         phase = "card-read-ib-decision"
         page.get_by_role("button",name="Load my case status",exact=True).click()
         page.locator("[data-map-ib-cases]").get_by_text("Approved",exact=False).wait_for()
+        phase = "card-desktop-review-ib-deletion"
+        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+        page.locator("[data-map-ib]").get_by_text("2026-12-02",exact=False).wait_for()
+        page.once("dialog",lambda dialog:dialog.accept())
+        page.get_by_role("button",name="Request deletion",exact=True).click()
+        page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
+        removal=review_ib()["case"]
+        if removal is None or removal.get("kind")!="delete" or removal["status"]!="pending_admin" or removal["card_number"]!=card_number:
+            raise ValueError("Desktop did not retrieve the exact fictional IB deletion")
+        remove_result=review_ib(decision={"case_id":removal["case_id"],"digest":removal["digest"],"status":"approved"})["case"]
+        if remove_result is None or (remove_result["case_id"],remove_result["status"])!=(removal["case_id"],"approved"):
+            raise ValueError("Desktop did not verify Portal's fictional IB deletion receipt")
+        phase = "card-read-ib-deletion"
+        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+        page.get_by_text("No approved IB addresses.",exact=True).wait_for()
+        page.get_by_role("button",name="Refresh my case status",exact=True).click()
+        page.locator("[data-map-ib-cases]").get_by_text("Approved: 2",exact=True).wait_for()
+        phase = "card-report-fixture-ib-address"
+        address_form=page.locator("[data-map-address]")
+        address_form.get_by_role("searchbox").fill("Testvej 2")
+        address_form.get_by_role("button",name="Fiktiv Testvej 2",exact=True).click()
+        address_form.locator("input[type=date]").fill("2026-12-02")
+        address_form.get_by_role("button",name="Report selected address",exact=True).click()
+        address_form.get_by_text("Received by Portal.",exact=True).wait_for()
+        registration=review_ib()["case"]
+        if registration is None or registration.get("kind")!="address" or registration["status"]!="approved":
+            raise ValueError("Desktop did not verify and register the exact fictional address")
+        address_form.get_by_role("button",name="Refresh case status",exact=True).click()
+        address_form.get_by_text("Created in Desktop.",exact=True).wait_for()
+        phase = "card-report-fixture-ib-note"
+        note_form=page.locator("[data-map-note]")
+        note_form.get_by_role("combobox").select_option(label="Fiktiv note til test")
+        note_form.locator("input[type=date]").fill("2026-12-02")
+        note_form.get_by_role("button",name="Submit for approval",exact=True).click()
+        note_form.get_by_text("Received by Portal.",exact=True).wait_for()
+        note_case=review_ib()["case"]
+        if note_case is None or note_case.get("kind")!="note" or note_case["status"]!="pending_admin":
+            raise ValueError("Desktop did not retrieve the exact fictional IB note")
+        note_result=review_ib(decision={"case_id":note_case["case_id"],"digest":note_case["digest"],"status":"approved"})["case"]
+        if note_result is None or (note_result["case_id"],note_result["status"])!=(note_case["case_id"],"approved"):
+            raise ValueError("Desktop did not verify Portal's fictional IB note receipt")
+        phase = "card-read-witnessed-ib-additions"
+        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+        updated=page.locator("[data-map-ib]")
+        updated.get_by_text("Fiktiv Testvej 2",exact=False).wait_for()
+        updated.get_by_text("Fiktiv note til test",exact=False).wait_for()
+        if updated.get_by_role("button",name="Request deletion",exact=True).count():
+            raise ValueError("Witnessed read-only additions acquired unsupported editing controls")
         page.locator("[data-map-close]").click()
         phase = "card-return-and-desktop-receipt"
         page.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
@@ -417,9 +465,16 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         confirm(second)
         if second_key() != credential:
             raise ValueError("The winner did not keep their original passkey")
+        phase = "retain-after-restart"
+        second.get_by_role("button", name=f"Report completed and keep territory · {name}", exact=True).click()
+        second.get_by_role("button", name="Confirm completion", exact=True).click()
+        second.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
+                           exact=True).wait_for()
+        receipt(retained=True)
+        second.get_by_role("button", name=f"Return territory · {name}", exact=True).wait_for()
         phase = "return-after-restart"
         second.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
-        second.get_by_label("Mark as completed", exact=True).check()
+        second.get_by_label("Mark as completed", exact=True).uncheck()
         second.get_by_role("button", name="Confirm return", exact=True).click()
         second.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
         phase = "desktop-confirmed-shared-return"

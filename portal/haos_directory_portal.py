@@ -182,14 +182,16 @@ class PortalDirectoryProjectionJournal:
         scope = read_current_scope()
         key,revision_field = self._view(kind,scope)
         value = p.loads(raw)
-        require(type(value) is dict and p.canonical(value) == raw and value.get("projection_version") == "1.0.0")
+        require(type(value) is dict and p.canonical(value) == raw)
         revision = value.get(revision_field)
         require(type(revision) is int and 0 < revision < 2**53)
         if key:
-            require(value.keys() == {"projection_version","group_id","group_revision",
-                                     "as_of","overdue_days","members","physical_cycles"} and value["group_id"] == key)
+            from .congregation_view_routes import reviewed_roster_calendar_months
+            reviewed_roster_calendar_months(value)
+            require(value["group_id"] == key)
         else:
-            require(value.keys() == {"projection_version","statistics_revision","as_of","periods","territory_totals"}
+            require(value.get("projection_version") == "1.0.0"
+                    and value.keys() == {"projection_version","statistics_revision","as_of","periods","territory_totals"}
                     and callable(verify_disclosure) and verify_disclosure(raw) is True)
 
         with self._open() as (db,observed):
@@ -266,12 +268,15 @@ class PortalDirectoryProjectionJournal:
             verified()
             return {"proposal_id":identity[1],"status":status}
 
-    def fictional_ib_case(self, anchor, *, guard, submission=None, prove_commit=None):
-        """One exact synthetic date-change case; no real IB table is accessed."""
-        from .haos_ib_anchor import validate_ib_case
+    def fictional_ib_case(self, anchor, *, guard, submission=None, prove_commit=None, kind="date"):
+        """Exact synthetic date-change or deletion case; no real IB table is accessed."""
+        from .haos_ib_anchor import ib_case_slot, validate_ib_case
 
         require(callable(guard) and (submission is None or callable(prove_commit)))
-        identity = sha256(p.canonical(anchor)).hexdigest()
+        case = validate_ib_case(submission,anchor) if submission is not None else None
+        if case is not None:
+            kind = case.get("kind","date")
+        identity = ib_case_slot(anchor,kind)
 
         def verify():
             self._live()
@@ -281,10 +286,14 @@ class PortalDirectoryProjectionJournal:
             verify()
             old = db.execute("SELECT envelope,status FROM ib_cases WHERE anchor=?",(identity,)).fetchone()
             if submission is not None:
-                case = validate_ib_case(submission,anchor)
                 require(prove_commit(submission) is True)
                 encoded = submission.decode("utf-8")
                 if old is None:
+                    if kind in ("date","delete"):
+                        other = db.execute("SELECT status FROM ib_cases WHERE anchor=?",
+                            (ib_case_slot(anchor,"delete" if kind == "date" else "date"),)).fetchone()
+                        require(other is None or (other[0] != "pending_admin"
+                                and not (kind == "date" and other[0] == "approved")))
                     require(db.execute("SELECT count(*) FROM ib_cases").fetchone()[0] < 128)
 
                     def apply():
@@ -302,6 +311,25 @@ class PortalDirectoryProjectionJournal:
             value = validate_ib_case(old[0].encode("utf-8"),anchor)
             require(old[1] in ("pending_admin","approved","rejected"))
             return {**value,"status":old[1]}
+
+    def fictional_ib_snapshot(self, anchor, *, guard):
+        """One witnessed read of all pilot slots for the same live loan."""
+        from .haos_ib_anchor import IB_CASE_KINDS, ib_case_slot, validate_ib_case
+
+        require(callable(guard))
+        identities = {ib_case_slot(anchor,kind):kind for kind in IB_CASE_KINDS}
+        result = dict.fromkeys(IB_CASE_KINDS)
+        with self._open() as (db,observed):
+            require(guard() == anchor)
+            keys = ",".join("?" for _ in identities)
+            for identity,envelope,status in db.execute(
+                    "SELECT anchor,envelope,status FROM ib_cases WHERE anchor IN ("+keys+")",tuple(identities)):
+                kind = identities[identity]
+                case = validate_ib_case(envelope.encode("utf-8"),anchor)
+                require(case.get("kind","date") == kind and status in ("pending_admin","approved","rejected"))
+                result[kind] = {**case,"status":status}
+            require(guard() == anchor and self._pair(db) == observed)
+        return result
 
     def export_fictional_ib_case(self, scope, *, verify_active_anchor):
         """Send an exact pending case only for that current publisher."""
@@ -325,14 +353,17 @@ class PortalDirectoryProjectionJournal:
 
     def adopt_fictional_ib_result(self, raw, receipt, scope, *, reviewed_group_sha256, verify_active_anchor):
         """Apply exactly the independently witnessed Desktop decision to the pilot row."""
-        from .haos_ib_anchor import validate_ib_case
+        from .haos_ib_anchor import confirmed_ib_projection, ib_case_slot, validate_ib_case
 
         anchor=p.loads(raw)["anchor"]
         case=validate_ib_case(raw,anchor)
-        require(type(receipt) is dict and receipt.keys() == {"case_id","digest","status"}
+        expected = {"case_id","digest","status"}
+        projection = confirmed_ib_projection(case,receipt["status"]) if type(receipt) is dict and "status" in receipt else None
+        require(type(receipt) is dict and receipt.keys() == (expected if projection is None else expected|{"projection"})
+                and (projection is None or receipt["projection"] == projection)
                 and (receipt["case_id"],receipt["digest"]) == (case["case_id"],sha256(raw).hexdigest())
                 and receipt["status"] in ("pending_admin","approved","rejected") and scope.role == "publisher")
-        identity=sha256(p.canonical(anchor)).hexdigest()
+        identity=ib_case_slot(anchor, case.get("kind","date"))
         with self._open() as (db,observed):
             group = db.execute("SELECT revision,envelope,desktop_commit,desktop_revision FROM views "
                                "WHERE kind='group.status.project' AND scope=?",(scope.group_id,)).fetchone()

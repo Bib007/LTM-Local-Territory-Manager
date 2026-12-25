@@ -151,7 +151,7 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
 
 
 @contextmanager
-def serve_owned_peer_transport(runtime, *, scope_broker=None):
+def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_control=None):
     """Mount only the one owned account worker, not a standalone writer."""
     from .haos_peer_transport import portal_transport_service
 
@@ -166,7 +166,7 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None):
     runtime.pointer()
     enrollment = runtime.receive if runtime._receiver is not None else None
     with portal_transport_service(enrollment_rechecked=enrollment,account_pointer=runtime.pointer,
-            enrollment_handoff=runtime._invitation_handoff,
+            enrollment_handoff=runtime._invitation_handoff,origin_policy_control=origin_policy_control,
             account_scope_requested=scope_broker.claim if scope_broker is not None else None,
             account_scope_pointer=scope_broker.claimed_pointer if scope_broker is not None else None):
         yield

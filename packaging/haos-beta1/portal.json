@@ -332,6 +332,7 @@
     "ltm_portal_fixture_preview/portal/haos_pair_setup.py": "portal/haos_pair_setup.py",
     "ltm_portal_fixture_preview/portal/haos_passkey_upgrade_check.py": "portal/haos_passkey_upgrade_check.py",
     "ltm_portal_fixture_preview/portal/haos_peer_registry.py": "portal/haos_peer_registry.py",
+    "ltm_portal_fixture_preview/portal/haos_origin_policy.py": "portal/haos_origin_policy.py",
     "ltm_portal_fixture_preview/portal/haos_peer_transport.py": "portal/haos_peer_transport.py",
     "ltm_portal_fixture_preview/portal/haos_publisher_invitation.py": "portal/haos_publisher_invitation.py",
     "ltm_portal_fixture_preview/portal/haos_publisher_proposals.py": "portal/haos_publisher_proposals.py",

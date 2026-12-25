@@ -83,12 +83,12 @@ class SharedCardIntake(_CongregationIntake):
         context = self._shared_context.get()
         require(type(source) is SharedCardSource and context is not None and context[0] is source
                 and self._normal_card_action.get() == operation
-                and (operation in ("available","mine","claim") or (operation == "return" and self._allow_browser_return))
+                and (operation in ("available","mine","claim") or (operation in ("return","retain") and self._allow_browser_return))
                 and hasattr(source,"_reviewed_live_access"))
         return source.current_account_freshness
 
     def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
-        require((operation in ("available","mine","claim") or (operation == "return" and self._allow_browser_return))
+        require((operation in ("available","mine","claim") or (operation in ("return","retain") and self._allow_browser_return))
                 and type(source) is SharedCardSource
                 and self._shared_context.get() is None and hasattr(source,"_reviewed_live_access")
                 and callable(recheck))
@@ -101,7 +101,7 @@ class SharedCardIntake(_CongregationIntake):
         token = self._shared_context.set((source,check))
         try:
             with self._shared_marker.desktop_offer(source.snapshot["state"]):
-                if operation in ("claim","return"):
+                if operation in ("claim","return","retain"):
                     self._check_action_before_writer(operation,connection,source,session,evidence,check)
                 return super().publisher_card_action(operation,connection=connection,source=source,
                     session=session,evidence=evidence,recheck=check)
@@ -134,6 +134,23 @@ class SharedCardIntake(_CongregationIntake):
                         guard = api._claim_readiness(policy,session,actor,proof,data,str(uuid4()),
                                                      service_day(db,self.clock()).isoformat())
                         checks.append(lambda:api._fresh_all(guard(False)))
+                elif operation == "retain":
+                    # The preflight uses the same released scope and exact
+                    # loan revision as the write, without advancing it.
+                    from .card_assignments import DIGITAL
+                    binding,data = api._retain_request(session,evidence,physical=False)
+                    prior = api._retain_receipt(session,evidence,data,"digital.retain")
+                    if prior is not None:
+                        api._retain_result(policy,session,evidence,binding,data,prior,
+                                           physical=False,final_checks=checks)
+                    else:
+                        before = api._snapshot(session,binding,material=False)
+                        assignment,projection,proofs,expiry = api._authorize(policy,session,binding,before)
+                        require(assignment["scope"] == DIGITAL and expiry is None)
+                        row = api._loan_row(binding["loan_id"])
+                        require(row is not None and row["active"] == 1)
+                        api._completion_date(projection,row["cycle_start"],data,today=service_day(db,self.clock()))
+                        checks.append(lambda:api._fresh_all(proofs))
                 else:
                     from .card_assignments import DIGITAL
                     binding,data,complete = api._return_request(session,evidence)
@@ -185,9 +202,9 @@ class SharedCardIntake(_CongregationIntake):
         group, expected = source.group, source.batch
         if self._return_check.get() is not None:
             body = message["body"]
-            require(message["endpoint"] == "/v1/sync/exchange" and body.keys() == {"receive_after","max_events"}
-                    and body["receive_after"] == {"stream_id":self.portal_stream,"sequence":0}
-                    and body["max_events"] == 2 and self._stored_group(db,group) == (group.group_id,)
+            self._normal_card_poll_cursor(body)
+            require(message["endpoint"] == "/v1/sync/exchange"
+                    and self._stored_group(db,group) == (group.group_id,)
                     and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
                         == (source.history_watermark,))
             check()

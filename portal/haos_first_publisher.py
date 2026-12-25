@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 
 from .access_policy import GROUP_ROLES, emergency_stopped, require, uuid
-from .account_administration import AccountAdministration, AccountCommand
+from .account_administration import MAX_REVISION, AccountAdministration, AccountCommand
 from .haos_account_store import HAOSAccountStore
 from .haos_account_version import guarded_account_change
 from .haos_deployment import BETA_ORIGIN, _unique
@@ -23,14 +23,18 @@ class PublisherEnrollment:
     decision: Decision
     role: str = "publisher"
     for_mail: bool = False
+    reset: bool = False
 
     def checked(self):
         uuid(self.desktop_id)
         uuid(self.group_id)
         require(type(self.role) is str and self.role in (GROUP_ROLES | {"publisher"}))
-        require(type(self.for_mail) is bool and (not self.for_mail or self.role == "publisher"))
+        require(type(self.for_mail) is bool and type(self.reset) is bool
+                and (not self.reset or self.for_mail)
+                and (not self.for_mail or self.role == "publisher" or self.reset))
         d = self.decision
-        require(type(d) is Decision and d.purpose == PURPOSE and d.revision == 1
+        require(type(d) is Decision and d.purpose == PURPOSE and type(d.revision) is int
+                and (1 < d.revision <= MAX_REVISION if self.reset else d.revision == 1)
                 and all(type(value) is int and 0 < value < 2**53
                         for value in (d.sequence, d.issued, d.expires))
                 and 0 < d.expires - d.issued <= (TTL if self.for_mail else ENROLLMENT_SECONDS))
@@ -47,6 +51,7 @@ class PublisherEnrollment:
 _MAX_HANDOFF_BYTES = 640
 _HANDOFF_KIND = "haos-beta-publisher-enrollment-1"
 _MAIL_KIND = "haos-beta-publisher-mail-enrollment-1"
+_RESET_KIND = "haos-beta-publisher-mail-reset-1"
 
 
 def encode_publisher_enrollment(enrollment):
@@ -54,12 +59,14 @@ def encode_publisher_enrollment(enrollment):
     require(type(enrollment) is PublisherEnrollment)
     d = enrollment.checked().decision
     payload = {
-        "kind": _MAIL_KIND if enrollment.for_mail else _HANDOFF_KIND, "desktop_id": enrollment.desktop_id,
+        "kind": _RESET_KIND if enrollment.reset else (_MAIL_KIND if enrollment.for_mail else _HANDOFF_KIND), "desktop_id": enrollment.desktop_id,
         "group_id": enrollment.group_id, "account_id": d.account_id,
         "publisher_id": d.publisher_id, "installation_id": d.installation_id,
         "epoch_id": d.epoch_id, "sequence": d.sequence, "issued": d.issued,
         "expires": d.expires,
     }
+    if enrollment.reset:
+        payload["revision"] = d.revision
     if enrollment.role != "publisher":
         payload["role"] = enrollment.role
     return json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
@@ -69,14 +76,16 @@ def decode_publisher_enrollment(raw):
     """Parse a bounded message. Parsing is not authorization or freshness."""
     require(type(raw) is bytes and 0 < len(raw) <= _MAX_HANDOFF_BYTES)
     payload = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
-    require(type(payload) is dict and payload.keys()-{"role"} == {
+    require(type(payload) is dict and payload.get("kind") in (_HANDOFF_KIND, _MAIL_KIND, _RESET_KIND))
+    reset = payload["kind"] == _RESET_KIND
+    require(payload.keys()-{"role"} == ({
         "kind", "desktop_id", "group_id", "account_id", "publisher_id",
         "installation_id", "epoch_id", "sequence", "issued", "expires",
-    } and payload["kind"] in (_HANDOFF_KIND, _MAIL_KIND))
+    } | ({"revision"} if reset else set())))
     value = PublisherEnrollment(payload["desktop_id"], payload["group_id"], Decision(
         payload["account_id"], payload["publisher_id"], payload["installation_id"],
-        payload["epoch_id"], 1, PURPOSE, payload["sequence"], payload["issued"], payload["expires"],
-    ), role=payload.get("role", "publisher"), for_mail=payload["kind"] == _MAIL_KIND)
+        payload["epoch_id"], payload["revision"] if reset else 1, PURPOSE, payload["sequence"], payload["issued"], payload["expires"],
+    ), role=payload.get("role", "publisher"), for_mail=payload["kind"] != _HANDOFF_KIND, reset=reset)
     require(encode_publisher_enrollment(value) == raw)
     return value
 
@@ -117,6 +126,24 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
             "FROM accounts a LEFT JOIN account_authorization s USING(account_id) "
             "JOIN publishers p USING(publisher_id) WHERE a.account_id=? OR a.publisher_id=?",
             (d.account_id, d.publisher_id)).fetchall()
+        if enrollment.reset:
+            require(len(existing) == 1)
+            account, publisher, revision, enabled, group, role, state, deny, publisher_group = existing[0]
+            require((account,publisher,group,role,deny,publisher_group) ==
+                    (d.account_id,d.publisher_id,enrollment.group_id,enrollment.role,0,enrollment.group_id)
+                    and type(revision) is int and revision < d.revision
+                    and (state,enabled) in (("active",1),("disabled",0)))
+            prior = db.execute("""SELECT revision,sequence,issued FROM c13_invitations
+                WHERE account_id=?""",(d.account_id,)).fetchone()
+            require(prior is None or (prior[0] <= revision and prior[1] < d.sequence and prior[2] <= d.issued))
+            require(db.execute("SELECT 1 FROM c14_grants WHERE account_id=? AND expires_at>?",
+                               (d.account_id,d.issued)).fetchone() is None)
+            from .passkey_auth import MAX_CREDENTIALS, MAX_TOTAL
+            require(db.execute("SELECT count(*) FROM b12_credentials WHERE account_id=?",
+                (d.account_id,)).fetchone()[0] < MAX_CREDENTIALS
+                and db.execute("SELECT count(*) FROM b12_credentials").fetchone()[0] < MAX_TOTAL)
+            return AccountCommand("reactivate" if state == "disabled" else "snapshot",
+                account,publisher,revision,d.revision,role=role,group_id=group,enabled=True)
         if not existing:
             require(db.execute("SELECT 1 FROM publishers WHERE publisher_id=?",
                                (d.publisher_id,)).fetchone() is None)
@@ -137,18 +164,22 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
         return True
 
     def action(db):
-        reissued = preflight(db)
+        prior_state = preflight(db)
+        reissued = prior_state is True or enrollment.reset
 
         def verify_account(command, installation, epoch):
             verify()
-            return command in (create, activate) and (installation, epoch) == (d.installation_id, d.epoch_id)
+            expected = (prior_state,) if enrollment.reset else (create, activate)
+            return command in expected and (installation, epoch) == (d.installation_id, d.epoch_id)
 
         def verify_invitation(decision):
             verify()
             return decision == d
 
         authority = AccountAdministration(db, verify_desktop=verify_account, freshness_for=freshness_for)
-        if not reissued:
+        if enrollment.reset:
+            authority.apply(prior_state)
+        elif not reissued:
             db.execute("INSERT INTO groups(group_id,label) VALUES (?,'') ON CONFLICT(group_id) DO NOTHING",
                        (enrollment.group_id,))
             db.execute("INSERT INTO publishers(publisher_id,group_id,label) VALUES (?,?,'')",
@@ -157,8 +188,9 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
             authority.apply(activate)
         invitations = HAOSPublisherInvitations(store.peers.deployment, authority, clock=now,
                                                 verify_desktop_decision=verify_invitation,
-                                                _enrollment_role=enrollment.role)._issuer
-        token, cutoff = invitations._issue_locked(d)
+                                                _enrollment_role=enrollment.role,
+                                                _allow_revoked_replacement=enrollment.reset)._issuer
+        token, cutoff = invitations._issue_locked(d, replace_revoked=enrollment.reset)
         verify()
         require(now() < cutoff)
         return token, cutoff, reissued
@@ -166,7 +198,7 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
     code, cutoff, reissued = guarded_account_change(store, gate, read_desktop=read_desktop,
                                            action=action, deadline=deadline, preflight=preflight, _owned_db=_owned_db)
     require(now() < cutoff)
-    return PublisherInvitation(BETA_ORIGIN, code, d.account_id, int(cutoff.timestamp()), reissued)
+    return PublisherInvitation(BETA_ORIGIN, code, d.account_id, int(cutoff.timestamp()), reissued, enrollment.reset)
 
 
 

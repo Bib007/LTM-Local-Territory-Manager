@@ -23,6 +23,7 @@ from .s12_pdf import validate_asset
 from .sync_identity import journal_peer
 
 MAX_SYNC = 8 * 1024 * 1024
+NORMAL_CARD_HISTORY_LIMIT = 32
 REQUEST_KEYS = frozenset(("card_id", "loan_id", "card_revision", "loan_revision",
                          "cycle_revision", "projection_revision", "auth_revision", "generation"))
 REVISION_KEYS = REQUEST_KEYS - {"card_id", "loan_id", "generation"}
@@ -586,15 +587,32 @@ class ProtectedCardDelivery(Reservations):
 
     def _retain_request(self, session, evidence, *, physical):
         operation = "loans.physical.retain" if physical else "loans.retain"
-        require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
-                and evidence.operation == operation
-                and _digest(evidence.body) == evidence.payload_sha256
-                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
-                    == (session.installation_id,session.epoch_id,session.auth_revision)
+        from .paired_beta_local_action import PairedBetaLocalAction
+        local = type(evidence) is PairedBetaLocalAction
+        if local:
+            from .haos_deployment import isolated_owned_login_image
+            from .contract_version import V1
+            require(not physical and self._contract_version == V2 and not isolated_owned_login_image()
+                    and evidence.owned_login_revision is None
+                    and type(evidence.reviewed_login_revision) is int
+                    and evidence.original.contract_version == V1)
+            evidence.verify(session,operation,peer=(journal_peer(self._db),session.installation_id,
+                            session.epoch_id),stream_id=self._stream_id)
+        else:
+            require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
+                    and evidence.operation == operation
+                    and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
+                        == (session.installation_id,session.epoch_id,session.auth_revision))
+        require(_digest(evidence.body) == evidence.payload_sha256
                 and self._clock().timestamp() < evidence.expires_at)
         uuid(evidence.request_id)
         uuid(evidence.operation_id)
         binding,data = self._retain_body(evidence.body,physical=physical)
+        if local:
+            # Keep original signed bytes unchanged, using only the witnessed
+            # journal authorization revision for domain checks.
+            require(binding["auth_revision"] == evidence.original.auth_revision == evidence.reviewed_login_revision)
+            binding = dict(binding,auth_revision=session.auth_revision)
         require(binding["auth_revision"] == session.auth_revision)
         return binding,data
 

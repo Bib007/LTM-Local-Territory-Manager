@@ -16,23 +16,55 @@ from .contract_version import V1
 from .haos_deployment import BETA_ORIGIN, isolated_owned_login_image
 from .haos_fictional_ib import ADDRESS_LABEL, IB_DATE
 
-_OPS = frozenset(("ib.entries","ib.date.requests","ib.cases.mine"))
+# Known fixture material; no arbitrary typed address or note enters these journals.
+# Address identifiers are authoritative only in this reviewed private pilot.
+from .fixtures import fixture_id
+
+REPORT_ADDRESS = {"address_id":fixture_id("haos-ib-address",2),
+                  "address_revision":1,"label":"Fiktiv Testvej 2"}
+REPORT_NOTE = "Fiktiv note til test"
+_MUTATION_KINDS = {"ib.date.requests":"date","ib.delete.requests":"delete",
+                   "ib.address.reports":"address","ib.note.requests":"note"}
+IB_MUTATIONS = frozenset(_MUTATION_KINDS)
+IB_READS = frozenset(("ib.entries","ib.cases.mine","ib.cases"))
+_OPS = IB_READS | IB_MUTATIONS
+IB_CASE_KINDS = ("date","delete","address","note")
 _BINDING = frozenset(("card_id","generation","loan_id","card_revision","projection_revision",
                       "loan_revision","cycle_revision","auth_revision"))
+_FIELDS = {
+    "date":{"entry_ref","new_date"}, "delete":{"entry_ref"},
+    "address":{"address_id","address_revision","ib_date"}, "note":{"note","ib_date"},
+}
+
+
+def _verify_addition(kind, fields):
+    day(fields["ib_date"])
+    if kind == "address":
+        require(type(fields["address_revision"]) is int and
+                all(fields[k] == REPORT_ADDRESS[k] for k in ("address_id","address_revision")))
+    else:
+        require(kind == "note" and fields["note"] == REPORT_NOTE)
 
 
 def exact_ib_request(raw, operation):
     require(operation in _OPS and type(raw) is bytes and 0 < len(raw) <= 4096)
     data = p.loads(raw)
-    extra = {"idempotency_key","entry_ref","new_date"} if operation == "ib.date.requests" else set()
+    kind = _MUTATION_KINDS.get(operation)
+    extra = _FIELDS[kind]|{"idempotency_key"} if kind else {"case_id"} if operation=="ib.cases" else set()
     require(type(data) is dict and data.keys() == _BINDING|extra and p.canonical(data) == raw)
     for field in ("card_id","loan_id"):
         p.uuid(data[field])
     require(all(type(data[key]) is int and 0 < data[key] < 2**53 for key in _BINDING-{"card_id","loan_id"}))
-    if extra:
+    if kind:
         p.uuid(data["idempotency_key"],random=True)
-        require(type(data["entry_ref"]) is str and re.fullmatch(r"[0-9]{10}\.[0-9a-f]{64}",data["entry_ref"])
-                and day(data["new_date"]).isoformat() != IB_DATE)
+        if kind in ("date","delete"):
+            require(type(data["entry_ref"]) is str and re.fullmatch(r"[0-9]{10}\.[0-9a-f]{64}",data["entry_ref"]))
+            if kind == "date":
+                require(day(data["new_date"]).isoformat() != IB_DATE)
+        else:
+            _verify_addition(kind,data)
+    elif operation == "ib.cases":
+        p.uuid(data["case_id"],random=True)
     return data
 
 
@@ -87,17 +119,48 @@ def fixed_fictional_back(anchor, *, confirmed_date=IB_DATE):
 
 
 def validate_ib_case(raw, anchor):
-    """Exact protected date proposal format used only inside the private pilot."""
+    """Exact protected date or delete case used only inside the private pilot."""
     require(type(raw) is bytes and 0 < len(raw) <= 4096)
     value = p.loads(raw)
-    require(type(value) is dict and value.keys() == {"anchor","case_id","request_id","operation_id",
-             "payload_sha256","new_date"} and p.canonical(value) == raw and value["anchor"] == anchor)
+    common = {"anchor","case_id","request_id","operation_id","payload_sha256"}
+    require(type(value) is dict and p.canonical(value) == raw and value["anchor"] == anchor)
+    kind = value.get("kind","date")
+    extras = {"date":{"new_date"}, "delete":{"kind"},
+              "address":_FIELDS["address"]|{"kind"}, "note":_FIELDS["note"]|{"kind"}}
+    require(type(kind) is str and kind in extras and value.keys() == common|extras[kind])
     for field in ("case_id","request_id","operation_id"):
         p.uuid(value[field],random=True)
     require(value["case_id"] == value["request_id"] and type(value["payload_sha256"]) is str
-            and re.fullmatch(r"[a-f0-9]{64}",value["payload_sha256"])
-            and day(value["new_date"]).isoformat() != IB_DATE)
+            and re.fullmatch(r"[a-f0-9]{64}",value["payload_sha256"]))
+    if kind == "date":
+        require(day(value["new_date"]).isoformat() != IB_DATE)
+    elif kind != "delete":
+        _verify_addition(kind,value)
     return value
+
+
+def confirmed_ib_projection(case,status):
+    """The exact read model carried back by the authenticated Desktop."""
+    kind = case.get("kind","date")
+    if status != "approved" or kind not in ("address","note"):
+        return None
+    _verify_addition(kind,case)
+    # This projection is read-only. The pilot has no general IB revision or
+    # authority to edit an addition, or to identify it across loan generations.
+    return {"address": REPORT_ADDRESS["label"] if kind == "address" else REPORT_NOTE,
+            "date":case["ib_date"],"editable":False}
+
+
+def ib_case_slot(anchor, kind="date"):
+    require(kind in IB_CASE_KINDS)
+    # Keep the existing date row identity for deployed fictional pilots.
+    return sha256(p.canonical(anchor if kind == "date" else [kind,anchor])).hexdigest()
+
+
+def browser_ib_status(case):
+    if case.get("kind") == "address":
+        return {"pending_admin":"pending_desktop","approved":"new_in_desktop"}.get(case["status"],case["status"])
+    return case["status"]
 
 
 def normal_ib_journal(scope, *, recheck, deadline):
@@ -123,7 +186,7 @@ def normal_ib_journal(scope, *, recheck, deadline):
 
 
 class HAOSFictionalIBRoutes:
-    """Normal private pilot: read the back, request one date change, read status."""
+    """Normal private pilot: read the back and request an exact date change or deletion."""
 
     def __init__(self,owner):
         from secrets import token_bytes
@@ -138,17 +201,24 @@ class HAOSFictionalIBRoutes:
 
         def preflight(session,evidence):
             anchor,fields,guard,_,until = self._context(session,evidence)
-            self._verify_reference(anchor,evidence,fields["entry_ref"])
-            require(day(fields["new_date"]) <= owner._checked_utc().date())
+            if "entry_ref" in fields:
+                self._verify_reference(anchor,evidence,fields["entry_ref"])
+            for field in ("new_date","ib_date"):
+                if field in fields:
+                    require(day(fields[field]) <= owner._checked_utc().date())
             guard()
             return until
 
         def apply(session,evidence,check_committed):
             anchor,fields,guard,journal,until = self._context(session,evidence)
-            self._verify_reference(anchor,evidence,fields["entry_ref"])
+            if "entry_ref" in fields:
+                self._verify_reference(anchor,evidence,fields["entry_ref"])
+            kind = _MUTATION_KINDS[evidence.operation]
             case = {"anchor":anchor,"case_id":evidence.request_id,"request_id":evidence.request_id,
-                    "operation_id":evidence.operation_id,"payload_sha256":evidence.payload_sha256,
-                    "new_date":fields["new_date"]}
+                    "operation_id":evidence.operation_id,"payload_sha256":evidence.payload_sha256}
+            if kind != "date":
+                case["kind"] = kind
+            case.update({k:fields[k] for k in _FIELDS[kind]-{"entry_ref"}})
             raw = p.canonical(case)
 
             def committed(value):
@@ -163,9 +233,10 @@ class HAOSFictionalIBRoutes:
 
             return ProtectedResult({"accepted":True,"case_id":case["case_id"],"case_revision":1},final)
 
-        self.admission = _proposal_admission(owner,preflight=preflight,apply_committed=apply,
-            operation="ib.date.requests",decode=lambda raw:exact_ib_request(raw,"ib.date.requests"))
-        self.routes = self.admission.routes()
+        self.admissions = {op:_proposal_admission(owner,preflight=preflight,apply_committed=apply,
+            operation=op,decode=lambda raw, op=op:exact_ib_request(raw,op)) for op in IB_MUTATIONS}
+        self.routes = {operation:route for admission in self.admissions.values()
+                       for operation,route in admission.routes().items()}
 
         def create_read(operation):
             def validate(raw):
@@ -174,24 +245,48 @@ class HAOSFictionalIBRoutes:
 
             def read(policy,session,evidence):
                 require(evidence.operation == operation)
-                anchor,_,guard,journal,until = self._context(session,evidence)
-                saved = journal.fictional_ib_case(anchor,guard=guard)
+                anchor,fields,guard,journal,until = self._context(session,evidence)
+                def current():
+                    return journal.fictional_ib_snapshot(anchor,guard=guard)
+                snapshot = current()
+                saved,deletion = (snapshot[k] for k in ("date","delete"))
                 if operation == "ib.entries":
                     confirmed = saved["new_date"] if saved is not None and saved["status"] == "approved" else IB_DATE
                     response = fixed_fictional_back(anchor,confirmed_date=confirmed)
-                    response["entries"][0]["entry_ref"] = self._reference(anchor,evidence,int(owner._checked_utc().timestamp()))
+                    if deletion is not None and deletion["status"] == "approved":
+                        response["entries"] = []
+                    else:
+                        response["entries"][0]["entry_ref"] = self._reference(anchor,evidence,int(owner._checked_utc().timestamp()))
+                    for kind in ("address","note"):
+                        case = snapshot[kind]
+                        if case is not None:
+                            row = confirmed_ib_projection(case,case["status"])
+                            if row is not None:
+                                response["entries"].append(row)
+                elif operation == "ib.cases":
+                    cases = [case for case in snapshot.values() if case is not None and case["case_id"]==fields["case_id"]]
+                    require(len(cases)==1)
+                    case, = cases
+                    status = browser_ib_status(case)
+                    response = {"case_id":case["case_id"],"case_revision":1 if case["status"]=="pending_admin" else 2}
+                    if status == "pending_desktop":
+                        response["pending_desktop"] = True
+                    else:
+                        response["status"] = status
                 else:
-                    response = {"statuses":[] if saved is None else [{"status":saved["status"],"count":1}]}
+                    from collections import Counter
+                    counts = Counter(browser_ib_status(case) for case in snapshot.values() if case is not None)
+                    response = {"statuses":[{"status":status,"count":count} for status,count in sorted(counts.items())]}
 
                 def final():
-                    require(guard() == anchor and journal.fictional_ib_case(anchor,guard=guard) == saved)
+                    require(guard() == anchor and current() == snapshot)
                     return until
 
                 return ProtectedResult(response,final)
 
             return Route(validate,read,read)
 
-        for operation in ("ib.entries","ib.cases.mine"):
+        for operation in IB_READS:
             self.routes[operation] = create_read(operation)
 
     def _context(self,session,evidence):
@@ -226,9 +321,9 @@ class HAOSFictionalIBRoutes:
         now = self.owner._checked_utc().timestamp()
         require(stamp <= now < stamp+120 and hmac.compare_digest(value,self._reference(anchor,evidence,stamp)))
 
-    def execute(self,request):
-        require(self.owner._normal_fictional_ib is self)
-        return self.admission.execute(request)
+    def execute(self,request,operation):
+        require(self.owner._normal_fictional_ib is self and operation in self.admissions)
+        return self.admissions[operation].execute(request)
 
 
 def verify_active_portal_anchor(anchor, *, registry,binding,scope,card_marker,authorize):

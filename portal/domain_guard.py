@@ -54,7 +54,7 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
                     and context is not None and context[0] is source and inbox._incoming_offer.get() is None
                     and ((commit_id is None and action in ("available","mine"))
                          or (commit_id is not None and (action in (None,"claim")
-                             or (action == "return" and inbox._allow_browser_return)))))
+                             or (action in ("return","retain") and inbox._allow_browser_return)))))
         else:
             from .haos_targeted_intake import _CongregationIntake
 
@@ -63,7 +63,7 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
             # No general local domain or offline path.
             require(type(inbox) is _CongregationIntake and connection is not None
                     and (inbox._incoming_offer.get() is not None
-                         or inbox._normal_card_action.get() in ("available", "mine", "claim", "detail", "s12", "return")
+                         or inbox._normal_card_action.get() in ("available", "mine", "claim", "detail", "s12", "return", "retain")
                          # Only closed normal congregation actions may enter.
                          # The dedicated trusted adapter pins the source after
                          # verifying the live V1 request and signed V2 pair.

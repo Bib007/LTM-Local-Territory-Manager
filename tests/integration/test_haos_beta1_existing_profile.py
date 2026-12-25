@@ -60,7 +60,8 @@ class ExistingBetaProfileTests(unittest.TestCase):
                     entry.paired_existing_profile(volume,revision)
 
     def test_paper_fence_is_enforced_without_a_portal_connection(self):
-        from haos_normal_desktop_issue import bind_fictional_paper_fence, _persist_paper_fence
+        from haos_normal_desktop_issue import (bind_fictional_paper_fence, _persist_paper_fence,
+                                              _remember_confirmed_publication)
         from store import Store
 
         with TemporaryDirectory() as work:
@@ -82,6 +83,11 @@ class ExistingBetaProfileTests(unittest.TestCase):
             with closing(Store(root)) as restored:
                 self.assertIsNone(restored.get("cards", held).get("haos_portal_hold"))
                 self.assertTrue(bind_fictional_paper_fence(restored, deployment))
+                self.assertEqual(restored._haos_portal_publication_state(), (held,"unconfirmed"))
+                with self.assertRaises(RuntimeError):
+                    _remember_confirmed_publication(deployment, other, group=True)
+                _remember_confirmed_publication(deployment, held, group=True)
+                self.assertEqual(restored._haos_portal_publication_state(), (held,"group"))
                 with self.assertRaisesRegex(ValueError, "spærret for papirudlån"):
                     restored.mutate("loan.issue", {"card_id": held, "publisher_id": publisher,
                                                    "from_box": True, "date": date.today().isoformat()})

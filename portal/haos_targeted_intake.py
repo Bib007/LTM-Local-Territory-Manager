@@ -117,10 +117,22 @@ class _CongregationIntake(SyntheticInbox):
         from .haos_card_source import ReviewedCardSource
 
         if (type(source) is ReviewedCardSource and hasattr(source, "_reviewed_live_access")
-                and operation in ("available", "mine", "detail", "s12", "claim", "return")
+                and operation in ("available", "mine", "detail", "s12", "claim", "return", "retain")
                 and self._normal_card_action.get() == operation):
             return source.current_account_freshness
         return super()._domain_account_freshness(db, source, operation)
+
+    def _normal_card_poll_cursor(self, body):
+        from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+        require(type(body) is dict and body.keys() == {"receive_after","max_events"})
+        cursor = body["receive_after"]
+        require(type(cursor) is dict and cursor.keys() == {"stream_id","sequence"}
+                and cursor["stream_id"] == self.portal_stream and type(cursor["sequence"]) is int
+                and cursor["sequence"] == 0
+                and type(body["max_events"]) is int
+                and 2 <= body["max_events"] <= NORMAL_CARD_HISTORY_LIMIT)
+        return cursor["sequence"]
 
     def returned_card_poll(self, request, *, connection, source, scope, recheck):
         from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
@@ -130,15 +142,19 @@ class _CongregationIntake(SyntheticInbox):
         message = json.loads(request)
         require(type(message) is dict and _pack(message) == request)
         body = message.get("body")
-        require(type(body) is dict and body.keys() == {"receive_after","max_events"}
-                and body["receive_after"] == {"stream_id":self.portal_stream,"sequence":0}
-                and type(body["max_events"]) is int and 2 <= body["max_events"] <= 3)
+        require(type(body) is dict and body.keys() == {"receive_after","max_events"})
+        after = self._normal_card_poll_cursor(body)
         token = self._return_check.set(recheck)
         try:
             recheck()
-            events = _verify_terminal_return(self, source, owned_scope=scope)
+            history = _verify_terminal_return(self, source, owned_scope=scope, normal_review_history=True)
+            require(after <= len(history) and len(history)-after <= body["max_events"])
+            events = history[after:]
             response = self.receive(request, endpoint="/v1/sync/exchange", connection=connection, source=source)
-            require(json.loads(response).get("result", {}).get("batch", {}).get("events") == events)
+            result = json.loads(response).get("result",{})
+            batch = result.get("batch")
+            require(result.get("more_available") is False
+                    and (batch.get("events") if batch else []) == events)
             recheck()
             receipt = self.committed_poll_receipt(request, response, connection=connection)
             recheck()
@@ -147,12 +163,12 @@ class _CongregationIntake(SyntheticInbox):
             self._return_check.reset(token)
 
     def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
-        require(operation in ("available", "mine", "claim", "detail", "s12", "return") and callable(recheck)
+        require(operation in ("available", "mine", "claim", "detail", "s12", "return", "retain") and callable(recheck)
                 and self._normal_card_action.get() is None and connection is not None)
         token = self._normal_card_action.set(operation)
         try:
             recheck()
-            write = operation in ("claim", "return")
+            write = operation in ("claim", "return", "retain")
             from .assignment_inbox import _GuardedDomainAction
 
             # Preserve the identical C17 transaction, but add the original

@@ -22,25 +22,26 @@ function hasOnly(value, ...keys) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
 }
 
-export function readIbDisplay(result,editable=false) {
+export function readIbDisplay(result,editable=false,allowReadOnly=false) {
   if (hasOnly(result,'state') && result.state === 'unavailable') return {state:'unavailable'};
   const invalid = () => { throw new Error('Unconfirmed IB list'); };
   if (!hasOnly(result,'state','entries') || result.state !== 'ready' ||
       !Array.isArray(result.entries) || result.entries.length > 10000) invalid();
   return {state:'ready',entries:result.entries.map(entry => {
-    if (!hasOnly(entry,'address','date',...(editable?['entry_ref']:[])) ||
-        (editable && (typeof entry.entry_ref!=='string'||!/^\d{10}\.[a-f0-9]{64}$/.test(entry.entry_ref))) || typeof entry.address !== 'string' ||
+    const readOnly=allowReadOnly && editable && entry?.editable===false;
+    if (!hasOnly(entry,'address','date',...(readOnly?['editable']:editable?['entry_ref']:[])) ||
+        (editable && !readOnly && (typeof entry.entry_ref!=='string'||!/^\d{10}\.[a-f0-9]{64}$/.test(entry.entry_ref))) || typeof entry.address !== 'string' ||
         !entry.address.trim() || Array.from(entry.address).length > 300 ||
         typeof entry.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) ||
         !Number.isFinite(Date.parse(entry.date)) ||
         new Date(entry.date).toISOString().slice(0,10) !== entry.date) invalid();
-    return editable?{address:entry.address,date:entry.date,ref:entry.entry_ref}:{address:entry.address,date:entry.date};
+    return editable&&!readOnly?{address:entry.address,date:entry.date,ref:entry.entry_ref}:{address:entry.address,date:entry.date};
   })};
 }
 
 let listSerial=0;
 
-export function mountProtectedIbList(root, {read, edit=null, language='da', allowDelete=true, editAgeLimitMs=null, clock=()=>performance.now()}={}) {
+export function mountProtectedIbList(root, {read, edit=null, language='da', allowDelete=true, allowReadOnly=false, editAgeLimitMs=null, clock=()=>performance.now()}={}) {
   if (!root?.ownerDocument || typeof read !== 'function') throw new TypeError('Trusted IB reader required');
   const doc = root.ownerDocument, listId='portal-ib-address-'+(++listSerial);
   const title = doc.createElement('h3');
@@ -78,7 +79,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
       const row = doc.createElement('li'), date = doc.createElement('time');
       date.dateTime = entry.date;
       date.textContent = entry.date;
-      if(edit) {
+      if(edit && entry.ref) {
         const address=doc.createElement('span'), current=doc.createElement('p');
         address.className='portalIbAddress';
         address.textContent=entry.address;
@@ -164,7 +165,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
       const payload = await read(expected,controller.signal);
       if (!live()) return;
       if (controller.signal.aborted) throw new Error('Unconfirmed IB list');
-      const result = readIbDisplay(payload,!!edit);
+      const result = readIbDisplay(payload,!!edit,allowReadOnly);
       if (result.state === 'unavailable') state = 'unavailable';
       else {
         rows = result.entries;

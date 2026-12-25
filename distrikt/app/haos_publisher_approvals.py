@@ -28,6 +28,18 @@ _ACCESS = """CREATE TABLE portal_access (
     actor TEXT NOT NULL
 ) STRICT"""
 
+_RESET_APPROVAL = """CREATE TABLE portal_reset_approval (
+    sequence INTEGER PRIMARY KEY REFERENCES approvals(sequence),
+    revision INTEGER NOT NULL CHECK(revision>1)
+) STRICT"""
+
+
+def _reset_table(db):
+    schema = db.execute("SELECT sql FROM sqlite_master WHERE name='portal_reset_approval' AND type='table'").fetchone()
+    require(schema is None or schema == (_RESET_APPROVAL,))
+    return schema is not None
+
+
 _STAFF_APPROVAL = """CREATE TABLE portal_staff_approval (
     sequence INTEGER PRIMARY KEY REFERENCES approvals(sequence),
     role TEXT NOT NULL CHECK(role IN ('group_assistant','group_overseer'))
@@ -69,6 +81,7 @@ class Approval:
     issued: int
     expires: int
     role: str = "publisher"
+    reset_revision: int = 0
 
 
 class DesktopPublisherApprovals:
@@ -132,22 +145,31 @@ class DesktopPublisherApprovals:
                         == [(self.settings.installation,)])
                 yield db
 
-    def _plan(self, db, actual, *, guarded):
+    def _plan(self, db, actual, *, guarded, reset=False):
         now = int(self.clock())
         previous_seq, high = db.execute(
             "SELECT sequence,high_water FROM state WHERE singleton=1").fetchone()
         require(now >= high)
         last = db.execute("SELECT expires FROM approvals WHERE local_id=? "
                           "AND guarded=? ORDER BY sequence DESC LIMIT 1", (actual.publisher_id, int(guarded))).fetchone()
-        require(last is None or now >= last[0])
+        require(reset or last is None or now >= last[0])
         ids = db.execute("SELECT account_id,publisher_id,group_name,group_id FROM people "
                          "WHERE local_id=?", (actual.publisher_id,)).fetchone()
         if ids is not None:
             require(ids[2] == actual.group)
+        if reset:
+            from portal.account_administration import MAX_REVISION
+            require(guarded and actual.reset_mail_eligible and ids is not None and self._access_table(db))
+            last_approval = db.execute("""SELECT sequence FROM approvals WHERE local_id=? AND guarded=1
+                ORDER BY sequence DESC LIMIT 1""",(actual.publisher_id,)).fetchone()
+            access = db.execute("SELECT revision FROM portal_access WHERE local_id=?",
+                                (actual.publisher_id,)).fetchone()
+            require(last_approval is not None and _approved_role(db,last_approval[0]) == actual.portal_role
+                    and access is not None and 0 < access[0] < MAX_REVISION)
         return now, previous_seq, ids
 
-    def _append(self, db, actual, *, plan, guarded, for_mail=False):
-        now, previous_seq, ids = self._plan(db, actual, guarded=guarded)
+    def _append(self, db, actual, *, plan, guarded, for_mail=False, reset=False):
+        now, previous_seq, ids = self._plan(db, actual, guarded=guarded, reset=reset)
         require((previous_seq, ids) == plan[1:])
         if ids is None:
             group = db.execute("SELECT DISTINCT group_id FROM people WHERE group_name=?",
@@ -156,7 +178,19 @@ class DesktopPublisherApprovals:
             ids = (str(uuid4()), str(uuid4()), actual.group, group[0][0] if group else str(uuid4()))
             db.execute("INSERT INTO people VALUES(?,?,?,?,?)", (actual.publisher_id, *ids))
         from portal.invitations import TTL
-        require(type(for_mail) is bool and (not for_mail or (guarded and actual.mail_eligible)))
+        require(type(for_mail) is bool and (not for_mail or (guarded and (
+            actual.reset_mail_eligible if reset else actual.mail_eligible))))
+        reset_revision = 0
+        if reset:
+            from portal.account_administration import MAX_REVISION
+            require(guarded and for_mail and actual.reset_mail_eligible and self._access_table(db))
+            access = db.execute("SELECT revision FROM portal_access WHERE local_id=?",
+                                (actual.publisher_id,)).fetchone()
+            require(access is not None and 0 < access[0] < MAX_REVISION)
+            reset_revision = access[0] + 1
+            require(db.execute("""UPDATE portal_access SET revision=?,enabled=1,actor=?
+                WHERE local_id=? AND revision=?""",(reset_revision,actual.actor,actual.publisher_id,
+                                                    access[0])).rowcount == 1)
         if for_mail and self._access_table(db):
             access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
                                 (actual.publisher_id,)).fetchone()
@@ -164,6 +198,10 @@ class DesktopPublisherApprovals:
         seq, expires = previous_seq + 1, now + (TTL if for_mail else APPROVAL_SECONDS)
         db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?)",
                    (seq, actual.publisher_id, actual.actor, actual.actor_revision, now, expires, int(guarded)))
+        if reset:
+            if not _reset_table(db):
+                db.execute(_RESET_APPROVAL)
+            db.execute("INSERT INTO portal_reset_approval VALUES (?,?)",(seq,reset_revision))
         role = actual.portal_role if guarded else "publisher"
         if role != "publisher":
             require(role in ("group_assistant", "group_overseer"))
@@ -173,7 +211,7 @@ class DesktopPublisherApprovals:
         require(_approved_role(db, seq) == role)
         db.execute("UPDATE state SET sequence=?,high_water=?,version=version+? WHERE singleton=1",
                    (seq, now, int(guarded)))
-        return Approval(ids[0], ids[1], ids[3], seq, now, expires, role)
+        return Approval(ids[0], ids[1], ids[3], seq, now, expires, role, reset_revision)
 
     def approve(self, store, accounts, token, *, expected):
         """Save a local draft approval, never issue or export it to Portal."""
@@ -187,7 +225,7 @@ class DesktopPublisherApprovals:
                 db.commit()
                 return result
 
-    def approve_guarded(self, store, accounts, token, *, expected, gate, read_portal, deadline, for_mail=False):
+    def approve_guarded(self, store, accounts, token, *, expected, gate, read_portal, deadline, for_mail=False, reset=False):
         """Commit a fresh approval only with both independent version pointers.
 
         The trusted peer service must supply the Portal pointer. There is no
@@ -202,7 +240,7 @@ class DesktopPublisherApprovals:
             require(actual == expected)
             with self._open() as db:
                 # A normally expired/invalid selection must not hold the marker.
-                plan = self._plan(db, actual, guarded=True)
+                plan = self._plan(db, actual, guarded=True, reset=reset)
                 def snapshot():
                     portal = read_portal()
                     require(type(portal) is VersionPointer and portal.role == "portal")
@@ -215,7 +253,7 @@ class DesktopPublisherApprovals:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     require(self._pointer(db) == before[0])
-                    result = self._append(db, actual, plan=plan, guarded=True, for_mail=for_mail)
+                    result = self._append(db, actual, plan=plan, guarded=True, for_mail=for_mail, reset=reset)
                     committed = self._pointer(db)
                     require(committed.revision == before[0].revision+1)
                     gate._live(deadline)
@@ -265,22 +303,26 @@ class DesktopPublisherApprovals:
         gate.finish_write(ticket,after,deadline=deadline)
         return result
 
-    def local_access_stage(self, store, accounts, token, *, expected):
-        """Show the recorded Desktop choice, not a remote access guarantee."""
+    def local_access_summary(self, store, accounts, token, *, expected):
+        """Show recorded Desktop decisions, not remote sign-in activity."""
         require(type(expected) is PublisherSelection)
         with verified_selection(store,accounts,token,self.settings,
                                 {"publisher_id":expected.publisher_id}) as actual:
             require(actual == expected)
             with self._open() as db:
+                last = db.execute("""SELECT a.issued FROM people p JOIN approvals a USING(local_id)
+                    WHERE p.local_id=? AND p.group_name=? AND a.guarded=1
+                    ORDER BY a.sequence DESC LIMIT 1""",(actual.publisher_id,actual.group)).fetchone()
+                last_approval = last[0] if last is not None else None
                 if self._access_table(db):
                     row = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
                                      (actual.publisher_id,)).fetchone()
                     if row is not None:
-                        return "enabled" if row == (1,) else "disabled"
-                row = db.execute("""SELECT 1 FROM people p JOIN approvals a USING(local_id)
-                    WHERE p.local_id=? AND p.group_name=? AND a.guarded=1 LIMIT 1
-                    """,(actual.publisher_id,actual.group)).fetchone()
-                return "ready" if row is not None else "unapproved"
+                        return ("enabled" if row == (1,) else "disabled"),last_approval
+                return ("ready" if last is not None else "unapproved"),last_approval
+
+    def local_access_stage(self, store, accounts, token, *, expected):
+        return self.local_access_summary(store,accounts,token,expected=expected)[0]
 
     def record_portal_access(self, store, accounts, token, *, expected, enable, gate, read_portal, deadline):
         """One reviewed membership decision, separate from a short invitation.
@@ -361,7 +403,7 @@ class DesktopPublisherApprovals:
                     return None
             return PublisherAccess(account_id,publisher,group,revision,current,role)
 
-    def approve_peer(self, store, accounts, token, *, expected, for_mail=False):
+    def approve_peer(self, store, accounts, token, *, expected, for_mail=False, reset=False):
         """Require the guarded invitation receiver before making a local approval."""
         from portal.haos_peer_transport import read_verified_enrollment_pointer
 
@@ -372,7 +414,7 @@ class DesktopPublisherApprovals:
         remote = read_verified_enrollment_pointer()
         require(type(remote) is VersionPointer and remote.role == "portal")
         return self.approve_guarded(store, accounts, token, expected=expected,
-            gate=gate, read_portal=lambda: remote, deadline=monotonic()+6, for_mail=for_mail)
+            gate=gate, read_portal=lambda: remote, deadline=monotonic()+6, for_mail=for_mail, reset=reset)
 
     def deliver_peer(self, store, accounts, token, *, expected, approval, mail_handoff=False):
         """Send that exact approval once over the checked private connection."""
@@ -497,11 +539,15 @@ class DesktopPublisherApprovals:
                         and _approved_role(db, approval.sequence) == approval.role == actual.portal_role
                         and approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
 
+                logged_reset = (db.execute("SELECT revision FROM portal_reset_approval WHERE sequence=?",
+                                           (approval.sequence,)).fetchone() if _reset_table(db) else None)
+                require(logged_reset == ((approval.reset_revision,) if approval.reset_revision else None))
                 if self._access_table(db):
-                    access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                    access = db.execute("SELECT enabled,revision FROM portal_access WHERE local_id=?",
                                         (actual.publisher_id,)).fetchone()
-                    require(access is None or access == (1,))
-
+                    require(access is None or access[0] == 1)
+                    if approval.reset_revision:
+                        require(access == (1,approval.reset_revision))
                 yield db
 
     def enrollment_payload(self, store, accounts, token, *, expected, approval,
@@ -520,9 +566,9 @@ class DesktopPublisherApprovals:
         portal_id, epoch_id = portal_identity
         return encode_publisher_enrollment(PublisherEnrollment(
             self.settings.installation, current.group_id,
-            Decision(current.account_id, current.publisher_id, portal_id, epoch_id, 1, PURPOSE,
+            Decision(current.account_id, current.publisher_id, portal_id, epoch_id, current.reset_revision or 1, PURPOSE,
                      current.sequence, current.issued, current.expires),
-            role=current.role, for_mail=for_mail,
+            role=current.role, for_mail=for_mail, reset=bool(current.reset_revision),
         ))
 
     def _pointer(self, db):
@@ -543,6 +589,10 @@ class DesktopPublisherApprovals:
             check.update(b"portal-staff-approval-1\0")
             for row in db.execute("SELECT sequence,role FROM portal_staff_approval ORDER BY sequence"):
                 check.update(json.dumps(row,ensure_ascii=True,separators=(",", ":")).encode()+b"\n")
+        if _reset_table(db):
+            check.update(b"portal-reset-approval-1\0")
+            for row in db.execute("SELECT sequence,revision FROM portal_reset_approval ORDER BY sequence"):
+                check.update(json.dumps(row,separators=(",", ":")).encode()+b"\n")
         return VersionPointer("desktop", version, check.hexdigest())
 
     def pointer(self):

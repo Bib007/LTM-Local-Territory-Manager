@@ -456,14 +456,13 @@ class CardAccountIntakeTests(unittest.TestCase):
                             from time import time
                             from datetime import datetime, timedelta, timezone
 
-                            history = _capture_snapshot(store,desktop,client,cred,shared_group=offer,
-                                                        owned_card_profile=True,terminal_return=True)
-
                             def browser_for(membership):
+                                snapshot = _capture_snapshot(store,desktop,client,cred,shared_group=offer,
+                                    owned_card_profile=True,terminal_return=True)
                                 end = monotonic()+5
                                 waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
                                     authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
-                                reader = open_shared_browser_read(_pack(history),offer,registry=normal,
+                                reader = open_shared_browser_read(_pack(snapshot),offer,registry=normal,
                                     binding=binding,credential_id=cred,tls=tls,connection=server,
                                     witness_key=key,read_live_scope=lambda:membership,deadline=end,allow_return=extra_member)
                                 waiting.result(timeout=5)
@@ -515,35 +514,61 @@ class CardAccountIntakeTests(unittest.TestCase):
                                                      [(second_scope.account_id,)])
                                 from portal.card_delivery import REQUEST_KEYS
 
-                                payload = _pack({**{k:assigned[k] for k in REQUEST_KEYS},
-                                                 "idempotency_key":str(uuid4()),"complete":True})
-                                returned = replace(browser,operation="loans.return",body=payload,
-                                    payload_sha256=sha256(payload).hexdigest(),
-                                    request_id=str(uuid4()),operation_id=str(uuid4()))
+                                from distrikt.app.haos_shared_card_return import _exchange_shared_return
+                                from haos_normal_desktop_issue import _record_adopted_card_progress, _portal_progress_state
+                                from portal.haos_card_delivery_transport import _receive_shared_group_return_frames
+
+                                def import_progress():
+                                    stop = monotonic()+6
+
+                                    def compare_return():
+                                        observed = negotiate_congregation_card_marker("desktop",client,authorize=authorize,
+                                            deadline=stop,local_journal=store._desktop_outbox.verify)
+                                        store._desktop_outbox._fixture_marker = observed.participant("desktop")
+                                        return observed
+
+                                    terminal = pool.submit(_exchange_shared_return,store,peers=desktop,connection=client,
+                                        credential_id=cred,account_id=second_scope.account_id,authorize=authorize,
+                                        compare_versions=compare_return,witness_key=key,deadline=stop,
+                                        record_progress=lambda current:_record_adopted_card_progress(current,desk_root))
+                                    _receive_shared_group_return_frames(server,registry=normal,binding=binding,
+                                        credential_id=cred,tls=tls,witness_key=key,pin_scope=pin_second,deadline=stop)
+                                    return terminal.result(timeout=6)
+
+                                def action(operation, row, **fields):
+                                    payload = _pack({**{k:row[k] for k in REQUEST_KEYS},
+                                                     "idempotency_key":str(uuid4()),**fields})
+                                    return replace(browser,operation=operation,body=payload,
+                                        payload_sha256=sha256(payload).hexdigest(),
+                                        request_id=str(uuid4()),operation_id=str(uuid4()))
+
+                                retain = action("loans.retain",assigned)
+                                keep = reader._apply_committed_browser_action(session,retain,reauthorize=reauthorize)
+                                self.assertIs(keep["retained"],True)
+                                self.assertEqual(keep["loan_id"],loan["loan_id"])
+                                self.assertEqual(reader._apply_committed_browser_action(session,retain,
+                                    reauthorize=reauthorize),keep)
+                                self.assertEqual(import_progress()["contiguous_sequence"],2)
+                                self.assertEqual(len(store.all("completions")),1)
+                                self.assertIsNotNone(store.active_loan(card))
+                                self.assertEqual(_portal_progress_state(desk_root,card)["state"],"retained")
+                                self.assertEqual(import_progress()["contiguous_sequence"],2)
+                                self.assertEqual(len(store.all("completions")),1)
+                                reader,session,browser = browser_for(second_scope)
+                                kept, = reader.browser_read(session,replace(browser,operation="cards.mine")).result["assignments"]
+                                self.assertEqual(kept["loan_id"],loan["loan_id"])
+                                self.assertEqual(kept["cycle_revision"],2)
+                                returned = action("loans.return",kept,complete=False)
                                 result = reader._apply_committed_browser_action(session,returned,reauthorize=reauthorize)
                                 self.assertIs(result["closed"],True)
                                 self.assertEqual(reader.browser_read(session,replace(browser,operation="cards.mine")).result,
                                                  {"assignments":[]})
                                 self.assertEqual(reader.browser_read(session,browser).result,{"cards":[]})
-                                from distrikt.app.haos_shared_card_return import _exchange_shared_return
-                                from portal.haos_card_delivery_transport import _receive_shared_group_return_frames
-
-                                stop = monotonic()+6
-
-                                def compare_return():
-                                    observed = negotiate_congregation_card_marker("desktop",client,authorize=authorize,
-                                        deadline=stop,local_journal=store._desktop_outbox.verify)
-                                    store._desktop_outbox._fixture_marker = observed.participant("desktop")
-                                    return observed
-
-                                terminal = pool.submit(_exchange_shared_return,store,peers=desktop,connection=client,
-                                    credential_id=cred,account_id=second_scope.account_id,authorize=authorize,
-                                    compare_versions=compare_return,witness_key=key,deadline=stop)
-                                _receive_shared_group_return_frames(server,registry=normal,binding=binding,
-                                    credential_id=cred,tls=tls,witness_key=key,pin_scope=pin_second,deadline=stop)
-                                self.assertEqual(terminal.result(timeout=6)["contiguous_sequence"],2)
+                                self.assertEqual(import_progress()["contiguous_sequence"],3)
+                                self.assertEqual(_portal_progress_state(desk_root,card)["state"],"returned")
                                 self.assertIsNone(store.active_loan(card))
-                                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.d23_inbox").fetchone()[0],2)
+                                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.d23_inbox").fetchone()[0],3)
+                                self.assertEqual(len(store.all("completions")),1)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
                                          ("reserved",))
                         with self.assertRaisesRegex(ValueError,"spærret for papir"):
