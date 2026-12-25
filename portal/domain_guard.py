@@ -96,3 +96,31 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
         guard_check()
     finally:
         _local.scope = None
+
+
+def _catalog_query_only(db):
+    """True only for a verified OS-read-only catalog worker's own connection."""
+    return getattr(_local,"catalog_reader",None) is db
+
+
+@contextmanager
+def _verified_catalog_reader(db, worker):
+    """Isolated read-only scope; never supplies sync or write authority."""
+    from .access_policy import require
+    from .haos_offer_own_read import _CatalogOwnRead
+    from .storage import _slot_owned
+
+    require(type(worker) is _CatalogOwnRead and _slot_owned(worker.path.parent)
+            and db.in_transaction and db.execute("PRAGMA query_only").fetchone()==(1,)
+            and getattr(_local,"scope",None) is None)
+    attached = {name:filename for _,name,filename in db.execute("PRAGMA database_list")}
+    require(attached=={"main":str(worker.path)})
+    old = worker._checked_db(db)
+    _local.scope = (db,worker.path.parent,False)
+    _local.catalog_reader = db
+    try:
+        yield
+        require(worker._checked_db(db)==old)
+    finally:
+        _local.catalog_reader = None
+        _local.scope = None

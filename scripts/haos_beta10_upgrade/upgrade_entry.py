@@ -544,7 +544,16 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 bind_owned_card_scope_export(server,deployment_root)
             else:
                 from haos_normal_desktop_issue import bind_fictional_card_issue
-                bind_fictional_card_issue(server,deployment_root)
+                from portal.haos_offer_publish_config import catalog_followup_requested
+
+                followup = catalog_followup_requested(options,paired_fictional=(
+                    normal_private_beta and same_profile and getattr(store,"_haos_approved_existing_profile",False) is True))
+                bind_fictional_card_issue(server,deployment_root,catalog_followup_opt_in=followup)
+                prepare_catalog = getattr(server,"haos_catalog_prepare",None)
+                if followup and callable(prepare_catalog):
+                    from threading import Thread
+
+                    Thread(target=prepare_catalog,name="haos-catalog-first-floor",daemon=True).start()
                 if normal_private_beta:
                     from haos_directory_projection import bind_normal_directory_publication
                     bind_normal_directory_publication(server,deployment_root)
@@ -568,13 +577,18 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 def follow_card_read():
                     result = supply_pending_card_read(deadline=monotonic()+3)
                     shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
-                    if result != "return_ready" and not shared:
+                    catalog = type(result) is tuple and len(result) == 2 and result[0] == "catalog_progress_ready"
+                    if result != "return_ready" and not (shared or catalog):
                         return
                     # Both operations use the same local card port. Continue
                     # in the single-flight card worker; the independent V1
                     # account worker stays free for the receipt rechecks.
                     try:
-                        if shared:
+                        if catalog:
+                            from distrikt.app.haos_ack_catalog_reconcile import fetch_ack_catalog_progress
+
+                            fetch_ack_catalog_progress(result[1],deadline=monotonic()+7)
+                        elif shared:
                             fetch_shared_group_return(result[1],deadline=monotonic()+7)
                         else:
                             fetch_reviewed_card_return(deadline=monotonic()+7)

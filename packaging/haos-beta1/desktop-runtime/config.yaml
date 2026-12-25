@@ -26,6 +26,7 @@ webui: "http://[HOST]:[PORT:8788]/"
 options:
   private_pc_browser: false
   congregation_peer_transport: false
+  fictional_catalog_followup: false
   operator_fictional_beta10_import: false
   beta_invitation_mail: false
   access_host: "homeassistant.local"
@@ -34,6 +35,7 @@ options:
 schema:
   private_pc_browser: bool
   congregation_peer_transport: bool
+  fictional_catalog_followup: bool?
   operator_fictional_beta10_import: bool?
   operator_beta10_record_sha256: str?
   beta_invitation_mail: bool?

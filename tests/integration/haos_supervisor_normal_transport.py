@@ -302,7 +302,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             for outcome in sorted(known):
                 print(f"Account witness: {role} startup {outcome}.",flush=True)
 
-    def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca):
+    def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca, *, catalog=False):
         """Pair only the two installed normal apps with distinct disposable credentials."""
         roles = {DESK, PORT, "provisioner"}
         if (set(account_tokens) != roles or set(card_tokens) != roles
@@ -329,6 +329,9 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
                        password="ci-fictional-beta10-only", private_pc_browser=False, drift_status=False,
                        operator_fictional_beta10_import=True,
                        operator_beta10_record_sha256=self.operator_backup_sha256)
+        if catalog:
+            desktop["fictional_catalog_followup"] = True
+            portal["fictional_catalog_followup"] = True
         self.options(PORT,portal)
         self.restart(PORT)
         self.checkpoint = 'portal-pairing-listener'
@@ -654,14 +657,53 @@ else:
                    for row in after["loans"])==1,"offline-ordinary-paper-issued")
         print(json.dumps({"paper_without_portal":True}))
         raise SystemExit(0)
-    expect(action in ("issue","issue-shared"),"normal-test-issue")
+    if action=="prepare-catalog-card":
+        expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-catalog-card")
+        card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS second catalog card",
+            "kind":"By","temporary":False})["id"]
+        change("geo.boundary",{"card_id":card,
+            "polygon":[[9.76,55.55],[9.765,55.55],[9.765,55.555],[9.76,55.55]]})
+        print(json.dumps({"card":card}))
+        raise SystemExit(0)
+    if action=="check-catalog-fences":
+        result=call("/api/state")
+        expected=set(packet["cards"])
+        expect(len(expected)==2 and {c["id"] for c in result["cards"]
+            if c["id"] in expected and c.get("haos_paper_blocked") is True
+            and not any(l["card_id"]==c["id"] and not l.get("returned") for l in result["loans"])}==expected,
+            "catalog-paper-fences")
+        from datetime import date
+        for card_id in sorted(expected):
+            try:
+                change("loan.issue",{"publisher_id":packet["publisher"],"date":date.today().isoformat(),
+                                     "from_box":True,"card_id":card_id})
+            except SystemExit as error:
+                expect(str(error)=="LTM-DESKTOP-CI /api/mutate http-400","catalog-offline-paper-denied")
+            else:
+                raise SystemExit("LTM-DESKTOP-CI catalog-offline-paper-denied unexpected-result")
+        final=call("/api/state")
+        expect(not any(row["card_id"] in expected and not row.get("returned") for row in final["loans"]),
+               "catalog-offline-no-paper-loan")
+        print(json.dumps({"catalog_paper_fences":True}))
+        raise SystemExit(0)
+    expect(action in ("issue","issue-shared","issue-catalog"),"normal-test-issue")
     card=packet["card"]
     selection={"card_id":card,"publisher_id":packet["publisher"]}
     if action=="issue-shared":
         call("/api/portal/card-plan",{"card_id":card,"planned":True})
         selection["second_publisher_id"]=packet["second_publisher"]
+    if action=="issue-catalog":
+        from time import monotonic,sleep
+        call("/api/portal/card-plan",{"card_id":card,"planned":True})
+        limit=monotonic()+14
+        while monotonic()<limit:
+            status=call("/api/state")["settings"]["portal_setup"]
+            if status.get("can_issue_catalog_followup") is True:break
+            sleep(.25)
+        expect(status.get("can_issue_catalog_followup") is True,"catalog-floor-offered")
+        selection["catalog_followup"]=True
     confirmation=call("/api/portal/card-preview",selection)
-    if action=="issue-shared":
+    if action in ("issue-shared","issue-catalog"):
         expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
     if result != {"status":"received"}:
@@ -673,7 +715,7 @@ else:
 """
 
 
-def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False):
+def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -794,7 +836,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         def run_desktop(action, **fields):
             transport.checkpoint = "normal-operator-" + action
             packet = dict(action=action, administrator=administrator,
-                          card=chosen["card"], publisher=chosen["publisher"], **fields)
+                          card=chosen["card"], publisher=chosen["publisher"])
+            packet.update(fields)
             result=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
                                      data=json.dumps(packet).encode(),timeout=90,check=False)
             if result.returncode:
@@ -807,7 +850,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 raise ValueError(f"Desktop {action} did not complete")
             return json.loads(result.stdout)
 
-        def shared_receipt(*,retained=False):
+        def shared_receipt(*,retained=False,number=number):
             transport.checkpoint = ("normal-read-shared-retain-receipt" if retained
                                     else "normal-read-shared-return-receipt")
             extra = ("--retained",) if retained else ()
@@ -832,14 +875,29 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             raise ValueError("Desktop did not confirm the shared retained cycle or return")
 
         from haos_normal_browser_journey import run_shared_browser_journey
+        next_card = {}
+        next_number = "TEST-HAOS-CATALOG-02"
+
+        def issue_catalog_followup():
+            created = run_desktop("prepare-catalog-card",number=next_number)
+            if set(created)!={"card"}:
+                raise ValueError("Unexpected second fictional card result")
+            next_card.update(created)
+            return run_desktop("issue-catalog",card=next_card["card"])
+
         result = run_shared_browser_journey(context, staff_context, private_response=response,
             first_invitation=first_handoff, invite_second=invite_second, card_number=number,
             issue=lambda:run_desktop("issue-shared",second_publisher=chosen["staff"]),
-            restart=transport.restart_pair, receipt=shared_receipt)
+            restart=transport.restart_pair, receipt=shared_receipt,
+            issue_followup=issue_catalog_followup if catalog else None,followup_number=next_number if catalog else None)
         transport.checkpoint="paper-without-portal"
         transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
         if run_desktop("paper-offline")!={"paper_without_portal":True}:
             raise ValueError("The shared reservation did not keep its paper hold")
+        if catalog:
+            if run_desktop("check-catalog-fences",cards=[chosen["card"],next_card["card"]])!={"catalog_paper_fences":True}:
+                raise ValueError("Both physically held cards must remain blocked offline")
+            result["both_paper_fences"] = True
         return dict(result,paper_without_portal=True)
 
     staff_handoff=invitation()
@@ -952,11 +1010,12 @@ def main():
     import sys
     from playwright.sync_api import sync_playwright
 
-    if len(sys.argv) != 6 or sys.argv[-1] not in ("--normal-journey","--shared-group-journey",
+    if len(sys.argv) != 6 or sys.argv[-1] not in ("--normal-journey","--shared-group-journey","--catalog-journey",
                                                    "--active-beta4-upgrade"):
         raise SystemExit(64)
     outer, revision, work, operator_backup_sha256, mode = sys.argv[1:]
-    shared = mode == "--shared-group-journey"
+    catalog = mode == "--catalog-journey"
+    shared = mode == "--shared-group-journey" or catalog
     upgrade = mode == "--active-beta4-upgrade"
     folder = Path(work)
     if (folder.name != "normal-witness" or not folder.is_absolute()
@@ -982,7 +1041,7 @@ def main():
             for value in all_tokens) or len(set(all_tokens)) != 9):
         raise SystemExit("Normal witness roles must be isolated across all three channels")
     try:
-        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca)
+        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca,catalog=catalog)
     except Exception:
         print(f"Normal installed setup stopped at: {transport.checkpoint}.", flush=True)
         raise
@@ -991,8 +1050,14 @@ def main():
             args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
         with browser.new_context(service_workers="block") as context, \
              browser.new_context(service_workers="block") as staff_context:
-            result = run_installed_journey(transport,context,staff_context,shared=shared)
+            result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
         browser.close()
+    if catalog:
+        if result != {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True,
+                      "paper_without_portal":True,"catalog_both_returned":True,"both_paper_fences":True}:
+            raise RuntimeError("The installed catalog journey did not complete")
+        print("Installed fictional Desktop and Portal confirmed both exact returns and both offline paper holds.")
+        return
     if shared:
         if result != {"both_saw_offer":True,"one_loan":True,"same_passkey":True,
                       "shared_return":True,"paper_without_portal":True}:

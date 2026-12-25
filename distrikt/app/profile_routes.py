@@ -95,19 +95,33 @@ class ProfileRuntime:
                 held = {card["id"] for card in raw.get("cards",[]) if card.get("haos_portal_hold")}
                 if publication:
                     held.add(publication[0])
+                permissions = set(user["permissions"])
+                portal_operator = (setup and
+                    {"settings.manage","users.manage","roles.manage","cards.view","loans.view","loans.issue"}
+                    <= permissions)
+                catalog_publication = getattr(self.server.store,"_haos_catalog_publication_state",None)
+                progress = getattr(self.server.store,"_haos_portal_progress_state",None)
                 for card in result.get("cards",[]):
                     if card["id"] in held:
                         card["haos_paper_blocked"] = True
-                    if (publication and card["id"] == publication[0] and setup and setup["state"] == "setup"
-                            and {"settings.manage","users.manage","roles.manage","cards.view","loans.view","loans.issue"}
-                                <= set(user["permissions"])):
-                        card["haos_portal_publication"] = publication[1]
-                        progress = getattr(self.server.store,"_haos_portal_progress_state",None)
-                        if callable(progress) and "history.view" in user["permissions"]:
-                            try:
-                                card["haos_portal_progress"] = progress(card["id"])
-                            except (OSError,ValueError,TypeError,RuntimeError):
-                                pass  # The independent hold never depends on display receipts.
+                    if not portal_operator:
+                        continue
+                    audience = publication[1] if publication and card["id"] == publication[0] else None
+                    if audience is None and callable(catalog_publication) and card["id"] in held:
+                        try:
+                            audience = catalog_publication(card["id"])
+                        except (OSError,ValueError,TypeError,RuntimeError):
+                            pass
+                    if audience is None:
+                        continue
+                    if setup["state"] == "setup":
+                        card["haos_portal_publication"] = audience
+                    if callable(progress) and "history.view" in permissions:
+                        try:
+                            # Pausing local setup does not erase verified history.
+                            card["haos_portal_progress"] = progress(card["id"])
+                        except (OSError,ValueError,TypeError,RuntimeError):
+                            card["haos_portal_progress_unverified"] = True
             if ({"history.view","loans.view","publishers.view","cards.view"} <= set(user["permissions"])
                     and callable(getattr(self.server.store,"_haos_portal_report_state",None))):
                 from haos_normal_desktop_issue import portal_report_rows
@@ -134,6 +148,11 @@ class ProfileRuntime:
                 if callable(ready) and ready() and {
                         'cards.view','loans.view','loans.issue'} <= set(user['permissions']):
                     setup['can_issue_beta_card']=True
+                catalog=getattr(self.server,'haos_catalog_issue_available',None)
+                if (callable(catalog) and
+                        {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
+                        <= set(user['permissions']) and catalog()):
+                    setup['can_issue_catalog_followup']=True
             plan = self.server.haos_card_plan_ids
             if (setup and setup['state']=='setup' and callable(plan)
                     and setup.get('origin') == 'https://betaportal.localterritorymanager.com'

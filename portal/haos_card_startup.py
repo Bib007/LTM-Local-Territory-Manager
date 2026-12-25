@@ -95,6 +95,76 @@ class _CardServer(socketserver.TCPServer):
         pass
 
 
+def _dispatch_catalog_reader_probe(request, link, *, server, inputs, authorize, deadline):
+    from .haos_offer_startup_trial import _CATALOG_READER_PROBE, FictionalCatalogStartupTrial
+    from .haos_pair_setup import PORTAL
+
+    if request != _CATALOG_READER_PROBE:
+        return False
+    trial = getattr(server,"_fictional_catalog_startup_trial",None)
+    require(type(trial) is FictionalCatalogStartupTrial)
+    trial.serve(link,root=PORTAL,runtime=server.runtime,authorize=authorize,deadline=deadline,**inputs)
+    return True
+
+
+def _dispatch_child_browser_read(link, *, server, inputs, authorize, deadline):
+    trial = getattr(server,"_fictional_child_browser_trial",None)
+    if trial is None:
+        return False
+    from .haos_offer_child_browser import FictionalChildBrowserTrial
+    from .haos_pair_setup import PORTAL
+
+    require(type(trial) is FictionalChildBrowserTrial)
+    trial.serve(link,root=PORTAL,runtime=server.runtime,authorize=authorize,deadline=deadline,**inputs)
+    return True
+
+
+def _dispatch_catalog_publication(request,link,*,server,inputs,authorize,deadline):
+    from .haos_offer_publish_trial import (
+        CATALOG_GROUP_PROBE,CATALOG_GROUP_PUBLISH,FictionalCatalogPublishTrial,serve_catalog_publication_probe)
+
+    if request not in (CATALOG_GROUP_PROBE,CATALOG_GROUP_PUBLISH):
+        return False
+    trial = getattr(server,"_fictional_catalog_publish_trial",None)
+    require(type(trial) is FictionalCatalogPublishTrial)
+    if request==CATALOG_GROUP_PROBE:
+        serve_catalog_publication_probe(link,trial,authorize=authorize,deadline=deadline,**inputs)
+    else:
+        trial.serve(link,authorize=authorize,deadline=deadline,**inputs)
+    return True
+
+
+def _serve_ack_catalog_reader(link,*,scope,serve,marker,witness_key,authorize,deadline,registry,binding,credential_id,tls,writable=False):
+    from .card_delivery import MAX_SYNC
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_provision import read_card_slot
+    from .haos_offer_ack_browser import _ReviewedAckCatalogRead
+    from .haos_pair_setup import PORTAL
+    from .haos_shared_card_intake import SharedCardIntake
+    from scripts.ltm2_fictional_next_group import open_fictional_acknowledged_group
+
+    slot = read_card_slot(PORTAL/"card-journal",role="portal",binding=binding)
+    first = _frame(link,b"T",MAX_SYNC,deadline)
+    second = _frame(link,b"T",MAX_SYNC,deadline)
+    snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+    inbox = SharedCardIntake(registry=registry,binding=binding,credential_id=credential_id,
+        slot=slot,tls=tls,witness_key=witness_key,marker=marker,fixture_followup=True,
+        allow_browser_return=writable)
+    readers = tuple(open_fictional_acknowledged_group(snapshot,first,second,inbox=inbox,
+        live_scope=scope,connection=link,deadline=deadline,second=select) for select in (False,True))
+    browser = _ReviewedAckCatalogRead(readers,writable=writable)
+    serve(browser)
+    authorize()
+    if browser.progress_account is not None:
+        from .access_policy import uuid
+
+        require(writable)
+        link.sendall(b"5")
+        _frame(link,b"U",36,deadline,uuid(browser.progress_account).encode("ascii"))
+        return
+    link.sendall(b"1")
+
+
 class _CardCheck(socketserver.BaseRequestHandler):
     def handle(self):
         from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
@@ -114,6 +184,27 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 return binding
 
             inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
+            from .haos_offer_ack_reconcile import ACK_CATALOG_PROGRESS, receive_ack_catalog_progress
+
+            if request == ACK_CATALOG_PROGRESS:
+                from .haos_account_runtime import HAOSAccountRuntime
+
+                require(getattr(server,"_fictional_catalog_ack_read_only",False) is True
+                        and type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+                path = private_key_path(server.registry.path.parent.parent / "card-startup-receipt.key")
+                with open(path,"rb") as file:
+                    key = file.read(33)
+                require(len(key)==32)
+                receive_ack_catalog_progress(link,scope_for=lambda account,deadline:
+                    server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                    authorize=authorize,deadline=deadline,witness_key=key,**inputs)
+                return
+            if _dispatch_catalog_publication(request,link,server=server,inputs=inputs,
+                                             authorize=authorize,deadline=deadline):
+                return
+            if _dispatch_catalog_reader_probe(request,link,server=server,inputs=inputs,
+                                               authorize=authorize,deadline=deadline):
+                return
             if request == _DIRECTORY_POINTERS:
                 from .card_assignments import _pack
                 from .haos_card_delivery_transport import _frame
@@ -209,6 +300,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     raise
                 return
             if request == _BROWSER_READ:
+                if _dispatch_child_browser_read(link,server=server,inputs=inputs,
+                                                authorize=authorize,deadline=deadline):
+                    return
                 from .card_delivery import MAX_SYNC
                 from .haos_card_delivery_transport import _frame
                 from .haos_card_journal import _negotiate_portal_card_journal
@@ -229,9 +323,18 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     with open(private_key_path(key_file),"rb") as file:
                         key = file.read(33)
                     require(len(key) == 32)
+                    catalog_read = getattr(server,"_fictional_catalog_ack_read_only",False) is True
                     link.sendall(b"1")
                     marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
                     offer = _frame(link,b"T",MAX_SYNC,deadline)
+                    from .haos_offer_ack_browser import CATALOG_ACK_BROWSER
+
+                    if offer==CATALOG_ACK_BROWSER:
+                        require(catalog_read)
+                        _serve_ack_catalog_reader(link,scope=scope,serve=serve,marker=marker,witness_key=key,
+                            authorize=authorize,deadline=deadline,
+                            writable=getattr(server,"_fictional_catalog_ack_member_write",False) is True,**inputs)
+                        return
                     if offer == _EMPTY_BROWSER_OFFER:
                         reader = open_empty_browser_read(marker, connection=link,
                             read_live_scope=scope, deadline=deadline, **inputs)
@@ -353,7 +456,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
 
 
 @contextmanager
-def serve_portal_card_startup(*, runtime=None):
+def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False):
     """Expose baseline checks and the bounded private first-account exchange."""
     from .haos_pair_setup import PORTAL
     from .haos_peer_registry import HAOSPortalPeerRegistry
@@ -378,6 +481,32 @@ def serve_portal_card_startup(*, runtime=None):
         server.desktop_ip, server.registry, server.pair = desktop, registry, pair
         server.runtime = runtime
         server.tls = BoundPortalTLS(**_paths(PORTAL/"portal-peer"))
+        require(type(catalog_followup_opt_in) is bool)
+        if catalog_followup_opt_in:
+            # Publication must not strand a second card that the ordinary
+            # member route cannot yet claim, retain and return. The isolated
+            # integration provisions both trial arms together. An installed
+            # option alone is not that proof.
+            server._fictional_catalog_startup_status = "member_routes_unverified"
+            server._fictional_catalog_ack_read_only = True
+            server._fictional_catalog_ack_member_write = True
+            if os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1":
+                # Set only when CI stages a disposable image variant.
+                # No release Dockerfile or Supervisor option sets this gate.
+                from .haos_account_runtime import HAOSAccountRuntime
+                from .haos_offer_publish_trial import FictionalCatalogPublishTrial
+
+                require(type(runtime) is HAOSAccountRuntime)
+                key_file = private_key_path(PORTAL/"card-startup-receipt.key")
+                with open(key_file,"rb") as file:
+                    key = file.read(33)
+                require(len(key)==32)
+
+                @contextmanager
+                def owned_scope(account,deadline):
+                    yield runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True)
+
+                server._fictional_catalog_publish_trial = FictionalCatalogPublishTrial(owned_scope,key)
         thread = Thread(target=server.serve_forever,kwargs={"poll_interval":0.1},
                         name="ltm-haos-card-startup",daemon=True)
         thread.start()

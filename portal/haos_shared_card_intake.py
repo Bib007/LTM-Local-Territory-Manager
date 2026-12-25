@@ -14,10 +14,14 @@ from .shared_group_card_delivery import SharedGroupCardDelivery
 class SharedCardIntake(_CongregationIntake):
     """Fail closed for all unscoped, addressed, browser and offline routes."""
 
-    def __init__(self, *, marker, allow_browser_return=False, **kwargs):
-        require(type(allow_browser_return) is bool)
+    def __init__(self, *, marker, allow_browser_return=False, fixture_followup=False, **kwargs):
+        require(type(allow_browser_return) is bool and type(fixture_followup) is bool)
+        self._fixture_followup = fixture_followup
         self._shared_marker = marker
         self._allow_browser_return = allow_browser_return
+        self._fixture_progress = ContextVar("ltm_private_shared_catalog_progress", default=None)
+        self._ack_catalog_poll = ContextVar("ltm_private_ack_catalog_poll",default=None)
+        self._fixture_partner = ContextVar("ltm_private_shared_catalog_partner", default=None)
         self._shared_context = ContextVar("ltm_private_shared_group_offer", default=None)
         super().__init__(marker=marker,trusted_recipient=lambda *_: None,**kwargs)
 
@@ -31,6 +35,8 @@ class SharedCardIntake(_CongregationIntake):
                 and source.binding == self.binding and source.credential_id == self.credential_id
                 and callable(read_live_scope) and self._shared_context.get() is None
                 and monotonic() < deadline)
+        fixture = getattr(source,"_fixture_followup",None)
+        require(fixture is None or self._fixture_followup and fixture[-1] is False and not self._allow_browser_return)
         original = read_live_scope()
         source.group.match_live_group(original,card_pair=self.binding)
         require(offer == encode_shared_group_offer(source.group,source.batch,card_pair=self.binding))
@@ -60,6 +66,9 @@ class SharedCardIntake(_CongregationIntake):
                 and callable(read_live_scope) and not hasattr(source,"_reviewed_live_access"))
         from .card_assignments import _pack
 
+        fixture = getattr(source,"_fixture_followup",None)
+        require(fixture is None or self._fixture_followup and fixture[-1] is True
+                and (not self._allow_browser_return or source._fixture_followup_commit is not None))
         initial = read_live_scope()
         event = source.actor_event
         authority = event["payload"]
@@ -75,7 +84,9 @@ class SharedCardIntake(_CongregationIntake):
             source.audience_under_witness(self._shared_marker)
             require(self._verify_committed_account_evidence(_pack(event),stream_id=self.desktop_stream,
                 watermark=source.history_watermark,delivery_commit=source.history_commit,connection=connection,
-                check_current=check_live,shared_history=source.history_watermark==5))
+                check_current=check_live,shared_history=fixture is not None or source.history_watermark==5,
+                fixture_history_guard=(lambda db,watermark:self._assert_fixture_catalog_history(db,source,watermark))
+                        if fixture is not None else None))
             check_live(authority)
         source._reviewed_live_access = check_live
 
@@ -186,6 +197,138 @@ class SharedCardIntake(_CongregationIntake):
         finally:
             self._shared_context.reset(token)
 
+    def _poll_fixture_followup_progress(self, request, *, connection, source, recheck, prior, terminal=False):
+        """Replay exact fixture prefix plus the selected claim or terminal pair."""
+        import json
+        from .card_assignments import _pack
+
+        require(self._fixture_followup and callable(recheck) and self._fixture_progress.get() is None
+                and self._shared_context.get() is None and self._return_check.get() is None
+                and type(source) is SharedCardSource and hasattr(source,"_reviewed_live_access")
+                and source._fixture_followup[-1] is True and source._fixture_followup_commit is not None
+                and source.group == source._fixture_followup[2]
+                and type(terminal) is bool and type(prior) is tuple and len(prior)==(3 if terminal else 2)
+                and all(type(raw) is bytes for raw in prior))
+        count = 2 if terminal else 1
+        history = tuple(json.loads(raw) for raw in prior)
+        require(tuple(_pack(event) for event in history) == prior)
+        message = json.loads(request)
+        require(type(request) is bytes and len(request)<=8192 and _pack(message)==request
+                and message["body"] == {"receive_after":{"stream_id":self.portal_stream,"sequence":0},
+                                        "max_events":len(history)+count})
+        expected = []
+
+        def check():
+            source.audience_under_witness(self._shared_marker)
+            source._reviewed_live_access(source.actor_event["payload"])
+            return min(recheck(),source.check())
+
+        progress = self._fixture_progress.set((history,expected,terminal))
+        returning = self._return_check.set(check)
+        scoped = self._shared_context.set((source,check))
+        try:
+            with self._shared_marker.desktop_offer(source.snapshot["state"]):
+                check()
+                response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+                result = json.loads(response)["result"]
+                require(result["more_available"] is False and len(expected)==count and result["batch"]["events"]==[*history,*expected])
+                check()
+                receipt = self.committed_poll_receipt(request,response,connection=connection)
+                check()
+                return response,receipt
+        finally:
+            self._shared_context.reset(scoped)
+            self._return_check.reset(returning)
+            self._fixture_progress.reset(progress)
+
+    def _poll_mounted_action(self,request,*,connection,source,grant,plan,prior):
+        """Read only the exact newly mounted action after a fresh actor binding."""
+        import json
+        from .card_assignments import _pack
+        from .haos_offer_active_writer import _ActiveWriterGrant
+        from .haos_offer_action_successor import _ScopedSuccessor
+
+        require(self._fixture_followup and type(grant) is _ActiveWriterGrant and grant.consumed
+                and type(plan) is _ScopedSuccessor and plan.kind in ("digital.retain","digital.return")
+                and plan.card_id==source.group.card_id and source._fixture_followup_commit is not None
+                and source._fixture_followup[-1] is True and hasattr(source,"_reviewed_live_access")
+                and self._fixture_progress.get() is None and self._shared_context.get() is None
+                and self._return_check.get() is None and type(prior) is tuple and len(prior)==(5 if plan.kind=="digital.retain" else 6))
+        action = grant.action
+        require(all(getattr(plan,key)==action[key] for key in ("account_id","publisher_id","request_id",
+                         "operation_id","card_id","generation","loan_id","loan_revision","cycle_revision"))
+                and plan.request_sha256==action["body_sha256"]
+                and action["operation"]==("loans.retain" if plan.kind=="digital.retain" else "loans.return"))
+        history = tuple(json.loads(raw) for raw in prior)
+        require(tuple(_pack(event) for event in history)==prior)
+        message = json.loads(request)
+        require(type(request) is bytes and len(request)<=8192 and _pack(message)==request
+                and message["body"]=={"receive_after":{"stream_id":self.portal_stream,"sequence":0},"max_events":len(history)+1})
+        events = []
+
+        def check():
+            source.audience_under_witness(self._shared_marker)
+            source._reviewed_live_access(source.actor_event["payload"])
+            return source.check()
+
+        progress = self._fixture_progress.set((history,events,plan))
+        returning = self._return_check.set(check)
+        scoped = self._shared_context.set((source,check))
+        try:
+            with self._shared_marker.desktop_offer(source.snapshot["state"]):
+                # Before exchange's receipt-only commit, the exact mounted
+                # retain must be the one-step child of its active descriptor.
+                grant.reserve_poll(request,source)
+                check()
+                response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+                result = json.loads(response)["result"]
+                require(result["more_available"] is False and len(events)==1
+                        and result["batch"]["events"]==[*history,*events])
+                check()
+                return response,self.committed_poll_receipt(request,response,connection=connection)
+        finally:
+            self._shared_context.reset(scoped)
+            self._return_check.reset(returning)
+            self._fixture_progress.reset(progress)
+
+    def _poll_acknowledged_catalog(self,request,*, connection, sources, recheck):
+        """One paired read-only cursor-zero export, covering both exact grants."""
+        import json
+        from .card_assignments import _pack
+        from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+        require(self._fixture_followup and callable(recheck) and type(sources) is tuple and len(sources)==2
+                and all(type(s) is SharedCardSource and hasattr(s,"_reviewed_live_access") for s in sources)
+                and self._ack_catalog_poll.get() is None and self._shared_context.get() is None
+                and self._return_check.get() is None and type(request) is bytes and 0<len(request)<=8192)
+        source = sources[0]
+        message = json.loads(request)
+        require(_pack(message)==request and message["body"]=={
+            "receive_after":{"stream_id":self.portal_stream,"sequence":0},"max_events":NORMAL_CARD_HISTORY_LIMIT})
+
+        def check():
+            for selected in sources:
+                selected.audience_under_witness(self._shared_marker)
+                selected._reviewed_live_access(selected.actor_event["payload"])
+            return min(recheck(),*(s.check() for s in sources))
+
+        events = []
+        scoped = self._shared_context.set((source,check))
+        returning = self._return_check.set(check)
+        catalog = self._ack_catalog_poll.set((sources,events))
+        try:
+            with self._shared_marker.desktop_offer(source.snapshot["state"]):
+                check()
+                response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+                result = json.loads(response)["result"]
+                require(events and result["more_available"] is False and result["batch"]["events"]==events)
+                check()
+                return response,self.committed_poll_receipt(request,response,connection=connection)
+        finally:
+            self._ack_catalog_poll.reset(catalog)
+            self._return_check.reset(returning)
+            self._shared_context.reset(scoped)
+
     def _proof(self, source, window):
         locked, check = self._shared_context.get()
         require(source is locked)
@@ -200,6 +343,93 @@ class SharedCardIntake(_CongregationIntake):
         locked, check = self._shared_context.get()
         require(source is locked and db.execute("PRAGMA user_version").fetchone()[0] >= 27)
         group, expected = source.group, source.batch
+        catalog = self._ack_catalog_poll.get()
+        if catalog is not None:
+            import json
+            from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+            from .haos_offer_ack_progress import check_ack_catalog_progress
+
+            require(self._fixture_followup and self._return_check.get() is not None
+                    and message["endpoint"]=="/v1/sync/exchange" and message["body"]=={
+                        "receive_after":{"stream_id":self.portal_stream,"sequence":0},
+                        "max_events":NORMAL_CARD_HISTORY_LIMIT})
+            sources,expected_events = catalog
+            watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+            for selected in sources:
+                require(watermark==selected._fixture_followup[3]["to_sequence"])
+                self._assert_fixture_catalog_history(db,selected,watermark)
+            rows = db.execute("""SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id
+                WHERE e.stream_id=? ORDER BY e.stream_sequence LIMIT ?""",
+                (self.portal_stream,NORMAL_CARD_HISTORY_LIMIT+1)).fetchall()
+            history = [json.loads(row[0]) for row in rows]
+            receipts = check_ack_catalog_progress(history,sources,stream=self.portal_stream)
+            for (card,generation),(loan,actor,revision,is_open) in receipts.items():
+                stored = db.execute("""SELECT account_id,publisher_id,loan_revision,cycle_revision,active
+                    FROM c64_loans WHERE card_id=? AND generation=? AND loan_id=?""",(card,generation,loan)).fetchone()
+                require(stored==(*actor,revision,revision-int(not is_open),int(is_open)))
+            require(not expected_events or expected_events==history)
+            expected_events[:] = history
+            check()
+            return
+        fixture_progress = self._fixture_progress.get()
+        if fixture_progress is not None:
+            import json
+            from scripts.ltm2_fictional_a05_exchange import _verify_normal_card_progress
+
+            require(self._fixture_followup and self._return_check.get() is not None
+                    and message["endpoint"]=="/v1/sync/exchange")
+            watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+            require(watermark==source._fixture_followup[3]["to_sequence"])
+            self._assert_fixture_catalog_history(db,source,watermark)
+            prior,expected_events,terminal = fixture_progress
+            from .haos_offer_action_successor import _ScopedSuccessor,verify_scoped_successor
+
+            if type(terminal) is _ScopedSuccessor:
+                require(message["body"]=={"receive_after":{"stream_id":self.portal_stream,"sequence":0},"max_events":len(prior)+1})
+                rows = db.execute("""SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id
+                    WHERE e.stream_id=? ORDER BY e.stream_sequence""",(self.portal_stream,)).fetchall()
+                history = [json.loads(row[0]) for row in rows]
+                require(len(history)==len(prior)+1 and tuple(history[:-1])==prior)
+                event = history[-1]
+                verify_scoped_successor(terminal,event,stream=self.portal_stream,sequence=len(history))
+                require(not expected_events or expected_events==[event])
+                expected_events[:] = [event]
+                check()
+                return
+            count = 2 if terminal else 1
+            require(message["body"] == {"receive_after":{"stream_id":self.portal_stream,"sequence":0},
+                                        "max_events":len(prior)+count})
+            rows = db.execute("""SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id
+                WHERE e.stream_id=? ORDER BY e.stream_sequence""",(self.portal_stream,)).fetchall()
+            history = [json.loads(row[0]) for row in rows]
+            require(len(history)==len(prior)+count and tuple(history[:len(prior)])==prior)
+            actor = source.actor_event["payload"]
+            first = source._fixture_followup[1]
+            _verify_normal_card_progress(history[:2],first["events"][1]["payload"],
+                actor=(actor["account_id"],actor["publisher_id"]))
+            latest = history[2]
+            payload = latest["payload"]
+            require(latest["event_type"]=="digital.claim" and latest["stream_sequence"]==3
+                    and (payload["card_id"],payload["generation"],payload["account_id"],payload["publisher_id"])
+                        == (group.card_id,group.generation,actor["account_id"],actor["publisher_id"])
+                    and payload["loan_revision"]==payload["cycle_revision"]==1
+                    and db.execute("""SELECT active FROM c64_loans WHERE loan_id=? AND card_id=?
+                        AND account_id=? AND publisher_id=?""",
+                        (payload["loan_id"],group.card_id,actor["account_id"],actor["publisher_id"])).fetchone()
+                        == (0 if terminal else 1,))
+            if terminal:
+                for index,(kind,event) in enumerate(zip(("digital.retain","digital.return"),history[3:],strict=True),1):
+                    change = event["payload"]
+                    require(event["event_type"]==kind and event["stream_sequence"]==index+3
+                            and (change["card_id"],change["generation"],change["loan_id"])==
+                                (group.card_id,group.generation,payload["loan_id"])
+                            and change["expected_loan_revision"]==change["expected_cycle_revision"]==index
+                            and (kind!="digital.retain" or change["next_cycle_revision"]==2))
+            suffix = history[len(prior):]
+            require(not expected_events or expected_events==suffix)
+            expected_events[:] = suffix
+            check()
+            return
         if self._return_check.get() is not None:
             body = message["body"]
             self._normal_card_poll_cursor(body)
@@ -212,6 +442,12 @@ class SharedCardIntake(_CongregationIntake):
         require(message["endpoint"] == "/v1/sync/exchange" and message["body"] == {
             "batch":expected,"max_events":1,"receive_after":{"stream_id":self.portal_stream,"sequence":0}})
         watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+        followup = getattr(source,"_fixture_followup",None)
+        if followup is not None:
+            require(self._fixture_followup and followup[-1] is False and not self._allow_browser_return)
+            self._assert_fixture_catalog_history(db,source,watermark)
+            check()
+            return
         require(watermark in (1,4))
         auth = source.snapshot["events"][0]
         require(self._desktop_receipt(db,1) == (auth["event_id"],_digest(auth),
@@ -227,16 +463,58 @@ class SharedCardIntake(_CongregationIntake):
         require(self._stored_group(db,group) == ((group.group_id,) if watermark == 4 else None))
         check()
 
+    def _assert_fixture_catalog_history(self, db, source, watermark):
+        from .access_policy import emergency_stopped
+
+        first,earlier,second,later,old_commit,member_commit,_ = source._fixture_followup
+        prior_to, next_to = later["from_sequence"]-1,later["to_sequence"]
+        require(self._fixture_followup and source.history_watermark==prior_to and watermark in (prior_to,next_to) and not emergency_stopped(db)
+                and self._stored_group(db,first)==(first.group_id,)
+                and self._stored_group(db,second)==((second.group_id,) if watermark==next_to else None))
+        for prior in earlier["events"]:
+            require(self._desktop_receipt(db,prior["stream_sequence"])==
+                    (prior["event_id"],_digest(prior),old_commit))
+        for index in (0,*range(4,prior_to)):
+            event = source.snapshot["events"][index]
+            prior = self._desktop_receipt(db,index+1)
+            require(prior is not None and prior[:2]==(event["event_id"],_digest(event))
+                    and (index+1!=prior_to or prior[2]==member_commit))
+            member = event["payload"]
+            require(db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,m.role,m.group_id,
+                       m.state,m.local_deny,p.group_id FROM accounts a JOIN account_authorization m USING(account_id)
+                       JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.account_id=?""",
+                (member["account_id"],)).fetchone()==(member["publisher_id"],member["auth_revision"],1,
+                                                       "publisher",first.group_id,"active",0,first.group_id))
+        followup_commit = source._fixture_followup_commit
+        require(followup_commit is None or watermark==next_to)
+        if watermark==next_to:
+            for event in later["events"]:
+                receipt = self._desktop_receipt(db,event["stream_sequence"])
+                require(receipt is not None and receipt[:2]==(event["event_id"],_digest(event))
+                        and (followup_commit is None or receipt[2]==followup_commit))
+
     def _api(self, db, accounts, source, *, material=False):
         locked, check = self._shared_context.get()
         require(source is locked and db.execute("PRAGMA user_version").fetchone()[0] >= 27)
 
         def audience_for(*keys):
             check()
-            proof = source.audience_under_witness(self._shared_marker)
-            require(keys == (proof.card_id,proof.generation,proof.handover_id,
-                             proof.card_revision,proof.projection_revision))
-            return proof
+            partner = self._fixture_partner.get()
+            if partner is not None:
+                require(self._fixture_followup and self._normal_card_action.get() in ("available","mine")
+                        and type(partner) is SharedCardSource
+                        and partner.snapshot == source.snapshot and partner.actor_event == source.actor_event
+                        and partner.group.card_id != source.group.card_id
+                        and partner._fixture_followup_commit == source._fixture_followup_commit is not None
+                        and source._fixture_followup[-1] is partner._fixture_followup[-1] is True)
+            candidates = (source,) if partner is None else (source,partner)
+            scoped = [entry for entry in candidates if (entry.group.card_id,entry.group.generation,
+                entry.group.handover_id,entry.group.card_revision,entry.group.projection_revision)==keys]
+            require(len(scoped)==1)
+            entry, = scoped
+            if partner is not None:
+                entry._reviewed_live_access(entry.actor_event["payload"])
+            return entry.audience_under_witness(self._shared_marker)
 
         return SharedGroupCardDelivery(db,accounts,authority=source,stream_id=self.portal_stream,
                                        clock=self.clock,audience_for=audience_for)

@@ -130,8 +130,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.ib_address = uid() if ib_updates else None
             guarded_cards = [(self.digital,"desktop"),(self.physical,"desktop")]
             self.digital_cards = [self.digital]
-            if self._testMethodName == "test_d24_r1_three_returns_shared_ack_lost_reply_and_restart":
-                for number in (2,3):
+            extra_cards = {"test_d24_r1_three_returns_shared_ack_lost_reply_and_restart":(2,3),
+                           "test_d66_targeted_desktop_second_witnessed_span":(2,)}
+            if self._testMethodName in extra_cards:
+                for number in extra_cards[self._testMethodName]:
                     local = store.mutate("card.save",dict(number="D21-D"+str(number),
                         name="TEST-D21-DIGITAL-"+str(number),temporary=True,kind="By"))["id"]
                     self.digital_cards.append(local)
@@ -457,6 +459,122 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM main.d21_delivery").fetchone()[0],1)
         self.assertEqual(self.store.db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
                                               (self.digital,)).fetchone()[0],"reserved")
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD")=="1","requires independent workerd witness")
+    def test_d66_targeted_desktop_second_witnessed_span(self):
+        from haos_card_offer import CardOfferCandidate
+        from distrikt.app.assignment_sync import (read_targeted_synthetic_offer,
+             accept_synthetic_ack,prepare_targeted_synthetic_exchange)
+        from portal.assignment_inbox import _read_guard
+        from portal.haos_targeted_reservation import decode_targeted_offer
+        from portal.targeted_card_delivery import verified_reservation_recipient
+        from scripts.ltm2_fictional_pair_marker import open_pair_marker
+        from scripts.ltm2_fictional_next_card import prepare_fictional_next_receipt,adopt_fictional_next_receipt
+
+        marker_dir = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="second-span-witness-")))
+        marker = self.enterContext(open_pair_marker(marker_dir,independent_of=(self.root,self.folder)))
+        outbox = self.store._desktop_outbox
+        marker.provision(outbox.verify(),_read_guard(self.inbox.guard))
+        outbox._fixture_marker = marker.participant("desktop")
+        proof_by_scope = {}
+        self.inbox = SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,self.pstream,
+            witness_key=self.witness_key,tls=self.tls,synthetic_ib_enabled=self.ib_enabled,
+            fixture_marker=marker.participant("portal"),
+            trusted_recipient=lambda source,card_id,generation,*rest:proof_by_scope.get((card_id,generation)))
+
+        account,publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+        ids = dict(desktop_id=self.binding.desktop_id,installation_id=self.binding.portal_id,
+                   epoch_id=self.binding.epoch_id)
+
+        def prepare(local):
+            candidate = CardOfferCandidate(local,account,publisher,group,self.store.revision)
+            with self.store.transaction():
+                outbox.stage_targeted_assignment(self.store,candidate,
+                    expected_revision=1,paper_removed=True,authorization_revision=1)
+            raw = read_targeted_synthetic_offer(self.store,self.desktop,self.client,self.credential)
+            target,batch = decode_targeted_offer(raw)
+            source = CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+                registry=self.registry,binding=self.binding,credential_id=self.credential,
+                desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+                ib_enabled=self.ib_enabled,targeted=raw,next_targeted_span=batch["from_sequence"]>1)
+            proof_by_scope[target.card_id,target.generation] = verified_reservation_recipient(
+                target,grant=batch["events"][-1]["payload"],freshness=source.freshness,**ids)
+            self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+            request = _pack(self.exchange(source,batch["from_sequence"],batch["to_sequence"]))
+            attempt = prepare_targeted_synthetic_exchange(self.store,self.desktop,self.client,self.credential,
+                request,raw,witness_key=self.witness_key)
+            return raw,target,batch,source,request,attempt
+
+        def deliver_offer(raw,source,request):
+            self.client.sendall(raw+request)
+            wire = self.read_exact(self.server,len(raw))
+            observed_request = self.read_exact(self.server,len(request))
+            reply = self.inbox.receive_targeted(observed_request,wire,connection=self.server,source=source)
+            receipt = self.inbox.committed_targeted_receipt(observed_request,reply,wire,connection=self.server)
+            self.server.sendall(reply)
+            return self.read_exact(self.client,len(reply)),receipt
+
+        raw,first,batch,source,request,attempt = prepare(self.digital)
+        reply,receipt = deliver_offer(raw,source,request)
+        first_ack = accept_synthetic_ack(attempt,reply,receipt)
+        self.assertEqual(first_ack["contiguous_sequence"],3)
+        first_loan = self.domain(source,"claim",evidence=self.claim_evidence(source,batch["events"][1]["payload"]))
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(source))["contiguous_sequence"],1)
+        first_desktop_loan = self.store.active_loan(self.digital)
+        self.assertIsNotNone(first_desktop_loan)
+        first_portal_loan = self.snapshot_portal()["c64_loans"]
+        first_binding = self.store.db.execute("""SELECT binding FROM main.d20_targeted_recipients
+                                               WHERE first_sequence=1""").fetchone()[0]
+        old_reply,old_receipt = reply,receipt
+
+        second_raw,second,second_batch,second_source,second_request,second_attempt = prepare(self.digital_cards[1])
+        self.assertNotEqual(first.card_id,second.card_id)
+        self.assertEqual((second_batch["from_sequence"],second_batch["to_sequence"]),(4,6))
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+                registry=self.registry,binding=self.binding,credential_id=self.credential,
+                desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+                ib_enabled=self.ib_enabled,targeted=second_raw)
+        prepared = prepare_fictional_next_receipt(self.store,self.desktop,self.client,self.credential,
+            second_request,second_raw,witness_key=self.witness_key,inbox=self.inbox,marker=marker,previous_span=1)
+        before = self.snapshot_portal()
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            accept_synthetic_ack(second_attempt,old_reply,old_receipt)
+        self.assertEqual(self.snapshot_portal(),before)
+        second_reply,second_receipt = deliver_offer(second_raw,second_source,second_request)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),3)
+        with self.assertRaises(OutboxQuarantined):
+            adopt_fictional_next_receipt(prepared,old_reply,old_receipt)
+        self.assertEqual(adopt_fictional_next_receipt(prepared,second_reply,second_receipt)["contiguous_sequence"],6)
+        with self.assertRaises(OutboxQuarantined):
+            adopt_fictional_next_receipt(prepared,second_reply,second_receipt)
+        self.assertEqual(self.snapshot_portal()["c64_loans"],first_portal_loan)
+        self.assertEqual(self.store.active_loan(self.digital),first_desktop_loan)
+        self.assertEqual(self.store.db.execute("""SELECT binding FROM main.d20_targeted_recipients
+             WHERE first_sequence=1""").fetchone()[0],first_binding)
+        self.assertEqual([x["card_id"] for x in self.domain(second_source,"mine")["assignments"]],[first.card_id])
+        self.assertEqual([x["card_id"] for x in self.domain(second_source,"available")["cards"]],[second.card_id])
+        self.assertEqual(self.domain(second_source,"available",index=1),{"cards":[]})
+        self.assertEqual(self.domain(second_source,"mine",index=1),{"assignments":[]})
+        second_evidence = self.claim_evidence(second_source,second_batch["events"][1]["payload"])
+        second_loan = self.domain(second_source,"claim",evidence=second_evidence)
+        self.assertNotEqual(second_loan["loan_id"],first_loan["loan_id"])
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(second_source))["contiguous_sequence"],2)
+        self.assertEqual(self.store.active_loan(self.digital),first_desktop_loan)
+        self.assertIsNotNone(self.store.active_loan(self.digital_cards[1]))
+        self.assertEqual(marker._pair["desktop"]["revision"],outbox.verify()["guard_revision"])
+        self.assertEqual(marker._pair["portal"]["revision"],_read_guard(self.inbox.guard)["state"]["revision"])
+        self.assertEqual(first_loan["card_id"],first.card_id)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root,contract_version="2.0.0",
+            fixture_marker=marker.participant("desktop"))
+        self.assertEqual(self.store.active_loan(self.digital),first_desktop_loan)
+        self.assertIsNotNone(self.store.active_loan(self.digital_cards[1]))
+        self.assertEqual(d20_guard.delivery_high(self.store.db),6)
+        self.assertEqual(self.store.db.execute("""SELECT count(*) FROM main.d23_inbox
+            WHERE json_extract(envelope,'$.event_type')='digital.claim'""").fetchone()[0],2)
 
     def test_d66_c65_targeted_card_requires_exact_recipient_before_list_and_claim(self):
         from portal.haos_targeted_reservation import (TargetedReservationBinding,

@@ -103,6 +103,7 @@ jobs:
               '[supervisor-ci] existing-portal '*) args+=(--existing-portal) ;;
               '[supervisor-ci] normal-journey '*) args+=(--normal-journey) ;;
               '[supervisor-ci] shared-group-journey '*) args+=(--shared-group-journey) ;;
+              '[supervisor-ci] catalog-journey '*) args+=(--catalog-journey) ;;
               '[supervisor-ci] active-beta4-upgrade '*)
                 if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
                   args+=(--shared-group-journey)

@@ -351,11 +351,15 @@ def _check_shared_login_shell(page, *, unlinked=False):
 
 
 def run_shared_browser_journey(first_context, second_context, *, private_response,
-                               first_invitation, invite_second, card_number, issue, restart, receipt):
+                               first_invitation, invite_second, card_number, issue, restart, receipt,
+                               issue_followup=None, followup_number=None):
     """Two independent normal invite/passkey sessions use the exact same shared offer."""
     if (first_context is second_context or not callable(invite_second)
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
         raise ValueError("Expected distinct disposable browser contexts and a fictional card")
+    if (issue_followup is not None and (not callable(issue_followup)
+            or not fullmatch(r"TEST-[A-Z0-9-]{1,32}",followup_number or "") or followup_number==card_number)):
+        raise ValueError("Expected a distinct second fictional card")
 
     def bridge(route):
         req = route.request
@@ -493,6 +497,24 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             }
             print(f"Shared retained Mine outcome: {known.get(state,'unclassified')}.",flush=True)
             raise
+        if issue_followup is not None:
+            phase = "desktop-catalog-followup-preview-and-paper-issue"
+            if issue_followup() != {"status":"received"}:
+                raise ValueError("Desktop did not confirm the second catalog offer")
+            second_name = f"Territory {followup_number}"
+            phase = "ordinary-member-claim-second"
+            second.get_by_role("button",name="Available cards",exact=True).click()
+            second.locator("[data-available-load]").click()
+            second.get_by_role("button",name=f"Take territory · {second_name}",exact=True).click()
+            second.get_by_role("button",name="Confirm assignment",exact=True).click()
+            second.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
+            phase = "both-catalog-cards-in-same-member-mine"
+            second.get_by_role("button",name="My cards",exact=True).click()
+            for title in (name,second_name):
+                second.get_by_role("button",name=f"Return territory · {title}",exact=True).wait_for()
+            if second_key() != credential:
+                raise ValueError("Catalog follow-up changed the authenticated passkey")
+
         phase = "return-after-restart-button"
         second.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
         phase = "return-after-restart-review-control"
@@ -514,7 +536,26 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             raise ValueError("Portal did not verify the final return")
         phase = "desktop-confirmed-shared-return"
         receipt()
-        return {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True}
+        returned = {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True}
+        if issue_followup is not None:
+            phase = "other-card-still-active-after-first-return"
+            second.get_by_role("button",name="My cards",exact=True).click()
+            second.get_by_role("button",name=f"Return territory · {second_name}",exact=True).wait_for()
+            if second.get_by_role("button",name=f"Return territory · {name}",exact=True).count():
+                raise ValueError("A closed first generation is still active")
+            phase = "ordinary-member-returns-second"
+            second.get_by_role("button",name=f"Return territory · {second_name}",exact=True).click()
+            second_review = second.get_by_label("Mark as completed",exact=True)
+            second_review.wait_for(state="visible")
+            if second_review.is_checked():
+                second_review.uncheck()
+            with second.expect_request(protected_request):
+                second.get_by_role("button",name="Confirm return",exact=True).click()
+            second.get_by_text("The return is saved in Portal. Desktop sync happens separately.",exact=True).wait_for()
+            phase = "desktop-confirmed-second-catalog-return"
+            receipt(number=followup_number)
+            returned["catalog_both_returned"] = True
+        return returned
     except Exception as error:
         print(f"Shared installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         raise RuntimeError(f"Installed shared journey stopped at {phase}") from None

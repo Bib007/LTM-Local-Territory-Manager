@@ -459,7 +459,12 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                     from .haos_card_startup import serve_portal_card_startup
 
                     try:
-                        state.card_startup = lifetime.enter_context(serve_portal_card_startup(runtime=runtime))
+                        from .haos_offer_publish_config import catalog_followup_requested
+
+                        followup = catalog_followup_requested(options,paired_fictional=(
+                            os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE")=="1" and runtime is not None))
+                        state.card_startup = lifetime.enter_context(serve_portal_card_startup(
+                            runtime=runtime,catalog_followup_opt_in=followup))
                     except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
                         state.card_startup = "unverified"
                 stopped.wait()

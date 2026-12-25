@@ -63,9 +63,77 @@ def _read_card_sidecar(root, name, keys, *, limit=1024):
     return parsed
 
 
+_PAPER_HOLDS_V1 = "paper-holds-v1"
+
+
+def _card_hold_name(card_id):
+    from hashlib import sha256
+
+    require(type(card_id) is str and 0 < len(card_id) <= 64)
+    return sha256(card_id.encode("utf-8")).hexdigest()+".json"
+
+
 def _paper_fence(root, card_id):
-    parsed = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
-    return parsed is not None and parsed["card_id"] == card_id
+    import os
+    from portal.haos_card_provision import CATALOG_PAUSE_FILE
+    from portal.storage import _private, _safe_ancestors
+
+    # No normal paper operation may continue through a half-cutover, even
+    # when it concerns a card that was not held before the paired transition.
+    require(not os.path.lexists(root/"card-journal"/CATALOG_PAUSE_FILE))
+    keys = {"card_id","handoff_id"}
+    legacy = _read_card_sidecar(root,"paper-handoff.json",keys)
+    if legacy is not None and legacy["card_id"] == card_id:
+        # Even unreadable new metadata must not release the older paper hold.
+        return True
+    folder = root/_PAPER_HOLDS_V1
+    if not os.path.lexists(folder):
+        return False
+    _safe_ancestors(folder)
+    _private(folder,directory=True)
+    parsed = _read_card_sidecar(folder,_card_hold_name(card_id),keys)
+    require(parsed is None or parsed["card_id"] == card_id)
+    return parsed is not None
+
+
+def _mirror_legacy_paper_fence(root, *, opt_in):
+    """Add only the existing hold; never move, overwrite or release the legacy file.
+
+    This migration is not called by current startup or card-issue routes.
+    Older binaries continue to enforce the exact legacy file. It is not
+    authorization to create a second hold or to roll back a multi-card pair.
+    """
+    import os
+    from portal.storage import _private, _safe_ancestors
+
+    require(type(opt_in) is str and opt_in == _PAPER_HOLDS_V1)
+    _safe_ancestors(root)
+    _private(root,directory=True)
+    keys = {"card_id","handoff_id"}
+    legacy = _read_card_sidecar(root,"paper-handoff.json",keys)
+    require(legacy is not None)
+    folder = root/_PAPER_HOLDS_V1
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    _safe_ancestors(folder)
+    _private(folder,directory=True)
+    name = _card_hold_name(legacy["card_id"])
+    # Another per-card hold may belong to a newer version; never infer or import it.
+    require(all(path.name == name for path in folder.iterdir()))
+    try:
+        _write_card_sidecar(folder,name,legacy)
+    except FileExistsError:
+        pass
+    require(_read_card_sidecar(folder,name,keys)==legacy
+            and _read_card_sidecar(root,"paper-handoff.json",keys)==legacy)
+    fd = os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return legacy["card_id"]
 
 
 def _remember_confirmed_publication(root, card_id, *, group):
@@ -446,7 +514,7 @@ def _save_portal_card_plan(store, accounts, root, token, request):
     return {"status":"planned_locally" if planned else "removed"}
 
 
-def bind_fictional_card_issue(server, deployment_root):
+def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_in=False):
     """Offer the first Beta handoff only in the distinct fictional profile."""
     from secrets import token_urlsafe
     from threading import Lock
@@ -465,14 +533,33 @@ def bind_fictional_card_issue(server, deployment_root):
     journal = DesktopPublisherApprovals(deployment_root)
     mutex, active = Lock(), Lock()
     pending = {}
+    from haos_normal_catalog_issue import (DesktopCatalogIssueArm,bind_provisioned_catalog_issue_arm,
+                                           catalog_publication_state,record_catalog_publication)
+
+    if getattr(server,"haos_catalog_issue_arm",None) is None:
+        bind_provisioned_catalog_issue_arm(server,deployment_root,opted_in=catalog_followup_opt_in)
+
+    def catalog_ready():
+        arm = getattr(server,"haos_catalog_issue_arm",None)
+        if type(arm) is not DesktopCatalogIssueArm:
+            return None
+        try:
+            return arm,arm.ready()
+        except (OSError,ValueError,TypeError,RuntimeError):
+            return None
 
     def available():
         import os
         return not os.path.lexists(deployment_root/"paper-handoff.json")
 
     def prepare(token, request):
-        require(available() and type(request) is dict and request.keys() in (
-            {"card_id","publisher_id"},{"card_id","publisher_id","second_publisher_id"}))
+        require(type(request) is dict and request.keys() in (
+            {"card_id","publisher_id"},{"card_id","publisher_id","second_publisher_id"},
+            {"card_id","publisher_id","catalog_followup"}))
+        catalog = "catalog_followup" in request
+        prepared_catalog = catalog_ready() if catalog else None
+        require((catalog and request["catalog_followup"] is True and prepared_catalog is not None)
+                or (not catalog and available()))
         shared = "second_publisher_id" in request
         second = request.get("second_publisher_id")
         if shared and (type(second) is not str or second == request["publisher_id"]):
@@ -484,6 +571,10 @@ def bind_fictional_card_issue(server, deployment_root):
         with store.lock:
             card = store.require("cards",target.card_id)
             recipient = store.require("publishers",request["publisher_id"])
+            if catalog:
+                require(prepared_catalog[1].group==target.group_id and
+                        target.card_id in _planned_portal_cards(store.require("settings","config"))
+                        and not _paper_fence(deployment_root,target.card_id))
             if shared:
                 if (alternate.group_id != target.group_id or alternate.workspace_revision != store.revision
                         or alternate.account_id == target.account_id):
@@ -513,9 +604,9 @@ def bind_fictional_card_issue(server, deployment_root):
                 pending.pop(stale)
             require(len(pending) < 16)
             permit = token_urlsafe(24)
-            pending[permit] = (token,request["publisher_id"],target,second,time+60)
+            pending[permit] = (token,request["publisher_id"],target,second,prepared_catalog,time+60)
         return {"confirmation":permit,"card":str(card["number"]),
-                **({"group":recipient["group"]} if shared else {"publisher":recipient["name"]})}
+                **({"group":recipient["group"]} if shared or catalog else {"publisher":recipient["name"]})}
 
     def send(token, request):
         require(type(request) is dict and request.keys() == {"confirmation","paper_removed"}
@@ -524,10 +615,17 @@ def bind_fictional_card_issue(server, deployment_root):
             item = pending.get(request["confirmation"])
             require(item is not None and item[0] == token and monotonic() < item[-1])
             pending.pop(request["confirmation"])
-        _,publisher_id,target,second,_ = item
+        _,publisher_id,target,second,prepared_catalog,_ = item
         require(active.acquire(blocking=False))
         phase = "availability"
         try:
+            if prepared_catalog is not None:
+                phase = "catalog-followup"
+                arm,ready = prepared_catalog
+                require(catalog_ready()==(arm,ready))
+                arm.issue(ready,token=token,publisher_id=publisher_id,expected=target)
+                record_catalog_publication(deployment_root,target.card_id)
+                return {"status":"received"}
             require(available())
             phase = "version-settings"
             gate = HAOSVersionGate.load(deployment_root,role="desktop")
@@ -548,6 +646,11 @@ def bind_fictional_card_issue(server, deployment_root):
                                                        deadline=monotonic()+27,**args)
                 require(result["contiguous_sequence"] == 5)
             _remember_confirmed_publication(deployment_root,target.card_id,group=second is not None)
+            prepare_catalog = getattr(server,"haos_catalog_prepare",None)
+            if second is not None and callable(prepare_catalog):
+                from threading import Thread
+
+                Thread(target=prepare_catalog,name="haos-catalog-first-ack",daemon=True).start()
             return {"status":"received"}
         except (OSError,ValueError,TypeError,RuntimeError) as exc:
             # Log source coordinates only; nothing from the card or wire.
@@ -573,3 +676,5 @@ def bind_fictional_card_issue(server, deployment_root):
     server.haos_card_plan_ids = lambda: _planned_portal_cards(store.require("settings","config"))
     server.haos_card_offer_preview,server.haos_card_offer_issue = prepare,send
     server.haos_card_offer_available = available
+    server.haos_catalog_issue_available = lambda:catalog_ready() is not None
+    store._haos_catalog_publication_state = lambda card_id:catalog_publication_state(deployment_root,card_id)

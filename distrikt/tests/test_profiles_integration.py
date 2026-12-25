@@ -221,6 +221,35 @@ class ProfilesIntegrationTests(unittest.TestCase):
                 self.assertIn(b'(F334)', pdf)
                 self.assertEqual(pdf.count(b'(Fiktiv F34)'), 2)
 
+    def test_f34_guarded_portal_progress_remains_readable_after_pause_without_releasing_hold(self):
+        # Exercise the real HTTP projection and ACL with verified status
+        # supplied by the normal read-model boundary (its witness is tested
+        # in the separate HAOS fixture, not this dependency-free suite).
+        expected = {"state":"returned","date":"2026-12-24","completed":None}
+        self.store._haos_portal_publication_state = lambda: (self.card,"group")
+        self.store._haos_portal_progress_state = lambda card: expected if card==self.card else None
+        change=lambda action: self.change(self.admin, self.state(self.admin), action, {})
+        change("portal.setup.enable")
+        self.assertEqual(self.state(self.admin)["cards"][0]["haos_portal_progress"], expected)
+        self.assertEqual(self.state(self.admin)["cards"][0]["haos_portal_publication"], "group")
+        change("portal.setup.disable")
+        after = self.state(self.admin)["cards"][0]
+        self.assertEqual(after["haos_portal_progress"],expected)
+        self.assertTrue(after["haos_paper_blocked"])
+        self.assertNotIn("haos_portal_publication",after)
+        reader,_,_ = self.reader(["cards.view","loans.view","history.view"])
+        restricted = self.state(reader)["cards"][0]
+        self.assertTrue(restricted["haos_paper_blocked"])
+        self.assertNotIn("haos_portal_progress",restricted)
+        self.assertNotIn("haos_portal_progress_unverified",restricted)
+        def invalid_receipt(_card):
+            raise ValueError("Fictional unverified receipt")
+        self.store._haos_portal_progress_state = invalid_receipt
+        disputed = self.state(self.admin)["cards"][0]
+        self.assertTrue(disputed["haos_paper_blocked"])
+        self.assertTrue(disputed["haos_portal_progress_unverified"])
+        self.assertNotIn("haos_portal_progress",disputed)
+
     def test_g37_local_s13_includes_only_relevant_publisher_information(self):
         from datetime import date
 

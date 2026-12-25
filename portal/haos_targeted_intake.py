@@ -18,15 +18,23 @@ from .targeted_card_delivery import verified_reservation_recipient
 class _CongregationIntake(SyntheticInbox):
     """Shared D21 transaction only; never mount fixture, browser or offline modes."""
     def __init__(self, *, registry, binding, credential_id, slot, tls, witness_key,
-                 marker, trusted_recipient):
+                 marker, trusted_recipient, active_writer=None):
         from .haos_deployment import isolated_owned_login_image
         from .haos_pair_setup import PORTAL
         from .storage import DB_NAME
         from scripts.ltm2_fictional_pair_marker import PairMarker
 
         self.path = PORTAL / "card-journal" / DB_NAME
+        if active_writer is None:
+            require(read_card_slot(self.path.parent, role="portal", binding=binding) == slot)
+        else:
+            from .haos_offer_active_writer import _ActiveWriterGrant
+            from .haos_shared_card_intake import SharedCardIntake
+
+            require(type(self) is SharedCardIntake and self._fixture_followup and self._allow_browser_return
+                    and type(active_writer) is _ActiveWriterGrant)
+            active_writer.verify_constructor(slot=slot,binding=binding,marker=marker)
         require(not isolated_owned_login_image() and registry.path == self.path
-                and read_card_slot(self.path.parent, role="portal", binding=binding) == slot
                 and type(marker) is PairMarker and marker._writer_role == "portal"
                 and type(marker._send) is BetaDataVersion and marker._send.channel == "cards"
                 and type(witness_key) is bytes and len(witness_key) == 32

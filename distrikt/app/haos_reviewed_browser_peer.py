@@ -38,7 +38,7 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
         return False
     require(hint == b"1")
     with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as store:
-        owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
+        owned, registry, credential, authorize, compare, initial = store._haos_card_exchange
         require((owned,registry,credential) == (link,peers,credential_id))
         outbox = store._desktop_outbox
         with outbox.lock:
@@ -52,6 +52,27 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
                 _frame(link,b"T",MAX_SYNC,deadline,_EMPTY_BROWSER_OFFER)
                 require(_read(link,1,deadline) == b"1")
                 require(outbox.verify() == current)
+                authorize()
+                return True
+            if (current["stream_sequence"]==high==8
+                    and current.get("card_offer_catalog",{}).get("format")=="haos-card-offer-catalog-fixture-v2"):
+                from portal.haos_offer_ack_browser import CATALOG_ACK_BROWSER
+                from scripts.ltm2_fictional_next_group import capture_fictional_followup_snapshot
+
+                first = shared_group_offer(outbox.db,current,2)
+                second = shared_group_offer(outbox.db,current,6,followup=True)
+                evidence = capture_fictional_followup_snapshot(store,peers,link,credential_id,marker=initial)
+                authorize()
+                for code,raw in ((b"T",CATALOG_ACK_BROWSER),(b"T",first),(b"T",second),(b"O",evidence)):
+                    _frame(link,code,MAX_SYNC,deadline,raw)
+                result = _read(link,1,deadline)
+                require(result in (b"1",b"5") and outbox.verify()==current)
+                if result==b"5":
+                    from desktop_outbox import checked_uuid
+
+                    account = checked_uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+                    authorize()
+                    return ("catalog_progress_ready",account)
                 authorize()
                 return True
             require(current["stream_sequence"] == high and high in (4,5))

@@ -316,8 +316,20 @@ class _VersionedLogin(_HAOSLoginTransport):
         require(before == self._pair())
         if self._uses_reviewed_reads(m["operation"]):
             require(ctx.kind == "authenticated")
+            decision = self._require_live_scope()[0]
+
+            def browser_owned_scope():
+                # This callback is private to the original browser worker;
+                # the card peer's socket worker must never borrow this DB.
+                require(self._db.in_transaction and self._pair()==before
+                        and self._require_live_scope()[0]==decision)
+                self._b11._recheck(request,(ctx.kind,),ctx)
+                self._gate.verify_current(self._pair,deadline=self._deadline)
+                require(self._pair()==before and self._require_live_scope()[0]==decision)
+                return decision
+
             self._reviewed_card_reader = self._request_lifetime.enter_context(
-                self._reviewed_card_lease.provide(self._require_live_scope()[0],self._deadline))
+                self._reviewed_card_lease.provide(decision,self._deadline,owner_recheck=browser_owned_scope))
         elif self._uses_owned_card_lease(m["operation"]):
             require(self._owned_card_lease is not None and ctx.kind == "authenticated")
             subject = self._owned_card_subject()

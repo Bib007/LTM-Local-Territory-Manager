@@ -21,12 +21,14 @@
     "private_device_login": false,
     "public_beta_login": false,
     "congregation_peer_transport": false,
+    "fictional_catalog_followup": false,
     "paired_local_origin": false
   },
   "schema": {
     "private_device_login": "bool",
     "public_beta_login": "bool",
     "congregation_peer_transport": "bool",
+    "fictional_catalog_followup": "bool?",
     "peer_fingerprint": "str?",
     "version_origin": "str?",
     "version_token": "password?",

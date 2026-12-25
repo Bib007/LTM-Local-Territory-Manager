@@ -17,6 +17,7 @@ from .storage import DB_NAME, PILOT_ZONE, _create_file, _private, _safe_ancestor
 
 
 SLOT_FILE = "card-slot-v1.json"
+CATALOG_PAUSE_FILE = ".card-catalog-paused-v1.json"
 
 
 def _slot_metadata(role, binding, desktop_stream, portal_stream, receipt_key):
@@ -47,6 +48,11 @@ def read_card_slot(folder, *, role, binding):
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                 and info.st_nlink == 1 and not info.st_mode & 0o077)
         raw = file.read(1025)
+    require(not os.path.lexists(folder/CATALOG_PAUSE_FILE))
+    return _decode_legacy_slot(raw,role=role,binding=binding)
+
+
+def _decode_legacy_slot(raw, *, role, binding):
     require(0 < len(raw) <= 1024)
     slot = json.loads(raw)
     require(type(slot) is dict and slot.keys() == {"role", "desktop_id", "portal_id", "epoch_id",

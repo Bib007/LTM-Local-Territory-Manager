@@ -96,6 +96,55 @@ class ExistingBetaProfileTests(unittest.TestCase):
                 self.assertIsNone(restored.active_loan(held))
                 self.assertIsNotNone(restored.active_loan(other))
 
+    def test_versioned_paper_hold_mirror_preserves_the_legacy_fence_and_restored_profile(self):
+        from haos_normal_desktop_issue import (_card_hold_name,_mirror_legacy_paper_fence,
+                                               _paper_fence,_persist_paper_fence,bind_fictional_paper_fence)
+        from store import Store
+
+        with TemporaryDirectory() as work:
+            volume = Path(work)
+            deployment = volume/"ltm-deployment"
+            deployment.mkdir(mode=0o700)
+            root = volume/"ltm-2.0-beta-fictional"/"workspace"
+            with closing(Store(root)) as source:
+                held = source.mutate("card.save",{"number":"710","name":"Fictional held"})["id"]
+                free = source.mutate("card.save",{"number":"711","name":"Fictional paper"})["id"]
+                publisher = source.mutate("publisher.save",{"name":"Fictional publisher"})["id"]
+            original = deployment/"paper-handoff.json"
+            _persist_paper_fence(deployment,held,"3d531180-1f30-445d-a649-496b5420fe58")
+            saved = original.read_bytes(),original.stat().st_ino
+            with self.assertRaises(RuntimeError):
+                _mirror_legacy_paper_fence(deployment,opt_in="other")
+            for _ in range(2):
+                self.assertEqual(_mirror_legacy_paper_fence(deployment,opt_in="paper-holds-v1"),held)
+            self.assertEqual((original.read_bytes(),original.stat().st_ino),saved)
+            copies = list((deployment/"paper-holds-v1").iterdir())
+            self.assertEqual(len(copies),1)
+            self.assertEqual(copies[0].read_bytes(),saved[0])
+            self.assertEqual(copies[0].stat().st_mode & 0o777,0o600)
+            self.assertTrue(_paper_fence(deployment,held))
+            self.assertFalse(_paper_fence(deployment,free))
+            # Model the paper profile before its local hold was ever written;
+            # only the independent marker survives an ordinary profile restore.
+            with closing(Store(root)) as restored:
+                self.assertIsNone(restored.get("cards",held).get("haos_portal_hold"))
+                self.assertTrue(bind_fictional_paper_fence(restored,deployment))
+                with self.assertRaisesRegex(ValueError,"spærret for papirudlån"):
+                    restored.mutate("loan.issue",{"card_id":held,"publisher_id":publisher,
+                        "from_box":True,"date":date.today().isoformat()})
+                restored.mutate("loan.issue",{"card_id":free,"publisher_id":publisher,
+                    "from_box":True,"date":date.today().isoformat()})
+                self.assertIsNotNone(restored.active_loan(free))
+            misplaced = copies[0].parent/_card_hold_name(free)
+            misplaced.touch(mode=0o600)
+            misplaced.write_bytes(saved[0])
+            self.assertTrue(_paper_fence(deployment,held))
+            with self.assertRaises(RuntimeError):
+                _paper_fence(deployment,free)
+            with self.assertRaises(RuntimeError):
+                _mirror_legacy_paper_fence(deployment,opt_in="paper-holds-v1")
+            self.assertEqual((original.read_bytes(),original.stat().st_ino),saved)
+
     def test_interrupted_paper_profile_commit_keeps_independent_hold(self):
         from unittest.mock import patch
 

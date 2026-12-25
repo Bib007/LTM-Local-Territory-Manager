@@ -207,6 +207,7 @@ class SyntheticDeliveryEvidence:
     final_check: object
     targeted: bytes | None = None
     shared: bytes | None = None
+    shared_followup: bool = False
 
 
 def elapsed():
@@ -301,19 +302,33 @@ def targeted_offer(db,current,first):
     return _targeted_journal_offer(db,current,first,pending=True)
 
 
-def shared_group_offer(db,current,first,*,pending=False):
+def shared_group_offer(db,current,first,*,pending=False,followup=False):
     """Rebuild the group frame from the immutable scoped row and journal events."""
     from portal.haos_shared_reservation import decode_shared_reservation, _restore_shared_group_offer
 
-    require(targeted_enabled(db) and type(first) is int and first == 2 and current["stream_sequence"] >= 4)
+    require(type(followup) is bool and targeted_enabled(db) and type(first) is int
+            and first == (6 if followup else 2) and current["stream_sequence"] >= first+2)
+    if followup:
+        manifest = current.get("card_offer_catalog",{})
+        require(manifest.get("format") in ("haos-card-offer-catalog-readonly-v1",
+                                           "haos-card-offer-catalog-fixture-v2")
+                and current["stream_sequence"] == 8
+                and all(db.execute("SELECT 1 FROM main.d21_delivery WHERE first_sequence=? AND last_sequence=?",
+                    span).fetchone() for span in ((1,1),(2,4),(5,5))))
     if pending:
-        require(first == delivery_high(db)+1 and current["stream_sequence"] == 4)
+        require(first == delivery_high(db)+1 and current["stream_sequence"] == first+2)
     row = db.execute("""SELECT grant_sequence,card_id,generation,binding
         FROM main.d20_targeted_recipients WHERE first_sequence=?""",(first,)).fetchone()
     require(row is not None)
     last,card,generation,raw = row
     scope = decode_shared_reservation(raw)
-    require(last == 4 and (card,generation) == (scope.card_id,scope.generation))
+    require(last == first+2 and (card,generation) == (scope.card_id,scope.generation))
+    if followup:
+        old_raw, = db.execute("SELECT binding FROM main.d20_targeted_recipients WHERE first_sequence=2").fetchone()
+        old = decode_shared_reservation(old_raw)
+        require(old.card_id != scope.card_id and old.group_id == scope.group_id
+                and current["targeted_tail_sha256"] == hashlib.sha256(raw).hexdigest())
+
     if pending:
         reserved = db.execute("SELECT ownership,card_revision,projection_revision FROM main.d20_cards WHERE card_id=?",
                               (card,)).fetchone()
@@ -323,11 +338,11 @@ def shared_group_offer(db,current,first,*,pending=False):
     return _restore_shared_group_offer(scope,_journal_batch(db,current,first,last))
 
 
-def delivery_batch(db,current,first,last,offer,*,shared=None):
+def delivery_batch(db,current,first,last,offer,*,shared=None,shared_followup=False):
     """Select an explicit scoped path without weakening the legacy reader."""
     if shared is not None:
-        require(offer is None and type(shared) is bytes and last == 4
-                and shared == shared_group_offer(db,current,first))
+        require(offer is None and type(shared) is bytes and last == (8 if shared_followup else 4)
+                and shared == shared_group_offer(db,current,first,followup=shared_followup))
         return _journal_batch(db,current,first,last),hashlib.sha256(shared).hexdigest()
     if offer is None:
         batch = journal_batch(db,current,first,last)
@@ -361,14 +376,17 @@ def verify_delivery(db,current):
         ack = json.loads(raw)
         require(canonical(ack).decode() == raw and commit_id == ack["commit_id"])
         offer = shared = None
+        followup = False
         scoped = (db.execute("SELECT binding FROM main.d20_targeted_recipients WHERE first_sequence=?",
                             (first,)).fetchone() if targeted_enabled(db) else None)
         if scoped is not None:
             if json.loads(scoped[0]).get("kind") == "haos-beta-shared-reservation-1":
-                shared = shared_group_offer(db,current,first)
+                followup = (first == 6 and current.get("card_offer_catalog",{}).get("format")
+                                      == "haos-card-offer-catalog-fixture-v2")
+                shared = shared_group_offer(db,current,first,followup=followup)
             else:
                 offer = _targeted_journal_offer(db,current,first)
-        require(delivery_batch(db,current,first,last,offer,shared=shared)[1] == batch_hash)
+        require(delivery_batch(db,current,first,last,offer,shared=shared,shared_followup=followup)[1] == batch_hash)
         _delivery_ack(current,ack,last)
         high = last
 
@@ -562,6 +580,12 @@ def state(db):
     if targeted_enabled(db):
         fields.add("targeted_tail_sha256")
         require(result.get("targeted_tail_sha256") == _targeted_tail_hash(db))
+    if "card_offer_catalog" in result:
+        from haos_offer_catalog_state import STATE_FIELD, state_value
+
+        require(targeted_enabled(db) and has_delivery(db) and result["contract_version"] == "2.0.0"
+                and result[STATE_FIELD] == state_value(db,result))
+        fields.add(STATE_FIELD)
     require(set(result) == fields)
     for key in ("guard_revision", "commit_watermark", "stream_sequence"):
         require(type(result[key]) is int and result[key] >= 0)
@@ -939,6 +963,44 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
+    def _stage_fixture_held_followup(self, proof, *, marker, first_scope):
+        """Unexported fixture-only extension; mixed scope must first pass exact Desktop marker admission."""
+        from uuid import UUID
+        from haos_normal_desktop_issue import _HeldFictionalCard
+        from portal.haos_pair_setup import DESKTOP
+        from portal.haos_shared_reservation import SharedReservationBinding
+        from scripts.ltm2_fictional_pair_marker import PairMarker
+
+        ticket = self.active
+        try:
+            require(ticket is not None and type(proof) is _HeldFictionalCard and type(first_scope) is SharedReservationBinding
+                    and type(marker) is PairMarker and marker._writer_role in (None,"desktop")
+                    and marker._held == ("desktop",UUID(ticket.commit_id).hex)
+                    and (self._fixture_marker is marker.participant("desktop")
+                         or getattr(self,"_haos_card_marker_observation",None)==(marker,self._fixture_marker))
+                    and self.root == DESKTOP/"card-journal"/"workspace"
+                    and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
+                    and self.db.in_transaction and not ticket.denied and not ticket.changes
+                    and ticket.held_haos_card is ticket.first_card_account is ticket.assignment is ticket.directory
+                        is ticket.delivery is ticket.inbound is None
+                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == 5
+                    and ticket.previous.get("card_offer_catalog",{}).get("format") == "haos-card-offer-catalog-readonly-v1"
+                    and len(ticket.ownership) == 1 and proof.card["id"] not in ticket.ownership
+                    and checked_uuid(proof.handoff_id) != first_scope.card_id)
+            old_card, = ticket.ownership
+            require(ticket.ownership[old_card] == "reserved"
+                    and self.db.execute("""SELECT 1 FROM main.d20_cards WHERE local_id=? AND card_id=?
+                                          AND ownership='reserved'""",(old_card,first_scope.card_id)).fetchone()
+                        is not None)
+            proof.recheck()
+            ticket.held_haos_card = proof
+            ticket.fixture_followup_card = True
+            ticket.ownership[proof.card["id"]] = "desktop"
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def _stage_first_haos_account(self, account, *, shared_member=False):
         from haos_card_authorization import _InitialCardAccount
         from portal.haos_deployment import isolated_owned_login_image
@@ -986,7 +1048,9 @@ class DesktopOutbox:
         """Narrow local synthetic ACK adoption; never an ownership transition."""
         ticket = self.active
         try:
-            require(type(evidence) is SyntheticDeliveryEvidence and ticket is not None
+            require(type(evidence) is SyntheticDeliveryEvidence and type(evidence.shared_followup) is bool
+                    and (not evidence.shared_followup or evidence.targeted is None and type(evidence.shared) is bytes)
+                    and ticket is not None
                     and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
                     and self.db.in_transaction and not ticket.denied and ticket.assignment is None
                     and ticket.delivery is None and ticket.inbound is None and not ticket.changes and not ticket.retained
@@ -1038,6 +1102,12 @@ class DesktopOutbox:
             key = (module, ident)
             original = ticket.changes.get(key, (before, None))[0]
             ticket.changes[key] = (original, after)
+            if ticket.fixture_followup_card:
+                proof = ticket.held_haos_card
+                require(module == "cards" and ident == proof.card["id"] and before is None
+                        and after is not None and after[2:] == [None,None] and records == [proof.card])
+                ticket.cards.add(ident)
+                return 1
             if ticket.followup_card_member:
                 account = ticket.first_card_account
                 require(module == "publishers" and ident == account.local_id and before is None
@@ -1128,6 +1198,8 @@ class _Ticket:
         self.first_card_account = None
         self.followup_card_member = False
         self.held_haos_card = None
+        self.fixture_followup_card = False
+        self.catalog_readonly_migration = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -1235,6 +1307,16 @@ class _Ticket:
     def _persist(self, current):
         changed = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1]}
         account = self.first_card_account
+        catalog_migration = self.catalog_readonly_migration
+        if catalog_migration is not None:
+            from haos_offer_catalog_state import STATE_FIELD, state_value
+
+            require(STATE_FIELD not in current and current["contract_version"] == "2.0.0"
+                    and not changed and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is self.ib_decision is None
+                    and account is self.held_haos_card is None
+                    and catalog_migration==state_value(self.db,current))
+            current[STATE_FIELD] = catalog_migration
         if account is not None:
             key = ("publishers",account.local_id)
             require(set(changed) == {key} and not self.retained and self.assignment is self.reservation is None
@@ -1304,7 +1386,10 @@ class _Ticket:
                         and self.ownership[ident] == "reserved"):
                     card_versions.add(ident)
                 # Cross-card geometry/identity effects are not proven narrow.
-                if before is None or after is None or before[2:] != after[2:]:
+                if self.fixture_followup_card:
+                    require(self.held_haos_card is not None and self.held_haos_card.card["id"] == ident
+                            and before is None and after is not None)
+                elif before is None or after is None or before[2:] != after[2:]:
                     affected.update(self.ownership)
                 else:
                     old, new = records
@@ -1384,7 +1469,7 @@ class _Ticket:
             from desktop_directory import persist
             persist(self,current)
         if (not changed and self.assignment is None and not delivery_changed and not command_changed
-                and self.inbound is self.ib_decision is self.directory is None):
+                and self.inbound is self.ib_decision is self.directory is catalog_migration is None):
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -1394,6 +1479,10 @@ class _Ticket:
                        registry_sha256=registry_hash(self.db), domain_sha256=domain_hash(self.db))
         if targeted_enabled(self.db):
             current["targeted_tail_sha256"] = _targeted_tail_hash(self.db)
+        if "card_offer_catalog" in current:
+            from haos_offer_catalog_state import STATE_FIELD, state_value
+
+            current[STATE_FIELD] = state_value(self.db,current)
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
         verify_bindings(self.db)
@@ -1454,7 +1543,8 @@ class _Ticket:
                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
         ack_raw = canonical(ack).decode()
         first,last = batch["from_sequence"],batch["to_sequence"]
-        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared)
+        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared,
+                                                      shared_followup=proof.shared_followup)
         require(batch == saved_batch)
         if proof.targeted is None:
             require("targeted_offer_sha256" not in witness)
@@ -1474,9 +1564,13 @@ class _Ticket:
         if proof.targeted is not None:
             require(proof.targeted == targeted_offer(self.db,current,first))
         if proof.shared is not None:
-            require(proof.shared == shared_group_offer(self.db,current,first,pending=True))
+            require(proof.shared == shared_group_offer(self.db,current,first,pending=True,followup=proof.shared_followup))
         self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
             (last,first,ack["commit_id"],delivery_hash,ack_raw,digest({"proof":witness,"signature":proof.signature})))
+        if proof.shared_followup:
+            require((first,last) == (6,8) and current["card_offer_catalog"]["format"]
+                    == "haos-card-offer-catalog-readonly-v1")
+            current["card_offer_catalog"] = dict(format="haos-card-offer-catalog-fixture-v2")
         return True
 
     def _persist_assignment(self, current, *, assignment=None):

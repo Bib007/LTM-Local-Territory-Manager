@@ -3,7 +3,7 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey || $3 == --active-beta4-upgrade ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey || $3 == --catalog-journey || $3 == --active-beta4-upgrade ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
@@ -18,7 +18,7 @@ if [[ $fresh_profile == --active-beta4-upgrade ]]; then
   first_revision=5c3568664b0e42702cfe2740499088c17b1b95d7
   source tests/integration/haos_active_beta4_cutover.sh
 fi
-if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --active-beta4-upgrade ]]; then
+if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --catalog-journey || $fresh_profile == --active-beta4-upgrade ]]; then
   normal=1
   normal_desktop_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["desktop"][3])')
   normal_portal_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["portal"][3])')
@@ -29,7 +29,7 @@ if [[ $fresh_profile == --paired-targeted ]]; then
      $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
-elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --active-beta4-upgrade ]]; then
+elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --catalog-journey || $fresh_profile == --active-beta4-upgrade ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta ]] || exit 64
   subject=$(git log -1 --format=%s)
   [[ $subject == "[supervisor-ci] ${fresh_profile#--} "* ||
@@ -111,6 +111,10 @@ if [[ -n $normal ]]; then
   (umask 022; tar -xzf "$normal_stage/LTM-Portal-$normal_portal_version-HAOS.tar.gz" -C "$temp/normal-portal")
   (umask 022; tar -xzf "$normal_stage/LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" -C "$temp/normal-desktop")
   stage="$temp/normal-portal/$slug"
+  if [[ $fresh_profile == --catalog-journey ]]; then
+    # Mutate only this disposable extraction, never the checked release archive.
+    printf '\nENV LTM_CATALOG_SUPERVISOR_REHEARSAL=1\n' >> "$stage/Dockerfile"
+  fi
 else
 stage="$(
   umask 022
