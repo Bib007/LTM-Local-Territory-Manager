@@ -15,34 +15,34 @@ _START = "/config/ltm-deployment/paired-origin"
 _VERSIONS = {DESK: PACKAGES["desktop"][3], PORT: PACKAGES["portal"][3]}
 from haos_normal_browser_journey import _GET
 
-_ACCOUNT_POINTER = """
-import json,sys
+_DESKTOP_ACCOUNT_READINESS = """
 from pathlib import Path
-role=sys.argv[1]
-if role=="portal":
-    from portal.haos_account_store import HAOSAccountStore
-    from portal.haos_account_version import portal_account_pointer
-    from portal.haos_peer_registry import HAOSPortalPeerRegistry
-    pointer=portal_account_pointer(HAOSAccountStore(HAOSPortalPeerRegistry.from_owned_admin_key()))
-elif role=="desktop":
-    from distrikt.app.haos_publisher_approvals import DesktopPublisherApprovals
-    pointer=DesktopPublisherApprovals(Path("/data/ltm-deployment")).pointer()
-else:
-    raise ValueError("Unexpected account role")
-print(json.dumps(pointer.request_value()))
+import sqlite3
+from portal.haos_pair_cli import desktop_module
+from portal.beta_data_version import BetaDataVersion
+root=Path("/data/ltm-deployment")
+journal=desktop_module("haos_publisher_approvals").DesktopPublisherApprovals(root)
+try:
+    pointer=journal.pointer()
+    marker=BetaDataVersion.from_haos_file(root,role="desktop")
+    print("ready" if pointer.request_value()["revision"]>=1 and marker is not None else "unconfigured")
+except FileNotFoundError:
+    print("missing")
+except PermissionError:
+    print("denied")
+except sqlite3.Error:
+    print("sqlite")
+except (ValueError,OSError):
+    print("invalid-or-locked")
 """
 
-_ACCOUNT_WITNESS_CHECK = """
-import json,sys
-from pathlib import Path
-from portal.beta_data_version import BetaDataVersion
-role,root=sys.argv[1:]
-pair=json.load(sys.stdin)
-marker=BetaDataVersion.from_haos_file(Path(root),role=role)
-if marker is None:
-    print("unconfigured")
-else:
-    print("accepted" if marker({"op":"verify","pair":pair}) else "refused")
+_PORTAL_PEER_HEALTH = """
+import json
+from urllib.request import build_opener, ProxyHandler
+with build_opener(ProxyHandler({})).open("http://127.0.0.1:8099/health",timeout=2) as reply:
+    value=json.load(reply)
+    assert (reply.status==200 and value.get("synthetic_only") is True
+            and value.get("peer_listener_started") is True), "owned-peer-not-ready"
 """
 
 
@@ -264,40 +264,36 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self.command(role,"python3","-c",program,ROOTS[role],name,data=data)
 
     def account_marker_observations(self):
-        # Diagnostic only after the actual paired check has already failed.
-        # Never retry provision/write, log pointers, or treat this as proof.
-        pair = {}
+        # The Portal account worker owns its SQLite slot for its lifetime.
+        # Observe availability through its supported health route, never open
+        # that live journal from another process or replace any version proof.
+        fixed = {
+            "Private Desktop Beta needs its approved fictional profile and backup.":"desktop-approved-profile-refused",
+            "Desktop har gemt parringen. Forbindelsen kontrolleres nu.":"desktop-pair-registered",
+            "Første dataversion er gemt. Fjern version_setup_key fra HAOS-indstillingerne.":"initial-marker-committed",
+            "Parringen er gemt, men Portalens login eller invitationsmodtager kunne ikke starte. Ingen invitationer er åbnet.":"portal-owned-runtime-unavailable",
+            "Parring ikke bekræftet. Kontrollér begge fingeraftryk, versionsadressen og appenes status. En eksisterende parring skal bevares.":"portal-pair-refused",
+            "Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. Bevar eksisterende opsætning.":"desktop-pair-refused",
+        }
         for role in (DESK,PORT):
-            result=self.command(role,"python3","-c",_ACCOUNT_POINTER,role,check=False)
-            try:
-                pointer=json.loads(result.stdout) if result.returncode==0 else None
-            except ValueError:
-                pointer=None
-            if (type(pointer) is not dict or set(pointer)!={"revision","digest"}
-                    or type(pointer["revision"]) is not int
-                    or not re.fullmatch(r"[a-f0-9]{64}",str(pointer["digest"]))):
-                print(f"Account witness: {role} local pointer unavailable.",flush=True)
-                continue
-            pair[role]=pointer
-        if set(pair)!={DESK,PORT}:
-            return
-        for role in (DESK,PORT):
-            result=self.command(role,"python3","-c",_ACCOUNT_WITNESS_CHECK,role,ROOTS[role],
-                                data=json.dumps(pair).encode(),check=False)
-            state=result.stdout.strip()
-            outcome=state.decode("ascii") if result.returncode==0 and state in (
-                b"unconfigured",b"accepted",b"refused") else "unavailable"
-            print(f"Account witness: {role} independent read {outcome}.",flush=True)
-        for role in (DESK,PORT):
+            inspected = self.run("docker","inspect",self.app(role),"--format","{{.State.Status}}:{{.State.ExitCode}}",check=False)
+            status = inspected.stdout.strip()
+            if re.fullmatch(rb"(?:created|running|exited|restarting|dead|paused):[0-9]{1,3}",status):
+                print(f"Account witness: {role} app process {status.decode('ascii')}.",flush=True)
+            result = self.command(role,"python3","-c",
+                                  _DESKTOP_ACCOUNT_READINESS if role==DESK else _PORTAL_PEER_HEALTH,check=False)
+            if role==DESK:
+                word = result.stdout.strip()
+                kind=word.decode("ascii") if word in (b"ready",b"unconfigured",b"missing",
+                            b"denied",b"sqlite",b"invalid-or-locked") else "unavailable"
+            else:
+                kind="ready" if result.returncode==0 else "unavailable"
+            print(f"Account witness: {role} guarded local runtime {kind}.",flush=True)
             logs=self.run("docker","logs","--tail","45",self.app(role),check=False)
-            for line in (logs.stdout+b"\n"+logs.stderr).splitlines():
-                if line in (
-                    "Første dataversion er gemt. Fjern version_setup_key fra HAOS-indstillingerne.".encode(),
-                    "Parringen er gemt, men Portalens login eller invitationsmodtager kunne ikke starte. Ingen invitationer er åbnet.".encode(),
-                    "Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. Bevar eksisterende opsætning.".encode(),
-                ):
-                    print(f"Account witness: {role} startup reported a pairing or marker milestone.",flush=True)
-                    break
+            known={fixed[line] for line in (logs.stdout+b"\n"+logs.stderr).decode("utf-8","replace").splitlines()
+                   if line in fixed}
+            for outcome in sorted(known):
+                print(f"Account witness: {role} startup {outcome}.",flush=True)
 
     def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca):
         """Pair only the two installed normal apps with distinct disposable credentials."""
@@ -334,16 +330,20 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self.restart(DESK)
         self.checkpoint = 'normal-account-pair'
         initial = self.paired_credential()
-        self.checkpoint = 'independent-account-marker'
         try:
-            self.await_result(DESK,VERSION_READY)
+            # Registry entries are written during the ceremony, before both
+            # application workers have announced readiness.
+            self.checkpoint = 'desktop-http-after-pairing'
+            self.await_result(DESK,_DESKTOP_HTTP_READY,_VERSIONS[DESK],seconds=30)
+            self.checkpoint = 'portal-owned-peer-after-pairing'
+            self.await_result(PORT,_PORTAL_PEER_HEALTH,seconds=25)
+            self.checkpoint = 'independent-account-marker'
+            self.await_result(DESK,VERSION_READY,seconds=30)
         except TimeoutError:
             self.account_marker_observations()
             raise
         self.checkpoint = 'remove-one-time-desktop-setup-key'
         self.options(DESK,desktop)
-        self.checkpoint = 'desktop-http-after-pairing'
-        self.await_result(DESK,_DESKTOP_HTTP_READY,_VERSIONS[DESK],seconds=25)
         self.checkpoint = 'normal-card-pair-or-origin'
         self._prepare_v2_cards()
         self._provision_private_witness("cards",card_tokens["provisioner"])
