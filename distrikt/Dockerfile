@@ -1,6 +1,6 @@
 FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 ARG BUILD_ARCH
-LABEL io.hass.type="app" io.hass.version="2.0.0-beta.1" io.hass.arch="${BUILD_ARCH}"
+LABEL io.hass.type="app" io.hass.version="2.0.0-beta.2" io.hass.arch="${BUILD_ARCH}"
 WORKDIR /opt/distrikt
 COPY portal/requirements.txt portal/requirements.txt
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt && python -m pip check
@@ -11,9 +11,9 @@ COPY translations ./translations
 COPY portal ./portal
 COPY scripts ./scripts
 COPY shared ./shared
-COPY run.sh normal_private_beta.py paired_runtime.py source-commit.txt ./
+COPY run.sh normal_private_beta.py operator_legacy_import.py paired_runtime.py source-commit.txt ./
 # Standalone pairing and witness probes use the same immutable module roots as the launcher.
 ENV LTM_PRIVATE_PAIR_CANDIDATE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/distrikt:/opt/distrikt/app
 USER 0:0
 CMD ["/opt/distrikt/run.sh"]
-LABEL org.opencontainers.image.revision="d5d0d89133d99f9541be1cf0c672ca29c197890e"
+LABEL org.opencontainers.image.revision="a2d13c65480c42ecc220d3c914b15f08165ea8ed"

@@ -413,7 +413,8 @@ def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
         yield store
 
 
-def launch(volume, *, port=8788, options=None, normal_private_beta=False):
+def launch(volume, *, port=8788, options=None, normal_private_beta=False, operator_root=None,
+           expected_normal_version=None):
     _paired_import_root()
     fresh_profile = (STAGE / FRESH_STAGE).is_file()
     same_profile = normal_private_beta or (STAGE / PAIRED_EXISTING_STAGE).is_file()
@@ -433,12 +434,19 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False):
                      and not os.path.lexists(volume / RECEIPT))
     root = (None if fresh_profile else volume/TRACK if same_profile or is_ci_restart
             else approved_profile(volume,revision))
+    if operator_root is not None:
+        if (not normal_private_beta or options.get("operator_fictional_beta10_import") is not True
+                or operator_root != volume / "ltm-operator-beta10" / "workspace"):
+            raise ValueError("Operator workspace is only available to the explicit normal Beta import")
+        inspect(operator_root, folder=True)
+        root = operator_root
     sys.path.insert(0, str(STAGE / "app"))
     os.environ["LTM_CHANNEL"] = "beta"
     from server import acquire_lock, Server, VERSION as server_version
     from store import Store
 
-    if server_version != VERSION:
+    expected_version = expected_normal_version if normal_private_beta and expected_normal_version else VERSION
+    if not re.fullmatch(r"2\.0\.0-beta\.[1-9][0-9]*", expected_version) or server_version != expected_version:
         raise ValueError("Wrong staged Desktop version")
     if is_ci_restart:
         inspect(root, folder=True)
@@ -469,7 +477,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False):
                 if held is None:
                     raise ValueError("The same-app upgrade is already running")
                 lifetime.enter_context(closing(held))
-                if paired_existing_profile(volume,revision) != root:
+                if operator_root is None and paired_existing_profile(volume,revision) != root:
                     raise ValueError("Unexpected admitted profile")
             lock = acquire_lock(root / "app.lock")
             if lock is None:

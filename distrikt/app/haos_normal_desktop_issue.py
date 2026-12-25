@@ -78,9 +78,12 @@ def _snapshot(store, card_id):
 
 
 def _fictional_source(store, deployment):
-    return (store.root == deployment.parent/"ltm-2.0-beta-fictional"/"workspace"
+    volume = deployment.parent
+    # The normal launcher marks the migrated shadow only after checking the
+    # explicit same-app operator import and its protected backup proof.
+    return (store.root == volume/"ltm-2.0-beta-fictional"/"workspace"
             or (getattr(store,"_haos_approved_existing_profile",False) is True
-                and store.root == deployment.parent/"distrikt-beta"))
+                and store.root in (volume/"distrikt-beta", volume/"ltm-operator-beta10"/"workspace")))
 
 def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
                                   expected, paper_removed, gate, portal_pointer, deadline):
