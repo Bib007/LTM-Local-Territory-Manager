@@ -337,6 +337,7 @@
     "distrikt/portal/haos_offer_ack_progress.py": "portal/haos_offer_ack_progress.py",
     "distrikt/portal/haos_offer_ack_reconcile.py": "portal/haos_offer_ack_reconcile.py",
     "distrikt/portal/haos_offer_action_successor.py": "portal/haos_offer_action_successor.py",
+    "distrikt/portal/haos_offer_action_trial.py": "portal/haos_offer_action_trial.py",
     "distrikt/portal/haos_offer_activation.py": "portal/haos_offer_activation.py",
     "distrikt/portal/haos_offer_activation_floor.py": "portal/haos_offer_activation_floor.py",
     "distrikt/portal/haos_offer_active_writer.py": "portal/haos_offer_active_writer.py",

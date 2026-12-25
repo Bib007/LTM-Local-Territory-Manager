@@ -332,6 +332,7 @@
     "ltm_portal_fixture_preview/portal/haos_offer_ack_progress.py": "portal/haos_offer_ack_progress.py",
     "ltm_portal_fixture_preview/portal/haos_offer_ack_reconcile.py": "portal/haos_offer_ack_reconcile.py",
     "ltm_portal_fixture_preview/portal/haos_offer_action_successor.py": "portal/haos_offer_action_successor.py",
+    "ltm_portal_fixture_preview/portal/haos_offer_action_trial.py": "portal/haos_offer_action_trial.py",
     "ltm_portal_fixture_preview/portal/haos_offer_activation.py": "portal/haos_offer_activation.py",
     "ltm_portal_fixture_preview/portal/haos_offer_activation_floor.py": "portal/haos_offer_activation_floor.py",
     "ltm_portal_fixture_preview/portal/haos_offer_active_writer.py": "portal/haos_offer_active_writer.py",
