@@ -3,7 +3,7 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
@@ -12,7 +12,7 @@ targeted_profile=
 normal=
 normal_desktop_version=2.0.0-beta.2
 normal_portal_version=0.1.7
-if [[ $fresh_profile == --normal-journey ]]; then
+if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey ]]; then
   normal=1
   source tests/integration/haos_normal_witness.sh
 fi
@@ -21,7 +21,7 @@ if [[ $fresh_profile == --paired-targeted ]]; then
      $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
-elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey ]]; then
+elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
      $(git log -1 --format=%s) == "[supervisor-ci] ${fresh_profile#--} "* ]] || exit 64
 else
@@ -942,7 +942,7 @@ if not Access(Path('/data/$login_profile')).verify('ci-fictional-beta10-only'):
     require_portal_home
     require_app_state "$normal_portal_version"
     PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
-       "$name" "$revision" "$temp/normal-witness" "$backup_sha"
+       "$name" "$revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile"
     desktop_existing_receipt
     # Record the exact successfully rehearsed normal archives, no publication.
     (cd "$temp/normal-packages" && sha256sum "LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" "LTM-Portal-$normal_portal_version-HAOS.tar.gz")

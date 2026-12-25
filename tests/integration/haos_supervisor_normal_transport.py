@@ -386,6 +386,7 @@ packet=json.load(sys.stdin)
 assert type(packet) is dict and packet.keys() in (
     {"action","administrator","bootstrap","number"},
     {"action","administrator","card","publisher"},
+    {"action","administrator","card","publisher","second_publisher"},
     {"action","administrator","publisher"},
     {"action","administrator","publisher","decision"})
 assert re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7",packet["administrator"])
@@ -428,7 +429,7 @@ def invite(publisher):
            {"status":"enabled"},"publisher-access")
     stage("access-enabled")
 
-if packet["action"]=="prepare":
+if packet["action"] in ("prepare","prepare-shared"):
     expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-card")
     expect(packet["bootstrap"] in ("ci-fictional-beta10-only","ci-fictional-candidate-only"),
            "fictional-bootstrap-only")
@@ -444,7 +445,9 @@ if packet["action"]=="prepare":
     change("portal.setup.enable",{})
     change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
     publisher=change("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
-    staff=change("publisher.save",{"name":"TEST-HAOS Leder","group":"TEST-NORD","group_role":"overseer"})["id"]
+    shared=packet["action"]=="prepare-shared"
+    staff=change("publisher.save",{"name":"TEST-HAOS Anden" if shared else "TEST-HAOS Leder",
+                  "group":"TEST-NORD","group_role":"" if shared else "overseer"})["id"]
     stage("publishers-saved")
     card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS normal card",
                  "kind":"By","temporary":False,
@@ -523,8 +526,15 @@ else:
                    for row in after["loans"])==1,"offline-ordinary-paper-issued")
         print(json.dumps({"paper_without_portal":True}))
         raise SystemExit(0)
-    expect(action=="issue","normal-test-issue")
-    confirmation=call("/api/portal/card-preview",{"card_id":packet["card"],"publisher_id":packet["publisher"]})
+    expect(action in ("issue","issue-shared"),"normal-test-issue")
+    card=packet["card"]
+    selection={"card_id":card,"publisher_id":packet["publisher"]}
+    if action=="issue-shared":
+        call("/api/portal/card-plan",{"card_id":card,"planned":True})
+        selection["second_publisher_id"]=packet["second_publisher"]
+    confirmation=call("/api/portal/card-preview",selection)
+    if action=="issue-shared":
+        expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
     if result != {"status":"received"}:
         state=result.get("status")
@@ -535,7 +545,7 @@ else:
 """
 
 
-def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01"):
+def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -545,7 +555,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         raise ValueError("Exact installed normal transport is required")
     response = transport.browser_bridge()
     administrator = "Test!" + token_urlsafe(24) + "7"
-    packet = dict(action="prepare", administrator=administrator, bootstrap="ci-fictional-beta10-only",
+    packet = dict(action="prepare-shared" if shared else "prepare", administrator=administrator,
+                  bootstrap="ci-fictional-beta10-only",
                   number=number)
     transport.checkpoint = "normal-desktop-operator-setup"
     result = transport.command(DESK, "python3", "-c", _DESKTOP_OPERATOR, "8788",
@@ -622,6 +633,50 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         transport.checkpoint = "normal-portal-take-invitation"
         return json.loads(transport.command(PORT,"python3","-m","portal.haos_invitation_handoff",
                                             "--take",accounts[0]).stdout)
+
+    if shared:
+        second_handoff = invitation()
+        operator("invite",chosen["publisher"])
+        first_handoff = invitation()
+
+        def run_desktop(action, **fields):
+            transport.checkpoint = "normal-operator-" + action
+            packet = dict(action=action, administrator=administrator,
+                          card=chosen["card"], publisher=chosen["publisher"], **fields)
+            result=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                                     data=json.dumps(packet).encode(),timeout=90,check=False)
+            if result.returncode:
+                joined=(result.stdout or b"")+b"\n"+(result.stderr or b"")
+                failures=re.findall(rb"(?m)^(?:LTM-NORMAL-CARD-ISSUE (?:not_sent|receipt_unknown|unexpected)|"
+                    rb"LTM-DESKTOP-CI (?:/api/portal/card-(?:plan|preview|issue) http-[1-5][0-9]{2}"
+                    rb"|shared-operator-reviewed-group unexpected-result))$",joined)
+                if failures:
+                    print(failures[-1].decode("ascii"),flush=True)
+                raise ValueError(f"Desktop {action} did not complete")
+            return json.loads(result.stdout)
+
+        def shared_receipt():
+            transport.checkpoint = "normal-read-shared-return-receipt"
+            until = monotonic()+24
+            sleep(2)
+            while monotonic()<until:
+                result = transport.command(DESK,"python3","-m","portal.haos_setup","card-return-receipt",
+                        "--card-number",number,check=False)
+                if result.returncode == 0 and json.loads(result.stdout)=={"card":number,"receipts":1,"completions":1}:
+                    return
+                sleep(1)
+            raise ValueError("Desktop did not confirm the shared return")
+
+        from haos_normal_browser_journey import run_shared_browser_journey
+        result = run_shared_browser_journey(context, staff_context, private_response=response,
+            first_invitation=first_handoff, second_invitation=second_handoff, card_number=number,
+            issue=lambda:run_desktop("issue-shared",second_publisher=chosen["staff"]),
+            restart=transport.restart_pair, receipt=shared_receipt)
+        transport.checkpoint="paper-without-portal"
+        transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
+        if run_desktop("paper-offline")!={"paper_without_portal":True}:
+            raise ValueError("The shared reservation did not keep its paper hold")
+        return dict(result,paper_without_portal=True)
 
     staff_handoff=invitation()
     review=operator("statistics-review",chosen["staff"])
@@ -732,9 +787,10 @@ def main():
     import sys
     from playwright.sync_api import sync_playwright
 
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6 or sys.argv[-1] not in ("--normal-journey","--shared-group-journey"):
         raise SystemExit(64)
-    outer, revision, work, operator_backup_sha256 = sys.argv[1:]
+    outer, revision, work, operator_backup_sha256, mode = sys.argv[1:]
+    shared = mode == "--shared-group-journey"
     transport = NormalInstalledTransport(outer,expected_revision=revision,
                                          operator_backup_sha256=operator_backup_sha256)
     folder = Path(work)
@@ -763,8 +819,15 @@ def main():
             args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
         with browser.new_context(service_workers="block") as context, \
              browser.new_context(service_workers="block") as staff_context:
-            result = run_installed_journey(transport,context,staff_context)
+            result = run_installed_journey(transport,context,staff_context,shared=shared)
         browser.close()
+    if shared:
+        if result != {"both_saw_offer":True,"one_loan":True,"same_passkey":True,
+                      "shared_return":True,"paper_without_portal":True}:
+            raise RuntimeError("The installed shared journey did not complete")
+        print("Two fictional passkeys saw one shared card; only one claim persisted. "
+              "Both apps restarted and Desktop verified the return and paper hold.")
+        return
     if result != {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
                   "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}:
         raise RuntimeError("The installed normal journey did not complete")

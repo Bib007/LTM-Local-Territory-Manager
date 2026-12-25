@@ -278,3 +278,115 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         if not page.is_closed():
             page.close()
         context.clear_cookies()
+
+
+def run_shared_browser_journey(first_context, second_context, *, private_response,
+                               first_invitation, second_invitation, card_number, issue, restart, receipt):
+    """Two independent normal invite/passkey sessions use the exact same shared offer."""
+    if first_context is second_context or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number):
+        raise ValueError("Expected distinct disposable browser contexts and a fictional card")
+
+    def bridge(route):
+        req = route.request
+        address = urlsplit(req.url)
+        path = address.path or "/"
+        if (f"{address.scheme}://{address.netloc}" != BETA_ORIGIN or address.query
+                or not ((req.method == "GET" and path in _GET) or
+                        (req.method == "POST" and path == "/v1/content"))):
+            route.abort()
+            return
+        status, headers, body = private_response(req.method, path, req.all_headers(),
+                                                 req.post_data_buffer or b"")
+        route.fulfill(status=status, headers=headers, body=body)
+
+    def visit(page, target):
+        page.goto(target)
+        page.locator("#language").select_option("en")
+        page.locator("#portal-login[data-reviewed-card-actions]").wait_for()
+        if page.locator("#portal-login[data-owned-card-actions]").count():
+            raise ValueError("Fixture-only card access cannot verify the installed shared flow")
+
+    def confirm(page):
+        page.get_by_role("button", name="Continue on this device", exact=True).click()
+        page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
+
+    def enroll(context, invitation):
+        if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
+            raise ValueError("Expected a private fictional invitation")
+        address = urlsplit(invitation["link"])
+        fields = parse_qs(address.fragment, strict_parsing=True)
+        if (f"{address.scheme}://{address.netloc}" != BETA_ORIGIN or address.path != "/" or address.query
+                or set(fields) != {"account", "device-key"} or any(len(v) != 1 for v in fields.values())
+                or not fullmatch(r"[a-f0-9-]{36}", fields["account"][0])
+                or not fullmatch(r"[a-f0-9]{64}", fields["device-key"][0])
+                or not fullmatch(r"[a-f0-9]{64}", invitation["code"])):
+            raise ValueError("Expected the Beta origin and exact normal invitation fields")
+        page = context.new_page()
+        page.set_default_timeout(16000)
+        page.route("**/*", bridge)
+        cdp = context.new_cdp_session(page)
+        cdp.send("WebAuthn.enable")
+        auth = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+            "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
+        }})["authenticatorId"]
+
+        def key():
+            records = cdp.send("WebAuthn.getCredentials", {"authenticatorId": auth})["credentials"]
+            if len(records) != 1:
+                raise ValueError("Expected one virtual credential in each device")
+            return records[0]["credentialId"]
+
+        visit(page,invitation["link"])
+        page.get_by_role("button", name="I have an invitation", exact=True).click()
+        page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
+        page.get_by_role("button", name="Verify invitation", exact=True).click()
+        page.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        confirm(page)
+        return page, key
+
+    phase = "enroll-first"
+    try:
+        first, first_key = enroll(first_context,first_invitation)
+        phase = "enroll-second"
+        second, second_key = enroll(second_context,second_invitation)
+        credential = second_key()
+        if first_key() == credential:
+            raise ValueError("Two accounts require two distinct passkeys")
+        phase = "desktop-group-operator"
+        if issue() != {"status":"received"}:
+            raise ValueError("Desktop did not confirm both group members received scope")
+        began = monotonic()
+        name = f"Territory {card_number}"
+        phase = "both-see-same-shared-card"
+        for page in (first,second):
+            page.get_by_role("button", name="Load available territories", exact=True).click()
+            page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
+        phase = "one-winner-stale-second-attempt"
+        second.get_by_role("button", name="Confirm assignment", exact=True).click()
+        second.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
+        first.get_by_role("button", name="Confirm assignment", exact=True).click()
+        first.get_by_text("Assignment could not be confirmed.", exact=False).wait_for()
+        if first.get_by_role("button", name=f"Return territory · {name}", exact=True).count():
+            raise ValueError("The losing account must not gain the winner's loan")
+        phase = "restart-and-same-passkey"
+        second.goto("about:blank")
+        second_context.clear_cookies()
+        restart()
+        sleep(max(0, 65 - (monotonic()-began)))
+        visit(second,BETA_ORIGIN+"/")
+        second.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+        confirm(second)
+        if second_key() != credential:
+            raise ValueError("The winner did not keep their original passkey")
+        phase = "return-after-restart"
+        second.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
+        second.get_by_label("Mark as completed", exact=True).check()
+        second.get_by_role("button", name="Confirm return", exact=True).click()
+        second.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
+        phase = "desktop-confirmed-shared-return"
+        receipt()
+        return {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True}
+    except Exception as error:
+        print(f"Shared installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
+        raise RuntimeError(f"Installed shared journey stopped at {phase}") from None

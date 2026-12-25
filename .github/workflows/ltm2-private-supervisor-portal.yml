@@ -86,6 +86,7 @@ jobs:
               '[supervisor-ci] existing-desktop '*) args+=(--existing-desktop) ;;
               '[supervisor-ci] existing-portal '*) args+=(--existing-portal) ;;
               '[supervisor-ci] normal-journey '*) args+=(--normal-journey) ;;
+              '[supervisor-ci] shared-group-journey '*) args+=(--shared-group-journey) ;;
               *) exit 64 ;;
             esac
           elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then
