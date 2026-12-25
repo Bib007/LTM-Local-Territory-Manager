@@ -151,15 +151,29 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         return name
 
     desktop.route("**/*", desktop_relay)
-    steps = phase("desktop-auth")
+    steps = phase("desktop-auth-navigate")
     try:
-        desktop.goto(ORIGIN, wait_until="domcontentloaded")
-        desktop.locator("#loginName").fill("TEST HAOS Admin")
-        desktop.locator("#loginPassword").fill(administrator)
-        with reply_for("/api/login") as logged_in:
-            desktop.locator("#loginForm button[type=submit]").click()
-        if logged_in.value.status != 200:
-            raise ValueError("F32 installed Desktop login failed")
+        entry = desktop.goto(ORIGIN, wait_until="domcontentloaded")
+        if entry is None or entry.status != 200:
+            raise RuntimeError("F32 installed Desktop entry not available")
+        steps = phase("desktop-auth-form-or-session")
+        # Same installed startup readiness as the F71 Desktop browser. A
+        # rendered navigation means there is no login form to fill.
+        desktop.locator("#loginName:visible, #nav button:visible").first.wait_for()
+        name = desktop.locator("#loginName")
+        if name.is_visible():
+            steps = phase("desktop-auth-form")
+            name.fill("TEST HAOS Admin")
+            desktop.locator("#loginPassword").fill(administrator)
+            steps = phase("desktop-auth-submit-and-receipt")
+            with reply_for("/api/login") as logged_in:
+                desktop.locator("#loginForm button[type=submit]").click()
+            if logged_in.value.status != 200:
+                raise ValueError("F32 installed Desktop login failed")
+            phase("desktop-auth-receipt-ok")
+        else:
+            phase("desktop-auth-existing-navigation")
+        steps = phase("desktop-authenticated-nav")
         desktop.locator("#nav button:visible").first.wait_for()
         steps = phase("desktop-open-portal-admin")
         open_portal_admin(desktop, phase)
