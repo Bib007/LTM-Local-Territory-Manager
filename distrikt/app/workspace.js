@@ -931,13 +931,18 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const period=state.settings.dashboard_chart_period==='calendar'?'calendar':'service';
   openDialog(`<h2>${ui('Redigér forside')}</h2><form data-work-form="dashboard-goals">${input('queue','Grænse for ældste ledige kort · dage')}${input('loan','Grænse for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Grænserne er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår grænsen fra.')}</p><label for="dashboardChartPeriod">${ui('Gennemgange pr. måned')}</label><select id="dashboardChartPeriod" name="chart_period"><option value="service" ${period==='service'?'selected':''}>${esc(I18n.text('Tjenesteår (sep.–aug.)'))}</option><option value="calendar" ${period==='calendar'?'selected':''}>${esc(I18n.text('Kalenderår (jan.–dec.)'))}</option></select>${formEnd()}</form>`,I18n.language());
  },
+ portalPairingLabel(){
+  if(state.haos_pairing_state==='paired')return 'Portal er parret med Desktop.';
+  if(state.haos_pairing_state==='setup')return 'Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.';
+  return 'Portalens parring er ikke bekræftet.';
+ },
  portalSetupNotice(){
   // Only the administrator's server projection carries setup state.
-  // A manual probe is deliberately not treated as an online Portal.
+  // Saved pairing is separate from connectivity and synchronization.
   if(state.settings?.portal_setup?.state!=='setup')return '';
   return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
     <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
-    <p class="hint">${ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p></div>
+    <p class="hint" role="status">${ui(this.portalPairingLabel())}</p></div>
     ${this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
   </section>`;
  },

@@ -72,6 +72,7 @@ class Server(ThreadingHTTPServer):
         self.portal_probe_lock=threading.Lock()
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
+        self.haos_pairing_state=None
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
@@ -149,6 +150,8 @@ class Server(ThreadingHTTPServer):
             result['runtime_status']=self.runtime_status.status()
             if self.haos_deployment_state is not None:
                 result['haos_deployment_state']=self.haos_deployment_state()
+            if self.haos_pairing_state is not None:
+                result['haos_pairing_state']=self.haos_pairing_state
             if self.haos_transport_at_startup is not None:
                 result['haos_transport_at_startup']=self.haos_transport_at_startup
             if self.haos_data_version_at_startup is not None:

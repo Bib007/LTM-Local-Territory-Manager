@@ -1195,7 +1195,7 @@ function portalSetupSettings(cfg){
 
  const localDeployment={
   not_configured:'Denne HAOS-beta har endnu ingen lokal installationsopsætning.',
-  configured:'Den lokale HAOS-opsætning er gemt. Parring er ikke bekræftet.',
+  configured:'Den lokale HAOS-opsætning er gemt.',
   invalid:'HAOS-opsætningen kan ikke læses. Den eksisterende konfiguration er ikke ændret.'
  }[state.haos_deployment_state];
  const startupTransport={
@@ -1217,7 +1217,7 @@ function portalSetupSettings(cfg){
  return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
  <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
- `<p class="hint">${setup.can_test_connection===true?ui('Synkronisering er ikke aktiveret.'):ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
+ `<p class="hint">${ui(Workspace.portalPairingLabel())}</p>
  <p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>
  <form id="portalDisableForm"><button type="submit" aria-describedby="portalPauseScope">${ui('Sæt lokal Portalopsætning på pause')}</button></form>
  <form id="portalAddressForm"><div class="settingsField"><label for="portalBrowserOrigin">${ui('Portaladresse')}</label>

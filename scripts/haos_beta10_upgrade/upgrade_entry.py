@@ -517,6 +517,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 pairing = "failed"
             if pairing == "paired":
                 print("Desktop har gemt parringen. Forbindelsen kontrolleres nu.", flush=True)
+        if congregation_transport:
+            from haos_peer_registry import desktop_pairing_status
+
+            server.haos_pairing_state = desktop_pairing_status(pairing)
         scope_work = None
         if congregation_transport and pairing in ("existing", "paired"):
             from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,

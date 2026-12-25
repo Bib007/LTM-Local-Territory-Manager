@@ -88,6 +88,9 @@ class ProfileRuntime:
             readiness = raw.get('haos_deployment_state')
             if setup and readiness in ('configured','not_configured','invalid'):
                 result['haos_deployment_state'] = readiness
+            pairing = raw.get('haos_pairing_state')
+            if setup and setup['state']=='setup' and pairing in ('paired','setup','unconfirmed'):
+                result['haos_pairing_state'] = pairing
             inbox = getattr(self.server, 'fixture_proposal_inbox', None)
             if setup and callable(inbox):
                 result['settings']['fixture_proposal_inbox'] = inbox()

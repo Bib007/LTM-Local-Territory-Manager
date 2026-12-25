@@ -19,6 +19,20 @@ from store import Store
 
 
 class DesktopPublisherSelectionTests(unittest.TestCase):
+    def test_pairing_status_does_not_depend_on_the_network_probe(self):
+        from haos_peer_registry import HAOSDesktopPeerRegistry, desktop_pairing_status
+
+        with patch.object(HAOSDesktopPeerRegistry, "transport_credential", return_value="never-exposed") as credential:
+            self.assertEqual(desktop_pairing_status("setup"), "setup")
+            self.assertEqual(desktop_pairing_status("failed"), "unconfirmed")
+            credential.assert_not_called()
+        with patch("haos_peer_registry.HAOSDesktopPeerRegistry") as registry:
+            registry.return_value.transport_credential.return_value = "never-exposed"
+            self.assertEqual(desktop_pairing_status("existing"), "paired")
+            self.assertEqual(desktop_pairing_status("paired"), "paired")
+            registry.return_value.transport_credential.side_effect = PermissionError()
+            self.assertEqual(desktop_pairing_status("existing"), "unconfirmed")
+
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():
             server.shutdown()
@@ -129,6 +143,15 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         with patch.object(server, "haos_deployment_state", lambda: "not-an-enum"):
             with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
                 self.assertNotIn("haos_deployment_state", json.load(response))
+
+        for pairing in ("paired", "setup", "unconfirmed", "not-an-enum"):
+            with patch.object(server, "haos_pairing_state", pairing):
+                with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
+                    snapshot = json.load(response)
+                if pairing == "not-an-enum":
+                    self.assertNotIn("haos_pairing_state", snapshot)
+                else:
+                    self.assertEqual(snapshot["haos_pairing_state"], pairing)
 
         rev = store.revision
         with post(route, {"publisher_id":selected}) as response:
