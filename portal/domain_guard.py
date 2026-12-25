@@ -49,9 +49,11 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
 
         if type(inbox) is SharedCardIntake:
             context = inbox._shared_context.get()
-            require(connection is not None and commit_id is not None
-                    and type(source) is SharedCardSource and context is not None and context[0] is source
-                    and inbox._incoming_offer.get() is None)
+            action = inbox._normal_card_action.get()
+            require(connection is not None and type(source) is SharedCardSource
+                    and context is not None and context[0] is source and inbox._incoming_offer.get() is None
+                    and ((commit_id is None and action in ("available","mine"))
+                         or (commit_id is not None and action in (None,"claim"))))
         else:
             from .haos_targeted_intake import _CongregationIntake
 

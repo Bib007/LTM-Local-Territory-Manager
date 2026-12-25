@@ -1,8 +1,9 @@
 """Supply one acknowledged card to a waiting normal Portal browser read."""
 from time import monotonic
+import json
 
 from assignment_sync import _capture_snapshot
-from desktop_outbox import _targeted_journal_offer, canonical, delivery_high, require
+from desktop_outbox import _targeted_journal_offer, canonical, delivery_high, require, shared_group_offer
 from portal.card_delivery import MAX_SYNC
 from portal.haos_card_delivery_transport import _frame
 from portal.haos_card_startup import _BROWSER_READ, _EMPTY_BROWSER_OFFER
@@ -38,8 +39,12 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
                 authorize()
                 return True
             require(current["stream_sequence"] == high == 4)
-            offer = _targeted_journal_offer(outbox.db,current,2)
-        evidence = _capture_snapshot(store,peers,link,credential_id,targeted=offer,
+            row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
+            require(row is not None)
+            shared = json.loads(row[0]).get("kind") == "haos-beta-shared-reservation-1"
+            offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
+        evidence = _capture_snapshot(store,peers,link,credential_id,
+                                     shared_group=offer if shared else None,targeted=None if shared else offer,
                                      owned_card_profile=True,terminal_return=True)
         require(evidence["state"] == current)
         authorize()
@@ -47,7 +52,7 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
         _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
         compare()
         result = _read(link,1,deadline)
-        require(result in (b"1",b"2"))
+        require(result in ((b"1",) if shared else (b"1",b"2")))
         authorize()
     return "return_ready" if result == b"2" else True
 

@@ -237,7 +237,13 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         link.sendall(b"1")
                         return
                     snapshot = _frame(link,b"O",MAX_SYNC,deadline)
-                    reader = open_reviewed_browser_read(snapshot,offer,connection=link,witness_key=key,
+                    import json
+                    from .haos_shared_browser_read import open_shared_browser_read
+
+                    kind = json.loads(offer).get("kind")
+                    opener = (open_shared_browser_read if kind == "haos-beta-shared-group-offer-1"
+                              else open_reviewed_browser_read)
+                    reader = opener(snapshot,offer,connection=link,witness_key=key,
                         read_live_scope=scope,deadline=deadline,**inputs)
                     serve(reader)
                     authorize()

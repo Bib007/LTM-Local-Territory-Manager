@@ -52,6 +52,56 @@ class SharedCardIntake(_CongregationIntake):
         finally:
             self._shared_context.reset(token)
 
+    def bind_shared_history(self, source, *, connection, read_live_scope, deadline):
+        require(type(source) is SharedCardSource and source._registry is self.registry
+                and source.binding == self.binding and source.credential_id == self.credential_id
+                and callable(read_live_scope) and not hasattr(source,"_reviewed_live_access"))
+        from .card_assignments import _pack
+
+        initial = read_live_scope()
+        event = source.snapshot["events"][0]
+        authority = event["payload"]
+
+        def check_live(account):
+            require(read_live_scope() == initial and monotonic() < deadline and account == authority
+                    and (account["account_id"],account["publisher_id"],account["group_id"])
+                        == (initial.account_id,initial.publisher_id,initial.group_id))
+            source.group.match_live_group(initial,card_pair=self.binding)
+            source.check()
+
+        with self._shared_marker.desktop_offer(source.snapshot["state"]):
+            source.audience_under_witness(self._shared_marker)
+            require(self._verify_committed_account_evidence(_pack(event),stream_id=self.desktop_stream,
+                watermark=4,delivery_commit=source.snapshot["directory_delivery_commit"],connection=connection,
+                check_current=check_live))
+            check_live(authority)
+        source._reviewed_live_access = check_live
+
+    def _domain_account_freshness(self, db, source, operation):
+        context = self._shared_context.get()
+        require(type(source) is SharedCardSource and context is not None and context[0] is source
+                and self._normal_card_action.get() == operation
+                and operation in ("available","mine","claim") and hasattr(source,"_reviewed_live_access"))
+        return source.current_account_freshness
+
+    def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
+        require(operation in ("available","mine","claim") and type(source) is SharedCardSource
+                and self._shared_context.get() is None and hasattr(source,"_reviewed_live_access")
+                and callable(recheck))
+
+        def check():
+            source.audience_under_witness(self._shared_marker)
+            source._reviewed_live_access(source.snapshot["events"][0]["payload"])
+            return min(recheck(),source.check())
+
+        token = self._shared_context.set((source,check))
+        try:
+            with self._shared_marker.desktop_offer(source.snapshot["state"]):
+                return super().publisher_card_action(operation,connection=connection,source=source,
+                    session=session,evidence=evidence,recheck=check)
+        finally:
+            self._shared_context.reset(token)
+
     def _proof(self, source, window):
         locked, check = self._shared_context.get()
         require(source is locked)

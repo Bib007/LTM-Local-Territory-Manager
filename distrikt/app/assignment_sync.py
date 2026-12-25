@@ -68,7 +68,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                       owned_card_profile=False, pending_owned_card=False, terminal_return=False):
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
     require(shared_group is None or (type(shared_group) is bytes and targeted is None
-            and owned_card_profile and pending_owned_card and not terminal_return))
+            and owned_card_profile and pending_owned_card != terminal_return))
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     binding = peer_store.authorize_transport(connection, credential_id)
@@ -86,7 +86,15 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
 
             card_pair = Binding(*(getattr(binding,k) for k in Binding.__dataclass_fields__)).checked()
             group_scope,batch = decode_shared_group_offer(shared_group,card_pair=card_pair)
-            require(outbox.pending_shared_group_batch(card_pair) == (encode_shared_reservation(group_scope),batch))
+            if pending_owned_card:
+                require(outbox.pending_shared_group_batch(card_pair) ==
+                        (encode_shared_reservation(group_scope),batch))
+            else:
+                require(delivery_high(outbox.db) == current["stream_sequence"] == 4)
+                saved,scope_digest = delivery_batch(outbox.db,current,2,4,None,shared=shared_group)
+                require(saved == batch and outbox.db.execute("""SELECT 1 FROM main.d21_delivery
+                    WHERE first_sequence=2 AND last_sequence=4 AND batch_sha256=?""",
+                    (scope_digest,)).fetchone() is not None)
             require_shared_range(outbox.db,1,1)
         elif targeted is None:
             require_shared_range(outbox.db, 1, current["stream_sequence"])
@@ -129,7 +137,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                     saved = json.loads(raw)
                     require(seq in (1,2) and saved["event_type"] == ("digital.claim","digital.return")[seq-1]
                             and (saved["payload"]["card_id"],saved["payload"]["generation"])
-                                == (recipient.card_id,recipient.generation))
+                                == ((group_scope or recipient).card_id,(group_scope or recipient).generation))
                 # This exchange proves only the outbound prefix. Never send
                 # imported Portal loan or completion records back to Portal.
                 inbound = []
