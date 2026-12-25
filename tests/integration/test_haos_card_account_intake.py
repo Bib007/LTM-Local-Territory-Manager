@@ -76,6 +76,35 @@ class EmptyCardReadSenderTests(unittest.TestCase):
             self.assertEqual(frame.call_count,1)
 
 
+class SharedReadProgressTests(unittest.TestCase):
+    def test_skip_only_already_adopted_retain_read_hints(self):
+        from socket import socketpair
+        from haos_reviewed_browser_peer import _shared_progress_hint
+        from portal.haos_card_delivery_transport import _frame
+
+        account = str(uuid4())
+        raw = account.encode("ascii")
+        ready = ("shared_return_ready",account)
+        cases = [(b"3",raw,2,ready),
+                 (b"4",raw+bytes([2]),1,ready),
+                 (b"4",raw+bytes([2]),2,True),
+                 (b"4",raw+bytes([3]),2,ready),
+                 (b"4",raw+bytes([3]),3,True),
+                 (b"4",raw+bytes([1]),3,OutboxQuarantined),
+                 (b"4",raw,3,OutboxQuarantined)]
+        for result,body,adopted,expected in cases:
+            with self.subTest(result=result,adopted=adopted,expected=expected):
+                left,right = socketpair()
+                with closing(left), closing(right):
+                    deadline=monotonic()+2
+                    _frame(left,b"U",37,deadline,body)
+                    if expected is OutboxQuarantined:
+                        with self.assertRaises(OutboxQuarantined):
+                            _shared_progress_hint(right,result,deadline,adopted=adopted)
+                    else:
+                        self.assertEqual(_shared_progress_hint(right,result,deadline,adopted=adopted),expected)
+
+
 @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD") == "1", "requires independent workerd witness")
 class CardAccountIntakeTests(unittest.TestCase):
     def _check_empty_browser_baseline(self, marker, registry, binding, credential, tls, link, portal_root):

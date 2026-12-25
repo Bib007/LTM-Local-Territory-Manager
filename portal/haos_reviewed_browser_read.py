@@ -23,6 +23,7 @@ class _ReviewedBrowserRead:
         self._inbox,self._source,self._target,self._connection = inbox,source,target,connection
         self._read_scope,self._deadline,self._initial,self._front = read_scope,deadline,initial,front
         self._return_ready = False
+        self._retained_cycle_hint = None
 
     def _publication_check(self):
         require(monotonic() < self._deadline and self._read_scope() == self._initial)
@@ -128,6 +129,7 @@ class _ReviewedBrowserRead:
                 # a normal reload reoffers its receipt to Desktop.
                 if any(r["cycle_revision"] > 1 for r in rows):
                     self._return_ready = True
+                    self._retained_cycle_hint = rows[0]["cycle_revision"]
             if requested is None:
                 return {key:rows}
             require(len(rows) == 1 and all(rows[0].get(k)==v for k,v in requested.items()))

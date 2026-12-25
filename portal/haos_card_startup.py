@@ -256,8 +256,18 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     # the receipt; Desktop independently fetches that proof.
                     if shared and reader._return_ready:
                         from .access_policy import uuid
-                        link.sendall(b"3")
-                        _frame(link,b"U",36,deadline,uuid(return_actor).encode("ascii"))
+                        account = uuid(return_actor).encode("ascii")
+                        cycle = reader._retained_cycle_hint
+                        if cycle is None:
+                            link.sendall(b"3")
+                            _frame(link,b"U",36,deadline,account)
+                        else:
+                            from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+                            require(type(cycle) is int and 1 < cycle < NORMAL_CARD_HISTORY_LIMIT)
+                            # A read only reoffers an existing retained cycle.
+                            # Desktop still decides locally if it needs a poll.
+                            link.sendall(b"4")
+                            _frame(link,b"U",37,deadline,account+bytes([cycle]))
                     else:
                         link.sendall(b"2" if reader._return_ready else b"1")
                 return

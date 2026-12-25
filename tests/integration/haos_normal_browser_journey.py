@@ -493,11 +493,25 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             }
             print(f"Shared retained Mine outcome: {known.get(state,'unclassified')}.",flush=True)
             raise
-        phase = "return-after-restart"
+        phase = "return-after-restart-button"
         second.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
-        second.get_by_label("Mark as completed", exact=True).uncheck()
-        second.get_by_role("button", name="Confirm return", exact=True).click()
-        second.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
+        phase = "return-after-restart-review-control"
+        review = second.get_by_label("Mark as completed", exact=True)
+        review.wait_for(state="visible")
+        if review.is_checked():
+            review.uncheck()
+        phase = "return-after-restart-confirm"
+        confirm_return = second.get_by_role("button", name="Confirm return", exact=True)
+        confirm_return.wait_for(state="visible")
+        def protected_request(req):
+            return req.method == "POST" and req.url == BETA_ORIGIN + "/v1/content"
+        phase = "return-after-restart-request"
+        with second.expect_request(protected_request):
+            confirm_return.click()
+        phase = "return-after-restart-portal-receipt"
+        result.wait_for()
+        if result.inner_text() != "The return is saved in Portal. Desktop sync happens separately.":
+            raise ValueError("Portal did not verify the final return")
         phase = "desktop-confirmed-shared-return"
         receipt()
         return {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True}

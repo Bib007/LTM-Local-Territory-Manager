@@ -4,10 +4,26 @@ import json
 
 from assignment_sync import _capture_snapshot
 from desktop_outbox import _targeted_journal_offer, canonical, delivery_high, require, shared_group_offer
-from portal.card_delivery import MAX_SYNC
+from portal.card_delivery import MAX_SYNC, NORMAL_CARD_HISTORY_LIMIT
 from portal.haos_card_delivery_transport import _frame
 from portal.haos_card_startup import _BROWSER_READ, _EMPTY_BROWSER_OFFER
 from portal.haos_peer_transport import _read
+
+
+def _shared_progress_hint(link, result, deadline, *, adopted):
+    from desktop_outbox import checked_uuid
+
+    require(result in (b"3",b"4") and type(adopted) is int and 0 <= adopted <= NORMAL_CARD_HISTORY_LIMIT)
+    size = 37 if result == b"4" else 36
+    raw = _frame(link,b"U",size,deadline)
+    require(len(raw)==size)
+    account = checked_uuid(raw[:36].decode("ascii"))
+    if result == b"4":
+        cycle = raw[-1]
+        require(1 < cycle < NORMAL_CARD_HISTORY_LIMIT)
+        if adopted >= cycle:
+            return True
+    return ("shared_return_ready",account)
 
 
 def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
@@ -43,6 +59,8 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
             require(row is not None)
             shared = json.loads(row[0]).get("kind") == "haos-beta-shared-reservation-1"
             require(shared or high == 4)
+            from distrikt.app.desktop_inbox import high as adopted_high
+            adopted = adopted_high(outbox.db) if shared else 0
             offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
         evidence = _capture_snapshot(store,peers,link,credential_id,
                                      shared_group=offer if shared else None,targeted=None if shared else offer,
@@ -53,13 +71,14 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
         _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
         compare()
         result = _read(link,1,deadline)
-        require(result in ((b"1",b"3") if shared else (b"1",b"2")))
-        if result == b"3":
-            from desktop_outbox import checked_uuid
-
-            account = checked_uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+        require(result in ((b"1",b"3",b"4") if shared else (b"1",b"2")))
+        if result in (b"3",b"4"):
+            # The terminal snapshot above verified a contiguous one-card
+            # prefix: claim=1, then one event per completed cycle. A normal
+            # read need not enqueue a duplicate poll after successful adoption.
+            progress = _shared_progress_hint(link,result,deadline,adopted=adopted)
             authorize()
-            return ("shared_return_ready",account)
+            return progress
         authorize()
     return "return_ready" if result == b"2" else True
 
