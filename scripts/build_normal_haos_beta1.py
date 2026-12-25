@@ -92,7 +92,12 @@ def inputs(role, revision, bundle):
             require(all(marker not in data for marker in (b"paired-existing-fictional-profile",
                     b"fresh-fictional-profile", b"supervisor-loopback-only", b"ci-owned-login",
                     b"/opt/distrikt/upgrade_entry.py")), f"{role}: rehearsal launcher is not a normal input")
+        if role == "desktop" and destination == f"{folder}/normal_private_beta.py":
+            pinned = re.findall(rb'^NORMAL_DESKTOP_VERSION = "([^"]+)"$', data, flags=re.MULTILINE)
+            require(pinned == [PACKAGES[role][3].encode("ascii")], "Desktop launcher version differs from its manifest")
         if destination == f"{folder}/Dockerfile":
+            pinned = re.findall(rb'io\.hass\.version="([^"]+)"', data)
+            require(pinned == [PACKAGES[role][3].encode("ascii")], f"{role}: image label version differs from its manifest")
             require(b"org.opencontainers.image.revision" not in data, "Do not ship a stale image source revision")
             data = data.rstrip() + b'\nLABEL org.opencontainers.image.revision="' + revision.encode("ascii") + b'"\n'
         yield destination, data, mode

@@ -143,14 +143,16 @@ OPERATOR_PROOF = "operator-import.json"
 def _matches_operator_proof(stored, record):
     if stored == record:
         return True
-    # Keep the exact published Beta 2 import proof intact for rollback.
+    # Keep exact published import proofs intact for supported upgrades and rollback.
     prior = {
         "2.0.0-beta.2":"a2d13c65480c42ecc220d3c914b15f08165ea8ed",
         "2.0.0-beta.3":"d6232e852ae3013f15bac11c6255edbbc6dc981d",
+        "2.0.0-beta.4":"5c3568664b0e42702cfe2740499088c17b1b95d7",
     }
     allowed = {
         "2.0.0-beta.3":("2.0.0-beta.2",),
         "2.0.0-beta.4":("2.0.0-beta.2","2.0.0-beta.3"),
+        "2.0.0-beta.5":("2.0.0-beta.4",),
     }.get(record["target"], ())
     return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
 

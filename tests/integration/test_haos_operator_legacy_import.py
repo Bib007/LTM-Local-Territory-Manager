@@ -30,6 +30,12 @@ class OperatorProofTest(unittest.TestCase):
         self.assertTrue(_matches_operator_proof(b3, b4))
         self.assertFalse(_matches_operator_proof(dict(b3,portable_sha256="b"*64), b4))
         self.assertFalse(_matches_operator_proof(live, dict(wanted, target="2.0.0-beta.5")))
+        b5 = dict(wanted, target="2.0.0-beta.5")
+        published_b4 = dict(b4, revision="5c3568664b0e42702cfe2740499088c17b1b95d7")
+        self.assertTrue(_matches_operator_proof(published_b4, b5))
+        self.assertFalse(_matches_operator_proof(dict(published_b4, revision="e"*40), b5))
+        self.assertFalse(_matches_operator_proof(dict(published_b4, portable_sha256="b"*64), b5))
+        self.assertFalse(_matches_operator_proof(b5, published_b4))
 
 
 @unittest.skipUnless(os.geteuid() == 0, "root only in isolated fake HAOS workspace")

@@ -572,7 +572,7 @@ fi
 if [[ -n $normal ]]; then
   desktop_stage="$temp/normal-desktop/distrikt"
   [[ -f "$desktop_stage/normal_private_beta.py" && ! -e "$desktop_stage/paired-existing-fictional-profile" ]]
-  [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+  [[ $(cat "$desktop_stage/source-commit.txt") == "$first_revision" ]]
 elif [[ $fresh_profile == --existing-desktop ]]; then
   desktop_root="$temp/desktop-candidate"
   desktop_stage="$(
