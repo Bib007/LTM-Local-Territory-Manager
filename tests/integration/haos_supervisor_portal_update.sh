@@ -10,10 +10,10 @@ bundle=$2
 fresh_profile=${3:-}
 targeted_profile=
 normal=
-normal_desktop_version=2.0.0-beta.2
-normal_portal_version=0.1.7
 if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey ]]; then
   normal=1
+  normal_desktop_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["desktop"][3])')
+  normal_portal_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["portal"][3])')
   source tests/integration/haos_normal_witness.sh
 fi
 if [[ $fresh_profile == --paired-targeted ]]; then

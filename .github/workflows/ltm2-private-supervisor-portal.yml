@@ -69,6 +69,9 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
           git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          # The normal builder compares repository identity with these exact
+          # predecessor trees; they are not in a shallow PR-head checkout.
+          git fetch --no-tags --depth=1 origin 356e1562ac6d6f42236d19b4a0eb80d26a5e2590 66f3a22101b0360886640bda275f8b873a513076
           npm --prefix portal install --ignore-scripts --no-audit --no-fund
           bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
