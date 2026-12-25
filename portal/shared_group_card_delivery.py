@@ -49,16 +49,24 @@ class SharedGroupCardDelivery(ProtectedCardDelivery):
         audience = self._checked_audience(data)
         proofs = super()._grant(data, old, evidence)
         require(self._checked_audience(data) == audience)
+        self._db.execute("INSERT INTO c64_shared_groups VALUES (?,?,?)",
+                         (audience.card_id,audience.generation,audience.group_id))
         return (*proofs, audience.freshness)
+
+    def committed_audience(self, audience):
+        require_domain(self._db)
+        return self._db.execute("SELECT group_id FROM c64_shared_groups WHERE card_id=? AND generation=?",
+                                (audience.card_id,audience.generation)).fetchone() == (audience.group_id,)
 
     def _claim_readiness(self, policy, session, actor, proof, data, loan, date):
         audience = self._checked_audience(data)
-        require(actor.role == "publisher" and actor.group_id == audience.group_id)
+        require(actor.role == "publisher" and actor.group_id == audience.group_id
+                and self.committed_audience(audience))
         material = super()._claim_readiness(policy, session, actor, proof, data, loan, date)
 
         def guard(claimed):
             proofs = material(claimed)
-            require(self._checked_audience(data) == audience)
+            require(self._checked_audience(data) == audience and self.committed_audience(audience))
             return (*proofs, audience.freshness)
 
         guard(False)

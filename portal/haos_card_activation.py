@@ -49,7 +49,11 @@ def _pointer(state):
 
 def _uninitialized_portal(db, binding, *, paired):
     if paired:
-        _validate(db, _scripts(V2), SCHEMA_VERSION)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        # An existing sealed v26 slot retains its original schema and guard.
+        # Only a fresh v27 slot admits the new group receipt path.
+        require(version in (26, SCHEMA_VERSION))
+        _validate(db, _scripts(V2), version)
     else:
         _validate_unpaired_v2(db)
     require(db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()

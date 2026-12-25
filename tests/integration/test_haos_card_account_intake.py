@@ -331,6 +331,26 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertEqual(checked_group.audience_under_witness(current_marker).group_id, group)
                             with self.assertRaises(AccessDenied):
                                 checked_group.audience_under_witness(current_marker)
+                            from distrikt.app.haos_shared_group_sender import shared_group_request
+                            from portal.haos_shared_card_intake import SharedCardIntake
+
+                            def shared_intake():
+                                return SharedCardIntake(registry=normal,binding=binding,credential_id=cred,
+                                    slot=slot,tls=tls,witness_key=key,marker=current_marker)
+                            group_request = shared_group_request(checked_group.batch,ps)
+                            group_args = dict(connection=server,source=checked_group,
+                                              read_live_scope=lambda:scope,deadline=monotonic()+5)
+                            response,receipt = shared_intake().receive_shared_group(group_request,offer,**group_args)
+                            self.assertEqual(receipt["proof"]["ack"]["contiguous_sequence"],4)
+                            self.assertEqual(receipt["proof"]["shared_offer_sha256"],sha256(offer).hexdigest())
+                            self.assertNotIn("targeted_offer_sha256",receipt["proof"])
+                            self.assertEqual(shared_intake().receive_shared_group(group_request,offer,**group_args),
+                                             (response,receipt))
+                            with closing(sqlite3.connect(target)) as db:
+                                self.assertEqual(db.execute("SELECT group_id FROM c64_shared_groups").fetchall(),
+                                                 [(group,)])
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0],1)
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservation_recipients").fetchone()[0],0)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
                                          ("reserved",))
                         with self.assertRaisesRegex(ValueError,"spærret for papir"):

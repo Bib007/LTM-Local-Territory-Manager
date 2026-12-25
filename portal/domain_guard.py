@@ -44,24 +44,33 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
     from .assignment_inbox import SyntheticInbox, _mark, _read_guard
     from .storage import _slot_owned
     if type(inbox) is not SyntheticInbox:
-        from .haos_targeted_intake import _CongregationIntake
+        from .haos_shared_card_intake import SharedCardIntake
+        from .haos_shared_card_source import SharedCardSource
 
-        # The normal app may use this transaction only for its private,
-        # recipient-bound operations or the exact terminal return poll.
-        # No general local domain or offline path.
-        require(type(inbox) is _CongregationIntake and connection is not None
-                and (inbox._incoming_offer.get() is not None
-                     or inbox._normal_card_action.get() in ("available", "mine", "claim", "detail", "s12", "return")
-                     # Only closed normal congregation actions may enter.
-                     # The dedicated trusted adapter pins the source after
-                     # verifying the live V1 request and signed V2 pair.
-                     or ((view := inbox._normal_congregation_view.get()) is not None
-                         and view[1] is source
-                         and ((commit_id is None and view[0] in (
-                             "group_mine", "congregation_statistics", "publisher_proposal_read"))
-                              or (commit_id is not None and view[0] == "publisher_proposal_write")))
-                     or (commit_id is not None and (inbox._return_check.get() is not None
-                         or inbox._first_account.get() is not None))))
+        if type(inbox) is SharedCardIntake:
+            context = inbox._shared_context.get()
+            require(connection is not None and commit_id is not None
+                    and type(source) is SharedCardSource and context is not None and context[0] is source
+                    and inbox._incoming_offer.get() is None)
+        else:
+            from .haos_targeted_intake import _CongregationIntake
+
+            # The normal app may use this transaction only for its private,
+            # recipient-bound operations or the exact terminal return poll.
+            # No general local domain or offline path.
+            require(type(inbox) is _CongregationIntake and connection is not None
+                    and (inbox._incoming_offer.get() is not None
+                         or inbox._normal_card_action.get() in ("available", "mine", "claim", "detail", "s12", "return")
+                         # Only closed normal congregation actions may enter.
+                         # The dedicated trusted adapter pins the source after
+                         # verifying the live V1 request and signed V2 pair.
+                         or ((view := inbox._normal_congregation_view.get()) is not None
+                             and view[1] is source
+                             and ((commit_id is None and view[0] in (
+                                 "group_mine", "congregation_statistics", "publisher_proposal_read"))
+                                  or (commit_id is not None and view[0] == "publisher_proposal_write")))
+                         or (commit_id is not None and (inbox._return_check.get() is not None
+                             or inbox._first_account.get() is not None))))
     main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
     guard,pending = inbox.guard,inbox.pending
     require(db.in_transaction and getattr(_local,"scope",None) is None

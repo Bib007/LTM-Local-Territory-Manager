@@ -920,6 +920,16 @@ class SyntheticInbox(TargetedInboxMixin):
         require(callable(self._trusted_recipient) and type(offer) is bytes)
         return self._committed_receipt(request_raw,response_raw,connection=connection,offer=offer)
 
+    def _receipt_scope(self, db, offer, batch):
+        target,expected = decode_targeted_offer(offer)
+        require(expected == batch and
+                (target.desktop_id,target.installation_id,target.epoch_id) == self.binding.identity()[:3])
+        recipient = db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
+            FROM c64_reservation_recipients WHERE card_id=? AND generation=?""",
+            (target.card_id,target.generation)).fetchone()
+        require(recipient == (target.account_id,target.publisher_id,target.group_id,target.authorization_revision))
+        return "targeted_offer_sha256"
+
     def _committed_receipt(self, request_raw, response_raw, *, connection, offer=None):
         require(type(request_raw) is bytes and type(response_raw) is bytes)
         with _slot_lock(self.path.parent):
@@ -945,16 +955,7 @@ class SyntheticInbox(TargetedInboxMixin):
                     if self._trusted_recipient is not None and any(
                             event["event_type"] == "reservation.grant" for event in batch["events"]):
                         require(offer is not None)
-                    if offer is not None:
-                        target,expected = decode_targeted_offer(offer)
-                        require(expected == batch and
-                                (target.desktop_id,target.installation_id,target.epoch_id)
-                                == self.binding.identity()[:3])
-                        recipient = db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
-                            FROM c64_reservation_recipients WHERE card_id=? AND generation=?""",
-                            (target.card_id,target.generation)).fetchone()
-                        require(recipient == (target.account_id,target.publisher_id,target.group_id,
-                                              target.authorization_revision))
+                    scope_field = self._receipt_scope(db,offer,batch) if offer is not None else None
                     prior = db.execute("SELECT batch_sha256,commit_id,ack FROM d21_batches WHERE first_sequence=? AND last_sequence=?",
                         (batch["from_sequence"],batch["to_sequence"])).fetchone()
                     require(prior == (_digest(batch),ack["commit_id"],_pack(ack)))
@@ -969,8 +970,8 @@ class SyntheticInbox(TargetedInboxMixin):
                         credential_id=self.credential_id,desktop_pin=self.binding.desktop_pin,portal_pin=self.binding.portal_pin,
                         request_sha256=_digest(request),response_sha256=_digest(response),
                         batch_sha256=_digest(batch),ack=ack,guard_db_sha256=mark["db_sha256"],guard_revision=state["revision"])
-                    if offer is not None:
-                        witness["targeted_offer_sha256"] = hashlib.sha256(offer).hexdigest()
+                    if scope_field is not None:
+                        witness[scope_field] = hashlib.sha256(offer).hexdigest()
                     return {"proof":witness,"signature":hmac.digest(self._witness_key,_pack(witness),"sha256").hex()}
                 finally:
                     db.rollback()
