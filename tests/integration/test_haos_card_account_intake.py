@@ -396,6 +396,59 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertEqual(json.loads(raw)["payload"]["account_id"],approved.account_id)
                                 self.assertEqual(json.loads(raw)["payload"]["group_id"],group)
                                 self.assertEqual(delivery_high(store.db),4)
+                                from distrikt.app.assignment_sync import _accept_committed_ack
+                                from distrikt.app.haos_shared_member_sender import prepare_shared_member_transfer
+                                from portal.haos_shared_member_intake import accept_shared_member
+
+                                attempt2,offer2,wire2,request2 = prepare_shared_member_transfer(store,peers=desktop,
+                                    connection=client,credential_id=cred,witness_key=key)
+                                second_scope = replace(scope,account_id=approved.account_id,publisher_id=approved.publisher_id)
+
+                                def compare_for_member():
+                                    dl = monotonic()+5
+                                    running = pool.submit(negotiate_congregation_card_marker,"desktop",client,
+                                        authorize=authorize,deadline=dl,local_journal=store._desktop_outbox.verify)
+                                    pm,_ = _negotiate_portal_card_journal(server,registry=normal,binding=binding,
+                                        credential_id=cred,tls=tls,deadline=dl)
+                                    dm = running.result(timeout=5)
+                                    return pm,dm
+
+                                pm,_ = compare_for_member()
+                                delivery = dict(marker=pm,registry=normal,binding=binding,credential_id=cred,
+                                    tls=tls,connection=server,witness_key=key,deadline=monotonic()+5)
+                                with self.assertRaises(AccessDenied):
+                                    accept_shared_member(request2,offer2,wire2,scope=SimpleNamespace(current=lambda:scope),
+                                                         **delivery)
+                                from portal.haos_card_delivery_transport import _receive_shared_member_frames
+
+                                @contextmanager
+                                def pin_second(target):
+                                    self.assertEqual((target.account_id,target.publisher_id,target.group_id),
+                                                     (second_scope.account_id,second_scope.publisher_id,scope.group_id))
+                                    yield SimpleNamespace(current=lambda:second_scope,before_receipt=authorize)
+
+                                end2 = monotonic()+5
+
+                                def compare_second():
+                                    return negotiate_congregation_card_marker("desktop",client,authorize=authorize,
+                                        deadline=end2,local_journal=store._desktop_outbox.verify)
+
+                                waiting = pool.submit(
+                                    send_shared_group_reservation_frames,client,offer=offer2,snapshot=wire2,request=request2,
+                                    authorize=authorize,compare_versions=compare_second,deadline=end2)
+                                _receive_shared_member_frames(server,registry=normal,binding=binding,credential_id=cred,
+                                    tls=tls,witness_key=key,deadline=end2,pin_scope=pin_second)
+                                accepted2,receipt2,dm = waiting.result(timeout=5)
+                                self.assertEqual(receipt2["proof"]["ack"]["contiguous_sequence"],5)
+                                self.assertEqual(delivery_high(store.db),4)
+                                store._desktop_outbox._fixture_marker = dm.participant("desktop")
+                                self.assertEqual(_accept_committed_ack(attempt2,accepted2,receipt2,recheck=authorize),
+                                                 receipt2["proof"]["ack"])
+                                self.assertEqual(delivery_high(store.db),5)
+                                with closing(sqlite3.connect(target)) as db:
+                                    self.assertCountEqual(db.execute("SELECT account_id,enabled FROM accounts").fetchall(),
+                                                          [(scope.account_id,1),(second_scope.account_id,1)])
+                                    self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0],1)
                             else:
                                 from distrikt.app.assignment_sync import _capture_snapshot
                                 from portal.access_policy import Session
@@ -476,6 +529,6 @@ class CardAccountIntakeTests(unittest.TestCase):
                             journal_batch(reopened.db,current,2,4)
                         with self.assertRaises((ValueError, AccessDenied, OutboxQuarantined)):
                             targeted_offer(reopened.db,current,2)
-                    self.assertEqual(delivery_high(reopened.db),4 if shared else 1)
+                    self.assertEqual(delivery_high(reopened.db),5 if extra_member else 4 if shared else 1)
                     self.assertEqual(reopened.db.execute("SELECT commit_id FROM d21_delivery WHERE first_sequence=1").fetchone()[0],
                                      committed)

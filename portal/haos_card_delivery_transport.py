@@ -294,3 +294,48 @@ def receive_shared_group_reservation_frames(link, *, runtime, registry, binding,
     return _receive_shared_group_reservation_frames(link,registry=registry,binding=binding,
         credential_id=credential_id,tls=tls,witness_key=witness_key,deadline=deadline,
         pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
+def _receive_shared_member_frames(link, *, registry, binding, credential_id, tls,
+                                  witness_key, deadline, pin_scope):
+    """Import a separately authorized member into an already paired card journal."""
+    from .haos_card_journal import _negotiate_portal_card_journal
+    from .haos_shared_member_intake import accept_shared_member, member_evidence
+
+    def authorize():
+        require(monotonic() < deadline and registry.transport_binding(link,
+            local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),
+            binding=binding) == credential_id)
+
+    require(callable(pin_scope))
+    authorize()
+    offer = _frame(link,b"G",MAX_SYNC,deadline)
+    wire = _frame(link,b"O",MAX_SYNC,deadline)
+    request = _frame(link,b"Q",MAX_SYNC,deadline)
+    _,_,_,target = member_evidence(offer,wire,binding=binding)
+    with pin_scope(target) as scope:
+        initial = scope.current()
+        _frame(link,b"A",1,deadline,b"1")
+        marker,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+            credential_id=credential_id,tls=tls,deadline=deadline)
+        response,receipt = accept_shared_member(request,offer,wire,marker=marker,scope=scope,
+            registry=registry,binding=binding,credential_id=credential_id,tls=tls,connection=link,
+            witness_key=witness_key,deadline=deadline)
+        _frame(link,b"E",MAX_SYNC,deadline,response)
+        after,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+            credential_id=credential_id,tls=tls,deadline=deadline)
+        require(after._pair["portal"]["revision"] == receipt["proof"]["guard_revision"])
+        scope.before_receipt()
+        require(scope.current() == initial)
+        authorize()
+        _frame(link,b"R",16384,deadline,_pack(receipt))
+
+def receive_shared_member_frames(link, *, runtime, registry, binding, credential_id, tls,
+                                  witness_key, deadline):
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_card_account_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_shared_member_frames(link,registry=registry,binding=binding,credential_id=credential_id,
+        tls=tls,witness_key=witness_key,deadline=deadline,
+        pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))

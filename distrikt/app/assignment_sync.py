@@ -65,8 +65,10 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
 
 
 def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None, shared_group=None,
-                      owned_card_profile=False, pending_owned_card=False, terminal_return=False):
+                      owned_card_profile=False, pending_owned_card=False, terminal_return=False, shared_member=False):
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
+    require(type(shared_member) is bool and (not shared_member or
+            (shared_group is not None and terminal_return and not pending_owned_card)))
     require(shared_group is None or (type(shared_group) is bytes and targeted is None
             and owned_card_profile and pending_owned_card != terminal_return))
     outbox = store._desktop_outbox
@@ -90,7 +92,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                 require(outbox.pending_shared_group_batch(card_pair) ==
                         (encode_shared_reservation(group_scope),batch))
             else:
-                require(delivery_high(outbox.db) == current["stream_sequence"] == 4)
+                require(delivery_high(outbox.db) == 4 and current["stream_sequence"] == (5 if shared_member else 4))
                 saved,scope_digest = delivery_batch(outbox.db,current,2,4,None,shared=shared_group)
                 require(saved == batch and outbox.db.execute("""SELECT 1 FROM main.d21_delivery
                     WHERE first_sequence=2 AND last_sequence=4 AND batch_sha256=?""",
@@ -144,7 +146,19 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
 
             event = events[0]
             body = event["payload"]
-            require(event["event_type"] == "authorization.snapshot" and directory_admin == [event["event_id"]]
+            admin = [event["event_id"]]
+            wanted_accounts = [(body["account_id"],body["publisher_id"])]
+            if shared_member:
+                extra = events[-1]
+                extra_body = extra["payload"]
+                require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == 5
+                        and extra_body["enabled"] is True and extra_body["role"] == "publisher"
+                        and extra_body["group_id"] == group_scope.group_id
+                        and extra_body["account_id"] != body["account_id"]
+                        and extra_body["publisher_id"] != body["publisher_id"])
+                admin.append(extra["event_id"])
+                wanted_accounts.append((extra_body["account_id"],extra_body["publisher_id"]))
+            require(event["event_type"] == "authorization.snapshot" and sorted(directory_admin) == sorted(admin)
                     and body["enabled"] is True and body["role"] == "publisher"
                     and not any((inbound,decisions,updates)))
             if group_scope is None:
@@ -153,8 +167,8 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             else:
                 require(body["group_id"] == group_scope.group_id)
             mappings = [tuple(row) for row in outbox.db.execute(
-                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 2")]
-            require(mappings == [(body["account_id"],body["publisher_id"])])
+                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 3")]
+            require(sorted(mappings) == sorted(wanted_accounts))
             prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
             commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
             require(prior is not None and (commit is None if pending_owned_card else commit is not None))
