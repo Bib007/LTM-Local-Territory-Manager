@@ -339,3 +339,74 @@ def receive_shared_member_frames(link, *, runtime, registry, binding, credential
     return _receive_shared_member_frames(link,registry=registry,binding=binding,credential_id=credential_id,
         tls=tls,witness_key=witness_key,deadline=deadline,
         pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
+def _receive_shared_group_return_frames(link, *, registry, binding, credential_id, tls,
+                                        witness_key, pin_scope, deadline):
+    from .access_policy import uuid
+    from .haos_card_journal import _negotiate_portal_card_journal
+    from .haos_card_provision import read_card_slot
+    from .haos_card_scope import CardAccountTarget
+    from .haos_shared_card_intake import SharedCardIntake
+    from .haos_shared_card_source import SharedCardSource
+    from .haos_shared_reservation import decode_shared_group_offer
+
+    def authorize():
+        require(monotonic() < deadline and registry.transport_binding(link,
+            local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),
+            binding=binding) == credential_id)
+
+    require(callable(pin_scope))
+    authorize()
+    account = uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+    offer = _frame(link,b"G",MAX_SYNC,deadline)
+    wire = _frame(link,b"O",MAX_SYNC,deadline)
+    request = _frame(link,b"Q",MAX_SYNC,deadline)
+    group,_ = decode_shared_group_offer(offer,card_pair=binding)
+    obj = json.loads(wire,object_pairs_hook=_unique)
+    require(type(obj) is dict and _pack(obj) == wire and type(obj.get("events")) is list
+            and len(obj["events"]) in (4,5))
+    members = [event["payload"] for event in obj["events"] if type(event) is dict
+               and event.get("event_type") == "authorization.snapshot" and type(event.get("payload")) is dict
+               and event["payload"].get("account_id") == account]
+    require(len(members) == 1 and members[0]["group_id"] == group.group_id)
+    # This hint selects a current approval to verify, never the existing
+    # loan's actor. The guarded terminal poll verifies that independently.
+    target = CardAccountTarget(*binding.identity()[:3],account,members[0]["publisher_id"],group.group_id).checked()
+    with pin_scope(target) as scope:
+        initial = scope.current()
+        slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
+        source = SharedCardSource.from_shared_offer(wire,offer,registry=registry,binding=binding,
+                credential_id=credential_id,slot=slot,scope=initial,acknowledged=True)
+        _frame(link,b"A",1,deadline,b"1")
+        marker,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+            credential_id=credential_id,tls=tls,deadline=deadline)
+        inbox = SharedCardIntake(registry=registry,binding=binding,credential_id=credential_id,
+                   slot=slot,tls=tls,witness_key=witness_key,marker=marker)
+        inbox.bind_shared_history(source,connection=link,read_live_scope=scope.current,deadline=deadline)
+
+        def recheck():
+            require(scope.current() == initial and monotonic() < deadline)
+            return source.check()
+
+        response,receipt = inbox.poll_shared_return(request,connection=link,source=source,
+                                                    scope=initial,recheck=recheck)
+        _frame(link,b"E",MAX_SYNC,deadline,response)
+        after,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+            credential_id=credential_id,tls=tls,deadline=deadline)
+        require(after._pair["portal"]["revision"] == receipt["proof"]["guard_revision"])
+        scope.before_receipt()
+        recheck()
+        authorize()
+        _frame(link,b"R",16384,deadline,_pack(receipt))
+
+
+def receive_shared_group_return_frames(link, *, runtime, registry, binding, credential_id, tls,
+                                       witness_key, deadline):
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_card_account_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_shared_group_return_frames(link,registry=registry,binding=binding,credential_id=credential_id,
+        tls=tls,witness_key=witness_key,deadline=deadline,
+        pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))

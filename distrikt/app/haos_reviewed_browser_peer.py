@@ -53,7 +53,13 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
         _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
         compare()
         result = _read(link,1,deadline)
-        require(result in ((b"1",) if shared else (b"1",b"2")))
+        require(result in ((b"1",b"3") if shared else (b"1",b"2")))
+        if result == b"3":
+            from desktop_outbox import checked_uuid
+
+            account = checked_uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+            authorize()
+            return ("shared_return_ready",account)
         authorize()
     return "return_ready" if result == b"2" else True
 

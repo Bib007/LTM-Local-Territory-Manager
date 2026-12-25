@@ -29,6 +29,7 @@ _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
 _SHARED_MEMBER = b"LTM-CARD-MEMBER---1"
+_SHARED_RETURN = b"LTM-CARD-GRETURN--1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
 _EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
@@ -242,21 +243,29 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     from .haos_shared_browser_read import open_shared_browser_read
 
                     kind = json.loads(offer).get("kind")
-                    opener = (open_shared_browser_read if kind == "haos-beta-shared-group-offer-1"
-                              else open_reviewed_browser_read)
+                    shared = kind == "haos-beta-shared-group-offer-1"
+                    opener = open_shared_browser_read if shared else open_reviewed_browser_read
+                    extras = {"allow_return":True} if shared else {}
                     reader = opener(snapshot,offer,connection=link,witness_key=key,
-                        read_live_scope=scope,deadline=deadline,**inputs)
+                        read_live_scope=scope,deadline=deadline,**inputs,**extras)
+                    return_actor = scope().account_id if shared else None
                     serve(reader)
                     authorize()
-                    # This only signals a terminal return may be fetched.
-                    # Desktop must still import the separately witnessed proof.
-                    link.sendall(b"2" if reader._return_ready else b"1")
+                    # A hint over the already matched private link is not
+                    # the receipt; Desktop independently fetches that proof.
+                    if shared and reader._return_ready:
+                        from .access_policy import uuid
+                        link.sendall(b"3")
+                        _frame(link,b"U",36,deadline,uuid(return_actor).encode("ascii"))
+                    else:
+                        link.sendall(b"2" if reader._return_ready else b"1")
                 return
-            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER):
+            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN):
                 from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
                                                             receive_reviewed_return_frames,
                                                             receive_shared_group_reservation_frames,
-                                                            receive_shared_member_frames)
+                                                            receive_shared_member_frames,
+                                                            receive_shared_group_return_frames)
                 from .haos_card_journal import _negotiate_portal_card_journal
 
                 phase = "version-marker"
@@ -273,7 +282,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
                                _REVIEWED_RETURN:receive_reviewed_return_frames,
                                _REVIEWED_GROUP:receive_shared_group_reservation_frames,
-                               _SHARED_MEMBER:receive_shared_member_frames}[request]
+                               _SHARED_MEMBER:receive_shared_member_frames,
+                               _SHARED_RETURN:receive_shared_group_return_frames}[request]
                     phase = "receive-and-recheck"
                     receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
                     authorize()

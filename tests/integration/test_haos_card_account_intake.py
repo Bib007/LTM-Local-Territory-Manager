@@ -525,31 +525,23 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertEqual(reader.browser_read(session,replace(browser,operation="cards.mine")).result,
                                                  {"assignments":[]})
                                 self.assertEqual(reader.browser_read(session,browser).result,{"cards":[]})
-                                body = {"receive_after":{"stream_id":ps,"sequence":0},"max_events":2}
-                                request_return = _pack(dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
-                                    security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,
-                                    endpoint="/v1/sync/exchange",occurred_at=history["events"][3]["occurred_at"],
-                                    request_id=str(uuid4()),operation_id=str(uuid4()),idempotency_key=str(uuid4()),
-                                    payload_sha256=sha256(_pack(body)).hexdigest(),body=body))
-                                from distrikt.app.desktop_inbox import _prepare_committed_portal_poll, adopt_portal_poll
+                                from distrikt.app.haos_shared_card_return import _exchange_shared_return
+                                from portal.haos_card_delivery_transport import _receive_shared_group_return_frames
 
-                                pending_return = _prepare_committed_portal_poll(store,desktop,client,cred,
-                                    request_return,witness_key=key,recheck=authorize)
-                                result,proof = reader._inbox.poll_shared_return(request_return,connection=server,
-                                    source=reader._source,scope=second_scope,recheck=reauthorize)
-                                returned_events = json.loads(result)["result"]["batch"]["events"]
-                                self.assertEqual([x["event_type"] for x in returned_events],["digital.claim","digital.return"])
-                                self.assertEqual(returned_events[-1]["payload"]["loan_id"],loan["loan_id"])
-                                self.assertEqual(proof["proof"]["batch_sha256"],
-                                    sha256(_pack(json.loads(result)["result"]["batch"])).hexdigest())
-                                end = monotonic()+5
-                                waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
-                                    authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
-                                _negotiate_portal_card_journal(server,registry=normal,binding=binding,
-                                    credential_id=cred,tls=tls,deadline=end)
-                                return_marker = waiting.result(timeout=5)
-                                store._desktop_outbox._fixture_marker = return_marker.participant("desktop")
-                                self.assertEqual(adopt_portal_poll(pending_return,result,proof)["contiguous_sequence"],2)
+                                stop = monotonic()+6
+
+                                def compare_return():
+                                    observed = negotiate_congregation_card_marker("desktop",client,authorize=authorize,
+                                        deadline=stop,local_journal=store._desktop_outbox.verify)
+                                    store._desktop_outbox._fixture_marker = observed.participant("desktop")
+                                    return observed
+
+                                terminal = pool.submit(_exchange_shared_return,store,peers=desktop,connection=client,
+                                    credential_id=cred,account_id=second_scope.account_id,authorize=authorize,
+                                    compare_versions=compare_return,witness_key=key,deadline=stop)
+                                _receive_shared_group_return_frames(server,registry=normal,binding=binding,
+                                    credential_id=cred,tls=tls,witness_key=key,pin_scope=pin_second,deadline=stop)
+                                self.assertEqual(terminal.result(timeout=6)["contiguous_sequence"],2)
                                 self.assertIsNone(store.active_loan(card))
                                 self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.d23_inbox").fetchone()[0],2)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),

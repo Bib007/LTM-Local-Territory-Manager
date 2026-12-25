@@ -559,15 +559,21 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 from time import monotonic
                 from haos_reviewed_browser_peer import supply_pending_card_read
                 from haos_reviewed_card_return import fetch_reviewed_card_return
+                from haos_shared_card_return import fetch_shared_group_return
 
                 def follow_card_read():
-                    if supply_pending_card_read(deadline=monotonic()+3) != "return_ready":
+                    result = supply_pending_card_read(deadline=monotonic()+3)
+                    shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
+                    if result != "return_ready" and not shared:
                         return
                     # Both operations use the same local card port. Continue
                     # in the single-flight card worker; the independent V1
                     # account worker stays free for the receipt rechecks.
                     try:
-                        fetch_reviewed_card_return(deadline=monotonic()+7)
+                        if shared:
+                            fetch_shared_group_return(result[1],deadline=monotonic()+7)
+                        else:
+                            fetch_reviewed_card_return(deadline=monotonic()+7)
                     except (OSError,ValueError,TypeError,RuntimeError) as error:
                         from traceback import extract_tb
 
