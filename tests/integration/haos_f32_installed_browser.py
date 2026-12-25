@@ -70,33 +70,65 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
     def reply_for(path):
         return desktop.expect_response(lambda r: r.url == ORIGIN + path and r.request.method == "POST")
 
+    def receipt(response, accepted):
+        """Return actual response; log only fixed result enums and HTTP categories."""
+        if response.status != 200:
+            category = response.status if response.status in (400, 401, 403, 409, 429, 500, 503) else "other"
+            print("F32 HTTP result: " + str(category) + ".", flush=True)
+            raise ValueError("F32 installed action refused")
+        try:
+            data = response.json()
+        except ValueError:
+            print("F32 result: invalid-json.", flush=True)
+            raise
+        allowed = {"preview_only", "recipient_reviewed", "mail_accepted", "mail_not_sent",
+                   "mail_rejected", "mail_unknown", "not_sent", "receipt_unknown", "enabled", "saved_locally"}
+        status = data.get("status") if type(data) is dict else None
+        code = status if type(status) is str and status in allowed else "unexpected"
+        print("F32 result: " + code + ".", flush=True)
+        if code != accepted:
+            raise ValueError("F32 installed action not confirmed")
+        return data
+
     def invite(recipient, reset=False):
+        nonlocal steps
+        prefix = "desktop-reset-" if reset else "desktop-original-"
         form = desktop.locator("#portalPublisherPreviewForm")
+        steps = phase(prefix + "publisher-preview")
         form.locator("#portalPublisher").select_option(publisher)
-        form.locator("button[type=submit]").first.click()
+        with reply_for("/api/portal/publisher-preview") as preview:
+            form.locator("button[type=submit]").first.click()
+        if receipt(preview.value, "preview_only").get("publisher_id") != publisher:
+            raise ValueError("F32 preview did not select the exact publisher")
         if reset:
+            steps = phase(prefix + "authorization-preview")
             with reply_for("/api/portal/publisher-preview") as reply:
                 form.locator("[data-publisher-reset]").click()
-            if reply.value.status != 200 or reply.value.json().get("reset") is not True:
+            if receipt(reply.value, "preview_only").get("reset") is not True:
                 raise ValueError("F32 installed Desktop did not authorize reset")
+        steps = phase(prefix + "review-address")
         form.locator("#portalInviteAddress").fill(recipient)
         send = form.locator("[data-send-invite-mail]")
         with reply_for("/api/portal/publisher-confirm") as review:
             send.click()
-        if review.value.status != 200 or review.value.json().get("recipient") != recipient:
+        if receipt(review.value, "recipient_reviewed").get("recipient") != recipient:
             raise ValueError("F32 installed Desktop did not review the fictional address")
+        # The HTTP response can arrive before the stock form finishes applying
+        # the reviewed address and rotating its one-use confirmation permit.
+        form.locator("#portalInviteAddress[readonly]").wait_for()
+        steps = phase(prefix + "submit-once")
         desktop.once("dialog", lambda dialog: dialog.accept())
         with reply_for("/api/portal/publisher-confirm") as submitted:
             send.click()
-        if submitted.value.status != 200 or submitted.value.json().get("status") != "mail_accepted":
-            raise ValueError("F32 disposable mail was not accepted")
+        receipt(submitted.value, "mail_accepted")
         if not reset:
+            steps = phase(prefix + "enable-access")
             with reply_for("/api/portal/publisher-access") as activated:
                 button = form.locator('[data-publisher-access="enabled"]')
                 desktop.once("dialog", lambda dialog: dialog.accept())
                 button.click()
-            if activated.value.status != 200 or activated.value.json() != {"status": "enabled"}:
-                raise ValueError("F32 original account was not enabled")
+            receipt(activated.value, "enabled")
+        steps = phase(prefix + "read-handoff")
         return take_invitation()
 
     def portal_page(context):
@@ -180,7 +212,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             desktop.locator('[data-portal-mail-setting="configure"]').click()
         if configured.value.status != 200 or configured.value.json().get("mode") != "reviewed":
             raise ValueError("F32 reviewed fictional mail configuration failed")
-        steps = phase("desktop-original-mail")
+        steps = phase("desktop-original-paper-snapshot")
         before = paper_snapshot()
         original = invite(ORIGINAL)
         steps = phase("portal-original-open-origin")
