@@ -64,9 +64,11 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
         owned_card_profile=owned_card_profile,pending_owned_card=pending_owned_card)
 
 
-def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
+def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None, shared_group=None,
                       owned_card_profile=False, pending_owned_card=False, terminal_return=False):
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
+    require(shared_group is None or (type(shared_group) is bytes and targeted is None
+            and owned_card_profile and pending_owned_card and not terminal_return))
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     binding = peer_store.authorize_transport(connection, credential_id)
@@ -76,7 +78,17 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
         require((current["installation_id"],current["peer_id"],current["security_epoch_id"],
                  current["contract_version"]) ==
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
-        if targeted is None:
+        group_scope = None
+        if shared_group is not None:
+            from portal.haos_shared_reservation import decode_shared_group_offer, encode_shared_reservation
+
+            from portal.peer_pairing import Binding
+
+            card_pair = Binding(*(getattr(binding,k) for k in Binding.__dataclass_fields__)).checked()
+            group_scope,batch = decode_shared_group_offer(shared_group,card_pair=card_pair)
+            require(outbox.pending_shared_group_batch(card_pair) == (encode_shared_reservation(group_scope),batch))
+            require_shared_range(outbox.db,1,1)
+        elif targeted is None:
             require_shared_range(outbox.db, 1, current["stream_sequence"])
         elif owned_card_profile:
             from portal.haos_targeted_reservation import decode_targeted_offer
@@ -126,12 +138,15 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             body = event["payload"]
             require(event["event_type"] == "authorization.snapshot" and directory_admin == [event["event_id"]]
                     and body["enabled"] is True and body["role"] == "publisher"
-                    and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
-                        == (recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision)
                     and not any((inbound,decisions,updates)))
+            if group_scope is None:
+                require((body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
+                        == (recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision))
+            else:
+                require(body["group_id"] == group_scope.group_id)
             mappings = [tuple(row) for row in outbox.db.execute(
                 "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 2")]
-            require(mappings == [(recipient.account_id,recipient.publisher_id)])
+            require(mappings == [(body["account_id"],body["publisher_id"])])
             prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
             commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
             require(prior is not None and (commit is None if pending_owned_card else commit is not None))

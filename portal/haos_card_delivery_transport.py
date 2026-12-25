@@ -182,3 +182,30 @@ def _receive_first_account_frames(link, *, registry, binding, credential_id, tls
         require(scope.current() == initial)
         authorize()
         _frame(link,b"R",_MAX_EVIDENCE,deadline,_pack(proof))
+
+
+def send_shared_group_frames(link, *, offer, snapshot, authorize, deadline):
+    """Send only the private group offer and snapshot, with no ACK implied."""
+    require(callable(authorize) and monotonic() < deadline)
+    authorize()
+    _frame(link,b"G",MAX_SYNC,deadline,offer)
+    _frame(link,b"O",MAX_SYNC,deadline,snapshot)
+    authorize()
+
+
+def read_shared_group_frames(link, *, registry, binding, credential_id, tls, slot, scope, deadline):
+    """Read the scoped offer only on the already matched private V2 connection."""
+    from .haos_shared_card_source import SharedCardSource
+
+    def authorize():
+        require(monotonic() < deadline and registry.transport_binding(link,
+            local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),
+            binding=binding) == credential_id)
+
+    authorize()
+    offer = _frame(link,b"G",MAX_SYNC,deadline)
+    snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+    source = SharedCardSource.from_shared_offer(snapshot,offer,registry=registry,binding=binding,
+                credential_id=credential_id,slot=slot,scope=scope)
+    authorize()
+    return source

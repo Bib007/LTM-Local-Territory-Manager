@@ -6,6 +6,7 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import os
+import json
 import sqlite3
 from ssl import PEM_cert_to_DER_cert
 from tempfile import TemporaryDirectory
@@ -288,6 +289,48 @@ class CardAccountIntakeTests(unittest.TestCase):
                             shared_group=expected_offer.group_id if shared else None)
                         self.assertEqual(status,"awaiting_card_receipt")
                         self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],4)
+                        if shared:
+                            from distrikt.app.haos_shared_group_sender import prepare_shared_group_transfer
+                            from portal.haos_card_provision import read_card_slot
+                            from portal.haos_shared_card_source import SharedCardSource
+                            from portal.haos_targeted_reservation import decode_targeted_offer
+
+                            offer,wire = prepare_shared_group_transfer(store,peers=desktop,connection=client,
+                                                                      credential_id=cred)
+                            with self.assertRaises(AccessDenied):
+                                decode_targeted_offer(offer)
+                            slot = read_card_slot(journal,role="portal",binding=binding)
+                            receive = lambda value: SharedCardSource.from_shared_offer(value,offer,registry=normal,
+                                binding=binding,credential_id=cred,slot=slot,scope=scope)
+                            from portal.haos_card_delivery_transport import (read_shared_group_frames,
+                                                                               send_shared_group_frames)
+
+                            end = monotonic()+5
+                            completed_send = pool.submit(send_shared_group_frames,client,offer=offer,
+                                snapshot=wire,authorize=authorize,deadline=end)
+                            checked_group = read_shared_group_frames(server,registry=normal,binding=binding,
+                                credential_id=cred,tls=tls,slot=slot,scope=scope,deadline=end)
+                            completed_send.result(timeout=5)
+                            with self.assertRaises(AccessDenied):
+                                checked_group.audience_under_witness(marker)
+                            with self.assertRaises(AccessDenied):
+                                raw = json.loads(wire)
+                                raw["state"]["targeted_tail_sha256"] = "0"*64
+                                receive(_pack(raw))
+                            # Normal prepared bytes are the input to the
+                            # same independent gate that witnessed Desktop.
+                            from portal.haos_card_journal import _negotiate_portal_card_journal
+
+                            end = monotonic()+5
+                            waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
+                                authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
+                            current_marker,_ = _negotiate_portal_card_journal(server,registry=normal,
+                                binding=binding,credential_id=cred,tls=tls,deadline=end)
+                            waiting.result(timeout=5)
+                            with current_marker.desktop_offer(checked_group.snapshot["state"]):
+                                self.assertEqual(checked_group.audience_under_witness(current_marker).group_id, group)
+                            with self.assertRaises(AccessDenied):
+                                checked_group.audience_under_witness(current_marker)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
                                          ("reserved",))
                         with self.assertRaisesRegex(ValueError,"spærret for papir"):

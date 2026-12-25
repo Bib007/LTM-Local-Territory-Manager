@@ -98,3 +98,38 @@ def checked_shared_audience(raw, *, grant, card_pair, witnessed_digest, freshnes
             and type(freshness) is Freshness and freshness.verified is True
             and (freshness.installation_id, freshness.epoch_id) == (binding.installation_id, binding.epoch_id))
     return GroupReservationAudience(*(getattr(binding, k) for k in (*_GRANT, "group_id")), freshness)
+
+_OFFER_KIND = "haos-beta-shared-group-offer-1"
+_MAX_OFFER_BYTES = 8 * 1024 * 1024
+
+
+def encode_shared_group_offer(scope, batch, *, card_pair):
+    """Distinguish the group audience from exact-recipient and legacy frames."""
+    import rfc8785
+
+    from .haos_targeted_reservation import _check_reservation_batch
+
+    require(type(scope) is SharedReservationBinding)
+    grant = _check_reservation_batch(batch)
+    scope.match_grant(grant, card_pair=card_pair)
+    require((batch["installation_id"],batch["peer_id"],batch["security_epoch_id"])
+            == card_pair.identity()[:3])
+    raw = rfc8785.dumps({"kind":_OFFER_KIND, "audience":json.loads(encode_shared_reservation(scope)),
+                         "batch":batch})
+    require(len(raw) <= _MAX_OFFER_BYTES)
+    return raw
+
+
+def decode_shared_group_offer(raw, *, card_pair):
+    """Correlation only: the independently checked Desktop snapshot still is required."""
+    require(type(raw) is bytes and 0 < len(raw) <= _MAX_OFFER_BYTES)
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    except RecursionError:
+        require(False)
+    require(type(value) is dict and value.keys() == {"kind", "audience", "batch"}
+            and value["kind"] == _OFFER_KIND)
+    encoded = json.dumps(value["audience"], sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    scope = decode_shared_reservation(encoded)
+    require(encode_shared_group_offer(scope, value["batch"], card_pair=card_pair) == raw)
+    return scope, value["batch"]
