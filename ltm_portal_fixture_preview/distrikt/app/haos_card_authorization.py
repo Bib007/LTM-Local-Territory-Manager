@@ -38,12 +38,14 @@ class _InitialCardAccount:
 
 
 def stage_normal_first_card_account(card_store, store, accounts, journal, token, *, publisher_id,
-                                     gate, portal_pointer, deadline):
+                                     gate, portal_pointer, deadline, shared_member=False):
     """Use a separate, live approval; never copy the profile or its credentials.
 
     Only the explicitly selected, enabled publisher may be staged. V1 and V2
     revisions are distinct; this writes initial V2 revision 2 independently.
     A transport caller must revalidate real-time membership before receipt.
+    The separate shared-member mode requires the first shared offer to be
+    acknowledged and adds only one previously unknown member of that group.
     """
     from portal.haos_pair_setup import DESKTOP
 
@@ -63,7 +65,7 @@ def stage_normal_first_card_account(card_store, store, accounts, journal, token,
         recheck()
         outbox = card_store._desktop_outbox
         with card_store.transaction():
-            outbox._stage_first_haos_account(decision)
+            outbox._stage_first_haos_account(decision,shared_member=shared_member)
             # Only minimum local references, no name, login key, or profile copy.
             card_store.put("publishers",{"id":decision.local_id,"group":decision.group})
         return "awaiting_account_receipt"

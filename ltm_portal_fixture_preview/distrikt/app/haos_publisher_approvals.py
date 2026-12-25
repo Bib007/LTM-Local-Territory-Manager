@@ -156,8 +156,11 @@ class DesktopPublisherApprovals:
             ids = (str(uuid4()), str(uuid4()), actual.group, group[0][0] if group else str(uuid4()))
             db.execute("INSERT INTO people VALUES(?,?,?,?,?)", (actual.publisher_id, *ids))
         from portal.invitations import TTL
-        require(type(for_mail) is bool and (not for_mail or (guarded and actual.portal_role == "publisher"
-                and actual.name.startswith("TEST-") and actual.group.startswith("TEST-"))))
+        require(type(for_mail) is bool and (not for_mail or (guarded and actual.mail_eligible)))
+        if for_mail and self._access_table(db):
+            access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                                (actual.publisher_id,)).fetchone()
+            require(access is None or access == (1,))
         seq, expires = previous_seq + 1, now + (TTL if for_mail else APPROVAL_SECONDS)
         db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?)",
                    (seq, actual.publisher_id, actual.actor, actual.actor_revision, now, expires, int(guarded)))
@@ -261,6 +264,23 @@ class DesktopPublisherApprovals:
         require(after == (committed,before[1]))
         gate.finish_write(ticket,after,deadline=deadline)
         return result
+
+    def local_access_stage(self, store, accounts, token, *, expected):
+        """Show the recorded Desktop choice, not a remote access guarantee."""
+        require(type(expected) is PublisherSelection)
+        with verified_selection(store,accounts,token,self.settings,
+                                {"publisher_id":expected.publisher_id}) as actual:
+            require(actual == expected)
+            with self._open() as db:
+                if self._access_table(db):
+                    row = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                                     (actual.publisher_id,)).fetchone()
+                    if row is not None:
+                        return "enabled" if row == (1,) else "disabled"
+                row = db.execute("""SELECT 1 FROM people p JOIN approvals a USING(local_id)
+                    WHERE p.local_id=? AND p.group_name=? AND a.guarded=1 LIMIT 1
+                    """,(actual.publisher_id,actual.group)).fetchone()
+                return "ready" if row is not None else "unapproved"
 
     def record_portal_access(self, store, accounts, token, *, expected, enable, gate, read_portal, deadline):
         """One reviewed membership decision, separate from a short invitation.
@@ -476,6 +496,11 @@ class DesktopPublisherApprovals:
                         and row[6:] == (approval.sequence, approval.issued, approval.expires)
                         and _approved_role(db, approval.sequence) == approval.role == actual.portal_role
                         and approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
+
+                if self._access_table(db):
+                    access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                                        (actual.publisher_id,)).fetchone()
+                    require(access is None or access == (1,))
 
                 yield db
 

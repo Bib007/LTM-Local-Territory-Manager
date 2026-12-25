@@ -71,6 +71,19 @@ class HAOSDesktopPeerRegistry(_DesktopPeerRegistry):
         require(identity[0] == self.deployment.installation)
         return identity
 
+def desktop_pairing_status(outcome):
+    """Report the local saved pairing, independently of peer connectivity."""
+    if outcome == "setup":
+        return "setup"
+    if outcome in ("existing", "paired"):
+        try:
+            HAOSDesktopPeerRegistry().transport_credential()
+        except (OSError, ValueError, TypeError):
+            return "unconfirmed"
+        return "paired"
+    return "unconfirmed"
+
+
 class HAOSDesktopCardPeerRegistry(HAOSDesktopPeerRegistry):
     """Separate live V2 transport authority; the account pair is never adopted."""
     application_id = 0x4C544D43

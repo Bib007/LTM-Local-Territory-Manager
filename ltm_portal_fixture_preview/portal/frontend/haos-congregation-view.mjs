@@ -31,6 +31,7 @@ export function mountHAOSCongregationView(root,{send,language='da',group,statist
     buttons[tab] = button;
   }
   let live=true, selected=null, pending=false, roster=null, stats=null, proposal=null, data=null, options={};
+  let proposalRoot=null, proposalRoster=null;
   function paint() {
     if (!live) return;
     const locale=language==='en'?'en':'da', words=COPY[locale];
@@ -45,17 +46,21 @@ export function mountHAOSCongregationView(root,{send,language='da',group,statist
     stats?.paint(data,locale);
     proposal?.setLanguage(locale);
   }
-  function clear() {
+  function resetProposal() {
+    proposal?.dispose();
+    proposal=proposalRoot=proposalRoster=null;
+  }
+  function clearViews() {
     roster?.destroy();
     stats?.destroy();
-    proposal?.dispose();
-    roster=stats=proposal=data=null;
+    roster=stats=data=null;
     options={};
+    // Keep proposal editing state only within the still-authorized view.
     view.replaceChildren();
   }
   async function load(tab) {
     if (!live || pending || !Object.hasOwn(buttons,tab)) return;
-    clear();
+    clearViews();
     selected=tab;
     pending=true;
     paint();
@@ -71,10 +76,17 @@ export function mountHAOSCongregationView(root,{send,language='da',group,statist
           const groupRoot=doc.createElement('section');
           view.append(groupRoot);
           roster=mountGroupRoster(groupRoot,filter=>{options=filter;paint();});
-          if (proposals && groupRoster(data).status!=='unavailable') {
-            const proposalRoot=doc.createElement('section');
+          if (!proposals || groupRoster(data).status==='unavailable') {
+            resetProposal();
+          } else {
+            const rosterIdentity=JSON.stringify(data.map(({row_ref,display_name})=>[row_ref,display_name]));
+            if (proposalRoster!==rosterIdentity)resetProposal();
+            if (!proposal) {
+              proposalRoot=doc.createElement('section');
+              proposal=mountNormalPublisherProposal(proposalRoot,{send,language});
+              proposalRoster=rosterIdentity;
+            }
             view.append(proposalRoot);
-            proposal=mountNormalPublisherProposal(proposalRoot,{send,language});
           }
         } else {
           // A subview hides its root when disposed. Keep that state local
@@ -91,7 +103,8 @@ export function mountHAOSCongregationView(root,{send,language='da',group,statist
   paint();
   return {setLanguage(next){if(language!==next){language=next;paint();}}, dispose(){
     live=false;
-    clear();
+    clearViews();
+    resetProposal();
     root.replaceChildren();
     root.hidden=true;
   }};

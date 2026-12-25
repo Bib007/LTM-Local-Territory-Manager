@@ -1549,12 +1549,13 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             for module, item in entries:
                 if module == 'publishers':
                     from card_import import norm
-                    from publisher_data import names
+                    from publisher_data import UNIQUE_GROUP_ROLES, names
                     for other in self.all('publishers'):
                         if other['id'] == item['id']:continue
                         if {n.casefold() for n in names(other)} & {n.casefold() for n in names(item)}:
                             raise ValueError('Navnet findes allerede. Ret den eksisterende forkynder før gendannelse.')
-                        if (item.get('group_role') and item.get('group_role') == other.get('group_role')
+                        if (item.get('group_role') in UNIQUE_GROUP_ROLES
+                                and item.get('group_role') == other.get('group_role')
                                 and norm(item.get('group')) == norm(other.get('group'))):
                             raise ValueError('Der er flere med samme gruppefunktion i tjenestegruppen. Ret valget før gemning.')
                 if module=='cards':

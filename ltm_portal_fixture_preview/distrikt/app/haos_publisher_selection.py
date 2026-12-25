@@ -21,6 +21,14 @@ class PublisherSelection:
     name: str
     group: str
     portal_role: str = "publisher"
+    fictional_workspace: bool = False
+
+    @property
+    def mail_eligible(self):
+        # Ordinary labels are permitted only on a server-recognized Beta profile.
+        # Keep the older explicitly fictional fixture lane working unchanged.
+        return self.portal_role == "publisher" and (self.fictional_workspace is True
+                or (self.name.startswith("TEST-") and self.group.startswith("TEST-")))
 
     def preview(self):
         # The browser only sees what is necessary to confirm the selection.
@@ -31,13 +39,17 @@ class PublisherSelection:
         return result
 
 
-def reviewed_portal_role(store, row):
-    """Only the normal, explicitly approved fictional workspace can assign staff."""
+def _reviewed_fictional_workspace(store):
     from haos_normal_desktop_issue import _fictional_source
     from portal.haos_deployment import isolated_owned_login_image
     from portal.haos_pair_setup import DESKTOP
 
-    if (row is None or isolated_owned_login_image() or not _fictional_source(store, DESKTOP)
+    return not isolated_owned_login_image() and _fictional_source(store, DESKTOP)
+
+
+def reviewed_portal_role(store, row):
+    """Only the normal, explicitly approved fictional workspace can assign staff."""
+    if (row is None or not _reviewed_fictional_workspace(store)
             or not row.get("name", "").startswith("TEST-") or not row.get("group", "").startswith("TEST-")):
         return "publisher"
     return {"assistant": "group_assistant", "overseer": "group_overseer"}.get(
@@ -65,12 +77,38 @@ def verified_selection(store, accounts, token, settings, request, *, extra_right
         if row is None or row.get("id") != selected or not row.get("name") or not row.get("group"):
             raise ValueError("Forkynderen skal være aktiv og høre til en tjenestegruppe.")
         yield PublisherSelection(settings.installation, admin["id"], admin["revision"],
-                                  selected, row["name"], row["group"], reviewed_portal_role(store, row))
+                                  selected, row["name"], row["group"], reviewed_portal_role(store, row),
+                                  fictional_workspace=_reviewed_fictional_workspace(store))
 
 
 def select_publisher(store, accounts, token, settings, request):
     with verified_selection(store, accounts, token, settings, request) as selection:
         return selection
+
+
+def _invite_mail_context(store, selection):
+    """Use only the selected group's approved contact roles, not recipient data."""
+    from portal.haos_invite_mail import InviteContact, InviteMailContext
+    from publisher_data import normalize_contact_phone
+
+    if not selection.fictional_workspace:
+        return InviteMailContext()
+
+    def contact(row):
+        phone = row.get("contact_phone") or ""
+        try:
+            phone = normalize_contact_phone(phone)
+        except ValueError:
+            phone = ""
+        return InviteContact(row.get("name") or "",phone)
+
+    rows = store.all("publishers")
+    same_group = [row for row in rows if row.get("group") == selection.group and row.get("group_role") == "overseer"]
+    territory = [row for row in rows if row.get("group_role") == "territory_servant"]
+    # Don't guess who to list if the group's contact assignment is ambiguous.
+    overseer = contact(same_group[0]) if len(same_group) == 1 else None
+    servants = tuple(map(contact,territory)) if 0 < len(territory) <= 2 else ()
+    return InviteMailContext(store.require("settings","config").get("congregation") or "",overseer,servants)
 
 
 class SelectionConfirmation:
@@ -102,13 +140,14 @@ class SelectionConfirmation:
                                     {"publisher_id": selected.publisher_id}) as current:
                 if current != selected:
                     raise PermissionError()
-            status = mailer.send(handoff, account, recipient)
+                mail_context = _invite_mail_context(store,current)
+            status = mailer.send(handoff, account, recipient, context=mail_context)
             with verified_selection(store, accounts, token, journal.settings,
                                     {"publisher_id": selected.publisher_id}) as current:
                 if current != selected:
                     raise PermissionError()
-            # Code is displayed once to the authenticated admin only, never
-            # put in email, logs, local storage or a URL.
+            # The mailer sends only to its configured test inbox. This response
+            # is for the authenticated admin, not logs, local storage or URLs.
             return {"status": status, "code": handoff["code"], "expires_at": handoff["expires_at"]}
 
         return cls(
@@ -129,19 +168,22 @@ class SelectionConfirmation:
             if len(self._pending) >= 32:
                 raise ValueError("For mange åbne forhåndsvisninger. Prøv igen.")
             permit = secrets.token_urlsafe(24)
-            self._pending[permit] = (session, selection, now+60)
+            self._pending[permit] = (session, selection, now+60, None)
         if self._test_mail_target(selection):
-            result["mail_recipients"] = self._mail[0].choices() if self._mail is not None else []
+            mailer = self._mail[0] if self._mail is not None else None
+            if mailer is None or not mailer.reviewed_address:
+                result["mail_recipients"] = mailer.choices() if mailer is not None else []
+            elif selection.fictional_workspace is True:
+                result["review_mail_address"] = True
         return dict(result, confirmation=permit, delivery=True) if self._deliver else dict(result, confirmation=permit)
 
     @staticmethod
     def _test_mail_target(selection):
         # Do not expose or store contact records from the publisher register.
-        return (selection.portal_role == "publisher" and selection.name.startswith("TEST-")
-                and selection.group.startswith("TEST-"))
+        return selection.mail_eligible
 
     def commit(self, session, request):
-        if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"})
+        if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"}, {"confirmation","review_recipient"})
                 or type(request["confirmation"]) is not str):
             raise PermissionError()
         permit = request["confirmation"]
@@ -149,12 +191,28 @@ class SelectionConfirmation:
             item = self._pending.get(permit)
             if item is None or item[0] != session or item[2] <= self._tick():
                 raise PermissionError()
+            if "review_recipient" in request:
+                if (self._mail is None or not self._test_mail_target(item[1])
+                        or not self._mail[0].reviewed_address or item[1].fictional_workspace is not True
+                        or item[3] is not None):
+                    raise PermissionError()
+                recipient = request["review_recipient"]
+                self._mail[0].authorize(recipient)
+                reviewed = secrets.token_urlsafe(24)
+                self._pending.pop(permit)
+                self._pending[reviewed] = (*item[:3], recipient)
+                return {"status": "recipient_reviewed", "confirmation": reviewed, "recipient": recipient}
             self._pending.pop(permit)
         if "recipient" in request:
             if self._mail is None or not self._test_mail_target(item[1]):
                 raise PermissionError()
-            self._mail[0].authorize(request["recipient"])
-            return self._mail[1](session, item[1], request["recipient"])
+            recipient = request["recipient"]
+            self._mail[0].authorize(recipient)
+            if self._mail[0].reviewed_address and item[3] != recipient:
+                raise PermissionError()
+            return self._mail[1](session, item[1], recipient)
+        if item[3] is not None:
+            raise PermissionError()
         approval = self._approve(session, item[1])
         if self._deliver is None:
             return {"status":"saved_locally"}
@@ -168,6 +226,17 @@ class SelectionConfirmation:
 
 
 
+@contextmanager
+def _available_portal_lock(lock):
+    # HTTP already holds the account lock. A background probe may need it.
+    if not lock.acquire(blocking=False):
+        raise ValueError("En forbindelsestest kører allerede.")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
     """A distinct, explicit administrator action; an invitation never enables login."""
     from portal.haos_peer_transport import read_verified_portal_pointer
@@ -178,7 +247,7 @@ def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
         raise ValueError("Vælg én forkynder og en adgangshandling.")
     expected = select_publisher(store,accounts,token,journal.settings,
                                 {"publisher_id":request["publisher_id"]})
-    with lock:
+    with _available_portal_lock(lock):
         gate = HAOSVersionGate.load(journal.root,role="desktop")
         pointer = read_verified_portal_pointer()
         if type(pointer) is not VersionPointer or pointer.role != "portal":
@@ -195,7 +264,7 @@ def bind_haos_publisher_selection(server, deployment_root):
     version_file = deployment_root / "beta-data-version.json"
     guarded = os.path.lexists(version_file)
 
-    def save_only(token, *, expected):
+    def save_only(token, expected):
         # If a version gate is configured after startup, do not silently
         # create unguarded approvals; restart to enable the proper route.
         if os.path.lexists(version_file):
@@ -203,6 +272,8 @@ def bind_haos_publisher_selection(server, deployment_root):
         return DesktopPublisherApprovals(deployment_root).approve(store, accounts, token, expected=expected)
 
     confirm = SelectionConfirmation()
+    mail_settings = getattr(server,"haos_beta_invitation_settings",None)
+    mail_admin = None
     access = None
     path = deployment_root / "desktop-approvals" / "approvals.sqlite3"
     if path.is_file():
@@ -216,8 +287,44 @@ def bind_haos_publisher_selection(server, deployment_root):
                 # Desktop remains usable, with no confirmation action offered.
                 pass
             else:
-                confirm = SelectionConfirmation.for_peer(journal, store, accounts,
-                    mailer=getattr(server, "haos_beta_invitation_mailer", None))
+                def current_confirmation():
+                    mailer = getattr(server,"haos_beta_invitation_mailer",None)
+                    if mail_settings is not None:
+                        try:
+                            mailer = mail_settings.mailer()
+                        except (OSError,ValueError,TypeError):
+                            mailer = None
+                    return SelectionConfirmation.for_peer(journal,store,accounts,mailer=mailer)
+
+                confirm = current_confirmation()
+
+                def manage_mail(token, request):
+                    nonlocal confirm
+                    if type(request) is not dict or set(request) != {"action"}:
+                        raise PermissionError()
+                    with _available_portal_lock(server.portal_probe_lock):
+                        with accounts.authorized_session(token) as admin,store.lock:
+                            cfg = store.require("settings","config")
+                            if (admin["desk_only"] or not RIGHTS <= admin["permissions"]
+                                    or cfg.get("portal_opt_in") is not True
+                                    or cfg.get("portal_browser_origin") != BETA_ORIGIN
+                                    or not _reviewed_fictional_workspace(store)):
+                                raise PermissionError()
+                            action = request["action"]
+                            if action == "status":
+                                return mail_settings.state()
+                            if action not in ("use_existing","pause","resume"):
+                                raise PermissionError()
+                            # Invalidate every existing confirmation before a storage write.
+                            confirm = SelectionConfirmation.for_peer(journal,store,accounts)
+                            handlers = {"use_existing":mail_settings.adopt_legacy,
+                                        "pause":mail_settings.pause,"resume":mail_settings.resume}
+                            result = handlers[action]()
+                            confirm = current_confirmation()
+                            return result
+
+                if mail_settings is not None:
+                    mail_admin = manage_mail
                 access = lambda token, request: guarded_publisher_access(
                     journal,store,accounts,token,request,lock=server.portal_probe_lock)
         else:
@@ -226,9 +333,15 @@ def bind_haos_publisher_selection(server, deployment_root):
     def preview(token, request):
         settings = HAOSDeployment.load(deployment_root, role="desktop")
         selected = select_publisher(store, accounts, token, settings, request)
-        result = confirm.prepare(token, selected)
-        if access is not None:
-            result["access_action"] = True
+        stage = journal.local_access_stage(store,accounts,token,expected=selected) if access is not None else None
+        # A recorded denial cannot be resumed by preparing another invitation.
+        # Full credential replacement needs its own witnessed recovery flow.
+        result = selected.preview() if stage == "disabled" else confirm.prepare(token, selected)
+        if stage is not None:
+            result["access_stage"] = stage
+            result["access_action"] = stage != "disabled"
+        if stage == "disabled":
+            return result
         ready = getattr(server,"haos_directory_available",None)
         if callable(ready) and ready():
             if selected.portal_role in ("group_assistant","group_overseer"):
@@ -238,9 +351,10 @@ def bind_haos_publisher_selection(server, deployment_root):
         return result
 
     def commit(token,request):
-        with server.portal_probe_lock:
+        with _available_portal_lock(server.portal_probe_lock):
             return confirm.commit(token,request)
 
     server.haos_publisher_preview = preview
     server.haos_publisher_confirm = commit
     server.haos_publisher_access = access
+    server.haos_invite_mail_settings = mail_admin

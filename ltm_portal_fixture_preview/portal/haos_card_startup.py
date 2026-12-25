@@ -27,8 +27,13 @@ _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
+_REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
+_GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
+_SHARED_MEMBER = b"LTM-CARD-MEMBER---1"
+_SHARED_RETURN = b"LTM-CARD-GRETURN--1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
+_EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
 _BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
 _DIRECTORY_POINTERS = b"LTM-D66--POINTERS-1"
 _DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
@@ -208,7 +213,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 from .haos_card_delivery_transport import _frame
                 from .haos_card_journal import _negotiate_portal_card_journal
                 from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
-                from .haos_reviewed_browser_read import open_reviewed_browser_read
+                from .haos_reviewed_browser_read import open_empty_browser_read, open_reviewed_browser_read
 
                 lease = getattr(getattr(server.runtime,"_login",None),"_reviewed_card_lease",None)
                 if type(lease) is not HAOSReviewedBrowserLease:
@@ -225,20 +230,43 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         key = file.read(33)
                     require(len(key) == 32)
                     link.sendall(b"1")
-                    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
                     offer = _frame(link,b"T",MAX_SYNC,deadline)
+                    if offer == _EMPTY_BROWSER_OFFER:
+                        reader = open_empty_browser_read(marker, connection=link,
+                            read_live_scope=scope, deadline=deadline, **inputs)
+                        serve(reader)
+                        authorize()
+                        link.sendall(b"1")
+                        return
                     snapshot = _frame(link,b"O",MAX_SYNC,deadline)
-                    reader = open_reviewed_browser_read(snapshot,offer,connection=link,witness_key=key,
-                        read_live_scope=scope,deadline=deadline,**inputs)
+                    import json
+                    from .haos_shared_browser_read import open_shared_browser_read
+
+                    kind = json.loads(offer).get("kind")
+                    shared = kind == "haos-beta-shared-group-offer-1"
+                    opener = open_shared_browser_read if shared else open_reviewed_browser_read
+                    extras = {"allow_return":True} if shared else {}
+                    reader = opener(snapshot,offer,connection=link,witness_key=key,
+                        read_live_scope=scope,deadline=deadline,**inputs,**extras)
+                    return_actor = scope().account_id if shared else None
                     serve(reader)
                     authorize()
-                    # This only signals a terminal return may be fetched.
-                    # Desktop must still import the separately witnessed proof.
-                    link.sendall(b"2" if reader._return_ready else b"1")
+                    # A hint over the already matched private link is not
+                    # the receipt; Desktop independently fetches that proof.
+                    if shared and reader._return_ready:
+                        from .access_policy import uuid
+                        link.sendall(b"3")
+                        _frame(link,b"U",36,deadline,uuid(return_actor).encode("ascii"))
+                    else:
+                        link.sendall(b"2" if reader._return_ready else b"1")
                 return
-            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN):
+            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
                 from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
-                                                            receive_reviewed_return_frames)
+                                                            receive_reviewed_return_frames,
+                                                            receive_shared_group_reservation_frames,
+                                                            receive_shared_member_frames,
+                                                            receive_shared_group_return_frames)
                 from .haos_card_journal import _negotiate_portal_card_journal
 
                 phase = "version-marker"
@@ -251,9 +279,27 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     require(len(key) == 32)
                     # Compare the version before the Desktop transmits any
                     # account material. This also rejects restored journals.
-                    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    if request in (_REVIEWED_GROUP,_GROUP_CAPABILITY):
+                        from .haos_card_activation import _authorize_portal
+                        from .haos_card_journal import _open_portal_card_snapshot
+
+                        with _open_portal_card_snapshot(server.registry,binding) as (db,current):
+                            observed = current()
+                            allowed = (0,) if request == _GROUP_CAPABILITY else (1,4)
+                            require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                                    and observed["state"]["watermark"] in allowed)
+                            _authorize_portal(db,link,**inputs)
+                            require(readiness.participant("portal")("verify",None,observed) is True)
+                            _authorize_portal(db,link,**inputs)
+                        link.sendall(b"1")
+                        if request == _GROUP_CAPABILITY:
+                            return
                     receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
-                               _REVIEWED_RETURN:receive_reviewed_return_frames}[request]
+                               _REVIEWED_RETURN:receive_reviewed_return_frames,
+                               _REVIEWED_GROUP:receive_shared_group_reservation_frames,
+                               _SHARED_MEMBER:receive_shared_member_frames,
+                               _SHARED_RETURN:receive_shared_group_return_frames}[request]
                     phase = "receive-and-recheck"
                     receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
                     authorize()
