@@ -129,3 +129,70 @@ for(const portal_setup of [{state:'disabled'},{state:'setup',last_probe:'verifie
     assert.match(publisher.html, /<p id="publisherLocalRoleHint" class="hint">Tjenestegruppe og funktion giver ikke adgang/);
     assert.doesNotMatch(publisher.html, /type="email"|name="email"|portal_email|portal-account|invitation/i);
 }
+
+const adminRenderer=app.slice(app.indexOf('function portalMailSettings('), app.indexOf('function settingsPage()'));
+let allowAdmin=true;
+scope.ProfilesUI={pageAllowed: page=>page==='Portal'&&allowAdmin};
+scope.portalPublisherPreview=()=>'<form id="portalPublisherPreviewForm"></form>';
+scope.portalFixtureProposalInbox=()=>''; // Normal admin work does not depend on fixture state.
+vm.runInNewContext(adminRenderer,scope);
+scope.state={settings:{portal_setup:{state:'setup',origin:'https://example.test',can_test_connection:true,can_preview_publisher:true}}};
+const admin=scope.portalAdminPage();
+assert.match(admin, /Forbind Desktop og Portal/);
+assert.match(admin, /Invitationer og adgang/);
+assert.match(admin, /portalAddressForm/);
+assert.match(admin, /data-portal-connection-test/);
+assert.equal((admin.match(/portalPublisherPreviewForm/g)||[]).length,1);
+assert.doesNotMatch(admin, /portalDisableForm|portalCardPlanForm|portalCardIssueForm|fiktiv/);
+assert.doesNotMatch(admin,/data-portal-mail-setting/);
+scope.state.settings.portal_setup.can_manage_invite_mail=true;
+assert.match(scope.portalAdminPage(),/data-portal-mail-setting="use_existing" hidden/);
+assert.doesNotMatch(scope.portalAdminPage(),/type="password"|api.key|credential/i);
+scope.state.settings.portal_setup.can_preview_publisher=false;
+assert.doesNotMatch(scope.portalAdminPage(),/portalPublisherPreviewForm/);
+allowAdmin=false;
+assert.equal(scope.portalAdminPage(),'');
+
+const test=require('node:test');
+test('IB inbox scopes replies to the selected review and does not retry an uncertain decision',async()=>{
+ const begin=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest('[data-fictional-ib]');");
+ assert.ok(begin>=0);
+ const handlers=app.slice(begin,app.indexOf('function hidePortalInviteCode',begin));
+ const handlersByType=[];
+ let respond, calls=[];
+ const select={value:'A'}, output={textContent:'',dataset:{}}, invite={textContent:'unchanged'};
+ const form={elements:{publisher_id:select},isConnected:true,querySelector(key){
+  return key==='[data-portal-ib-output]'?output:invite;
+ },querySelectorAll(){return [fetch,approve,reject];}};
+ const button=action=>({hidden:action!=='fetch',disabled:false,form,textContent:action,dataset:{fictionalIb:action,publisherId:'A'}});
+ const [fetch,approve,reject]=['fetch','approved','rejected'].map(button);
+ const scoped=new WeakMap([[form,{}]]);
+ const ctx={document:{addEventListener:(type,fn)=>handlersByType.push(fn)},
+    portalReviewScope:scoped,fictionalIbReviews:new WeakMap(),directoryReviews:new WeakMap(),
+    portalInviteStatus:(out,message)=>{out.textContent=message;},I18n:{text:String},window:{confirm:()=>true},
+    api:(path,body)=>{calls.push({path,body});return new Promise((resolve,reject)=>{
+      respond={success:caseData=>resolve({json:async()=>({case:caseData})}),reject};
+    });}};
+ vm.runInNewContext(handlers,ctx);
+ const invoke=control=>handlersByType[0]({target:{closest:()=>control}});
+ const pending={card_number:'F71',new_date:'2026-12-25',case_id:'fictional',digest:'a'.repeat(64),status:'pending_admin'};
+ const stale=invoke(fetch);
+ scoped.set(form,{});output.textContent='';
+ respond.success(pending);await stale;
+ assert.equal(output.textContent,'');
+ assert.equal(approve.hidden,true);
+ fetch.disabled=false;
+ const read=invoke(fetch);respond.success(pending);await read;
+ assert.match(output.textContent,/F71/);
+ assert.equal(approve.hidden,false);
+ const write=invoke(approve);
+ assert.equal(approve.hidden,true);
+ respond.reject(new Error('uncertain'));await write;
+ assert.match(output.textContent,/Hent sagen igen/);
+ await invoke(approve);
+ assert.equal(calls.length,3);
+ assert.equal(invite.textContent,'unchanged');
+ const reread=invoke(fetch);respond.success({...pending,status:'approved'});await reread;
+ assert.match(output.textContent,/gemt og kvitteret/);
+ assert.equal(approve.hidden,true);
+});

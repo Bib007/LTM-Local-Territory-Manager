@@ -105,6 +105,7 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             for expected in approvals:
                 journal.approve_guarded(store,accounts,token,expected=expected,gate=gate,
                                         read_portal=lambda:pointer,deadline=monotonic()+3)
+        self.assertEqual(journal.local_access_stage(store,accounts,token,expected=approvals[0]),"ready")
         server = SimpleNamespace(store=store,accounts=accounts,portal_probe_lock=threading.Lock())
         bind_fictional_card_issue(server,deployment)
         data = {"card_id":card,"publisher_id":people[0],"second_publisher_id":people[1]}
@@ -115,7 +116,18 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             server.haos_card_offer_preview(token,dict(data,second_publisher_id=people[0]))
         with self.assertRaises(ValueError):
             server.haos_card_offer_preview(token,dict(data,second_publisher_id=people[2]))
-        preview = server.haos_card_offer_preview(token,data)
+        from importlib import import_module
+
+        sender = import_module("distrikt.app.haos_reviewed_card_sender")
+        with patch.object(sender,"_run_pending_exchange",return_value=False):
+            with self.assertRaisesRegex(ValueError,"Behold papirkortet i omløb"):
+                server.haos_card_offer_preview(token,data)
+        self.assertFalse((deployment/"paper-handoff.json").exists())
+        self.assertIsNone(store.active_loan(card))
+        from distrikt.app.haos_shared_group_sender import check_empty_shared_group_pair
+        with patch.object(sender,"_run_pending_exchange",return_value=True) as ready:
+            preview = server.haos_card_offer_preview(token,data)
+        self.assertIs(ready.call_args.args[0],check_empty_shared_group_pair)
         self.assertEqual(preview["group"],"Nord")
         self.assertNotIn("publisher",preview)
         from desktop_outbox import OutboxQuarantined
@@ -123,6 +135,14 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             server.haos_card_offer_issue(token,{"confirmation":preview["confirmation"],"paper_removed":False})
         self.assertFalse((deployment/"paper-handoff.json").exists())
         self.assertIsNone(store.active_loan(card))
+        selected = select_publisher(store,accounts,token,settings,{"publisher_id":people[0]})
+        before = store.require("publishers",people[0]).copy()
+        with patch.object(BetaDataVersion,"__call__",return_value=True):
+            for enabled,stage in ((True,"enabled"),(False,"disabled")):
+                journal.record_portal_access(store,accounts,token,expected=selected,enable=enabled,
+                    gate=gate,read_portal=lambda:pointer,deadline=monotonic()+3)
+                self.assertEqual(journal.local_access_stage(store,accounts,token,expected=selected),stage)
+        self.assertEqual(store.require("publishers",people[0]),before)
 
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():

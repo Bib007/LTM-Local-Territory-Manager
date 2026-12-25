@@ -531,8 +531,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
             deployment_root = volume / "ltm-deployment"
             if normal_private_beta:
                 from portal.haos_invite_mail import BetaInviteMail
-                server.haos_beta_invitation_mailer = BetaInviteMail.from_options(
-                    deployment_root / "invite-mail", options)
+                from portal.haos_invite_mail_settings import InviteMailSettings
+                mail_root = deployment_root / "invite-mail"
+                server.haos_beta_invitation_settings = InviteMailSettings(
+                    mail_root,legacy_mailer=BetaInviteMail.from_options(mail_root,options))
             bind_haos_publisher_selection(server, deployment_root)
             from portal.haos_deployment import isolated_owned_login_image
             if isolated_owned_login_image():

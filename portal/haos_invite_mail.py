@@ -1,5 +1,6 @@
 """Opt-in mail for fictional HAOS Beta accounts and allowlisted inboxes."""
 from contextlib import closing
+from dataclasses import dataclass
 from hashlib import sha256
 from html import escape
 import json
@@ -31,36 +32,89 @@ def invitation_link(link, account):
     return link
 
 
-def mail_payload(link, account, recipient, code):
+@dataclass(frozen=True)
+class InviteContact:
+    name: str
+    phone: str = ""
+
+
+@dataclass(frozen=True)
+class InviteMailContext:
+    congregation: str = ""
+    overseer: InviteContact | None = None
+    territory_servants: tuple[InviteContact, ...] = ()
+
+
+def _mail_label(value):
+    # No multiline display/header values, markup, or hidden control characters.
+    from unicodedata import category
+    if type(value) is not str:
+        return ""
+    return " ".join("".join(c for c in value if not category(c).startswith("C")).split())[:100]
+
+
+def _mail_contacts(context):
+    require(type(context) is InviteMailContext and type(context.territory_servants) is tuple
+            and len(context.territory_servants) <= 2)
+    entries = ([("Gruppetilsynsmand",context.overseer)] if context.overseer is not None else [])
+    entries += [("Distriktstjener",contact) for contact in context.territory_servants]
+    people = []
+    for role,contact in entries:
+        require(type(contact) is InviteContact)
+        name = _mail_label(contact.name)
+        if name:
+            phone = contact.phone if type(contact.phone) is str and re.fullmatch(r"\+[1-9][0-9]{6,14}",contact.phone) else ""
+            people.append((role,name,phone))
+    return people
+
+
+def mail_payload(link, account, recipient, code, *, context=InviteMailContext()):
     link = invitation_link(link, account)
     require(type(recipient) is str and len(recipient) <= 254 and MAILBOX.fullmatch(recipient))
     require(type(code) is str and HEX.fullmatch(code) is not None)
+    contacts = _mail_contacts(context)
+    congregation = _mail_label(context.congregation)
+    heading = "Invitation til LTM Portal Beta"
+    intro = (f"Du er inviteret til at bruge LTM Portal Beta i {congregation}."
+             if congregation else "Du er inviteret til at bruge LTM Portal Beta.")
+    contact_text = "\n".join(f"{role}: {name}" + (f" · {phone}" if phone else "")
+                               for role,name,phone in contacts)
+    help_text = ("Har du brug for hjælp?\n" + contact_text if contacts
+                 else "Har du brug for hjælp? Kontakt din administrator.")
     text = (
-        "Du er inviteret til LTM Portal Beta.\n\n"
-        "Åbn LTM Portal: " + link + "\n\n"
-        "Engangskode: " + code + "\n\n"
-        "Kopiér koden, åbn LTM Portal, og vælg Jeg har en invitation. Opret så din adgangsnøgle. "
-        "Invitationen udløber. Kontakt din administrator, hvis du ikke kan komme ind.\n\n"
-        "Forventede du ikke invitationen? Du kan bare se bort fra mailen. Videresend ikke invitationen."
+        intro + "\n\n"
+        "1. Kopiér din engangskode: " + code + "\n"
+        "2. Åbn LTM Portal: " + link + "\n"
+        "3. Vælg Jeg har en invitation, indsæt koden, og opret din adgangsnøgle.\n\n"
+        "Invitationen udløber. Videresend den ikke.\n\n" + help_text + "\n\n"
+        "Forventede du ikke invitationen? Du kan se bort fra mailen."
     )
+    lines = "".join(f'<p style="margin:5px 0"><strong>{escape(role)}</strong>: {escape(name)}'
+                    + (f' · {escape(phone)}' if phone else "") + "</p>"
+                    for role,name,phone in contacts)
+    help_html = (f'<p style="margin:0 0 7px;font-weight:bold">Har du brug for hjælp?</p>{lines}'
+                 if contacts else '<p style="margin:0">Har du brug for hjælp? Kontakt din administrator.</p>')
     html = f"""<!doctype html><html lang="da"><meta charset="utf-8">
-<body style="margin:0;background:#eef3f8;color:#182a3a;font:16px Arial,sans-serif">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:28px 12px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #dce5ef;border-radius:20px">
-<tr><td style="padding:28px 30px;background:#10293e;color:#fff;border-radius:19px 19px 0 0">
-<strong style="font-size:21px">LTM Portal</strong> <span style="font-size:12px;color:#b9eaff;letter-spacing:1px">BETA</span></td></tr>
-<tr><td style="padding:28px 30px;line-height:1.55">
-<h1 style="margin:0 0 12px;font-size:26px;line-height:1.2">Du er inviteret</h1>
-<p style="margin:0 0 22px">Kopiér engangskoden, åbn LTM Portal, og vælg <strong>Jeg har en invitation</strong>. Opret så din adgangsnøgle.</p>
-<p style="margin:0 0 6px;font-weight:bold">Din engangskode</p>
-<p style="margin:0 0 22px;padding:12px;background:#e8eff5;border-radius:8px;overflow-wrap:anywhere;word-break:break-all"><code style="font:15px monospace">{escape(code)}</code></p>
+<body style="margin:0;background:#f0f6fc;color:#15304a;font:16px Arial,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #d6e5f4;border-radius:20px">
+<tr><td style="padding:22px 26px;background:#e6f2ff;color:#133b5e;border-radius:19px 19px 0 0">
+<strong style="font-size:21px">LTM Portal</strong> <span style="font-size:12px;color:#245986;letter-spacing:1px">BETA</span></td></tr>
+<tr><td style="padding:26px;line-height:1.55">
+<h1 style="margin:0 0 9px;font-size:26px;line-height:1.2">Du er inviteret</h1>
+<p style="margin:0 0 19px">{escape(intro)}</p>
+<p style="margin:0 0 6px;font-weight:bold">1. Kopiér din engangskode</p>
+<p style="margin:0 0 18px;padding:12px;background:#edf5ff;border:1px solid #d6e5f4;border-radius:8px;overflow-wrap:anywhere;word-break:break-all"><code style="font:15px monospace">{escape(code)}</code></p>
+<p style="margin:0 0 9px;font-weight:bold">2. Åbn Portal og opret din adgangsnøgle</p>
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#045bb0" style="border-radius:8px">
 <a href="{escape(link, quote=True)}" style="display:inline-block;padding:13px 22px;background:#045bb0;color:#fff;border-radius:8px;font-weight:bold;text-decoration:none">Åbn LTM Portal</a></td></tr></table>
-<p style="margin:22px 0 0;color:#43566a;font-size:14px">Invitationen udløber. Kontakt din administrator, hvis du ikke kan komme ind.</p>
-</td></tr><tr><td style="padding:16px 30px;border-top:1px solid #dce5ef;color:#53687d;font-size:13px">Videresend ikke invitationen. Forventede du den ikke, kan du se bort fra mailen.</td></tr>
+<p style="margin:11px 0 0">Vælg <strong>Jeg har en invitation</strong>, indsæt koden, og følg vejledningen.</p>
+<p style="margin:14px 0 0;color:#43566a;font-size:14px">Invitationen udløber. Videresend den ikke.</p>
+</td></tr><tr><td style="padding:17px 26px;background:#f5f9fe;border-top:1px solid #dce5ef;font-size:14px">{help_html}</td></tr>
+<tr><td style="padding:13px 26px;color:#53687d;font-size:13px">Forventede du ikke invitationen? Du kan se bort fra mailen.</td></tr>
 </table></td></tr></table></body></html>"""
     return {"sender": {"name": "LTM Portal Beta", "email": SENDER},
-            "to": [{"email": recipient}], "subject": "Din invitation til LTM Portal Beta",
+            "to": [{"email": recipient}], "subject": heading + (f" · {congregation}" if congregation else ""),
             "htmlContent": html, "textContent": text}
 
 
@@ -77,15 +131,17 @@ def _open_private(path, flags=os.O_RDONLY):
 
 
 class BetaInviteMail:
-    """One explicit Beta send to an operator-allowlisted mailbox, with no retry."""
+    """One explicitly reviewed Beta send, with no automatic retry."""
 
-    def __init__(self, path, *, recipients, key, connect=BrevoMail._connection, clock=time):
-        require(type(recipients) is tuple and 1 <= len(recipients) <= 10
+    def __init__(self, path, *, recipients, key, reviewed_address=False, connect=BrevoMail._connection, clock=time):
+        require(type(reviewed_address) is bool)
+        require(type(recipients) is tuple and (0 if reviewed_address else 1) <= len(recipients) <= 10
                 and all(type(x) is str and len(x) <= 254 and MAILBOX.fullmatch(x) for x in recipients)
                 and len(recipients) == len(set(recipients)))
         require(type(key) is str and re.fullmatch(r"[A-Za-z0-9_.-]{20,512}", key) is not None)
         self.path, self.connect, self.clock = path, connect, clock
         self._recipient_choices, self._key = recipients, key
+        self.reviewed_address = reviewed_address
 
     @classmethod
     def from_options(cls, path, options):
@@ -103,7 +159,8 @@ class BetaInviteMail:
         return list(self._recipient_choices)
 
     def authorize(self, recipient):
-        require(type(recipient) is str and recipient in self._recipient_choices)
+        require(type(recipient) is str and len(recipient) <= 254 and MAILBOX.fullmatch(recipient)
+                and (self.reviewed_address or recipient in self._recipient_choices))
 
     def _reserve(self, now, digest):
         # Append is durable before POST. Never replay a possibly accepted POST.
@@ -130,14 +187,14 @@ class BetaInviteMail:
             finally:
                 os.close(fd)
 
-    def send(self, handoff, account, recipient):
+    def send(self, handoff, account, recipient, *, context=InviteMailContext()):
         try:
             self.authorize(recipient)
             key = self._key
             code = handoff.get("code")
             require(type(code) is str and HEX.fullmatch(code) is not None)
             require(type(handoff["expires_at"]) is int and self.clock() + 15 < handoff["expires_at"])
-            data = mail_payload(handoff["link"], account, recipient, code)
+            data = mail_payload(handoff["link"], account, recipient, code, context=context)
             self._reserve(int(self.clock()), sha256(code.encode("ascii")).hexdigest())
         except (OSError, ValueError):
             return "mail_not_sent"

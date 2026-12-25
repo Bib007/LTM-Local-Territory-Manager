@@ -265,6 +265,23 @@ class DesktopPublisherApprovals:
         gate.finish_write(ticket,after,deadline=deadline)
         return result
 
+    def local_access_stage(self, store, accounts, token, *, expected):
+        """Show the recorded Desktop choice, not a remote access guarantee."""
+        require(type(expected) is PublisherSelection)
+        with verified_selection(store,accounts,token,self.settings,
+                                {"publisher_id":expected.publisher_id}) as actual:
+            require(actual == expected)
+            with self._open() as db:
+                if self._access_table(db):
+                    row = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                                     (actual.publisher_id,)).fetchone()
+                    if row is not None:
+                        return "enabled" if row == (1,) else "disabled"
+                row = db.execute("""SELECT 1 FROM people p JOIN approvals a USING(local_id)
+                    WHERE p.local_id=? AND p.group_name=? AND a.guarded=1 LIMIT 1
+                    """,(actual.publisher_id,actual.group)).fetchone()
+                return "ready" if row is not None else "unapproved"
+
     def record_portal_access(self, store, accounts, token, *, expected, enable, gate, read_portal, deadline):
         """One reviewed membership decision, separate from a short invitation.
 

@@ -326,6 +326,7 @@
     "distrikt/portal/haos_ib_anchor.py": "portal/haos_ib_anchor.py",
     "distrikt/portal/haos_invitation_handoff.py": "portal/haos_invitation_handoff.py",
     "distrikt/portal/haos_invite_mail.py": "portal/haos_invite_mail.py",
+    "distrikt/portal/haos_invite_mail_settings.py": "portal/haos_invite_mail_settings.py",
     "distrikt/portal/haos_login.py": "portal/haos_login.py",
     "distrikt/portal/haos_login_keys.py": "portal/haos_login_keys.py",
     "distrikt/portal/haos_owned_card_material.py": "portal/haos_owned_card_material.py",

@@ -31,7 +31,7 @@ const [accountId, fingerprint] = hasInvitation ? fromLink : saved ?? [];
 let entryState = valid(accountId,fingerprint) ? 'checking' : (hasInvitation ? 'invalid' : 'missing');
 let mounted = false;
 const entryCopy = {
-  da:{language:'Sprog', eyebrow:'DIT DISTRIKTSOVERBLIK', welcome:'Velkommen til LTM Portal',
+  da:{language:'Sprog', access:'ADGANG TIL PORTALEN', eyebrow:'DIT DISTRIKTSOVERBLIK', welcome:'Velkommen til LTM Portal',
     intro:'Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.',
     footer:'LTM Portal Beta · Kun fiktive testdata', forget:'Glem denne browser',
     missingTitle:'Ingen adgangsnøgle registreret i denne browser',
@@ -40,7 +40,7 @@ const entryCopy = {
     invalidTitle:'Startlinket kunne ikke læses', invalid:'Åbn startlinket fra din invitation igen, eller bed om et nyt.',
     unavailableTitle:'Portal kunne ikke åbne login', unavailable:'Prøv at opdatere siden. Hvis det ikke hjælper, så åbn dit startlink igen eller kontakt en distriktstjener.',
     hint:'Du logger ind med din adgangsnøgle. Brug Glem denne browser, hvis du deler enheden.'},
-  en:{language:'Language', eyebrow:'YOUR TERRITORIES', welcome:'Welcome to LTM Portal',
+  en:{language:'Language', access:'PORTAL ACCESS', eyebrow:'YOUR TERRITORIES', welcome:'Welcome to LTM Portal',
     intro:'Find your territories, open the map and report a territory as completed when you’re ready.',
     footer:'LTM Portal Beta · Fictional test data only', forget:'Forget this browser',
     missingTitle:'No passkey linked to this browser',
@@ -110,6 +110,7 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
       return current.entries;
     } : null;
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
+      autoLoadAvailable:reviewedActions,
       mountCongregation, mountIbList, readS12Back, editIb:editableIb,
       mountIbCases:caseSummary?.mountIbCaseSummary ?? null,
       showMap:protectedCards,mapBrowserBack:reviewedCards,showClaim:cardActions,showActions:cardActions,returnOnly:cardActions,reviewOnReturn:reviewedActions,

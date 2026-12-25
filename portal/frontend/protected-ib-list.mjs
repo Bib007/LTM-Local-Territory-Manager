@@ -1,14 +1,14 @@
 // E68 synthetic composition only. The caller must supply a live, already
 // serialized B62 read for the exact authorized card and clear on scope loss.
 const text = {
-  da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',
+  da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',current:'Registreret dato:',
        confirm:'Send anmodning om sletning af denne IB-adresse?',pending:'Sender…',
        sent:'Anmodning modtaget. Afventer afgørelse.',expired:'Redigeringsvalget er udløbet. Hent adresserne igen, før du sender.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
        title:'Administrér IB', load:'Vis godkendte adresser', reload:'Hent adresser igen', hide:'Skjul IB',
        loading:'Henter godkendte IB-adresser…', empty:'Ingen godkendte IB-adresser.',
        unavailable:'IB-listen er ikke tilgængelig. Prøv igen efter synkronisering.',
        error:'IB-listen kunne ikke hentes sikkert.', retry:'Prøv igen'},
-  en: {change:'Request date change',remove:'Request deletion',date:'New date',
+  en: {change:'Request date change',remove:'Request deletion',date:'New date',current:'Recorded date:',
        confirm:'Request deletion of this IB address?',pending:'Submitting…',
        sent:'Request received. Awaiting decision.',expired:'This edit option has expired. Reload approved addresses before submitting.',failed:'Request not confirmed. Reload the list.',
        title:'Manage IB', load:'Show approved addresses', reload:'Reload approved addresses', hide:'Hide IB',
@@ -79,13 +79,21 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
       date.dateTime = entry.date;
       date.textContent = entry.date;
       if(edit) {
-        const address=doc.createElement('span');
+        const address=doc.createElement('span'), current=doc.createElement('p');
+        address.className='portalIbAddress';
         address.textContent=entry.address;
-        row.append(address,doc.createTextNode(' · '),date);
+        current.className='portalIbRecorded';
+        current.append(doc.createTextNode(t.current+' '),date);
+        row.append(address,current);
         const input=doc.createElement('input'),change=doc.createElement('button'),remove=doc.createElement('button');
+        const editor=doc.createElement('div'), label=doc.createElement('label');
         const feedback=doc.createElement('p');
         feedback.setAttribute('role','status');
+        feedback.className='portalIbFeedback';
+        editor.className='portalIbEdit';
         input.type='date';input.autocomplete='off';input.setAttribute('aria-label',t.date);
+        input.id=listId+'-date-'+index;
+        label.htmlFor=input.id;label.append(doc.createTextNode(t.date),input);
         input.max=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Copenhagen'}).format(new Date());
         input.value=entry.draft??entry.date;
         change.type=remove.type='button';change.textContent=t.change;remove.textContent=t.remove;
@@ -117,11 +125,13 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
               throw new Error();
             entry.state='sent';
           } catch { if(version===generation) entry.state='failed'; }
-          if(version===generation) paint();
+          if(version===generation) update(); // Preserve other open editors and their focus.
         }
         change.addEventListener('click',()=>request(false));
         remove.addEventListener('click',()=>request(true));
-        updateRows.push(update);row.append(input,change);if(allowDelete)row.append(remove);row.append(feedback);
+        updateRows.push(update);editor.append(label,change);
+        if(allowDelete)editor.append(remove);
+        row.append(editor,feedback);
       } else {
         row.append(doc.createTextNode(entry.address + ' · '),date);
       }

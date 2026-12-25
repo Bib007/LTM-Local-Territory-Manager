@@ -1,4 +1,5 @@
 """E67 available-card display accepts only the minimized C17 shape."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,3 +44,148 @@ assert.equal(matches({...receipt,loan_id:'not a loan'},binding),false);
 """
         subprocess.run(["node", "--input-type=module", "-e", script], cwd=root,
                        check=True, capture_output=True, text=True)
+
+
+@unittest.skipUnless(os.environ.get("PORTAL_SHELL_BROWSER"), "isolated portal browser workflow")
+class AvailableInitialViewTests(unittest.TestCase):
+    def test_available_load_follows_mine_only_after_login(self):
+        from playwright.sync_api import sync_playwright
+
+        root = Path(__file__).resolve().parents[2] / "portal" / "frontend"
+        origin = "http://localhost:8799"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"))
+            try:
+                for auto in (True, False):
+                    with self.subTest(auto=auto):
+                        page = browser.new_page(viewport={"width": 390, "height": 780})
+                        try:
+                            def respond(route):
+                                url = route.request.url
+                                if url == origin + "/":
+                                    route.fulfill(content_type="text/html", body=(
+                                        "<!doctype html><link rel='stylesheet' href='/portal.css'>"
+                                        "<body class='haos-portal'><main id='portal-login'></main></body>"))
+                                elif url == origin + "/portal.css":
+                                    route.fulfill(content_type="text/css", body=(root / "portal.css").read_text())
+                                elif url in [origin + "/" + name for name in ("portal-login.mjs", "passkey.mjs")]:
+                                    route.fulfill(content_type="application/javascript",
+                                                  body=(root / url.rsplit("/", 1)[1]).read_text())
+                                else:
+                                    route.abort()
+                            page.route("**/*", respond)
+                            page.goto(origin)
+                            page.evaluate("""async auto => {
+                                const {mountPortalLogin} = await import('/portal-login.mjs');
+                                window.requests = [];
+                                window.mineResult = null;
+                                Object.defineProperty(navigator.credentials, 'get', {
+                                  value: async () => ({toJSON: () => ({id:'fictional'})})
+                                });
+                                mountPortalLogin(document.querySelector('main'),{
+                                  accountId:'00000000-0000-4000-8000-000000000001',
+                                  showMine:true, showAvailable:true, showMap:true, autoLoadAvailable:auto,
+                                  showActions:auto, returnOnly:auto, reviewOnReturn:auto,
+                                  createReadyClient:async () => ({discard(){}, async send(op,body) {
+                                    requests.push(op);
+                                    if (op==='auth.options') return {kind:'authentication',
+                                      publicKey:{challenge:'YXNk',allowCredentials:[],timeout:30000}};
+                                    if (op==='auth.complete') return {kind:'authenticated'};
+                                    if (op==='cards.mine') {
+                                      if (window.mineResult === 'failed') throw new Error('Unconfirmed list');
+                                      if (window.mineResult) return window.mineResult;
+                                      return new Promise(resolve => {
+                                        window.finishMine = () => resolve({assignments:[]});
+                                      });
+                                    }
+                                    if (op==='cards.available') return {cards:[]};
+                                    if (op==='loans.return') {
+                                      window.returnChoice = body;
+                                      return new Promise(resolve => {
+                                        window.finishReturn = () => resolve({
+                                          ...window.returnChoice, loan_revision:2, closed:true
+                                        });
+                                      });
+                                    }
+                                    throw new Error('Unexpected request');
+                                  }})
+                                });
+                            }""", auto)
+                            self.assertEqual(page.evaluate("requests"), [])
+                            self.assertFalse(page.locator("[data-available]").is_visible())
+                            page.locator("[data-auth-login]").click()
+                            page.locator("[data-auth-continue]").click()
+                            page.wait_for_function("typeof window.finishMine === 'function'")
+                            self.assertEqual(page.evaluate("requests"),
+                                             ["auth.options", "auth.complete", "cards.mine"])
+                            page.evaluate("window.finishMine()")
+                            page.get_by_text("Du har ingen aktive distrikter.").wait_for()
+                            if auto:
+                                mine_tab = page.get_by_role("button", name="Mine kort",exact=True)
+                                self.assertEqual(mine_tab.get_attribute("aria-current"),"page")
+                                nav = page.get_by_role("navigation",name="Portal-navigation")
+                                self.assertEqual(nav.evaluate("el=>getComputedStyle(el).position"),"fixed")
+                                self.assertAlmostEqual(nav.evaluate("el=>el.getBoundingClientRect().bottom"),780)
+                                self.assertGreaterEqual(mine_tab.bounding_box()["height"],44)
+                                self.assertEqual(page.evaluate("document.documentElement.scrollWidth"),390)
+                                self.assertFalse(page.locator("[data-available]").is_visible())
+                                page.get_by_role("button",name="Ledige kort",exact=True).click()
+                                page.get_by_text("Der er ingen ledige digitale kort.").wait_for()
+                                page.get_by_role("button",name="Min konto",exact=True).click()
+                                page.get_by_role("heading",name="Min konto",exact=True).wait_for()
+                                self.assertTrue(page.locator("[data-auth-logout]").is_visible())
+                                mine_tab.click()
+                            else:
+                                self.assertNotIn("cards.available", page.evaluate("requests"))
+                                page.locator("[data-available-load]").click()
+                                page.get_by_text("Der er ingen ledige digitale kort.").wait_for()
+                            self.assertEqual(page.evaluate("requests")[-2:],
+                                             ["cards.mine", "cards.available"])
+                            refresh = page.get_by_role("button", name="Opdatér Mine distrikter")
+                            page.evaluate("""window.mineResult = {assignments:[{
+                                number:'T81', status:'active', loan_type:'digital',
+                                card_id:'00000000-0000-4000-8000-000000000022',
+                                loan_id:'00000000-0000-4000-8000-000000000023',
+                                card_revision:1, loan_revision:1, cycle_revision:1,
+                                projection_revision:1, auth_revision:1, generation:1,
+                                issued_date:'2026-12-25'
+                            }]}""")
+                            refresh.click()
+                            card = page.get_by_text("Distrikt T81", exact=True)
+                            card.wait_for()
+                            page.get_by_text("Udleveret: 2026-12-25", exact=True).wait_for()
+                            page.get_by_role("button", name="Vis kort · Distrikt T81").wait_for()
+                            if auto:
+                                page.get_by_role("button", name="Aflever kort · Distrikt T81").click()
+                                page.get_by_text("Kortet afleveres uden at registrere en gennemgang.",exact=False).wait_for()
+                                page.get_by_role("checkbox", name="Markér som gennemgået").check()
+                                page.get_by_text("dagens dato registreres som gennemgang",exact=False).wait_for()
+                                confirm = page.get_by_role("button", name="Bekræft aflevering")
+                                confirm.click()
+                                page.wait_for_function("typeof window.finishReturn === 'function'")
+                                self.assertTrue(confirm.is_disabled())
+                                self.assertTrue(page.evaluate("window.returnChoice.complete"))
+                                self.assertEqual(page.evaluate("requests.filter(x=>x==='loans.return').length"), 1)
+                                page.evaluate("window.beforeReturn = mineResult; window.mineResult = {assignments:[]}; finishReturn()")
+                                page.get_by_text("Afleveringen er gemt i Portal.", exact=False).wait_for()
+                                page.get_by_text("Du har ingen aktive distrikter.").wait_for()
+                                self.assertFalse(card.is_visible())
+                                page.evaluate("window.mineResult = beforeReturn")
+                                refresh.click()
+                                card.wait_for()
+                            page.evaluate("window.mineResult = 'failed'")
+                            refresh.click()
+                            page.get_by_text("Dine distrikter kunne ikke hentes sikkert.",exact=True).wait_for()
+                            self.assertFalse(card.is_visible())
+                            if auto:
+                                page.locator("[data-mine-help]").get_by_text(
+                                    "Listen blev ikke hentet.", exact=False).wait_for()
+                            page.evaluate("window.mineResult = {assignments:[]}")
+                            page.locator("[data-mine-retry]").click()
+                            page.get_by_text("Du har ingen aktive distrikter.").wait_for()
+                            if auto:
+                                page.get_by_text("Kun digitale udleveringer vises her.",exact=False).wait_for()
+                        finally:
+                            page.close()
+            finally:
+                browser.close()

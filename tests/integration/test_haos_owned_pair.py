@@ -637,6 +637,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             self.assertIsNone(journal.read_portal_access(local,account_id=observed.account_id,**access_args))
             enabled = journal.record_portal_access(local,admin,token,expected=selection,enable=True,**access_args)
             self.assertTrue(enabled.enabled)
+            self.assertEqual(journal.local_access_stage(local,admin,token,expected=selection),"enabled")
             self.assertEqual(journal.read_portal_access(local,account_id=observed.account_id,**access_args),enabled)
 
             from concurrent.futures import ThreadPoolExecutor
@@ -789,14 +790,19 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertEqual(runtime.pointer().revision,created_version.revision+3)
             check_reviewed_card_scope(revoke=True)
             self.assertFalse(journal.read_portal_access(local,account_id=observed.account_id,**access_args).enabled)
-            moved = select_publisher(local,admin,token,desktop_settings,{"publisher_id":person})
-            denied = journal.record_portal_access(local,admin,token,expected=moved,enable=False,**access_args)
+            local.mutate("publisher.save",{"id":person,"name":selection.name,"group":selection.group})
+            current = select_publisher(local,admin,token,desktop_settings,{"publisher_id":person})
+            self.assertEqual(journal.read_portal_access(local,**invite_check,invitation=exact.decision),enabled)
+            denied = journal.record_portal_access(local,admin,token,expected=current,enable=False,**access_args)
+            self.assertIsNone(journal.read_portal_access(local,**invite_check,invitation=exact.decision))
+            self.assertEqual(local.require("publishers",person)["group"],selection.group)
             self.assertFalse(denied.enabled)
+            self.assertEqual(journal.local_access_stage(local,admin,token,expected=current),"disabled")
             self.assertEqual(denied.revision,enabled.revision+1)
             self.assertEqual(journal.read_portal_access(local,account_id=observed.account_id,**access_args),denied)
             check_scope(denied)
             with self.assertRaises(AccessDenied):
-                journal.record_portal_access(local,admin,token,expected=moved,enable=True,**access_args)
+                journal.record_portal_access(local,admin,token,expected=current,enable=True,**access_args)
 
         with patch.object(BetaDataVersion, "__call__", side_effect=[True, True, False]):
             with self.assertRaises(AccessDenied):

@@ -169,6 +169,13 @@ class Server(ThreadingHTTPServer):
                 with self.accounts.authorized_session(profile_token) as user:
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
                     scoped['desk_cover']=cover_view(self.store,self.accounts,user)
+                    setup = scoped.get('settings',{}).get('portal_setup') or {}
+                    if (setup.get('state') == 'setup'
+                            and callable(getattr(self,'haos_invite_mail_settings',None))
+                            and not user['desk_only']):
+                        from haos_publisher_selection import RIGHTS, _reviewed_fictional_workspace
+                        if RIGHTS <= user['permissions'] and _reviewed_fictional_workspace(self.store):
+                            setup['can_manage_invite_mail'] = True
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
@@ -521,6 +528,12 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
+            if self.path=='/api/portal/invite-mail-settings':
+                admin = getattr(self.server,'haos_invite_mail_settings',None)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(admin)):
+                    raise PermissionError()
+                return self.send(admin(self.profile_token(),data))
             if self.path=='/api/portal/publisher-confirm':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
                     raise PermissionError()

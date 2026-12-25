@@ -324,6 +324,21 @@ def bind_fictional_card_issue(server, deployment_root):
                     raise ValueError("Klargør kortet i Desktop først.")
             require(target.workspace_revision == store.revision and card.get("haos_portal_hold") is None
                     and card.get("geo_polygon"))
+        if shared:
+            from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+            from distrikt.app.haos_shared_group_sender import check_empty_shared_group_pair
+
+            # Do not ask the operator to remove the paper card before the
+            # paired Portal has proved readiness. Sending checks it again.
+            unavailable = "Portal er ikke klar til gruppekort. Behold papirkortet i omløb."
+            if not active.acquire(blocking=False):
+                raise ValueError(unavailable)
+            try:
+                require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                raise ValueError(unavailable) from error
+            finally:
+                active.release()
         with mutex:
             time = monotonic()
             for stale in [key for key,entry in pending.items() if entry[-1] <= time]:

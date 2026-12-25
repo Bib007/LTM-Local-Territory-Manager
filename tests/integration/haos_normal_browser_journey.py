@@ -97,7 +97,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         phase = "card-deny-other-account"
         check_other_account(card_number)
         phase = "card-list-and-claim"
-        page.get_by_role("button", name="Load available territories", exact=True).click()
+        page.get_by_role("button", name="Available cards", exact=True).click()
+        page.locator("[data-available-load]").click()
         name = f"Territory {card_number}"
         page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
         page.get_by_role("button", name="Confirm assignment", exact=True).click()
@@ -243,7 +244,8 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
             if not fullmatch(r"TEST-[A-Z0-9-]{1,32}",card_number):
                 raise ValueError("Expected the fictional reserved card")
             page.get_by_role("button",name="Back to territories",exact=True).click()
-            page.get_by_role("button",name="Load available territories",exact=True).click()
+            page.get_by_role("button",name="Available cards",exact=True).click()
+            page.locator("[data-available-load]").click()
             outcome=page.locator("[data-available-status]").get_by_text(
                 re.compile(r"^(No digital territories are available\.|Available territories could not be loaded securely\.)$"))
             outcome.wait_for()
@@ -337,6 +339,11 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 raise ValueError("Expected one virtual credential in each device")
             return records[0]["credentialId"]
 
+        visit(page,BETA_ORIGIN+"/")
+        page.get_by_role("heading",name="No passkey linked to this browser",exact=True).wait_for()
+        page.get_by_text("Contact your group overseer or a territory servant for access.",exact=False).wait_for()
+        if page.get_by_role("button",name="Sign in with a passkey",exact=True).count():
+            raise ValueError("An unlinked browser must not offer an account")
         visit(page,invitation["link"])
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
@@ -360,7 +367,8 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         name = f"Territory {card_number}"
         phase = "both-see-same-shared-card"
         for page in (first,second):
-            page.get_by_role("button", name="Load available territories", exact=True).click()
+            page.get_by_role("button", name="Available cards", exact=True).click()
+            page.locator("[data-available-load]").click()
             page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
         phase = "one-winner-stale-second-attempt"
         second.get_by_role("button", name="Confirm assignment", exact=True).click()

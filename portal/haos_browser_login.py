@@ -151,8 +151,10 @@ def create_haos_browser_login(login, *, bundle):
 <body class="haos-portal">
 <header class="shell-header"><div class="frame haos-header">
 <div class="brand"><svg class="haos-mark" viewBox="0 0 36 36" aria-hidden="true">
-<rect width="36" height="36" rx="9" fill="#245f8b"/>
-<path d="M7 11l6-3v17l-6 3zm8-3 6 3v17l-6-3zm8 3 6-3v17l-6 3z" fill="#fff"/>
+<rect x=".5" y=".5" width="35" height="35" rx="8" fill="#19232c" stroke="#34516a"/>
+<path d="M7 25V12l7-4v15l-5 3c-1 .6-2 0-2-1zm8-17 7 4v13l-7-3zm8 4 5-3c1-.6 2 0 2 1v15l-7 3z" fill="#1399f6"/>
+<path d="M22 33a2.5 2.5 0 0 1 0-5h.9a3.7 3.7 0 0 1 7 .1h.6a2.4 2.4 0 1 1 0 4.9z" fill="#19232c" stroke="#88cdfb" stroke-width="1.1"/>
+<path d="M25 29.7a1.8 1.8 0 0 1 3-.8l.5.6m0-.9v.9h-1m1.6 1.4a1.8 1.8 0 0 1-3 .8l-.5-.6m0 .9v-.9h1" fill="none" stroke="#1399f6" stroke-width=".75" stroke-linecap="round" stroke-linejoin="round"/>
 </svg><span>LTM Portal</span><span class="haos-beta">Beta</span></div>
 <label class="locale"><span data-entry-copy="language">Sprog</span>
 <select id="language" aria-label="Sprog"><option value="da">Dansk</option><option value="en">English</option></select></label>
@@ -164,6 +166,7 @@ def create_haos_browser_login(login, *, bundle):
 <p data-entry-copy="intro">Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.</p>
 </section>
 <section class="panel haos-entry-help" id="login-help" aria-labelledby="entry-title">
+<p class="eyebrow" data-entry-copy="access">ADGANG TIL PORTALEN</p>
 <h2 id="entry-title">Ingen adgangsnøgle registreret i denne browser</h2>
 <p id="login-message" role="status">Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang.</p>
 </section>

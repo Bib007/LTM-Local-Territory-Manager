@@ -31,7 +31,8 @@ class MobileIbLayout(unittest.TestCase):
             if os.environ.get("PORTAL_TEST_WEBKIT") == "1":
                 engines.append(pw.webkit)
             for engine in engines:
-                browser = engine.launch()
+                browser = engine.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM")
+                                        if engine.name == "chromium" else None)
                 try:
                     page = browser.new_page(viewport={'width':320,'height':650},has_touch=True,is_mobile=True)
                     page.set_default_timeout(6000)
@@ -42,16 +43,22 @@ class MobileIbLayout(unittest.TestCase):
                       const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
                       const label='TEST-'+('a'.repeat(240));
                       const read=async()=>({state:'ready',entries:[
-                          {address:label,date:'2026-01-02',entry_ref:'1767400000.'+'a'.repeat(64)}]});
+                          {address:label,date:'2026-01-02',entry_ref:'1767400000.'+'a'.repeat(64)},
+                          {address:'Testvej 2',date:'2026-01-03',entry_ref:'1767400000.'+'b'.repeat(64)}]});
                       window.parts=[
                         mountIbNote(document.querySelector('[data-map-address]'),{addressMode:true,send:()=>{}}),
                         mountIbNote(document.querySelector('[data-map-note]'),{send:()=>{}}),
-                        mountProtectedIbList(document.querySelector('[data-map-ib]'),{read,edit:()=>{}})];
+                        mountProtectedIbList(document.querySelector('[data-map-ib]'),{
+                          read,edit:(operation,body)=>new Promise(resolve=>{
+                            window.editCall={operation,body};
+                            window.finishEdit=()=>resolve({accepted:true,case_revision:1,
+                              case_id:'00000000-0000-4000-8000-000000000033'});
+                          })})];
                       parts[0].open([{label,address_id:crypto.randomUUID(),address_revision:1}]);
                       parts[1].open();parts[2].setCard({});
                     }""")
                     page.locator('[data-map-ib] button').first.click()
-                    page.locator('[data-map-ib] li').wait_for()
+                    page.locator('[data-map-ib] li').nth(1).wait_for()
                     page.locator('input[type=search]').fill('TEST')
                     for lang in ['da','en']:
                         page.evaluate("lang=>parts.forEach(p=>p.setLanguage(lang))",lang)
@@ -59,6 +66,21 @@ class MobileIbLayout(unittest.TestCase):
                             with self.subTest(engine=engine.name,language=lang,width=width):
                                 page.set_viewport_size(dict(width=width,height=height))
                                 self.assertEqual(page.evaluate("()=>document.documentElement.scrollWidth"),width)
+                    page.set_viewport_size(dict(width=320,height=650))
+                    rows = page.locator('[data-map-ib] li')
+                    rows.nth(0).locator("input").fill("2026-01-10")
+                    rows.nth(1).locator("input").fill("2026-01-11")
+                    rows.nth(0).get_by_role("button", name="Request date change").click()
+                    rows.nth(1).locator("input").focus()
+                    page.evaluate("window.finishEdit()")
+                    rows.nth(0).get_by_text("Request received. Awaiting decision.").wait_for()
+                    self.assertEqual(rows.nth(0).locator("time").inner_text(),"2026-01-02")
+                    self.assertEqual(rows.nth(1).locator("input").input_value(),"2026-01-11")
+                    self.assertTrue(rows.nth(1).locator("input").evaluate("el=>el===document.activeElement"))
+                    request = page.evaluate("window.editCall")
+                    self.assertEqual(request["operation"],"ib.date.requests")
+                    self.assertEqual(request["body"]["new_date"],"2026-01-10")
+                    self.assertTrue(request["body"]["entry_ref"].endswith("a"*64))
                     page.evaluate("()=>parts.forEach(p=>p.dispose())")
                     self.assertNotIn('TEST-',page.content())
                 finally:

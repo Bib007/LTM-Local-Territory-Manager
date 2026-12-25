@@ -25,3 +25,25 @@ test('the existing connections page distinguishes waiting from verified Portal d
  assert.match(en,/lang="en">Waiting for Portal receipt/);
  assert.match(en,/lang="en">Portal received the territory/);
 });
+
+test('filter for locally staged Portal cards never labels blocked or locally assigned cards as available',()=>{
+ const context={state:{settings:{portal_setup:{state:'setup',planned_portal_cards:['A','B','C','D']}}},
+   folderEnabled:()=>true,loanFor:id=>id==='C'?{}:null,ui:String};
+ const match=app.split('\n').find(line=>line.startsWith('const cardMatchesStatus='));
+ const scope=app.slice(app.indexOf('function portalPlanIds('),app.indexOf('function quickLoanAction('));
+ const statuses=app.split('\n').find(line=>line.startsWith('function territoryStatuses('));
+ runInNewContext(`
+  const position=()=> 'Kort i kassen';
+  ${match}
+  ${scope}
+  ${statuses}
+  const cards=[{id:'A'},{id:'B',haos_portal_hold:'pending'},{id:'C'},{id:'D',in_folder:true},{id:'E'}];
+  const visible=()=>cards.filter(row=>cardMatchesStatus(row,'Portal: klargjort lokalt')).map(row=>row.id).join(',');
+  const shown=()=>territoryStatuses().includes('Portal: klargjort lokalt');
+ `,context);
+ assert.equal(runInNewContext('shown()',context),true);
+ assert.equal(runInNewContext('visible()',context),'A');
+ context.state.settings.portal_setup.state='disabled';
+ assert.equal(runInNewContext('shown()',context),false);
+ assert.equal(runInNewContext('visible()',context),'');
+});
