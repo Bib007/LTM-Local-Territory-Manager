@@ -437,6 +437,11 @@ class ProfilesIntegrationTests(unittest.TestCase):
                 self.request(uri,status,session,extra)
             self.assertEqual(denied.exception.code,403)
 
+        # This Desktop-only HTTP test wires a fake provider. Install its
+        # workspace predicate before any state read sees that provider.
+        reviewed = patch('haos_publisher_selection._reviewed_fictional_workspace', return_value=True)
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         self.server.haos_origin_admin = provider
         self.assertEqual(self.state(self.admin)['settings']['portal_setup'],{'state':'disabled'})
         rejected(self.admin)
@@ -448,19 +453,18 @@ class ProfilesIntegrationTests(unittest.TestCase):
         reader,_,_ = self.reader(['cards.view','settings.manage','publishers.view'])
         rejected(reader)
         rejected(self.admin,'wrong-csrf')
-        with patch('haos_publisher_selection._reviewed_fictional_workspace', return_value=True):
-            self.assertTrue(self.state(self.admin)['settings']['portal_setup']['can_manage_origin'])
-            self.assertEqual(self.value(uri,status,self.admin),response)
-            self.assertEqual(calls,[status])
-            self.change(self.admin,self.state(self.admin),'portal.setup.disable',{})
-            state = self.state(self.admin)
-            self.assertEqual(state['settings']['portal_setup'],{'state':'disabled'})
-            rejected(self.admin)
-            self.assertEqual(calls,[status])
-            self.assertEqual(state['cards'][0]['id'],self.card)
-            self.assertEqual(self.change(self.admin,state,'card.save',{'number':'F102','temporary':True})['ok'],True)
-            self.assertEqual({card['number'] for card in self.state(self.admin)['cards']},{'F101','F102'})
-            self.assertEqual(calls,[status])
+        self.assertTrue(self.state(self.admin)['settings']['portal_setup']['can_manage_origin'])
+        self.assertEqual(self.value(uri,status,self.admin),response)
+        self.assertEqual(calls,[status])
+        self.change(self.admin,self.state(self.admin),'portal.setup.disable',{})
+        state = self.state(self.admin)
+        self.assertEqual(state['settings']['portal_setup'],{'state':'disabled'})
+        rejected(self.admin)
+        self.assertEqual(calls,[status])
+        self.assertEqual(state['cards'][0]['id'],self.card)
+        self.assertEqual(self.change(self.admin,state,'card.save',{'number':'F102','temporary':True})['ok'],True)
+        self.assertEqual({card['number'] for card in self.state(self.admin)['cards']},{'F101','F102'})
+        self.assertEqual(calls,[status])
 
     def test_f31_pause_preserves_setup_but_requires_a_fresh_manual_probe(self):
         def change(action, data=None):

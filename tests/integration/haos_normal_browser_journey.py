@@ -466,12 +466,19 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         confirm(second)
         if second_key() != credential:
             raise ValueError("The winner did not keep their original passkey")
-        phase = "retain-after-restart"
+        phase = "retain-after-restart-button"
         second.get_by_role("button", name=f"Report completed and keep territory · {name}", exact=True).click()
+        phase = "retain-after-restart-confirm"
         second.get_by_role("button", name="Confirm completion", exact=True).click()
-        second.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
-                           exact=True).wait_for()
+        phase = "retain-after-restart-portal-receipt"
+        result = second.locator("[data-loan-result]")
+        result.wait_for()
+        if result.inner_text() != (
+                "The completion is saved in Portal, and you keep the territory. Desktop sync happens separately."):
+            raise ValueError("Portal did not verify the retained cycle")
+        phase = "retain-after-restart-desktop-receipt"
         receipt(retained=True)
+        phase = "retain-after-restart-still-assigned"
         second.get_by_role("button", name=f"Return territory · {name}", exact=True).wait_for()
         phase = "return-after-restart"
         second.get_by_role("button", name=f"Return territory · {name}", exact=True).click()

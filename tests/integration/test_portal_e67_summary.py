@@ -85,7 +85,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 mountPortalLogin(document.querySelector('main'),{
                                   accountId:'00000000-0000-4000-8000-000000000001',
                                   showMine:true, showAvailable:true, showMap:true, autoLoadAvailable:auto,
-                                  showActions:auto, returnOnly:auto, reviewOnReturn:auto,
+                                  showActions:auto, returnOnly:false, reviewOnReturn:auto,
                                   createReadyClient:async () => ({discard(){}, async send(op,body) {
                                     requests.push(op);
                                     if (op==='auth.options') return {kind:'authentication',
@@ -108,11 +108,22 @@ class AvailableInitialViewTests(unittest.TestCase):
                                     if (op==='cards.detail') return new Promise(resolve => {
                                       window.finishMap = () => resolve({status:'rejected'});
                                     });
+                                    if (op==='loans.retain') {
+                                      window.retainChoice = body;
+                                      return new Promise(resolve => {
+                                        window.finishRetain = () => resolve({
+                                          loan_id:body.loan_id,card_id:body.card_id,generation:body.generation,
+                                          loan_revision:body.loan_revision+1,cycle_revision:body.cycle_revision+1,
+                                          retained:true,event_id:'00000000-0000-4000-8000-000000000024'
+                                        });
+                                      });
+                                    }
                                     if (op==='loans.return') {
                                       window.returnChoice = body;
                                       return new Promise(resolve => {
                                         window.finishReturn = () => resolve({
-                                          ...window.returnChoice, loan_revision:2, closed:true
+                                          ...window.returnChoice,
+                                          loan_revision:window.returnChoice.loan_revision+1,closed:true
                                         });
                                       });
                                     }
@@ -180,6 +191,16 @@ class AvailableInitialViewTests(unittest.TestCase):
                             page.wait_for_function("document.querySelector('[data-map-index]').getAttribute('aria-disabled') === 'false'")
                             self.assertTrue(card_map.evaluate("el=>el===document.activeElement"))
                             if auto:
+                                page.get_by_role("button", name="Meld gennemgået og behold kort · Distrikt T81").click()
+                                retain_prompt = page.get_by_role("button", name="Bekræft gennemgang")
+                                retain_prompt.click()
+                                page.wait_for_function("typeof window.finishRetain === 'function'")
+                                self.assertTrue(retain_prompt.is_disabled())
+                                self.assertFalse(page.evaluate("Object.hasOwn(retainChoice,'complete')"))
+                                self.assertEqual(page.evaluate("requests.filter(x=>x==='loans.retain').length"), 1)
+                                page.evaluate("""Object.assign(mineResult.assignments[0],
+                                    {cycle_revision:2,loan_revision:2}); finishRetain()""")
+                                page.get_by_text("Gennemgangen er gemt i Portal, og du beholder kortet.",exact=False).wait_for()
                                 page.get_by_role("button", name="Aflever kort · Distrikt T81").click()
                                 page.get_by_text("Kortet afleveres uden at registrere en gennemgang.",exact=False).wait_for()
                                 page.get_by_role("checkbox", name="Markér som gennemgået").check()
@@ -189,6 +210,8 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 page.wait_for_function("typeof window.finishReturn === 'function'")
                                 self.assertTrue(confirm.is_disabled())
                                 self.assertTrue(page.evaluate("window.returnChoice.complete"))
+                                self.assertEqual(page.evaluate("window.returnChoice.loan_revision"),2)
+                                self.assertEqual(page.evaluate("window.returnChoice.cycle_revision"),2)
                                 self.assertEqual(page.evaluate("requests.filter(x=>x==='loans.return').length"), 1)
                                 page.evaluate("window.beforeReturn = mineResult; window.mineResult = {assignments:[]}; finishReturn()")
                                 page.get_by_text("Afleveringen er gemt i Portal.", exact=False).wait_for()
