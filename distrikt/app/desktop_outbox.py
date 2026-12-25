@@ -939,7 +939,7 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
-    def _stage_first_haos_account(self, account):
+    def _stage_first_haos_account(self, account, *, shared_member=False):
         from haos_card_authorization import _InitialCardAccount
         from portal.haos_deployment import isolated_owned_login_image
         from portal.haos_pair_setup import DESKTOP
@@ -953,7 +953,26 @@ class DesktopOutbox:
                     and self.db.in_transaction and not ticket.denied and not ticket.changes
                     and ticket.first_card_account is ticket.assignment is ticket.directory is ticket.delivery
                         is ticket.inbound is ticket.reservation is None
-                    and (ticket.previous["guard_revision"],ticket.previous["stream_sequence"]) == (1,0)
+                    and type(shared_member) is bool)
+            if shared_member:
+                from portal.haos_shared_reservation import decode_shared_reservation
+
+                require(ticket.previous["stream_sequence"] == delivery_high(self.db) == 4)
+                row = self.db.execute("""SELECT binding FROM main.d20_targeted_recipients
+                    WHERE first_sequence=2 AND grant_sequence=4""").fetchone()
+                require(row is not None)
+                audience = decode_shared_reservation(row[0])
+                known_group = self.db.execute("SELECT name FROM main.d66_directory_groups WHERE group_id=?",
+                                              (audience.group_id,)).fetchone()
+                require(audience.group_id == account.access.group_id
+                        and known_group is not None and known_group[0] == account.group)
+                require(len(self.db.execute("SELECT account_id FROM main.d20_accounts").fetchall()) == 1
+                        and self.db.execute("""SELECT 1 FROM main.d20_accounts
+                            WHERE local_publisher_id=? OR publisher_id=? OR account_id=?""",
+                            (account.local_id,account.access.publisher_id,account.access.account_id)).fetchone() is None)
+                ticket.followup_card_member = True
+            else:
+                require((ticket.previous["guard_revision"],ticket.previous["stream_sequence"]) == (1,0)
                     and all(self.db.execute("SELECT 1 FROM "+table+" LIMIT 1").fetchone() is None
                             for table in ("main.d20_cards","main.d20_accounts","main.d66_directory_groups",
                                           "main.d66_directory_admin","publishers.records")))
@@ -1019,6 +1038,14 @@ class DesktopOutbox:
             key = (module, ident)
             original = ticket.changes.get(key, (before, None))[0]
             ticket.changes[key] = (original, after)
+            if ticket.followup_card_member:
+                account = ticket.first_card_account
+                require(module == "publishers" and ident == account.local_id and before is None
+                        and after is not None and after[2:] == [None,None]
+                        and records == [{"id":account.local_id,"group":account.group}])
+                # This distinct account authorization does not edit the
+                # reserved card, its original audience, or any existing actor.
+                return 1
             if module == "notes" and all(record.get("entity") == "activity"
                                         and not record.get("card_id") and not record.get("loan_id")
                                         for record in records):
@@ -1099,6 +1126,7 @@ class _Ticket:
         self.ib_scope = None
         self.directory = None
         self.first_card_account = None
+        self.followup_card_member = False
         self.held_haos_card = None
         self.external_ids = {}
         self.global_change = False
@@ -1236,11 +1264,14 @@ class _Ticket:
         if account is not None:
             self.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",
                             (account.local_id,account.access.publisher_id,account.access.account_id))
-            self.db.execute("INSERT INTO main.d66_directory_groups VALUES(?,?,?)",
-                            (account.access.group_id,account.group,365))
+            if not self.followup_card_member:
+                self.db.execute("INSERT INTO main.d66_directory_groups VALUES(?,?,?)",
+                                (account.access.group_id,account.group,365))
             self._append_event(current,"authorization.snapshot",account.payload())
+            expected_sequence = 5 if self.followup_card_member else 1
+            require(current["stream_sequence"] == expected_sequence)
             require(self.db.execute("""INSERT INTO main.d66_directory_admin
-                SELECT event_id,? FROM main.d20_events WHERE sequence=1""",(account.actor,)).rowcount == 1)
+                SELECT event_id,? FROM main.d20_events WHERE sequence=?""",(account.actor,expected_sequence)).rowcount == 1)
         frozen = self.held_haos_card
         if frozen is not None:
             key = ("cards",frozen.card["id"])
