@@ -29,6 +29,8 @@ NETWORK = ip_network("172.30.32.0/23")
 REQUEST = b"GET /internal/peer-transport HTTP/1.0\r\n\r\n"
 VERSION_REQUEST = b"GET /internal/data-version-1 HTTP/1.0\r\n\r\n"
 ENROLLMENT_REQUEST = b"PUT /internal/enrollments-v1 HTTP/1.0\r\n\r\n"
+ENROLLMENT_MAIL_REQUEST = b"PUT /internal/invite-mail-v1 HTTP/1.0\r\n\r\n"
+_ENROLL = (ENROLLMENT_REQUEST, ENROLLMENT_MAIL_REQUEST)
 ENROLLMENT_STATUS_REQUEST = b"GET /internal/invite-ready-1 HTTP/1.0\r\n\r\n"
 ACCOUNT_SCOPE_REQUEST = b"GET /internal/member-scope-1 HTTP/1.0\r\n\r\n"
 _SCOPE_READY = b"LTM-SCOPE-V1-READY\n"
@@ -267,16 +269,18 @@ class _TransportHandler(socketserver.BaseRequestHandler):
         with self.server.tls.wrap_socket(self.request,server_side=True) as link, ExitStack() as tasks:
             deadline = monotonic() + 5
             request = _read(link, len(REQUEST), deadline)
-            require(request in (REQUEST, VERSION_REQUEST, ENROLLMENT_REQUEST, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST))
+            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST))
 
             def authorize():
                 return self.server.registry.authorize_transport_status(link, local_pin=self.server.local_pin)
 
             authorize()
             receiver = self.server.enrollment_received
-            if request == ENROLLMENT_REQUEST:
+            if request in _ENROLL:
                 # Not enabled by default; readiness is not domain authorization.
                 require(callable(receiver) or callable(self.server.enrollment_rechecked))
+            if request == ENROLLMENT_MAIL_REQUEST:
+                require(callable(self.server.enrollment_rechecked) and callable(self.server.enrollment_handoff))
             if request == ENROLLMENT_STATUS_REQUEST:
                 # A fixture-only listener is not the installed account receiver.
                 require(callable(self.server.enrollment_rechecked)
@@ -286,7 +290,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 require(callable(self.server.account_scope_requested) and callable(self.server.account_pointer))
                 task = tasks.enter_context(self.server.account_scope_requested())
                 require(type(task) is tuple and len(task) in (2,3))
-            if request in (VERSION_REQUEST, ENROLLMENT_REQUEST, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST):
+            if request in (VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST):
                 from .haos_account_store import HAOSAccountStore
                 from .haos_account_version import portal_account_pointer
                 registry = self.server.registry
@@ -306,7 +310,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                     current=current,peer=desktop_pointer,identity=registry.installation_identity(),deadline=deadline)
                 link.sendall(SUCCESS)
                 return
-            if request == ENROLLMENT_REQUEST:
+            if request in _ENROLL:
                 link.sendall(ENROLLMENT_READY)
                 length = int.from_bytes(_read(link, 2, deadline), "big")
                 require(0 < length <= _MAX_HANDOFF_BYTES)
@@ -340,19 +344,26 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 authorize()
                 require(time() < decision.expires and monotonic() < deadline)
                 link.sendall(_enrollment_receipt(decision))
+                if request == ENROLLMENT_MAIL_REQUEST:
+                    handoff = self.server.enrollment_handoff(decision.account_id)
+                    authorize()
+                    require(time() < decision.expires and monotonic() < deadline)
+                    _send_scope_frame(link, handoff, deadline)
             else:
                 link.sendall(SUCCESS)
 
 
 @contextmanager
 def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None, account_pointer=None,
-                             account_scope_requested=None, account_scope_pointer=None):
+                             account_scope_requested=None, account_scope_pointer=None,
+                             enrollment_handoff=None):
     """Optional private receiver must still use its own guarded transaction."""
     require(account_pointer is None or callable(account_pointer))
     require(enrollment_received is None or callable(enrollment_received))
     require(account_scope_requested is None or (callable(account_scope_requested) and callable(account_pointer)))
     require(account_scope_pointer is None or (callable(account_scope_pointer) and callable(account_scope_requested)))
     require(enrollment_rechecked is None or callable(enrollment_rechecked) and enrollment_received is None)
+    require(enrollment_handoff is None or (callable(enrollment_handoff) and callable(enrollment_rechecked)))
     from . import haos_peer_registry
     desktop, portal = _addresses()
     folder = haos_peer_registry.DEPLOYMENT_ROOT / "portal-peer"
@@ -366,6 +377,7 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
         server.desktop_ip, server.registry = desktop, registry
         server.enrollment_received = enrollment_received
         server.enrollment_rechecked = enrollment_rechecked
+        server.enrollment_handoff = enrollment_handoff
         server.account_pointer = account_pointer
         server.account_scope_requested = account_scope_requested
         server.account_scope_pointer = account_scope_pointer
@@ -438,7 +450,7 @@ def read_verified_enrollment_pointer():
     return _desktop_exchange(verify_version=True, read_pointer=True, check_enrollment=True)
 
 
-def transfer_publisher_enrollment(export, *, revalidate=None):
+def transfer_publisher_enrollment(export, *, revalidate=None, mail_handoff=False):
     """Pass the pinned peer identity to a trusted local Desktop journal exporter.
 
     The exporter also receives the current independently verified Portal
@@ -448,7 +460,7 @@ def transfer_publisher_enrollment(export, *, revalidate=None):
     callers must not automatically send it again or claim success.
     """
     require(callable(export) and (revalidate is None or callable(revalidate)))
-    return _desktop_exchange(export=export, revalidate=revalidate)
+    return _desktop_exchange(export=export, revalidate=revalidate, mail_handoff=mail_handoff)
 
 
 def answer_portal_access_once(store):
@@ -464,7 +476,7 @@ def read_verified_owned_desktop_scope(store, account_id):
     return _desktop_exchange(verify_version=True,owned_membership=(store,account_id))
 
 def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, revalidate=None,
-                      check_enrollment=False, access_store=None, owned_membership=None):
+                      check_enrollment=False, access_store=None, owned_membership=None, mail_handoff=False):
     from .haos_pair_cli import desktop_module
     enrollment_started = False
     try:
@@ -475,7 +487,8 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                 and (owned_membership is None or verify_version and not (read_pointer or check_enrollment)
                      and access_store is None and export is None and isolated_owned_login_image()
                      and type(owned_membership) is tuple and len(owned_membership) == 2)
-                and len(VERSION_REQUEST) == len(ENROLLMENT_REQUEST) == len(ENROLLMENT_STATUS_REQUEST)
+                and type(mail_handoff) is bool and (not mail_handoff or export is not None)
+                and len(VERSION_REQUEST) == len(ENROLLMENT_MAIL_REQUEST) == len(ENROLLMENT_REQUEST) == len(ENROLLMENT_STATUS_REQUEST)
                 == len(ACCOUNT_SCOPE_REQUEST) == len(REQUEST))
         desktop, portal = _addresses()
         registry = desktop_module("haos_peer_registry").HAOSDesktopPeerRegistry()
@@ -497,12 +510,14 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                 with registry.open_transport(credential, **paths) as link:
                     link.settimeout(2)
                     kind = ENROLLMENT_REQUEST if export is not None else VERSION_REQUEST if verify_version else REQUEST
+                    if mail_handoff:
+                        kind = ENROLLMENT_MAIL_REQUEST
                     if check_enrollment:
                         kind = ENROLLMENT_STATUS_REQUEST
                     if access_store is not None:
                         kind = ACCOUNT_SCOPE_REQUEST
                     link.sendall(kind)
-                    if kind in (VERSION_REQUEST,ENROLLMENT_REQUEST,ENROLLMENT_STATUS_REQUEST,ACCOUNT_SCOPE_REQUEST):
+                    if kind in (VERSION_REQUEST,*_ENROLL,ENROLLMENT_STATUS_REQUEST,ACCOUNT_SCOPE_REQUEST):
                         current, peer_pointer = _version_check(link, gate=gate, read_local=journal.pointer, role="desktop",
                             authorize=lambda: registry.authorize_transport(link, credential), deadline=deadline)
                     if kind == ACCOUNT_SCOPE_REQUEST:
@@ -511,7 +526,7 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                             journal=journal,store=access_store,binding=binding,gate=gate,current=current,
                             portal=peer_pointer,deadline=deadline)
                     expected_response = SUCCESS
-                    if kind == ENROLLMENT_REQUEST:
+                    if kind in _ENROLL:
                         require(_read(link, len(ENROLLMENT_READY), deadline) == ENROLLMENT_READY)
                         registry.authorize_transport(link, credential)
                         require(journal.pointer() == current)
@@ -527,7 +542,7 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         enrollment_started = True
                         link.sendall(len(message).to_bytes(2, "big") + message)
                     response = _read(link, len(expected_response), deadline)
-                    if kind == ENROLLMENT_REQUEST:
+                    if kind in _ENROLL:
                         check_frame = ENROLLMENT_CHECK + d.sequence.to_bytes(8, "big")
                         for _ in range(_MAX_RECHECKS):
                             if response != check_frame:
@@ -541,6 +556,15 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                             response = _read(link, len(expected_response), deadline)
                     require(response == expected_response)
                     registry.authorize_transport(link, credential)
+                    if mail_handoff:
+                        from .haos_invite_mail import HEX, invitation_link
+
+                        handoff = _read_scope_frame(link, deadline)
+                        require(handoff.keys() == {"link","code","expires_at"}
+                                and type(handoff["code"]) is str and HEX.fullmatch(handoff["code"]) is not None
+                                and type(handoff["expires_at"]) is int and time() < handoff["expires_at"] <= d.expires)
+                        invitation_link(handoff["link"], d.account_id)
+                        registry.authorize_transport(link, credential)
                     if owned_membership is not None:
                         owner, account_id = owned_membership
                         result = journal.read_portal_access(owner,account_id=account_id,gate=gate,
@@ -557,6 +581,8 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
             return membership
         if read_pointer:
             return peer_pointer
+        if mail_handoff:
+            return d.account_id, handoff
         return "verified" if export is None else EnrollmentDelivery.RECEIVED
     except (OSError, ValueError):
         if read_pointer or owned_membership is not None:
