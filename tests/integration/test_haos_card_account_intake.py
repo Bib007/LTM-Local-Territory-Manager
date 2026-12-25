@@ -45,6 +45,45 @@ from scripts.ltm2_v2_fictional_certificates import disposable_certificates
 from scripts.ltm2_v2_fictional_pair import pair_fresh_fixture_registry, paired_fixture_link
 
 
+class CatalogAdmissionFreshnessTests(unittest.TestCase):
+    def test_expired_legacy_grant_and_changed_followup_scope_are_denied_before_receive(self):
+        from contextvars import ContextVar
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import Mock
+        from portal.haos_shared_card_intake import SharedCardIntake
+        from portal.haos_shared_card_source import SharedCardSource
+
+        now = datetime.now(timezone.utc)
+        for fixture in (None, (False,)):
+            with self.subTest(followup=fixture is not None):
+                source = SharedCardSource.__new__(SharedCardSource)
+                inbox = SharedCardIntake.__new__(SharedCardIntake)
+                source._registry = inbox.registry = object()
+                source.binding = inbox.binding = object()
+                source.credential_id = inbox.credential_id = "fictional"
+                source.group = Mock()
+                source.batch = object()
+                source.snapshot = {"state": {}, "events": [{"payload": {
+                    "expires_at": (now-timedelta(seconds=1)).isoformat()}}]}
+                source._fixture_followup = fixture
+                inbox._fixture_followup = fixture is not None
+                inbox._allow_browser_return = False
+                inbox._shared_context = ContextVar("test_catalog_scope", default=None)
+                inbox._shared_marker = SimpleNamespace(desktop_offer=lambda _: nullcontext())
+                inbox.clock = lambda: now
+                inbox.receive = Mock(side_effect=AssertionError("must not reach write"))
+                initial = object()
+                current = Mock(side_effect=(initial, initial if fixture is None else object()))
+
+                with patch("portal.haos_shared_card_intake.encode_shared_group_offer",return_value=b"offer"):
+                    with self.assertRaises(AccessDenied):
+                        inbox.receive_shared_group(b"request",b"offer",connection=object(),source=source,
+                            read_live_scope=current,deadline=monotonic()+2)
+                self.assertEqual(current.call_count,2)
+                inbox.receive.assert_not_called()
+                self.assertIsNone(inbox._shared_context.get())
+
+
 class EmptyCardReadSenderTests(unittest.TestCase):
     def test_only_the_witnessed_initial_prefix_can_send_empty(self):
         from threading import RLock
@@ -1259,6 +1298,21 @@ class CardAccountIntakeTests(unittest.TestCase):
                                             self.assertNotEqual(http_post("/api/portal/card-issue",dict(
                                                 confirmation=preview["confirmation"],paper_removed=False))[0],200)
                                             self.assertFalse(_paper_fence(desk_root,unoffered))
+                                            if same_actor and os.environ.get("LTM_G41_EXPIRED_CATALOG_PROOF")=="1":
+                                                from time import sleep
+
+                                                first_event = json.loads(store.db.execute(
+                                                    "SELECT body FROM main.d20_events WHERE sequence=1").fetchone()[0])
+                                                expires = datetime.fromisoformat(
+                                                    first_event["payload"]["expires_at"].replace("Z","+00:00"))
+                                                seconds = (expires-datetime.now(timezone.utc)).total_seconds()
+                                                self.assertLessEqual(seconds,60)
+                                                self.assertFalse(_paper_fence(desk_root,unoffered))
+                                                sleep(max(0,seconds)+.1)
+                                                self.assertGreater(datetime.now(timezone.utc),expires)
+                                                # Preview again, after expiry: never reuse or retry a write.
+                                                status,preview=http_post("/api/portal/card-preview",selection_payload)
+                                                self.assertEqual(status,200,preview)
                                             self.assertEqual(http_post("/api/portal/card-issue",dict(
                                                 confirmation=preview["confirmation"],paper_removed=True)),
                                                 (200,{"status":"received"}))

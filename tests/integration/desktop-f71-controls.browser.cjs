@@ -33,6 +33,7 @@ const bootstrap = `
    const p=state.publishers.find(row=>row.id===data.publisher_id);
    return {json:async()=>({status:'preview_only',name:p.name,group:p.group,portal_role:p.role,
      access_stage:'enabled',directory_action:paired&&p.role==='group_overseer',
+     group_overdue_months:paired&&p.role==='group_overseer'?state.settings.portal_group_overdue_months[p.group]:undefined,
      fictional_ib_action:paired&&p.role==='publisher'})};
   }
   if(path!=='/api/portal/fictional-ib-review')throw Error('Unexpected component request');

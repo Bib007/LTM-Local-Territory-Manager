@@ -620,6 +620,7 @@ const I18n={
   "Angiv en HTTPS-adresse til Portal uden sti eller login.":"Enter an HTTPS Portal address without a path or sign-in details.",
   "Kortets digitale status kunne ikke bekræftes.":"The territory’s digital status could not be confirmed.",
   "Gør et kort ledigt for en gruppe i Portal":"Make a card available to a group in Portal",
+  "Gør endnu et kort ledigt for samme gruppe":"Make another card available to the same group",
   "Vælg to godkendte brugere fra samme gruppe. Når du bekræfter, skal papirkortet tages ud af omløb.":"Choose two approved users from the same group. Take the paper card out of circulation before confirming.",
   "Klargjort distriktskort":"Prepared territory card",
   "Første godkendte bruger":"First approved user",

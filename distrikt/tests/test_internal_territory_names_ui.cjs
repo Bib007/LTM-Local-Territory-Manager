@@ -40,7 +40,9 @@ const ctx={
 vm.createContext(ctx);
 vm.runInContext(
   section('function searchText(c)','function cardLocation(c)')+
-  section('function portalPlanIds()','function quickLoanAction(c)')+
+  section('function portalPlanIds()','function portalReconciliationText(')+
+  section('function portalReconciliationText(',"document.addEventListener('click',event=>{")+
+  section('function quickLoanAction(c)','function moreCardActions(')+
   section('function moreCardActions(','function controls(')+
   section('function details(c)','function folderPlan(')+
   section(' function folderCardPickerRows(',' function folderCardPickerFooter(')+

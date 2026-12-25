@@ -1168,7 +1168,7 @@ document.addEventListener('click',async event=>{
  const form=button.form, cutoff=button.closest('[data-portal-group-cutoff]');
  const control=cutoff?.querySelector('input'), group=cutoff?.dataset.group;
  const scope=portalReviewScope.get(form);
- if(!group||!scope||!control?.reportValidity()||cutoff.closest('section').hidden)return;
+ if(!group||!scope||cutoff.hidden||!control?.reportValidity()||cutoff.closest('section').hidden)return;
  const months=Number(control.value), selected=form.elements.publisher_id.value;
  if(!Number.isInteger(months)||months<1||months>24)return;
  button.disabled=true;
@@ -1291,10 +1291,13 @@ document.addEventListener('submit',async event=>{
    }
    if(result.directory_action===true){
     const cutoff=form.querySelector('[data-portal-group-cutoff]');
-    if(cutoff&&typeof result.group==='string'){
-     cutoff.dataset.group=result.group;
-     cutoff.querySelector('input').value=
-       state.settings?.portal_group_overdue_months?.[result.group]??4;
+    if(cutoff){
+     const months=result.group_overdue_months;
+     cutoff.hidden=!(typeof result.group==='string'&&Number.isInteger(months)&&months>=1&&months<=24);
+     if(!cutoff.hidden){
+      cutoff.dataset.group=result.group;
+      cutoff.querySelector('input').value=months;
+     }else delete cutoff.dataset.group;
     }
     form.querySelector('[data-portal-test-actions]').hidden=false;
     form.querySelector('[data-portal-group-review]').hidden=false;

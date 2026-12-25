@@ -901,6 +901,15 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             # confirmation, but send only to an in-process fake mail inbox.
             old_invitation = issued_in_portal[0]
             original_publisher = local.require("publishers",person).copy()
+            paper_ids = []
+            for i in range(2):
+                paper_card = local.mutate("card.save",{"number":"RESET-PAPER-"+str(i),"name":"Fictional paper"})["id"]
+                paper = local.mutate("loan.issue",{"card_id":paper_card,"publisher_id":person,
+                                                  "date":"2026-01-01","initial":True})["id"]
+                if i == 0:
+                    local.mutate("loan.finish",{"id":paper,"date":"2026-01-05","complete":True})
+                paper_ids.append(paper)
+            paper_before = [local.require("loans",k).copy() for k in paper_ids]
             workspace_revision = local.revision
             rotated = []
             box = InvitationHandoff(accounts.folder.parent / "publisher-invitations")
@@ -919,20 +928,67 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                     mailbox = Connection()
                     mailer = BetaInviteMail(root/"beta-reset-test-mail",recipients=(),reviewed_address=True,
                                             key=KEY,connect=lambda _:mailbox)
-                    confirm_reset = SelectionConfirmation.for_peer(journal,local,admin,mailer=mailer)
-                    preview = confirm_reset.prepare(token,current,reset=True)
-                    new_mail = "replacement@example.test"
-                    review = confirm_reset.commit(token,{"confirmation":preview["confirmation"],
-                                                         "review_recipient":new_mail})
-                    replacement = confirm_reset.commit(token,{"confirmation":review["confirmation"],
-                                                               "recipient":new_mail})
-                    self.assertEqual(replacement["status"],"mail_accepted")
+                    # Exercise the real Desktop UI route and its CSRF boundary.
+                    import json
+                    from threading import Thread
+                    from urllib.error import HTTPError
+                    from urllib.request import Request,urlopen
+                    from server import Server
+                    from haos_publisher_selection import bind_haos_publisher_selection
+
+                    with Server(("127.0.0.1",0),local) as desktop_server:
+                        desktop_server.haos_beta_invitation_mailer = mailer
+                        desktop_server.haos_deployment_state = lambda:"configured"
+                        desktop_server.haos_pairing_state = lambda:"paired"
+                        bind_haos_publisher_selection(desktop_server,desktop_path)
+                        serving = Thread(target=desktop_server.serve_forever,daemon=True)
+                        serving.start()
+                        try:
+                            headers = {"Origin":desktop_server.origin,"Content-Type":"application/json"}
+
+                            def post(path,body):
+                                with urlopen(Request(desktop_server.origin+path,data=json.dumps(body).encode(),
+                                        headers=headers),timeout=8) as response:
+                                    if path == "/api/login":
+                                        headers["Cookie"] = response.headers["Set-Cookie"].split(";",1)[0]
+                                    return json.load(response)
+
+                            preview_path = "/api/portal/publisher-preview"
+                            confirm_path = "/api/portal/publisher-confirm"
+                            request_reset = {"publisher_id":person,"reset":True}
+                            with self.assertRaises(HTTPError) as logged_out:
+                                post(preview_path,request_reset)
+                            self.assertIn(logged_out.exception.code,(401,403))
+                            post("/api/login",{"name":"TEST Admin","password":"Fictional local 123!"})
+                            with self.assertRaises(HTTPError) as missing_csrf:
+                                post(preview_path,request_reset)
+                            self.assertEqual(missing_csrf.exception.code,403)
+                            headers["X-Distrikt-Token"] = desktop_server.profiles.csrf(headers["Cookie"].split("=",1)[1])
+                            new_mail = "replacement@example.test"
+                            self.assertNotEqual(new_mail,RECIPIENT)
+                            preview = post(preview_path,request_reset)
+                            self.assertTrue(preview["reset"])
+                            rejected_review = post(confirm_path,{"confirmation":preview["confirmation"],
+                                                                "review_recipient":new_mail})
+                            with self.assertRaises(HTTPError) as changed_address:
+                                post(confirm_path,{"confirmation":rejected_review["confirmation"],"recipient":RECIPIENT})
+                            self.assertEqual(changed_address.exception.code,403)
+                            self.assertFalse(mailbox.posts)
+                            preview = post(preview_path,request_reset)
+                            review = post(confirm_path,{"confirmation":preview["confirmation"],
+                                                       "review_recipient":new_mail})
+                            replacement = post(confirm_path,{"confirmation":review["confirmation"],"recipient":new_mail})
+                            self.assertEqual(replacement["status"],"mail_accepted")
+                        finally:
+                            desktop_server.shutdown()
+                            serving.join()
                     self.assertEqual(mailbox.posts[0]["to"],[{"email":new_mail}])
                     self.assertEqual(rotated[0].account_id,old_invitation.account_id)
                     self.assertNotEqual(rotated[0].code,old_invitation.code)
                     self.assertIsNone(guarded_last_sign_in(journal,local,admin,token,current,lock=activity_lock))
                     self.assertEqual(local.require("publishers",person),original_publisher)
                     self.assertEqual(local.revision,workspace_revision)
+                    self.assertEqual([local.require("loans",k) for k in paper_ids],paper_before)
 
                     app = create_haos_browser_login(runtime,bundle=b"export {};")
                     with ThreadPoolExecutor(max_workers=1) as work:

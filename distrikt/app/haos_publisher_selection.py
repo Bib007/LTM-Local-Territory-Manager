@@ -411,7 +411,17 @@ def bind_haos_publisher_selection(server, deployment_root):
         ready = getattr(server,"haos_directory_available",None)
         if callable(ready) and ready():
             if selected.portal_role in ("group_assistant","group_overseer"):
-                result["directory_action"] = True
+                # This preference is omitted from /api/state. Return only the
+                # authorized selected group's limit, not the full group map.
+                with verified_selection(store,accounts,token,settings,
+                        {"publisher_id":selected.publisher_id}) as current:
+                    if current != selected:
+                        raise PermissionError()
+                    cutoffs = store.require("settings","config").get("portal_group_overdue_months",{})
+                    cutoff = cutoffs.get(current.group,4) if type(cutoffs) is dict else None
+                    if type(cutoff) is int and 1 <= cutoff <= 24:
+                        result["group_overdue_months"] = cutoff
+                    result["directory_action"] = True
             elif callable(getattr(server,"haos_fictional_ib_review",None)):
                 result["fictional_ib_action"] = True
         return result

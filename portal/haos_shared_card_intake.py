@@ -40,13 +40,22 @@ class SharedCardIntake(_CongregationIntake):
         original = read_live_scope()
         source.group.match_live_group(original,card_pair=self.binding)
         require(offer == encode_shared_group_offer(source.group,source.batch,card_pair=self.binding))
-        authority = source.snapshot["events"][0]["payload"]
-        expires = datetime.fromisoformat(authority["expires_at"].replace("Z","+00:00"))
+        # Initial admission consumes the short-lived first-account grant.
+        # For an isolated, witnessed follow-up it is immutable history, not
+        # renewed authority. The current exact V1 scope and this source's
+        # fresh bounded witness window authorize the later exchange.
+        expires = None
+        if fixture is None:
+            authority = source.snapshot["events"][0]["payload"]
+            expires = datetime.fromisoformat(authority["expires_at"].replace("Z","+00:00"))
 
         def check():
-            require(read_live_scope() == original and monotonic() < deadline and self.clock() < expires)
+            require(read_live_scope() == original and monotonic() < deadline)
+            if expires is not None:
+                require(self.clock() < expires)
             source.audience_under_witness(self._shared_marker)
-            return min(expires,source.check())
+            fresh = source.check()
+            return fresh if expires is None else min(expires,fresh)
 
         token = self._shared_context.set((source,check))
         try:
