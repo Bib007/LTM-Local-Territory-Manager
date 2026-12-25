@@ -347,7 +347,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         from store import Store
         local = Store(root / "desktop-workspace")
         self.addCleanup(local.close)
-        person = local.mutate("publisher.save", {"name":"TEST HELENE","group":"TEST NORD"})["id"]
+        person = local.mutate("publisher.save", {"name":"TEST-HELENE","group":"TEST-NORD"})["id"]
         with local.transaction():
             settings_record = local.get("settings", "config")
             settings_record.update(portal_opt_in=True, portal_browser_origin=BETA_ORIGIN)
@@ -405,17 +405,28 @@ class HAOSOwnedPairTests(fixture.PairingTests):
 
                     with haos_peer_transport.portal_transport_service(enrollment_rechecked=must_not_receive,
                             account_pointer=lambda: portal_account_pointer(accounts)):
-                        approval = journal.approve_peer(local, admin, token, expected=selection)
+                        approval = journal.approve_peer(local, admin, token, expected=selection, for_mail=True)
                     self.assertEqual(journal.pointer().revision, before.revision+1)
             observed = approval
             message = journal.enrollment_payload(local, admin, token, expected=selection,
                 approval=approval, portal_identity=(portal_id, epoch_id), gate=desktop_gate,
-                read_portal=lambda:portal_version, deadline=2)
+                read_portal=lambda:portal_version, deadline=2, for_mail=True)
             approval_pointer = journal.pointer()
             exact = decode_publisher_enrollment(message)
             self.assertEqual(exact, PublisherEnrollment(settings.installation, observed.group_id,
                 Decision(observed.account_id, observed.publisher_id, portal_id, epoch_id, 1, PURPOSE,
-                         observed.sequence, observed.issued, observed.expires)))
+                         observed.sequence, observed.issued, observed.expires), for_mail=True))
+            self.assertEqual(observed.expires - observed.issued, 600)
+            self.assertTrue(exact.transport_current(observed.issued + 59))
+            self.assertFalse(exact.transport_current(observed.issued + 60))
+            from portal.haos_first_publisher import encode_publisher_enrollment
+            legacy_message = encode_publisher_enrollment(replace(exact,
+                decision=replace(exact.decision, expires=exact.decision.issued + 60), for_mail=False))
+            with self.assertRaises(AccessDenied):
+                encode_publisher_enrollment(replace(exact,for_mail=False))
+            with self.assertRaises(AccessDenied):
+                encode_publisher_enrollment(replace(exact,role="group_overseer"))
+
             for invalid in (message[:-1] + b',"name":"Test"}',
                             message[:-1] + b',"group_id":"duplicate"}',
                             message.replace(b'"sequence":' + str(observed.sequence).encode(),
@@ -428,7 +439,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 self.assertEqual(portal_pointer, portal_version)
                 return journal.enrollment_payload(local, admin, token, expected=selection,
                     approval=approval, portal_identity=identity, gate=desktop_gate,
-                    read_portal=lambda: portal_version, deadline=2)
+                    read_portal=lambda: portal_version, deadline=2, for_mail=True)
 
             def verify_exact(candidate):
                 with verified_selection(local, admin, token, desktop_settings,
@@ -488,9 +499,9 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                     with haos_peer_transport.portal_transport_service(enrollment_received=capture_but_do_not_ack):
                         self.assertIsNone(haos_peer_transport.read_verified_enrollment_pointer())
                         self.assertFalse(heard)
-                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(export),
-                                      haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
-                        self.assertEqual(heard, [exact])
+                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(
+                            lambda *_: legacy_message), haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
+                        self.assertEqual(heard, [decode_publisher_enrollment(legacy_message)])
                         self.assertEqual(portal_account_pointer(accounts), portal_version)
                     with serve_mail_peer() as (app, runtime):
                         self.assertEqual(haos_peer_transport.read_verified_enrollment_pointer(), portal_version)
@@ -509,17 +520,38 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertFalse(issued_in_portal)
                         self.assertEqual(runtime.pointer(), portal_version)
                         with patch.object(journal, "recheck_inflight", return_value=False):
-                            self.assertIs(journal.deliver_peer(local, admin, token, expected=selection, approval=approval),
+                            self.assertIs(journal.deliver_peer(local, admin, token, expected=selection,
+                                                               approval=approval, mail_handoff=True),
                                           haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertFalse(issued_in_portal)
                         self.assertFalse(held)
                         self.assertEqual(runtime.pointer(), portal_version)
-                        account, handoff = journal.deliver_peer(
-                            local, admin, token, expected=selection, approval=approval, mail_handoff=True)
-                        self.assertEqual(account, observed.account_id)
-                        self.assertEqual(handoff["code"], issued_in_portal[0].code)
-                        self.assertEqual(handoff["link"], publisher_start_link(runtime, issued_in_portal[0]))
-                        self.assertNotIn(handoff["code"], handoff["link"])
+                        from haos_publisher_selection import SelectionConfirmation
+                        from portal.haos_invite_mail import BetaInviteMail
+                        from test_haos_invite_mail import Connection, KEY, RECIPIENT, Links
+
+                        inbox = Connection()
+                        mailer = BetaInviteMail(root / "beta-test-mail", recipients=(RECIPIENT,),
+                                                key=KEY, connect=lambda _:inbox)
+                        confirmations = SelectionConfirmation.for_peer(journal, local, admin, mailer=mailer)
+                        preview = confirmations.prepare(token,selection)
+                        self.assertEqual(preview["mail_recipients"],[RECIPIENT])
+                        # The approval was obtained above to test its actual
+                        # guarded bytes and denial paths. The actual form
+                        # confirmation now delivers it and submits mock mail.
+                        with patch.object(journal, "approve_peer", return_value=approval) as already_approved:
+                            result = confirmations.commit(token,{"confirmation":preview["confirmation"],
+                                                                 "recipient":RECIPIENT})
+                        already_approved.assert_called_once_with(local,admin,token,expected=selection,for_mail=True)
+                        self.assertEqual(result["status"],"mail_accepted")
+                        self.assertEqual(result["code"],issued_in_portal[0].code)
+                        posted, = inbox.posts
+                        self.assertEqual(posted["to"],[{"email":RECIPIENT}])
+                        links = Links()
+                        links.feed(posted["htmlContent"])
+                        self.assertEqual(links.links,[publisher_start_link(runtime,issued_in_portal[0])])
+                        self.assertNotIn(result["code"],posted["textContent"])
+                        self.assertNotIn(result["code"],posted["htmlContent"])
                         created_version = runtime.pointer()
                         self.assertEqual(created_version.revision, portal_version.revision + 1)
 
@@ -528,7 +560,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                             self.assertEqual(identity, (portal_id, epoch_id))
                             return message
 
-                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(repeat),
+                        self.assertIs(haos_peer_transport.transfer_publisher_enrollment(repeat, mail_handoff=True),
                                       haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertEqual(runtime.pointer(), created_version)
                         self.assertEqual(len(issued_in_portal), 1)

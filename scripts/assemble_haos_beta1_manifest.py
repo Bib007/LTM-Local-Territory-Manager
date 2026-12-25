@@ -17,8 +17,8 @@ import tarfile
 from tempfile import NamedTemporaryFile
 
 PACKAGES = {
-    "desktop": ("beta", "distrikt_beta", "distrikt", "2.0.0-beta.3", "config.yaml"),
-    "portal": ("portal-haos-preview", "ltm_portal_fixture_preview", "ltm_portal_fixture_preview", "0.1.8", "config.json"),
+    "desktop": ("beta", "distrikt_beta", "distrikt", "2.0.0-beta.4", "config.yaml"),
+    "portal": ("portal-haos-preview", "ltm_portal_fixture_preview", "ltm_portal_fixture_preview", "0.1.9", "config.json"),
 }
 FORMAT = "ltm-haos-beta1-normal"
 MAX_METADATA = 64 * 1024

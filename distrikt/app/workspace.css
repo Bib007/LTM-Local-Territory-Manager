@@ -639,3 +639,27 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .activityCompactBody{padding:.35rem 0 0 .75rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}
 
 .activitySummaryLines{flex:1}.activityActor{color:var(--link,#4281bd)}
+
+/* HAOS Beta invitation: a focused, keyboard-friendly three-step card. */
+.portalInvite{max-width:48rem;min-width:0;margin:20px 0;padding:clamp(12px,3vw,24px);border:1px solid var(--line);border-radius:16px;background:var(--surface);display:grid;gap:12px}
+.portalInviteIntro{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:4px 4px 8px;min-width:0}
+.portalInviteIntro p,.portalInviteIntro h3{margin:0 0 6px}
+.portalInviteLabel{display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:.82rem;font-weight:700;letter-spacing:.025em}
+.portalInviteLabel span,.portalInviteNumber,.portalInviteMark{background:color-mix(in srgb,var(--accent) 15%,var(--surface));color:var(--text);border:1px solid color-mix(in srgb,var(--accent) 50%,var(--line))}
+.portalInviteLabel span{padding:1px 8px;border-radius:20px;letter-spacing:0}
+.portalInviteMark,.portalInviteNumber{display:grid;place-items:center;flex:none}
+.portalInviteMark{width:44px;height:44px;border-radius:13px;font-size:1.35rem}
+.portalInviteStep{display:flex;align-items:flex-start;gap:12px;min-width:0;padding:clamp(10px,2vw,16px);border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--surface) 92%,var(--accent))}
+.portalInviteNumber{width:28px;height:28px;border-radius:50%;font-weight:700;font-size:.82rem}
+.portalInviteStepBody{flex:1;min-width:0}
+.portalInviteStepBody :is(label,strong){display:block;font-weight:650;margin:2px 0 7px}
+.portalInviteStepBody p{margin:4px 0 9px}
+.portalInviteStepBody select{width:min(100%,29rem);display:block;text-overflow:ellipsis;margin-bottom:8px}
+.portalInviteActions{display:flex;gap:8px;flex-wrap:wrap}
+.portalInviteCode{margin:8px 0;min-width:0}
+.portalInviteCode code{display:block;max-width:100%;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere;user-select:all}
+.portalInviteStatus{padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin:0;overflow-wrap:anywhere}
+.portalInviteStatus:empty{display:none}
+.portalInviteStatus[data-kind=ok]{border-color:#479573}
+.portalInviteStatus[data-kind=problem]{border-color:#bd7960}
+.portalInviteStatus:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

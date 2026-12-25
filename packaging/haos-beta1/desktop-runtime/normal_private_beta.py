@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paired_runtime import _prepare_paired_existing_boot, _supervisor_options, launch, UID
 
 
-NORMAL_DESKTOP_VERSION = "2.0.0-beta.3"
+NORMAL_DESKTOP_VERSION = "2.0.0-beta.4"
 
 
 def main():

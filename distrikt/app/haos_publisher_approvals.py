@@ -14,12 +14,13 @@ from uuid import uuid4
 from haos_publisher_selection import PublisherSelection, reviewed_portal_role, verified_selection
 from portal.access_policy import require
 from portal.haos_deployment import HAOSDeployment
+from portal.haos_first_publisher import ENROLLMENT_SECONDS
 from portal.haos_version_gate import HAOSVersionGate, VersionPointer
 from portal.storage import _check_files, _create_file, _private, _safe_ancestors, _slot_lock
 
 APPLICATION_ID = 0x4C544144
 SCHEMA_VERSION = 1
-APPROVAL_SECONDS = 60
+APPROVAL_SECONDS = ENROLLMENT_SECONDS
 _ACCESS = """CREATE TABLE portal_access (
     local_id TEXT PRIMARY KEY REFERENCES people(local_id),
     revision INTEGER NOT NULL CHECK(revision>0),
@@ -363,7 +364,7 @@ class DesktopPublisherApprovals:
         def export(portal_identity, portal_pointer, deadline):
             return self.enrollment_payload(store, accounts, token, expected=expected, approval=approval,
                 portal_identity=portal_identity, gate=gate, read_portal=lambda: portal_pointer,
-                deadline=deadline)
+                deadline=deadline, for_mail=mail_handoff)
 
         def revalidate(desktop_pointer, deadline):
             return self.recheck_inflight(store, accounts, token, expected=expected, approval=approval,
@@ -441,11 +442,11 @@ class DesktopPublisherApprovals:
             def snapshot():
                 portal = read_portal()
                 require(type(portal) is VersionPointer and portal.role == "portal")
-                require(approval.issued <= int(self.clock()) < approval.expires)
+                require(approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
                 return self._pointer(db), portal
 
             gate.verify_current(snapshot, deadline=deadline)
-            require(approval.issued <= int(self.clock()) < approval.expires)
+            require(approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
             return approval
 
     def recheck_inflight(self, store, accounts, token, *, expected, approval, desktop_pointer, deadline):
@@ -454,7 +455,7 @@ class DesktopPublisherApprovals:
         require(monotonic() < deadline)
         with self._approved_for_peer(store, accounts, token, expected, approval) as db:
             require(self._pointer(db) == desktop_pointer and monotonic() < deadline)
-            require(approval.issued <= int(self.clock()) < approval.expires)
+            require(approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
         return True
 
     @contextmanager
@@ -474,12 +475,12 @@ class DesktopPublisherApprovals:
                         and row[3:6] == (actual.group, actual.actor, actual.actor_revision)
                         and row[6:] == (approval.sequence, approval.issued, approval.expires)
                         and _approved_role(db, approval.sequence) == approval.role == actual.portal_role
-                        and approval.issued <= int(self.clock()) < approval.expires)
+                        and approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
 
                 yield db
 
     def enrollment_payload(self, store, accounts, token, *, expected, approval,
-                           portal_identity, gate, read_portal, deadline):
+                           portal_identity, gate, read_portal, deadline, for_mail=False):
         """Export a checked approval for the already authenticated peer identity.
 
         Callers must supply the identity from the actual paired credential,
@@ -496,7 +497,7 @@ class DesktopPublisherApprovals:
             self.settings.installation, current.group_id,
             Decision(current.account_id, current.publisher_id, portal_id, epoch_id, 1, PURPOSE,
                      current.sequence, current.issued, current.expires),
-            role=current.role,
+            role=current.role, for_mail=for_mail,
         ))
 
     def _pointer(self, db):

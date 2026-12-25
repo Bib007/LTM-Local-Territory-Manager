@@ -790,24 +790,57 @@ function portalPublisherPreview(setup){
  if(setup.can_preview_publisher!==true)return '';
  const people=(state.publishers||[]).filter(person=>person.group);
  if(!people.length)return `<p class="hint">${ui('Tilføj en forkynder i en tjenestegruppe først.')}</p>`;
- return `<form id="portalPublisherPreviewForm" class="settingsField">
-  <label for="portalPublisher">${ui('Forkynder til Portal')}</label>
-  <select id="portalPublisher" name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
-   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.name)} · ${esc(person.group)}</option>`).join('')}
-  </select>
-  <button type="submit">${ui('Kontrollér valget')}</button>
-  <button type="button" data-publisher-confirm hidden>${ui('Gem valget lokalt')}</button>
-  <div data-publisher-mail hidden>
-   <label for="portalInviteRecipient">${ui('Godkendt testmailadresse')}</label>
-   <select id="portalInviteRecipient" name="recipient"></select>
-   <button type="button" data-publisher-confirm data-send-invite-mail>${ui('Send invitation på mail')}</button>
+ return `<form id="portalPublisherPreviewForm" class="portalInvite">
+  <div class="portalInviteIntro">
+   <div><p class="portalInviteLabel">${ui('LTM Portal')} <span>Beta</span></p>
+    <h3>${ui('Invitationer')}</h3>
+    <p class="hint">${ui('Send et personligt link. Engangskoden deles separat.')}</p>
+   </div>
+   <div class="portalInviteMark" aria-hidden="true">✉</div>
   </div>
-  <div class="notice" data-publisher-invite-code hidden>
-   <p>${ui('Del engangskoden separat. Aktivér derefter Portal-adgang for den valgte testkonto.')}</p>
-   <code></code>
+  <div class="portalInviteStep">
+   <span class="portalInviteNumber" aria-hidden="true">1</span>
+   <div class="portalInviteStepBody">
+    <label for="portalPublisher">${ui('Forkynder til Portal')}</label>
+    <select id="portalPublisher" name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
+      ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.name)} · ${esc(person.group)}</option>`).join('')}
+    </select>
+    <button type="submit">${ui('Kontrollér valget')}</button>
+   </div>
   </div>
-  <button type="button" data-publisher-access="enabled" hidden>${ui('Aktivér Portal-adgang')}</button>
-  <button type="button" data-publisher-access="disabled" hidden>${ui('Spær Portal-adgang')}</button>
+  <div class="portalInviteStep">
+   <span class="portalInviteNumber" aria-hidden="true">2</span>
+   <div class="portalInviteStepBody">
+    <strong>${ui('Mailinvitation')}</strong>
+    <p class="hint" data-portal-mail-wait>${ui('Kontrollér valget for at se, om personen kan inviteres.')}</p>
+    <div data-publisher-mail hidden>
+     <label for="portalInviteRecipient">${ui('Godkendt testmailadresse')}</label>
+     <select id="portalInviteRecipient" name="recipient" aria-describedby="portalInviteMailHint"></select>
+     <p class="hint" id="portalInviteMailHint">${ui('Godkendelsen gælder i ét minut. Vælg adressen og send med det samme.')}</p>
+     <button class="primary" type="button" data-publisher-confirm data-send-invite-mail>${ui('Send invitation på mail')}</button>
+    </div>
+    <div data-portal-invite-manual hidden>
+     <p class="hint">${ui('Overfør uden mail')}</p>
+     <button type="button" data-publisher-confirm hidden>${ui('Gem valget lokalt')}</button>
+    </div>
+   </div>
+  </div>
+  <div class="portalInviteStep">
+   <span class="portalInviteNumber" aria-hidden="true">3</span>
+   <div class="portalInviteStepBody">
+    <strong>${ui('Adgang og engangskode')}</strong>
+    <p class="hint">${ui('Efter invitationen: Aktivér Portal-adgangen og del engangskoden separat.')}</p>
+    <div class="portalInviteCode" data-publisher-invite-code hidden>
+     <button type="button" data-portal-code-toggle aria-expanded="false" aria-controls="portalInviteCodeValue">${ui('Vis engangskode')}</button>
+     <code id="portalInviteCodeValue" tabindex="0" hidden></code>
+    </div>
+    <div class="portalInviteActions">
+     <button type="button" data-publisher-access="enabled" hidden>${ui('Aktivér Portal-adgang')}</button>
+     <button type="button" data-publisher-access="disabled" hidden>${ui('Spær Portal-adgang')}</button>
+    </div>
+   </div>
+  </div>
+  <div class="portalInviteActions" data-portal-test-actions hidden>
   <button type="button" data-directory-publish="group.status.project" hidden>${ui('Send fiktiv gruppe til Portal')}</button>
   <button type="button" data-directory-publish="congregation.statistics.project" hidden>${ui('Send gennemgået fiktiv statistik')}</button>
   <button type="button" data-directory-proposal="fetch" hidden>${ui('Hent fiktivt forslag')}</button>
@@ -816,12 +849,15 @@ function portalPublisherPreview(setup){
   <button type="button" data-fictional-ib="fetch" hidden>${ui('Hent fiktiv IB-sag')}</button>
   <button type="button" data-fictional-ib="approved" hidden>${ui('Godkend fiktiv IB-dato')}</button>
   <button type="button" data-fictional-ib="rejected" hidden>${ui('Afvis fiktiv IB-dato')}</button>
-  <p class="hint" role="status" data-publisher-preview></p>
+  </div>
+  <p class="portalInviteStatus" role="status" tabindex="-1" data-publisher-preview></p>
  </form>${portalCardIssue(setup,people)}`;
 }
 const directoryReviews = new WeakMap(), fictionalIbReviews = new WeakMap();
+const portalInviteCodes = new WeakMap(), portalInvitePermits = new WeakMap();
 function hidePortalPublisherAccess(form){
  directoryReviews.delete(form);fictionalIbReviews.delete(form);
+ form.querySelector('[data-portal-test-actions]').hidden=true;
  for(const button of form.querySelectorAll('[data-publisher-access],[data-directory-publish],[data-directory-proposal],[data-fictional-ib]')){
   button.hidden=true;
   delete button.dataset.publisherId;
@@ -926,26 +962,58 @@ document.addEventListener('click',async event=>{
  }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
  finally{for(const item of actions)item.disabled=false;}
 });
+function hidePortalInviteCode(form){
+ const panel=form.querySelector('[data-publisher-invite-code]');
+ const toggle=panel.querySelector('[data-portal-code-toggle]'), value=panel.querySelector('code');
+ value.textContent='';
+ value.hidden=true;
+ toggle.setAttribute('aria-expanded','false');
+ toggle.textContent=I18n.text('Vis engangskode');
+}
+document.addEventListener('click',event=>{
+ const toggle=event.target.closest('[data-portal-code-toggle]');
+ if(!toggle)return;
+ const form=toggle.form, panel=toggle.closest('[data-publisher-invite-code]');
+ const entry=portalInviteCodes.get(form), value=panel.querySelector('code');
+ if(!value.hidden||!entry||entry.expiresAt<=Date.now()){
+  hidePortalInviteCode(form);
+  if(!entry||entry.expiresAt<=Date.now())panel.hidden=true;
+  return;
+ }
+ value.textContent=entry.code;
+ value.hidden=false;
+ toggle.setAttribute('aria-expanded','true');
+ toggle.textContent=I18n.text('Skjul engangskode');
+});
 function clearPortalMail(form){
+ portalInviteCodes.delete(form);
+ portalInvitePermits.delete(form);
+ const wait=form.querySelector('[data-portal-mail-wait]');
+ wait.hidden=false;
+ wait.textContent=I18n.text('Kontrollér valget for at se, om personen kan inviteres.');
+ form.querySelector('[data-portal-invite-manual]').hidden=true;
  const panel=form.querySelector('[data-publisher-mail]');
  panel.hidden=true;
  form.elements.recipient.replaceChildren();
  const send=panel.querySelector('[data-send-invite-mail]');
  delete send.dataset.permit;
- const code=form.querySelector('[data-publisher-invite-code]');
- code.hidden=true;
- code.querySelector('code').textContent='';
+ form.querySelector('[data-publisher-invite-code]').hidden=true;
+ hidePortalInviteCode(form);
+}
+function portalInviteStatus(output,message,kind='info'){
+ output.dataset.kind=kind;
+ output.textContent=message;
 }
 document.addEventListener('submit',async event=>{
  const form=event.target;
  if(form.id!=='portalPublisherPreviewForm')return;
  event.preventDefault();
  const output=form.querySelector('[data-publisher-preview]');
- const confirm=form.querySelector('[data-publisher-confirm]');
+ const confirm=form.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
  const select=form.elements.publisher_id, button=form.querySelector('button');
  if(!form.reportValidity()||button.disabled)return;
  const chosen=select.value;
- output.textContent='';
+ portalInviteStatus(output,I18n.text('Kontrollerer valget…'));
  clearPortalMail(form);
  hidePortalPublisherAccess(form);
  confirm.hidden=true;
@@ -956,7 +1024,7 @@ document.addEventListener('submit',async event=>{
   if(form.isConnected&&select.value===chosen&&result.status==='preview_only'){
    const portalRole=result.portal_role==='group_assistant'?I18n.text('Gruppeassistent'):
     result.portal_role==='group_overseer'?I18n.text('Gruppetjener'):'';
-   output.textContent=`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text('Ingen invitation er sendt.')}`;
+   portalInviteStatus(output,`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text('Ingen invitation er sendt.')}`);
    if(result.access_action===true){
     for(const action of form.querySelectorAll('[data-publisher-access]')){
      action.dataset.publisherId=chosen;
@@ -964,12 +1032,14 @@ document.addEventListener('submit',async event=>{
     }
    }
    if(result.directory_action===true){
+    form.querySelector('[data-portal-test-actions]').hidden=false;
     for(const action of form.querySelectorAll('[data-directory-publish],[data-directory-proposal="fetch"]')){
      action.dataset.publisherId=chosen;
      action.hidden=false;
     }
    }
    if(result.fictional_ib_action===true){
+    form.querySelector('[data-portal-test-actions]').hidden=false;
     const action=form.querySelector('[data-fictional-ib="fetch"]');
     action.dataset.publisherId=chosen;
     action.hidden=false;
@@ -978,26 +1048,33 @@ document.addEventListener('submit',async event=>{
     confirm.dataset.permit=result.confirmation;
     confirm.textContent=I18n.text(result.delivery===true?'Godkend og overfør til Portal':'Gem valget lokalt');
     confirm.hidden=false;
+    form.querySelector('[data-portal-invite-manual]').hidden=false;
+    const wait=form.querySelector('[data-portal-mail-wait]');
     const recipients=result.mail_recipients;
     if(Array.isArray(recipients)&&recipients.length){
      const panel=form.querySelector('[data-publisher-mail]');
      const recipient=form.elements.recipient;
+     recipient.add(new Option(I18n.text('Vælg en mailadresse'),''));
      for(const address of recipients)recipient.add(new Option(address,address));
+     portalInvitePermits.set(form,{permit:result.confirmation,reviewedAt:Date.now()});
      panel.querySelector('[data-send-invite-mail]').dataset.permit=result.confirmation;
      panel.hidden=false;
+     wait.hidden=true;
     }else if(Array.isArray(recipients)){
-     output.textContent+=' '+I18n.text('Betamail er ikke sat op under Distrikt Beta i Home Assistant.');
+     wait.textContent=I18n.text('Betamail er ikke sat op under Distrikt Beta i Home Assistant.');
+    }else{
+     wait.textContent=I18n.text('Mailinvitationer kræver en fiktiv forkynder og gruppe, hvor begge navne starter med TEST-.');
     }
    }
   }
  }catch(error){
-  if(form.isConnected&&select.value===chosen)output.textContent=error.message;
+  if(form.isConnected&&select.value===chosen)portalInviteStatus(output,error.message,'problem');
  }finally{button.disabled=false;}
 });
 document.addEventListener('change',event=>{
  if(event.target.id!=='portalPublisher')return;
  const form=event.target.form;
- const confirm=form.querySelector('[data-publisher-confirm]');
+ const confirm=form.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
  form.querySelector('[data-publisher-preview]').textContent='';
  clearPortalMail(form);
  hidePortalPublisherAccess(form);
@@ -1013,8 +1090,21 @@ document.addEventListener('click',async event=>{
  const recipient=button.hasAttribute('data-send-invite-mail')?form.elements.recipient.value:null;
  const submit=form.querySelector('button[type="submit"]');
  const ordinary=form.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
- if(recipient==='')return;
+ if(recipient===''){
+  portalInviteStatus(output,I18n.text('Vælg den testmailadresse, invitationen skal sendes til.'),'problem');
+  form.elements.recipient.focus();
+  return;
+ }
+ const reviewed=portalInvitePermits.get(form);
+ if(recipient!==null&&reviewed?.permit===confirmation&&Date.now()-reviewed.reviewedAt>=60000){
+  clearPortalMail(form);
+  delete ordinary.dataset.permit;ordinary.hidden=true;
+  portalInviteStatus(output,I18n.text('Godkendelsen er udløbet. Klik Kontrollér valget igen.'),'problem');
+  submit.focus();
+  return;
+ }
  clearPortalMail(form);
+ portalInviteStatus(output,I18n.text(recipient===null?'Overfører til Portal…':'Sender invitation…'));
  delete ordinary.dataset.permit;
  ordinary.hidden=true;
  submit.disabled=true;
@@ -1032,18 +1122,29 @@ document.addEventListener('click',async event=>{
    mail_unknown:'Det er uvist, om mailen er sendt. Tjek indbakken før et nyt forsøg.',
   };
   if(form.isConnected&&select.value===chosen&&Object.hasOwn(statusText,result.status)){
-   output.textContent=I18n.text(statusText[result.status]);
+   const kind=['mail_accepted','received','saved_locally'].includes(result.status)?'ok':'problem';
+   portalInviteStatus(output,I18n.text(statusText[result.status]),kind);
+   output.focus();
    if(recipient!==null&&typeof result.code==='string'&&/^[0-9a-f]{64}$/.test(result.code)
       &&Number.isInteger(result.expires_at)&&result.expires_at*1000>Date.now()){
-    const code=form.querySelector('[data-publisher-invite-code]');
-    code.querySelector('code').textContent=result.code;
-    code.hidden=false;
-    setTimeout(()=>{const value=code.querySelector('code');if(value.textContent===result.code){value.textContent='';code.hidden=true;}},
-      Math.min(600000,result.expires_at*1000-Date.now()));
+    const panel=form.querySelector('[data-publisher-invite-code]');
+    const entry={code:result.code,expiresAt:result.expires_at*1000};
+    portalInviteCodes.set(form,entry);
+    panel.hidden=false;
+    setTimeout(()=>{
+     if(portalInviteCodes.get(form)!==entry)return;
+     portalInviteCodes.delete(form);
+     hidePortalInviteCode(form);
+     panel.hidden=true;
+    },Math.min(600000,entry.expiresAt-Date.now()));
    }
   }
  }catch(error){
-  if(form.isConnected&&select.value===chosen)output.textContent=error.message;
+  if(form.isConnected&&select.value===chosen){
+   const hint=recipient!==null&&error.status===403?' '+I18n.text('Kontrollér valget igen. Prøv ikke at sende til en bruger med en aktiv konto.'):'';
+   portalInviteStatus(output,error.message+hint,'problem');
+   output.focus();
+  }
  }finally{submit.disabled=false;select.disabled=false;}
 });
 function portalCardDeliverySettings(cards, statuses){
@@ -1123,7 +1224,7 @@ function portalSetupSettings(cfg){
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
- <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${setup.can_preview_publisher===true?`<h3>${ui('Invitationer')}</h3>${portalPublisherPreview(setup)}`:''}`}</section>`;
+ <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${setup.can_preview_publisher===true?portalPublisherPreview(setup):''}`}</section>`;
 }
 function syncPortalConnectionAddress(address){
  const output=address.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');

@@ -121,6 +121,15 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
                 snapshot = json.load(response)["profile"]["snapshot"]
             with post("/api/mutate", {"action":action,"data":data,"profile_snapshot":snapshot}):
                 pass
+        with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
+            self.assertNotIn("haos_deployment_state", json.load(response))
+        with patch.object(server, "haos_deployment_state", lambda: "configured"):
+            with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
+                self.assertEqual(json.load(response)["haos_deployment_state"], "configured")
+        with patch.object(server, "haos_deployment_state", lambda: "not-an-enum"):
+            with urlopen(Request(server.origin + "/api/state", headers=headers), timeout=5) as response:
+                self.assertNotIn("haos_deployment_state", json.load(response))
+
         rev = store.revision
         with post(route, {"publisher_id":selected}) as response:
             body = json.load(response)

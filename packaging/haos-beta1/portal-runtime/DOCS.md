@@ -16,10 +16,10 @@ LTM Portal er den mobile del af Local Territory Manager. Brug den sammen med **D
 
 **Denne beta er kun til opdigtede personer, adresser og kort.** Brug ikke rigtige distrikts- eller IB-oplysninger. Portal erstatter ikke Stable eller den normale Portal.
 
-### Invitationer på mail i Beta 3
+### Invitationer på mail i Beta 4
 
 1. Under Home Assistant → Distrikt Beta → Konfiguration indstiller operatøren `beta_invitation_mail` til sand, angiver den godkendte testmailadresse i `beta_invitation_mailboxes` og gemmer nøglen under `beta_invitation_brevo_key`. Genstart Distrikt Beta. Som standard er funktionen slået fra. Brug en godkendt afsenderopsætning for `noreply@auth.localterritorymanager.com` uden kliksporing eller omskrivning af links.
 2. Åbn Desktop → Indstillinger → LTM Portal → Invitationer. Vælg en ny opdigtet forkynder i en testgruppe (begge navne starter med `TEST-`), kontrollér valget, vælg den godkendte testmailadresse og tryk **Send invitation på mail**.
-3. Aktivér Portal-adgangen og giv engangskoden separat. Modtageren trykker **Åbn LTM Portal** i mailen, indtaster koden og opretter sin adgangsnøgle. Mailen indeholder ikke koden. **Mailtjenesten har modtaget** betyder ikke **leveret til indbakken**. Send ikke automatisk igen ved ukendt resultat. Genudstedelse til en eksisterende konto er ikke en del af denne beta.
+3. Aktivér Portal-adgangen og giv engangskoden separat. Modtageren trykker **Åbn LTM Portal** i mailen, indtaster koden og opretter sin adgangsnøgle. Mailen indeholder ikke koden. **Mailtjenesten har modtaget** betyder ikke **leveret til indbakken**. Send ikke automatisk igen ved ukendt resultat. Beta 4 sender stadig den første mail til en ny, opdigtet konto. Genudstedelse til en eksisterende konto kræver et separat, godkendt forløb.
 
 Brug kun adresser, som operatøren har fået lov at teste med. Den godkendte mailudbyder behandler testmailens adresse og startlink, men får ikke engangskoden, forkyndernavnet, gruppen eller distriktsdata. Dette er ikke C63's separate engangskodepilot.

@@ -1,5 +1,11 @@
 # Ændringslog · Distrikt Beta til Home Assistant
 
+## 2.0.0-beta.4
+
+- **Portalinvitationer:** Desktop og Portal bruger samme gyldighed for mailinvitationer. En e-mailet engangsinvitation gælder i op til 10 minutter, mens selve den kontrollerede overførsel fortsat skal ske inden for ét minut.
+- **Portal-indstillinger:** Den separate LTM Portal-fane vises nu også for godkendte brugerprofiler i HAOS-betaen.
+- Eksisterende betadata og lokale HAOS-app-id’er genbruges.
+
 ## 2.0.0-beta.3
 
 - **Portalinvitationer:** Åbn Indstillinger → LTM Portal → Invitationer. Når betamail er konfigureret, kan en administrator sende et personligt startlink med en tydelig knap til en tilladt testmailadresse. Engangskoden vises separat.

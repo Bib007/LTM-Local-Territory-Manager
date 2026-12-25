@@ -10,7 +10,10 @@ from .haos_account_version import guarded_account_change
 from .haos_deployment import BETA_ORIGIN, _unique
 from .haos_publisher_invitation import HAOSPublisherInvitations, PublisherInvitation
 from .haos_version_gate import HAOSVersionGate, VersionPointer
-from .invitations import Decision, PURPOSE
+from .invitations import Decision, PURPOSE, TTL
+
+
+ENROLLMENT_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -19,23 +22,31 @@ class PublisherEnrollment:
     group_id: str
     decision: Decision
     role: str = "publisher"
+    for_mail: bool = False
 
     def checked(self):
         uuid(self.desktop_id)
         uuid(self.group_id)
         require(type(self.role) is str and self.role in (GROUP_ROLES | {"publisher"}))
+        require(type(self.for_mail) is bool and (not self.for_mail or self.role == "publisher"))
         d = self.decision
         require(type(d) is Decision and d.purpose == PURPOSE and d.revision == 1
                 and all(type(value) is int and 0 < value < 2**53
                         for value in (d.sequence, d.issued, d.expires))
-                and 0 < d.expires - d.issued <= 60)
+                and 0 < d.expires - d.issued <= (TTL if self.for_mail else ENROLLMENT_SECONDS))
         for value in (d.account_id, d.publisher_id, d.installation_id, d.epoch_id):
             uuid(value)
         return self
 
+    def transport_current(self, stamp):
+        """Keep the live transport proof short, even for an emailed invitation."""
+        d = self.decision
+        return d.issued <= stamp < min(d.expires, d.issued + ENROLLMENT_SECONDS)
+
 
 _MAX_HANDOFF_BYTES = 640
 _HANDOFF_KIND = "haos-beta-publisher-enrollment-1"
+_MAIL_KIND = "haos-beta-publisher-mail-enrollment-1"
 
 
 def encode_publisher_enrollment(enrollment):
@@ -43,7 +54,7 @@ def encode_publisher_enrollment(enrollment):
     require(type(enrollment) is PublisherEnrollment)
     d = enrollment.checked().decision
     payload = {
-        "kind": _HANDOFF_KIND, "desktop_id": enrollment.desktop_id,
+        "kind": _MAIL_KIND if enrollment.for_mail else _HANDOFF_KIND, "desktop_id": enrollment.desktop_id,
         "group_id": enrollment.group_id, "account_id": d.account_id,
         "publisher_id": d.publisher_id, "installation_id": d.installation_id,
         "epoch_id": d.epoch_id, "sequence": d.sequence, "issued": d.issued,
@@ -61,11 +72,11 @@ def decode_publisher_enrollment(raw):
     require(type(payload) is dict and payload.keys()-{"role"} == {
         "kind", "desktop_id", "group_id", "account_id", "publisher_id",
         "installation_id", "epoch_id", "sequence", "issued", "expires",
-    } and payload["kind"] == _HANDOFF_KIND)
+    } and payload["kind"] in (_HANDOFF_KIND, _MAIL_KIND))
     value = PublisherEnrollment(payload["desktop_id"], payload["group_id"], Decision(
         payload["account_id"], payload["publisher_id"], payload["installation_id"],
         payload["epoch_id"], 1, PURPOSE, payload["sequence"], payload["issued"], payload["expires"],
-    ), role=payload.get("role", "publisher"))
+    ), role=payload.get("role", "publisher"), for_mail=payload["kind"] == _MAIL_KIND)
     require(encode_publisher_enrollment(value) == raw)
     return value
 
@@ -95,7 +106,7 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
     def verify():
         stamp = now()
         require(type(stamp) is datetime and stamp.tzinfo is timezone.utc
-                and d.issued <= stamp.timestamp() < d.expires
+                and enrollment.transport_current(stamp.timestamp())
                 and verify_enrollment(enrollment) is True)
 
     def preflight(db):
@@ -152,7 +163,7 @@ def _issued_scope(enrollment, recheck, clock):
                 state.enabled,state.local_deny,installation,epoch) != (
                     d.account_id,d.publisher_id,enrollment.group_id,d.revision,enrollment.role,True,False,
                     d.installation_id,d.epoch_id)
-                or not start <= clock() < end or recheck() is not True):
+                or not enrollment.transport_current(clock().timestamp()) or recheck() is not True):
             return None
         return Freshness(installation,epoch,start,end,True)
 

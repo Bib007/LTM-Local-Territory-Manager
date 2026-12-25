@@ -317,10 +317,11 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 enrollment = decode_publisher_enrollment(bytes(_read(link, length, deadline)))
                 registry = self.server.registry
                 decision = enrollment.decision
+                require(enrollment.for_mail == (request == ENROLLMENT_MAIL_REQUEST))
                 authorize()
                 require(enrollment.desktop_id == registry.deployment.installation
                         and registry.installation_identity() == (decision.installation_id, decision.epoch_id)
-                        and decision.issued <= time() < decision.expires
+                        and enrollment.transport_current(time())
                         and portal_pointer() == current)
                 guarded = self.server.enrollment_rechecked
                 if guarded is not None:
@@ -329,12 +330,12 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                     def recheck():
                         nonlocal checks
                         require(checks < _MAX_RECHECKS and monotonic() < deadline
-                                and decision.issued <= time() < decision.expires)
+                                and enrollment.transport_current(time()))
                         authorize()
                         link.sendall(ENROLLMENT_CHECK + decision.sequence.to_bytes(8, "big"))
                         require(_read(link, 1, deadline) == b"\x01")
                         authorize()
-                        require(time() < decision.expires and monotonic() < deadline)
+                        require(enrollment.transport_current(time()) and monotonic() < deadline)
                         checks += 1
                         return True
 
@@ -342,12 +343,12 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 else:
                     require(receiver(enrollment) is True)
                 authorize()
-                require(time() < decision.expires and monotonic() < deadline)
+                require(enrollment.transport_current(time()) and monotonic() < deadline)
                 link.sendall(_enrollment_receipt(decision))
                 if request == ENROLLMENT_MAIL_REQUEST:
                     handoff = self.server.enrollment_handoff(decision.account_id)
                     authorize()
-                    require(time() < decision.expires and monotonic() < deadline)
+                    require(enrollment.transport_current(time()) and monotonic() < deadline)
                     _send_scope_frame(link, handoff, deadline)
             else:
                 link.sendall(SUCCESS)
@@ -533,9 +534,10 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         message = export((binding.portal_id, binding.epoch_id), peer_pointer, deadline)
                         enrollment = decode_publisher_enrollment(message)
                         d = enrollment.decision
+                        require(enrollment.for_mail == mail_handoff)
                         require(enrollment.desktop_id == binding.desktop_id
                                 and (d.installation_id, d.epoch_id) == (binding.portal_id, binding.epoch_id)
-                                and d.issued <= time() < d.expires and monotonic() < deadline
+                                and enrollment.transport_current(time()) and monotonic() < deadline
                                 and journal.pointer() == current)
                         registry.authorize_transport(link, credential)
                         expected_response = _enrollment_receipt(d)
@@ -548,7 +550,7 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                             if response != check_frame:
                                 break
                             registry.authorize_transport(link, credential)
-                            require(revalidate is not None and d.issued <= time() < d.expires
+                            require(revalidate is not None and enrollment.transport_current(time())
                                     and revalidate(current, deadline) is True)
                             registry.authorize_transport(link, credential)
                             require(monotonic() < deadline)

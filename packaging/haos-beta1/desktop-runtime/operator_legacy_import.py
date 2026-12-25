@@ -144,9 +144,15 @@ def _matches_operator_proof(stored, record):
     if stored == record:
         return True
     # Keep the exact published Beta 2 import proof intact for rollback.
-    return (record["target"] == "2.0.0-beta.3"
-            and stored == dict(record, target="2.0.0-beta.2",
-                               revision="a2d13c65480c42ecc220d3c914b15f08165ea8ed"))
+    prior = {
+        "2.0.0-beta.2":"a2d13c65480c42ecc220d3c914b15f08165ea8ed",
+        "2.0.0-beta.3":"d6232e852ae3013f15bac11c6255edbbc6dc981d",
+    }
+    allowed = {
+        "2.0.0-beta.3":("2.0.0-beta.2",),
+        "2.0.0-beta.4":("2.0.0-beta.2","2.0.0-beta.3"),
+    }.get(record["target"], ())
+    return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
 
 
 def operator_workspace(volume, expected, *, revision, version, uid):
