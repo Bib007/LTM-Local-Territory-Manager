@@ -494,12 +494,18 @@ finally:
 
 _DESKTOP_OPERATOR = DESKTOP_LOOPBACK + r"""
 packet=json.load(sys.stdin)
+catalog_packet_fields={
+    "prepare-catalog-card":{"action","administrator","number"},
+    "check-catalog-fences":{"action","administrator","publisher","cards"},
+}
+if type(packet) is dict and packet.get("action") in catalog_packet_fields:
+    assert packet.keys() == catalog_packet_fields[packet["action"]]
 assert type(packet) is dict and packet.keys() in (
     {"action","administrator","bootstrap","number"},
     {"action","administrator","card","publisher"},
     {"action","administrator","card","publisher","second_publisher"},
     {"action","administrator","publisher"},
-    {"action","administrator","publisher","decision"})
+    {"action","administrator","publisher","decision"}, *catalog_packet_fields.values())
 assert re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7",packet["administrator"])
 name="TEST HAOS Admin"
 
@@ -710,6 +716,7 @@ else:
     if action=="issue-catalog":
         from time import monotonic,sleep
         call("/api/portal/card-plan",{"card_id":card,"planned":True})
+        stage("catalog-wait-confirmed-capability")
         limit=monotonic()+14
         while monotonic()<limit:
             status=call("/api/state")["settings"]["portal_setup"]
@@ -717,9 +724,11 @@ else:
             sleep(.25)
         expect(status.get("can_issue_catalog_followup") is True,"catalog-floor-offered")
         selection["catalog_followup"]=True
+    if action=="issue-catalog":stage("catalog-preview")
     confirmation=call("/api/portal/card-preview",selection)
     if action in ("issue-shared","issue-catalog"):
         expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
+    if action=="issue-catalog":stage("catalog-paper-confirm-and-issue")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
     if result != {"status":"received"}:
         state=result.get("status")
@@ -852,8 +861,11 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
 
         def run_desktop(action, **fields):
             transport.checkpoint = "normal-operator-" + action
-            packet = dict(action=action, administrator=administrator,
-                          card=chosen["card"], publisher=chosen["publisher"])
+            packet = dict(action=action, administrator=administrator)
+            if action not in ("prepare-catalog-card","check-catalog-fences"):
+                packet["card"]=chosen["card"]
+            if action!="prepare-catalog-card":
+                packet["publisher"]=chosen["publisher"]
             packet.update(fields)
             result=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
                                      data=json.dumps(packet).encode(),timeout=90,check=False)
@@ -861,7 +873,12 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 joined=(result.stdout or b"")+b"\n"+(result.stderr or b"")
                 failures=re.findall(rb"(?m)^(?:LTM-NORMAL-CARD-ISSUE (?:not_sent|receipt_unknown|unexpected)|"
                     rb"LTM-DESKTOP-CI (?:/api/portal/card-(?:plan|preview|issue) http-[1-5][0-9]{2}"
-                    rb"|shared-operator-reviewed-group unexpected-result))$",joined)
+                    rb"|(?:catalog-floor-offered|normal-test-catalog-card|catalog-paper-fences|"
+                    rb"catalog-offline-paper-denied|catalog-offline-no-paper-loan|shared-operator-reviewed-group)"
+                    rb" unexpected-result)|LTM-NORMAL-MUTATION (?:create-card|save-card-boundary) http-[1-5][0-9]{2})$",joined)
+                phases=re.findall(rb"(?m)^LTM-NORMAL-STAGE catalog-(?:wait-confirmed-capability|preview|paper-confirm-and-issue)$",joined)
+                if phases:
+                    print(phases[-1].decode("ascii"),flush=True)
                 if failures:
                     print(failures[-1].decode("ascii"),flush=True)
                 raise ValueError(f"Desktop {action} did not complete")
