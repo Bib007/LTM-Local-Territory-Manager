@@ -479,7 +479,20 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         phase = "retain-after-restart-desktop-receipt"
         receipt(retained=True)
         phase = "retain-after-restart-still-assigned"
-        second.get_by_role("button", name=f"Return territory · {name}", exact=True).wait_for()
+        # Distinguish the outcome without printing a title, card ID, payload
+        # or credential. The verified Retain and Desktop receipts remain strict.
+        try:
+            second.get_by_role("button", name=f"Return territory · {name}", exact=True).wait_for()
+        except Exception:
+            state = second.locator("[data-mine-status]").text_content(timeout=1500)
+            known = {
+                "Your territories could not be loaded securely.":"read-denied",
+                "You have no active territories.":"empty",
+                "Loading your active territories…":"loading",
+                "":"no-status",
+            }
+            print(f"Shared retained Mine outcome: {known.get(state,'unclassified')}.",flush=True)
+            raise
         phase = "return-after-restart"
         second.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
         second.get_by_label("Mark as completed", exact=True).uncheck()

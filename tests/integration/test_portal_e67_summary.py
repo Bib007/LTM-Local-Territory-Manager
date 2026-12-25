@@ -92,6 +92,10 @@ class AvailableInitialViewTests(unittest.TestCase):
                                       publicKey:{challenge:'YXNk',allowCredentials:[],timeout:30000}};
                                     if (op==='auth.complete') return {kind:'authenticated'};
                                     if (op==='cards.mine') {
+                                      if (window.rejectRetainedMineOnce) {
+                                        window.rejectRetainedMineOnce=false;
+                                        return {status:'rejected'};
+                                      }
                                       if (window.mineResult === 'failed') throw new Error('Unconfirmed list');
                                       if (window.mineResult) return window.mineResult;
                                       return new Promise(resolve => {
@@ -199,8 +203,14 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 self.assertFalse(page.evaluate("Object.hasOwn(retainChoice,'complete')"))
                                 self.assertEqual(page.evaluate("requests.filter(x=>x==='loans.retain').length"), 1)
                                 page.evaluate("""Object.assign(mineResult.assignments[0],
-                                    {cycle_revision:2,loan_revision:2}); finishRetain()""")
+                                    {cycle_revision:2,loan_revision:2});
+                                    window.rejectRetainedMineOnce=true; finishRetain()""")
                                 page.get_by_text("Gennemgangen er gemt i Portal, og du beholder kortet.",exact=False).wait_for()
+                                page.get_by_text("Dine distrikter kunne ikke hentes sikkert.",exact=True).wait_for()
+                                self.assertFalse(card.is_visible())
+                                card.wait_for()
+                                self.assertEqual(page.evaluate("requests.slice(-3)"),
+                                                 ["loans.retain","cards.mine","cards.mine"])
                                 page.get_by_role("button", name="Aflever kort · Distrikt T81").click()
                                 page.get_by_text("Kortet afleveres uden at registrere en gennemgang.",exact=False).wait_for()
                                 page.get_by_role("checkbox", name="Markér som gennemgået").check()
