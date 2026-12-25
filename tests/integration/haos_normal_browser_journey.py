@@ -19,8 +19,17 @@ _GET = frozenset(("/", "/haos-sign-in", "/device-content.mjs", "/haos-login.mjs"
                  "/congregation-stats-view.mjs"))
 
 
+def _open_available_card_list(page, *, beta4):
+    # The published Beta 4 has the load button directly on the territories
+    # page. The current candidate puts the same protected list behind a tab.
+    if not beta4:
+        page.get_by_role("button", name="Available cards", exact=True).click()
+    return page.locator("[data-available-load]")
+
+
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
-                                issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib, check_other_account):
+                                issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
+                                check_other_account, beta4_before_upgrade=False):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
@@ -97,16 +106,14 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         phase = "card-deny-other-account"
         check_other_account(card_number)
         phase = "card-list-and-claim"
-        page.get_by_role("button", name="Available cards", exact=True).click()
-        page.locator("[data-available-load]").click()
+        _open_available_card_list(page, beta4=beta4_before_upgrade).click()
         name = f"Territory {card_number}"
         page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
         page.get_by_role("button", name="Confirm assignment", exact=True).click()
         page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
 
         phase = "card-claimed-not-available-again"
-        page.get_by_role("button", name="Available cards", exact=True).click()
-        page.get_by_role("button", name="Refresh available territories", exact=True).click()
+        _open_available_card_list(page, beta4=beta4_before_upgrade).click()
         page.get_by_text("No digital territories are available.", exact=True).wait_for()
         if page.get_by_role("button", name=f"Take territory · {name}", exact=True).count():
             raise ValueError("An already claimed territory became available again")
@@ -167,7 +174,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.close()
 
 @contextmanager
-def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review):
+def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review,beta4=False):
     """Normal group staff signs in, sees only their group, and checks a real receipt."""
     exchanges = []
     page=context.new_page()
@@ -245,8 +252,7 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
             if not fullmatch(r"TEST-[A-Z0-9-]{1,32}",card_number):
                 raise ValueError("Expected the fictional reserved card")
             page.get_by_role("button",name="Back to territories",exact=True).click()
-            page.get_by_role("button",name="Available cards",exact=True).click()
-            page.locator("[data-available-load]").click()
+            _open_available_card_list(page, beta4=beta4).click()
             outcome=page.locator("[data-available-status]").get_by_text(
                 re.compile(r"^(No digital territories are available\.|Available territories could not be loaded securely\.)$"))
             outcome.wait_for()

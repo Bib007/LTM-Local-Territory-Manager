@@ -840,7 +840,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             check_other_account=lifetime.enter_context(exercise_normal_staff_views(
                 staff_context,private_response=response,invitation=staff_handoff,
                 publish_group=lambda:operator("group",chosen["staff"]),
-                review=lambda **fields:operator("proposal-review",chosen["staff"],**fields)))
+                review=lambda **fields:operator("proposal-review",chosen["staff"],**fields),
+                beta4=transport.active_upgrade is not None))
         except RuntimeError:
             allowed = re.compile(rb"(?m)^LTM-PORTAL-CHECKPOINT (?:auth\.invitation\.verify|groups\.mine) [a-z_]+\.py:[1-9][0-9]{0,4}$")
             result = transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
@@ -902,7 +903,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
             card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
             read_desktop_receipt=last_receipt,review_ib=lambda **fields:operator("ib-review",chosen["publisher"],**fields),
-            check_other_account=check_other_account)
+            check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None)
 
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
