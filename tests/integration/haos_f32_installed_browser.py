@@ -12,6 +12,39 @@ ORIGINAL = "f32-original@example.test"
 REPLACEMENT = "f32-replacement@example.test"
 
 
+def open_portal_admin(page, phase):
+    """Navigate only after known onboarding/recap overlays have closed."""
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+
+    welcome = page.locator("#dialog[open] [data-profile=welcome-done]")
+    recap = page.locator("#dialog[open] [data-recap-modal]")
+    nav = page.locator("#nav").get_by_role("button", name="Portal", exact=True)
+    publisher = page.locator("[data-portal-admin-page] #portalPublisher")
+    for _ in range(3):
+        if welcome.is_visible():
+            phase("desktop-close-profile-welcome")
+            welcome.click()
+            welcome.wait_for(state="hidden")
+        if recap.is_visible():
+            phase("desktop-close-login-recap")
+            page.keyboard.press("Escape")
+            recap.wait_for(state="hidden")
+        try:
+            nav.click(timeout=3500)
+            publisher.wait_for(timeout=3500)
+            return
+        except BrowserTimeout:
+            # Since-login opens after an async read. Retry only the
+            # read-only navigation, and only if a known overlay intervened.
+            if not (welcome.is_visible() or recap.is_visible()):
+                if page.locator("#dialog[open]").is_visible():
+                    phase("desktop-unrecognized-dialog")
+                else:
+                    phase("desktop-portal-admin-not-ready")
+                raise
+    raise RuntimeError("Desktop onboarding or login recap still blocks navigation")
+
+
 def run_reset_browser(transport, desktop_context, old_context, new_context, *,
                       administrator, publisher, private_response, take_invitation, paper_snapshot):
     """No browser request reaches the public network; use existing private relays."""
@@ -128,12 +161,8 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         if logged_in.value.status != 200:
             raise ValueError("F32 installed Desktop login failed")
         desktop.locator("#nav button:visible").first.wait_for()
-        welcome = desktop.locator("[data-profile=welcome-done]")
-        if welcome.count() and welcome.is_visible():
-            welcome.click()
         steps = phase("desktop-open-portal-admin")
-        desktop.locator("#nav").get_by_role("button", name="Portal", exact=True).click()
-        desktop.locator("#portalPublisher").wait_for()
+        open_portal_admin(desktop, phase)
         steps = phase("desktop-mock-mail-configure")
         desktop.locator("#portalBrevoKey").fill(KEY)
         desktop.once("dialog", lambda dialog: dialog.accept())
