@@ -99,7 +99,7 @@ def _fictional_source(store, deployment):
                 and store.root in (volume/"distrikt-beta", volume/"ltm-operator-beta10"/"workspace")))
 
 def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
-                                  expected, paper_removed, gate, portal_pointer, deadline):
+                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None):
     """Fence original paper record, then stage the same minimized card.
 
     A cross-store interruption leaves the original unavailable to paper;
@@ -120,6 +120,9 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (access,verify):
         require(expected == CardOfferCandidate(expected.card_id,access.account_id,access.publisher_id,
                                                access.group_id,store.revision))
+        if shared_group is not None:
+            require(shared_group == access.group_id
+                    and expected.card_id in _planned_portal_cards(store.require("settings","config")))
         evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
             publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True)
         grant = json.loads(evidence.event)["payload"]
@@ -144,7 +147,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             recheck()
             reviewed_candidate = replace(expected,workspace_revision=card_store.revision)
             outbox.stage_reviewed_haos_assignment(card_store,reviewed_candidate,expected_revision=card_revision,
-                paper_removed=True,authorization_revision=grant["auth_revision"])
+                paper_removed=True,authorization_revision=grant["auth_revision"],shared_group=shared_group)
         return "awaiting_card_receipt"
 
 

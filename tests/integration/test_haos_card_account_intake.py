@@ -112,6 +112,12 @@ class CardAccountIntakeTests(unittest.TestCase):
                 reader._publication_check()
 
     def test_witnessed_first_account_applies_to_the_empty_journal_once(self):
+        self._witnessed_first_account_and_freeze()
+
+    def test_shared_group_digest_survives_reopen_and_blocks_legacy_export(self):
+        self._witnessed_first_account_and_freeze(shared=True)
+
+    def _witnessed_first_account_and_freeze(self, *, shared=False):
         with TemporaryDirectory() as work, TemporaryDirectory() as witness, disposable_certificates() as certs:
             root = Path(work)
             desk_root, portal_root = root/"desk",root/"portal"
@@ -270,11 +276,16 @@ class CardAccountIntakeTests(unittest.TestCase):
                         with profile.transaction():
                             original = profile.require("cards",card)
                             profile.put("cards",dict(original,geo_polygon=[[9.75,55.55],[9.752,55.55],[9.752,55.553]]))
+                        if shared:
+                            with profile.transaction():
+                                config = profile.require("settings","config")
+                                profile.put("settings",dict(config,haos_portal_card_plan=[card]))
                         expected_offer = inspect_card_offer(profile,credentials,journal_writer,operator,
                                                              card_id=card,publisher_id=person)
                         status = freeze_fictional_desktop_card(store,profile,credentials,journal_writer,operator,
                             publisher_id=person,expected=expected_offer,paper_removed=True,gate=gate,
-                            portal_pointer=pointer,deadline=monotonic()+5)
+                            portal_pointer=pointer,deadline=monotonic()+5,
+                            shared_group=expected_offer.group_id if shared else None)
                         self.assertEqual(status,"awaiting_card_receipt")
                         self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],4)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
@@ -302,6 +313,19 @@ class CardAccountIntakeTests(unittest.TestCase):
                     # The exact acknowledged prefix is still held locally after closing.
                     committed = first_receipt["commit_id"]
                 with closing(open_fixture(workspace,contract_version="2.0.0")) as reopened:
+                    if shared:
+                        from desktop_outbox import journal_batch, targeted_offer
+                        from portal.haos_shared_reservation import decode_shared_reservation
+                        current = reopened._desktop_outbox.verify()
+                        raw, = reopened.db.execute("SELECT binding FROM d20_targeted_recipients").fetchone()
+                        self.assertEqual(decode_shared_reservation(raw).group_id, expected_offer.group_id)
+                        self.assertEqual(current["targeted_tail_sha256"], sha256(raw).hexdigest())
+                        self.assertEqual(reopened._desktop_outbox.pending_shared_group_batch(binding)[0], raw)
+                        self.assertEqual(reopened._desktop_outbox.targeted_delivery_status(), {})
+                        with self.assertRaises((ValueError, AccessDenied, OutboxQuarantined)):
+                            journal_batch(reopened.db,current,2,4)
+                        with self.assertRaises((ValueError, AccessDenied, OutboxQuarantined)):
+                            targeted_offer(reopened.db,current,2)
                     self.assertEqual(delivery_high(reopened.db),1)
                     self.assertEqual(reopened.db.execute("SELECT commit_id FROM d21_delivery").fetchone()[0],
                                      committed)
