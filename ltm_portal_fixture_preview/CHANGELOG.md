@@ -1,5 +1,9 @@
 # Ændringslog · LTM Portal til Home Assistant
 
+## 0.1.9
+
+- **Mailinvitationer:** Modtager den særskilte, godkendte mailinvitation fra Distrikt Beta 4. Passkey-login og den separate engangskode er uændrede.
+
 ## 0.1.8
 
 - Ny mailinvitation til opdigtede testkonti fra Distrikt Beta 3. Startlinket åbner Portal; engangskoden gives separat.

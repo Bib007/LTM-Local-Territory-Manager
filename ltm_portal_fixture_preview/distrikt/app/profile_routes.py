@@ -83,6 +83,11 @@ class ProfileRuntime:
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
             setup=result.get('settings',{}).get('portal_setup')
+            # Retain only the non-sensitive readiness enum for administrators
+            # whose scoped settings already allow Portal setup.
+            readiness = raw.get('haos_deployment_state')
+            if setup and readiness in ('configured','not_configured','invalid'):
+                result['haos_deployment_state'] = readiness
             inbox = getattr(self.server, 'fixture_proposal_inbox', None)
             if setup and callable(inbox):
                 result['settings']['fixture_proposal_inbox'] = inbox()
