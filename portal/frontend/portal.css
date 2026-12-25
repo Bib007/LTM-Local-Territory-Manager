@@ -71,6 +71,8 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   align-items: center; padding: .6rem .8rem; border-radius: .5rem; border: 1px solid var(--line); }
 .mine-territories li + li { margin-top: .5rem; }
 .mine-territories li span { color: var(--muted); font-size: .9rem; }
+.mine-card-facts { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: .25rem .75rem; min-width: 0; }
+.mine-card-facts span { overflow-wrap: anywhere; min-width: 0; }
 .mine-territories [data-mine-status]:empty { display: none; }
 .mine-territories [data-mine-retry] { margin-top: .6rem; }
 

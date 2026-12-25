@@ -11,7 +11,7 @@ class AvailableSummaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         script = """
 import assert from 'node:assert/strict';
-import {projectTerritory, availableTerritoryRows as rows, claimReceiptMatches as matches} from './portal/frontend/portal-login.mjs';
+import {projectTerritory, mineCardFacts, availableTerritoryRows as rows, claimReceiptMatches as matches} from './portal/frontend/portal-login.mjs';
 assert.equal(projectTerritory([[[10,54],[12,54],[12,55],[10,54]]]).center,'54.50000,11.00000');
 assert.equal(projectTerritory([[[179,1],[-179,1],[-179,3],[179,1]]]).center,'2.00000,-180.00000');
 assert.equal(projectTerritory([[[10,54],[12,54],[12,55],[11,54]]]),null);
@@ -25,6 +25,12 @@ for(const cards of [[{...card,addresses:['synthetic canary']}],[{...card,generat
   assert.throws(()=>rows({cards}),/Unconfirmed/);
 }
 assert.equal(rows({cards:[{...card,visit_count:null,last_completed_date:null}]})[0].visits,null);
+const owned = {...card, issued_date:'2026-12-17', addresses:['private'], loan_id:'private'};
+assert.deepEqual(mineCardFacts(owned),{name:'Fictional',area:'Test',visits:0,completed:'2026-12-01',issued:'2026-12-17'});
+assert.deepEqual(mineCardFacts({}),{name:'',area:'',visits:null,completed:'',issued:''});
+assert.deepEqual(mineCardFacts({ ...owned, area:'a'.repeat(161), visit_count:-1,
+  last_completed_date:'2026-02-31', issued_date:'2026-12-1' }),
+  {name:'Fictional',area:'',visits:null,completed:'',issued:''});
 const {binding}=rows({cards:[card]},true)[0];
 assert.deepEqual(Object.keys(binding),['card_id','card_revision','projection_revision','generation']);
 const receipt={loan_id:'00000000-0000-4000-8000-000000000002', card_id:card.card_id,

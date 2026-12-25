@@ -102,13 +102,13 @@ const availableCopies = {
   da:{available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
     availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
     availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
-    availableCompleted:'Sidst gennemgået', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
+    availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
     claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
     claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
   en:{available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
     availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
     availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
-    availableCompleted:'Last completed', claim:'Take territory', claimConfirm:'Confirm assignment',
+    availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
     claimCancel:'Cancel', claimPending:'Waiting for a receipt…', claimDone:'The territory is saved in Portal. Desktop syncs separately.',
     claimUnknown:'Assignment could not be confirmed. Sign in again and check My territories before trying again.'}
 };
@@ -140,6 +140,16 @@ export function availableTerritoryRows(result, includeBinding=false) {
       ['card_id','card_revision','projection_revision','generation'].map(key=>[key,row[key]]));
     return item;
   });
+}
+// These optional facts are already supplied by the protected Mine response.
+export function mineCardFacts(row) {
+  const clean = (value, limit) => typeof value === 'string' &&
+    Array.from(value).length <= limit && !/[\u0000-\u001f\u007f]/u.test(value) ? value.trim() : '';
+  const day = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value ? value : '';
+  return {name:clean(row.name,160), area:clean(row.area,160),
+    visits:Number.isSafeInteger(row.visit_count) && row.visit_count>=0 ? row.visit_count : null,
+    completed:day(row.last_completed_date), issued:day(row.issued_date)};
 }
 export function claimReceiptMatches(receipt, binding) {
   return !!receipt && Object.keys(receipt).length===5 &&
@@ -479,6 +489,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const badge=document.createElement('span');
       label.textContent = `${t.territory} ${number}`; badge.textContent=t[type];
       row.append(label,badge);
+      const {facts}=item, ft=availableCopies[document.documentElement.lang === 'en' ? 'en' : 'da'];
+      const metadata=document.createElement('div');
+      metadata.className='mine-card-facts';
+      for (const value of [facts.name,facts.area === facts.name ? '' : facts.area,
+        facts.visits === null ? '' : `${ft.availableVisits}: ${facts.visits}`,
+        facts.completed ? `${ft.availableCompleted}: ${facts.completed}` : '',
+        facts.issued ? `${ft.issued}: ${facts.issued}` : '']) {
+        if (!value) continue;
+        const detail=document.createElement('span');
+        detail.textContent=value; metadata.append(detail);
+      }
+      if(metadata.childElementCount) row.append(metadata);
       if(binding&&showMap){
         const button=document.createElement('button'), mt=mapCopies[document.documentElement.lang==='en'?'en':'da'];
         button.type='button';button.dataset.mapIndex=String(index);button.textContent=mt.open;
@@ -767,7 +789,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         if (row?.status !== 'active' || typeof row.number !== 'string' ||
             !row.number.trim() || Array.from(row.number).length > 40 ||
             !['digital', 'physical'].includes(row.loan_type)) throw new Error('Unconfirmed assignment');
-        return {number:row.number,type:row.loan_type,binding:(showMap||showActions)?cardMapBinding(row):null};
+        return {number:row.number,type:row.loan_type,facts:mineCardFacts(row),binding:(showMap||showActions)?cardMapBinding(row):null};
       });
       mineState = mineRows.length ? 'mineReady' : 'mineEmpty';
       if(actionMessage==='problem') actionMessage='';
