@@ -808,14 +808,14 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             check_reviewed_card_scope(revoke=False)
 
             # Normal origin mounts only the reviewed card reads and its
-            # two guarded actions, never the isolated fixture flags.
+            # guarded actions, never the isolated fixture flags.
             with patch("portal.haos_card_startup._card_marker_configured",return_value=True):
                 with open_existing_haos_beta_login() as runtime:
                     import asyncio
 
                     self.assertEqual(set(runtime._login._routes),
                                      {"cards.available","cards.mine","cards.detail","cards.s12",
-                                      "cards.claim","loans.return"})
+                                      "cards.claim","loans.return","loans.retain"})
                     normal_app = create_haos_browser_login(runtime,bundle=b"export {};")
                     async def browser_surface():
                         import httpx
@@ -867,6 +867,20 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertEqual(runtime.descriptor(),descriptor)
                         check_login(runtime,relogin=True)
                         self.assertEqual(runtime.pointer().revision,created_version.revision+3)
+                        from haos_publisher_selection import guarded_last_sign_in
+                        from threading import Lock
+
+                        activity_lock = Lock()
+                        with serve_owned_peer_transport(runtime):
+                            previous_sign_in = guarded_last_sign_in(journal,local,admin,token,selection,
+                                                                    lock=activity_lock)
+                            self.assertIsInstance(previous_sign_in,int)
+                            self.assertLessEqual(previous_sign_in,int(actual_clock().timestamp()))
+                            self.assertGreaterEqual(previous_sign_in,int(actual_clock().timestamp())-10)
+                            with self.assertRaises(PermissionError):
+                                guarded_last_sign_in(journal,local,admin,"not-administrator",selection,
+                                                     lock=activity_lock)
+                            self.assertEqual(runtime.pointer().revision,created_version.revision+3)
             check_reviewed_card_scope(revoke=True)
             self.assertFalse(journal.read_portal_access(local,account_id=observed.account_id,**access_args).enabled)
             local.mutate("publisher.save",{"id":person,"name":selection.name,"group":selection.group})
@@ -916,6 +930,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                     self.assertEqual(mailbox.posts[0]["to"],[{"email":new_mail}])
                     self.assertEqual(rotated[0].account_id,old_invitation.account_id)
                     self.assertNotEqual(rotated[0].code,old_invitation.code)
+                    self.assertIsNone(guarded_last_sign_in(journal,local,admin,token,current,lock=activity_lock))
                     self.assertEqual(local.require("publishers",person),original_publisher)
                     self.assertEqual(local.revision,workspace_revision)
 
@@ -939,6 +954,12 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                     sleep(.01)
                             login_test.result(timeout=2)
                             self.assertEqual(checked,expected_checks)
+                            if deny:
+                                self.assertIsNone(guarded_last_sign_in(journal,local,admin,token,current,
+                                                                      lock=activity_lock))
+                    new_sign_in = guarded_last_sign_in(journal,local,admin,token,current,lock=activity_lock)
+                    self.assertIsInstance(new_sign_in,int)
+                    self.assertGreaterEqual(new_sign_in,previous_sign_in)
 
         # Actual paired Desktop review only admits staff reset for the
         # exact historical role, not for a recent local role change.

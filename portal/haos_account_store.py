@@ -12,6 +12,18 @@ from .storage import (_check_files, _create_file, _execute_script, _journal, _pr
 APPLICATION_ID = 0x4C544841
 SCHEMA_VERSION = 16  # Account, passkey, invitation and C18 emergency-stop tables.
 FILE = "account-store.sqlite3"
+_LAST_SIGN_IN = """CREATE TABLE haos_last_sign_in (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(account_id),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    utc_stamp INTEGER NOT NULL CHECK(utc_stamp BETWEEN 1 AND 253402300799)
+) STRICT"""
+
+
+def last_sign_in_table(db):
+    info = db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_last_sign_in' AND type='table'").fetchone()
+    require(info is None or info == (_LAST_SIGN_IN,))
+    return info is not None
+
 
 
 def _schema_for(db, scripts):
@@ -87,6 +99,8 @@ class HAOSAccountStore:
             scripts = _scripts()
             with closing(self._connect()) as db, closing(sqlite3.connect(":memory:")) as expected:
                 _schema_for(expected, scripts)
+                if last_sign_in_table(db):
+                    expected.execute(_LAST_SIGN_IN)
                 require(_schema(db) == _schema(expected)
                         and db.execute("SELECT version,checksum FROM schema_migrations ORDER BY version"
                                        ).fetchall() == _journal(scripts, SCHEMA_VERSION)

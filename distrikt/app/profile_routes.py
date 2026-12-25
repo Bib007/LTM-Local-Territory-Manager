@@ -108,6 +108,10 @@ class ProfileRuntime:
                                 card["haos_portal_progress"] = progress(card["id"])
                             except (OSError,ValueError,TypeError,RuntimeError):
                                 pass  # The independent hold never depends on display receipts.
+            if ({"history.view","loans.view","publishers.view","cards.view"} <= set(user["permissions"])
+                    and callable(getattr(self.server.store,"_haos_portal_report_state",None))):
+                from haos_normal_desktop_issue import portal_report_rows
+                result["haos_portal_report"] = portal_report_rows(self.server.store,result)
             # Retain only the non-sensitive readiness enum for administrators
             # whose scoped settings already allow Portal setup.
             readiness = raw.get('haos_deployment_state')

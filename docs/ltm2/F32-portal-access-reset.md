@@ -23,5 +23,13 @@ and group overseers can reset through the same address-review steps without
 altering their role or group; ordinary mail enrolment cannot create or elevate
 a staff account.
 
-The selection view shows the latest witnessed Desktop approval timestamp.
-It does not show or collect Portal sign-in/activity history.
+The selection view shows the latest witnessed Desktop approval and, when the
+paired Portal can verify it, the latest successful sign-in on the current access
+revision. Portal stores only one time per fictional Beta account, written with
+the authenticated transaction. It does not collect browsing history, failed
+logins, addresses or device identifiers for this view. Reset clears the previous
+revision's time. This is a sign-in time, not an online or last-seen indicator.
+
+The optional stamped account table is part of the existing account witness. An
+older runtime without the extension must not reopen that changed journal. Before
+any downgrade, follow the versioned backup / rollback procedure for both apps.

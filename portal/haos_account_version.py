@@ -4,7 +4,7 @@ import hmac
 import json
 
 from .access_policy import require
-from .haos_account_store import HAOSAccountStore, APPLICATION_ID, SCHEMA_VERSION
+from .haos_account_store import HAOSAccountStore, APPLICATION_ID, SCHEMA_VERSION, _LAST_SIGN_IN, last_sign_in_table
 from .storage import _slot_owned
 from .haos_version_gate import HAOSVersionGate, VersionPointer
 
@@ -16,13 +16,40 @@ _TABLES = ("instance", "haos_installation", "groups", "publishers", "accounts",
 
 def _digest(db, key):
     value = hmac.new(key, b"ltm-haos-account-version-v1\0", "sha256")
-    for name in _TABLES:
+    for name in _TABLES + (("haos_last_sign_in",) if last_sign_in_table(db) else ()):
         value.update(name.encode("ascii") + b"\0")
         # Each protected table has a unique first-column key.
         for row in db.execute("SELECT * FROM " + name + " ORDER BY 1"):
             value.update(json.dumps(row, ensure_ascii=True, separators=(",", ":"),
                 default=lambda data: {"sqlite_blob":bytes(data).hex()}).encode("ascii") + b"\n")
     return value.hexdigest()
+
+
+def record_committed_sign_in(db, account_id, revision, stamp):
+    """Called only inside the guarded auth success writer, not a browser route."""
+    require(db.in_transaction and type(stamp) is int and 0 < stamp <= 253402300799)
+    require(db.execute("SELECT auth_revision,enabled FROM accounts WHERE account_id=?",
+                       (account_id,)).fetchone() == (revision,1))
+    if not last_sign_in_table(db):
+        db.execute(_LAST_SIGN_IN)
+    db.execute("""INSERT INTO haos_last_sign_in VALUES(?,?,?)
+        ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision,utc_stamp=excluded.utc_stamp
+        WHERE excluded.revision>revision OR (excluded.revision=revision AND excluded.utc_stamp>=utc_stamp)""",
+        (account_id,revision,stamp))
+
+
+def forget_sign_in_on_reset(db, account_id):
+    require(db.in_transaction)
+    if last_sign_in_table(db):
+        db.execute("DELETE FROM haos_last_sign_in WHERE account_id=?",(account_id,))
+
+
+def read_current_sign_in(db, account_id, revision):
+    if not last_sign_in_table(db):
+        return None
+    row = db.execute("SELECT utc_stamp FROM haos_last_sign_in WHERE account_id=? AND revision=?",
+                     (account_id,revision)).fetchone()
+    return row[0] if row is not None else None
 
 
 def _pointer(db):

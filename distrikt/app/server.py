@@ -431,7 +431,13 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/export/s13':
                 year=int(q.get('year',['0'])[0])
                 if not 2000<=year<=2200:raise ValueError('Ugyldigt tjenesteår.')
-                return self.send(s13_pdf(self.server.store.state(),year,q.get('language',['da'])[0]),'application/pdf')
+                report=self.server.store.state()
+                if callable(getattr(self.server.store,'_haos_portal_report_state',None)):
+                    from haos_normal_desktop_issue import portal_report_rows
+                    digital=portal_report_rows(self.server.store,report)
+                    for key in ('loans','completions'):
+                        report[key]=report[key]+digital[key]
+                return self.send(s13_pdf(report,year,q.get('language',['da'])[0]),'application/pdf')
             if path=='/api/export/backup':return self.archive_response('Distrikt-sikkerhedskopi.zip',lambda out:write_snapshot(self.server.store,VERSION,out,browser=True,actor_id=(self.profile_user or {}).get('id')))
             if path=='/api/address-source/status':return self.send(self.server.address_source.status())
             if path=='/api/connections/backup':return self.send(export_connections(self.server),headers={'Cache-Control':'no-store'})
@@ -537,7 +543,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/portal/origin-policy':
                 admin = getattr(self.server,'haos_origin_admin',None)
                 if (not self.server.profiles.enabled or not self.profile_user
-                        or self.profile_user.get('desk_only') or not callable(admin)):
+                        or self.profile_user.get('desk_only') or not callable(admin)
+                        or (self.server.store.get('settings','config') or {}).get('portal_opt_in') is not True):
                     raise PermissionError()
                 return self.send(admin(self.profile_token(),data))
             if self.path=='/api/portal/invite-mail-settings':

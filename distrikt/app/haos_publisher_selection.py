@@ -277,6 +277,26 @@ def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
             enable=request["enabled"],gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
     return {"status":"enabled" if changed.enabled else "disabled"}
 
+def guarded_last_sign_in(journal, store, accounts, token, expected, *, lock):
+    """Fetch exact current Portal metadata only for the existing admin preview."""
+    from portal.haos_peer_transport import read_portal_last_sign_in
+    from portal.haos_version_gate import HAOSVersionGate
+
+    with _available_portal_lock(lock):
+        member = journal.admin_activity_target(store,accounts,token,expected=expected)
+        if member is None:
+            return None
+        gate = HAOSVersionGate.load(journal.root,role="desktop")
+
+        def recheck(portal_pointer, deadline):
+            current = journal.admin_activity_target(store,accounts,token,expected=expected)
+            if current != member:
+                return None
+            return journal.read_portal_access(store,account_id=member.account_id,gate=gate,
+                                             read_portal=lambda:portal_pointer,deadline=deadline)
+        return read_portal_last_sign_in(member,recheck)
+
+
 def bind_haos_publisher_selection(server, deployment_root):
     """Connect the existing administrator UI only for the paired HAOS launcher."""
     from haos_publisher_approvals import DesktopPublisherApprovals
@@ -378,6 +398,14 @@ def bind_haos_publisher_selection(server, deployment_root):
             result["access_action"] = stage != "disabled"
             if last_approval is not None:
                 result["last_desktop_approval_at"] = last_approval
+        if stage == "enabled" and not reset and selected.fictional_workspace is True:
+            try:
+                stamp = guarded_last_sign_in(journal,store,accounts,token,selected,
+                                             lock=server.portal_probe_lock)
+            except (OSError,ValueError,TypeError):
+                stamp = None
+            if stamp is not None:
+                result["last_portal_sign_in_at"] = stamp
         if stage == "disabled":
             return result
         ready = getattr(server,"haos_directory_available",None)

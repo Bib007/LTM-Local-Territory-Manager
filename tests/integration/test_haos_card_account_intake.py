@@ -566,6 +566,23 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertEqual(reader.browser_read(session,browser).result,{"cards":[]})
                                 self.assertEqual(import_progress()["contiguous_sequence"],3)
                                 self.assertEqual(_portal_progress_state(desk_root,card)["state"],"returned")
+                                from haos_normal_desktop_issue import _portal_report_state
+                                from pdf_export import allocation_rows
+
+                                paper_view = profile.state()
+                                report = _portal_report_state(desk_root,paper_view)
+                                self.assertEqual(len(report["loans"]),1)
+                                self.assertEqual(len(report["completions"]),1)
+                                self.assertTrue(report["loans"][0]["returned"])
+                                self.assertFalse(any(row["card_id"] == card for row in paper_view["loans"]))
+                                for category in report:
+                                    paper_view[category] += report[category]
+                                today = date.today()
+                                year = today.year + int(today.month >= 9)
+                                number = store.require("cards",card)["number"]
+                                allocation, = [r for r in allocation_rows(paper_view,year) if r["number"] == number]
+                                self.assertEqual(sum(row["completed"] is not None
+                                    for row in allocation["allocations"]),1)
                                 self.assertIsNone(store.active_loan(card))
                                 self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.d23_inbox").fetchone()[0],3)
                                 self.assertEqual(len(store.all("completions")),1)

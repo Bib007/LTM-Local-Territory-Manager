@@ -14,7 +14,7 @@ from portal.haos_deployment import BETA_ORIGIN
 
 _GET = frozenset(("/", "/haos-sign-in", "/device-content.mjs", "/haos-login.mjs",
                  "/portal-login.mjs", "/passkey.mjs", "/portal.css", "/s12-front.mjs",
-                 "/protected-ib-list.mjs","/ib-case-summary.mjs","/haos-congregation-view.mjs",
+                 "/protected-ib-list.mjs","/ib-case-summary.mjs","/ib-note.mjs","/haos-congregation-view.mjs",
                  "/group-roster.mjs","/group-roster-view.mjs","/group-publisher-proposal.mjs",
                  "/congregation-stats-view.mjs"))
 
@@ -125,6 +125,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         # One deliberate wait proves that the first, short receipt/authority
         # window isn't being passed off as normal continued account access.
         sleep(max(0, 65 - (monotonic()-began)))
+        phase = "card-reopen-after-restart"
         visit()
         phase = "card-relogin"
         page.get_by_role("button", name="Sign in with a passkey", exact=True).click()

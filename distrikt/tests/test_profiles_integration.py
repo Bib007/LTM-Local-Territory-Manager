@@ -420,6 +420,48 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(setup()['origin'], original)
         self.assertNotIn('last_probe', setup())
 
+    def test_f31_origin_policy_http_admits_only_current_admin_with_portal_enabled(self):
+        calls = []
+        uri = '/api/portal/origin-policy'
+        status = {'action':'status'}
+        response = {'mode':'local','active':'local','generation':0,'eligible':['local','off']}
+
+        def provider(token, body):
+            calls.append(body)
+            self.assertEqual(token,self.admin['token'])
+            return response
+
+        def rejected(session, csrf=None):
+            extra = {'X-Distrikt-Token':csrf} if csrf is not None else None
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                self.request(uri,status,session,extra)
+            self.assertEqual(denied.exception.code,403)
+
+        self.server.haos_origin_admin = provider
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'],{'state':'disabled'})
+        rejected(self.admin)
+        self.assertEqual(calls,[])
+
+        self.change(self.admin,self.state(self.admin),'portal.setup.enable',{})
+        self.change(self.admin,self.state(self.admin),'portal.setup.address',
+                    {'origin':'https://betaportal.localterritorymanager.com'})
+        reader,_,_ = self.reader(['cards.view','settings.manage','publishers.view'])
+        rejected(reader)
+        rejected(self.admin,'wrong-csrf')
+        with patch('haos_publisher_selection._reviewed_fictional_workspace', return_value=True):
+            self.assertTrue(self.state(self.admin)['settings']['portal_setup']['can_manage_origin'])
+            self.assertEqual(self.value(uri,status,self.admin),response)
+            self.assertEqual(calls,[status])
+            self.change(self.admin,self.state(self.admin),'portal.setup.disable',{})
+            state = self.state(self.admin)
+            self.assertEqual(state['settings']['portal_setup'],{'state':'disabled'})
+            rejected(self.admin)
+            self.assertEqual(calls,[status])
+            self.assertEqual(state['cards'][0]['id'],self.card)
+            self.assertEqual(self.change(self.admin,state,'card.save',{'number':'F102','temporary':True})['ok'],True)
+            self.assertEqual({card['number'] for card in self.state(self.admin)['cards']},{'F101','F102'})
+            self.assertEqual(calls,[status])
+
     def test_f31_pause_preserves_setup_but_requires_a_fresh_manual_probe(self):
         def change(action, data=None):
             return self.change(self.admin, self.state(self.admin), action, data or {})

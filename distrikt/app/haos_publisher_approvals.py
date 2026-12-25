@@ -324,6 +324,24 @@ class DesktopPublisherApprovals:
     def local_access_stage(self, store, accounts, token, *, expected):
         return self.local_access_summary(store,accounts,token,expected=expected)[0]
 
+    def admin_activity_target(self, store, accounts, token, *, expected):
+        """One reviewed fictional publisher selection, not a bulk account read."""
+        require(type(expected) is PublisherSelection and expected.fictional_workspace is True)
+        with verified_selection(store,accounts,token,self.settings,
+                                {"publisher_id":expected.publisher_id}) as actual:
+            require(actual == expected)
+            with self._open() as db:
+                if not self._access_table(db):
+                    return None
+                row = db.execute("""SELECT p.account_id,p.publisher_id,p.group_id,a.revision,a.enabled,
+                    (SELECT sequence FROM approvals WHERE local_id=p.local_id AND guarded=1
+                     ORDER BY sequence DESC LIMIT 1)
+                    FROM people p JOIN portal_access a USING(local_id)
+                    WHERE p.local_id=? AND p.group_name=?""",(actual.publisher_id,actual.group)).fetchone()
+                if row is None or row[4] != 1 or row[5] is None or _approved_role(db,row[5]) != actual.portal_role:
+                    return None
+                return PublisherAccess(*row[:4],True,actual.portal_role)
+
     def record_portal_access(self, store, accounts, token, *, expected, enable, gate, read_portal, deadline):
         """One reviewed membership decision, separate from a short invitation.
 

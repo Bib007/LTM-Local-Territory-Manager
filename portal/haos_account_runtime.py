@@ -90,6 +90,29 @@ class HAOSAccountRuntime:
         current()
         return current
 
+    def admin_last_sign_in(self, scope, version):
+        """One current, peer-requested account generation; never a browser route."""
+        from .access_policy import emergency_stopped
+        from .account_administration import AccountAdministration
+        from .haos_account_version import read_current_sign_in
+
+        def read():
+            db = self._login._db
+            require(self._scope_broker is not None and not self._login._fictional_session
+                    and not db.in_transaction)
+            db.execute("BEGIN")
+            try:
+                require(_pointer(db) == version)
+                state = AccountAdministration(db).state(scope["account_id"])
+                if (state is None or not state.enabled or state.local_deny or emergency_stopped(db)
+                        or (state.publisher_id,state.group_id,state.revision,state.role) != (
+                            scope["publisher_id"],scope["group_id"],scope["revision"],scope.get("role","publisher"))):
+                    return None
+                return read_current_sign_in(db,state.account_id,state.revision)
+            finally:
+                db.rollback()
+        return self._invoke(read)
+
     def exchange(self, origin, token, body, *, peer=None):
         try:
             return self._invoke(self._login.exchange, origin, token, body, peer=peer)
@@ -168,7 +191,8 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_cont
     with portal_transport_service(enrollment_rechecked=enrollment,account_pointer=runtime.pointer,
             enrollment_handoff=runtime._invitation_handoff,origin_policy_control=origin_policy_control,
             account_scope_requested=scope_broker.claim if scope_broker is not None else None,
-            account_scope_pointer=scope_broker.claimed_pointer if scope_broker is not None else None):
+            account_scope_pointer=scope_broker.claimed_pointer if scope_broker is not None else None,
+            account_activity=runtime.admin_last_sign_in if scope_broker is not None else None):
         yield
 
 

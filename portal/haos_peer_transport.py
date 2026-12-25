@@ -36,6 +36,7 @@ ACCOUNT_SCOPE_REQUEST = b"GET /internal/member-scope-1 HTTP/1.0\r\n\r\n"
 ORIGIN_POLICY_REQUEST = b"PUT /internal/origin-mode-v1 HTTP/1.0\r\n\r\n"
 _ORIGIN_READY = b"LTM-ORIGIN-V1-READY\n"
 _ORIGIN_CHECK = b"LTM-ORIGIN-V1-CHECK\n"
+ACCOUNT_ACTIVITY_REQUEST = b"GET /internal/account-meta-1 HTTP/1.0\r\n\r\n"
 _SCOPE_READY = b"LTM-SCOPE-V1-READY\n"
 _SCOPE_LIMIT = 1024
 VERSION_PREFIX = b"LTMG41\x01"
@@ -272,7 +273,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
         with self.server.tls.wrap_socket(self.request,server_side=True) as link, ExitStack() as tasks:
             deadline = monotonic() + 5
             request = _read(link, len(REQUEST), deadline)
-            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST))
+            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST, ACCOUNT_ACTIVITY_REQUEST))
 
             def authorize():
                 return self.server.registry.authorize_transport_status(link, local_pin=self.server.local_pin)
@@ -296,7 +297,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
             if request == ORIGIN_POLICY_REQUEST:
                 require(callable(self.server.origin_policy_control) and callable(self.server.account_pointer))
             if request in (VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST,
-                           ORIGIN_POLICY_REQUEST):
+                           ORIGIN_POLICY_REQUEST, ACCOUNT_ACTIVITY_REQUEST):
                 from .haos_account_store import HAOSAccountStore
                 from .haos_account_version import portal_account_pointer
                 registry = self.server.registry
@@ -329,6 +330,22 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 result = self.server.origin_policy_control(body,recheck)
                 require(checks == 1)
                 _send_scope_frame(link,result,deadline)
+                return
+            if request == ACCOUNT_ACTIVITY_REQUEST:
+                from .access_policy import GROUP_ROLES
+                require(callable(self.server.account_activity) and callable(self.server.account_pointer))
+                scope = _read_scope_frame(link,deadline)
+                require(scope.keys()-{"role"} == {"account_id","publisher_id","group_id","revision","enabled"}
+                        and all(uuid(scope[key]) == scope[key] for key in ("account_id","publisher_id","group_id"))
+                        and type(scope["revision"]) is int and 0 < scope["revision"] < 2**53
+                        and scope["enabled"] is True and ("role" not in scope or scope["role"] in GROUP_ROLES))
+                stamp = self.server.account_activity(scope,current)
+                authorize()
+                require(portal_pointer() == current)
+                gate.verify_current(lambda:(desktop_pointer,current),deadline=deadline)
+                require(portal_pointer() == current and monotonic() < deadline)
+                _send_scope_frame(link,{"last_sign_in_at":stamp},deadline)
+                link.sendall(SUCCESS)
                 return
             if request == ACCOUNT_SCOPE_REQUEST:
                 link.sendall(_SCOPE_READY)
@@ -383,12 +400,14 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 @contextmanager
 def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None, account_pointer=None,
                              account_scope_requested=None, account_scope_pointer=None,
-                             enrollment_handoff=None, origin_policy_control=None):
+                             enrollment_handoff=None, origin_policy_control=None, account_activity=None):
     """Optional private receiver must still use its own guarded transaction."""
     require(account_pointer is None or callable(account_pointer))
     require(enrollment_received is None or callable(enrollment_received))
     require(account_scope_requested is None or (callable(account_scope_requested) and callable(account_pointer)))
     require(account_scope_pointer is None or (callable(account_scope_pointer) and callable(account_scope_requested)))
+    require(account_activity is None or (callable(account_activity) and callable(account_pointer)
+                                         and callable(account_scope_requested)))
     require(enrollment_rechecked is None or callable(enrollment_rechecked) and enrollment_received is None)
     require(enrollment_handoff is None or (callable(enrollment_handoff) and callable(enrollment_rechecked)))
     require(origin_policy_control is None or
@@ -409,6 +428,7 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
         server.enrollment_handoff = enrollment_handoff
         server.account_pointer = account_pointer
         server.origin_policy_control = origin_policy_control
+        server.account_activity = account_activity
         server.account_scope_requested = account_scope_requested
         server.account_scope_pointer = account_scope_pointer
         server.tls = server_context(**paths)
@@ -515,9 +535,15 @@ def configure_paired_origin(body, *, revalidate):
     return _desktop_exchange(verify_version=True, origin_policy=(body,revalidate))
 
 
+def read_portal_last_sign_in(member, revalidate):
+    """On-demand private administrative metadata; never polled."""
+    require(member.enabled is True and callable(revalidate))
+    return _desktop_exchange(verify_version=True, activity_request=(member,revalidate))
+
+
 def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, revalidate=None,
                       check_enrollment=False, access_store=None, owned_membership=None, mail_handoff=False,
-                      origin_policy=None):
+                      origin_policy=None, activity_request=None):
     from .haos_pair_cli import desktop_module
     enrollment_started = False
     try:
@@ -532,8 +558,11 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                 and (origin_policy is None or verify_version and not (read_pointer or check_enrollment or
                      mail_handoff) and access_store is None and owned_membership is None and export is None
                      and not isolated_owned_login_image())
+                and (activity_request is None or verify_version and not (read_pointer or check_enrollment)
+                     and access_store is None and owned_membership is None and export is None)
+                and (origin_policy is None or activity_request is None)
                 and len(ORIGIN_POLICY_REQUEST) == len(VERSION_REQUEST) == len(ENROLLMENT_MAIL_REQUEST) == len(ENROLLMENT_REQUEST) == len(ENROLLMENT_STATUS_REQUEST)
-                == len(ACCOUNT_SCOPE_REQUEST) == len(REQUEST))
+                == len(ACCOUNT_SCOPE_REQUEST) == len(ACCOUNT_ACTIVITY_REQUEST) == len(REQUEST))
         desktop, portal = _addresses()
         registry = desktop_module("haos_peer_registry").HAOSDesktopPeerRegistry()
         if verify_version or export is not None:
@@ -562,9 +591,11 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         kind = ACCOUNT_SCOPE_REQUEST
                     if origin_policy is not None:
                         kind = ORIGIN_POLICY_REQUEST
+                    if activity_request is not None:
+                        kind = ACCOUNT_ACTIVITY_REQUEST
                     link.sendall(kind)
                     if kind in (VERSION_REQUEST,*_ENROLL,ENROLLMENT_STATUS_REQUEST,ACCOUNT_SCOPE_REQUEST,
-                                ORIGIN_POLICY_REQUEST):
+                                ORIGIN_POLICY_REQUEST, ACCOUNT_ACTIVITY_REQUEST):
                         current, peer_pointer = _version_check(link, gate=gate, read_local=journal.pointer, role="desktop",
                             authorize=lambda: registry.authorize_transport(link, credential), deadline=deadline)
                     if kind == ORIGIN_POLICY_REQUEST:
@@ -591,6 +622,16 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         _answer_desktop_scope(link,authorize=lambda:registry.authorize_transport(link,credential),
                             journal=journal,store=access_store,binding=binding,gate=gate,current=current,
                             portal=peer_pointer,deadline=deadline)
+                    if kind == ACCOUNT_ACTIVITY_REQUEST:
+                        member, recheck_activity = activity_request
+                        require(recheck_activity(peer_pointer,deadline) == member and journal.pointer() == current)
+                        registry.authorize_transport(link,credential)
+                        _send_scope_frame(link,_scope_body(member),deadline)
+                        metadata = _read_scope_frame(link,deadline)
+                        require(metadata.keys() == {"last_sign_in_at"})
+                        stamp = metadata["last_sign_in_at"]
+                        require(stamp is None or (type(stamp) is int and 0 < stamp <= min(time(),253402300799)))
+                        require(recheck_activity(peer_pointer,deadline) == member and journal.pointer() == current)
                     expected_response = SUCCESS
                     if kind in _ENROLL:
                         require(_read(link, len(ENROLLMENT_READY), deadline) == ENROLLMENT_READY)
@@ -644,6 +685,8 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         membership = VerifiedDesktopScope(**_scope_body(result),installation_id=binding.portal_id,
                             epoch_id=binding.epoch_id,desktop_pointer=current,binding=checked)
                 relay.result()
+        if activity_request is not None:
+            return stamp
         if owned_membership is not None:
             return membership
         if read_pointer:
@@ -652,7 +695,7 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
             return d.account_id, handoff
         return "verified" if export is None else EnrollmentDelivery.RECEIVED
     except (OSError, ValueError):
-        if read_pointer or owned_membership is not None:
+        if read_pointer or owned_membership is not None or activity_request is not None:
             return None
         if export is None:
             return "unverified"

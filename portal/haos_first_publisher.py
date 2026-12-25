@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from .access_policy import GROUP_ROLES, emergency_stopped, require, uuid
 from .account_administration import MAX_REVISION, AccountAdministration, AccountCommand
 from .haos_account_store import HAOSAccountStore
-from .haos_account_version import guarded_account_change
+from .haos_account_version import forget_sign_in_on_reset, guarded_account_change
 from .haos_deployment import BETA_ORIGIN, _unique
 from .haos_publisher_invitation import HAOSPublisherInvitations, PublisherInvitation
 from .haos_version_gate import HAOSVersionGate, VersionPointer
@@ -179,6 +179,7 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
         authority = AccountAdministration(db, verify_desktop=verify_account, freshness_for=freshness_for)
         if enrollment.reset:
             authority.apply(prior_state)
+            forget_sign_in_on_reset(db,d.account_id)
         elif not reissued:
             db.execute("INSERT INTO groups(group_id,label) VALUES (?,'') ON CONFLICT(group_id) DO NOTHING",
                        (enrollment.group_id,))

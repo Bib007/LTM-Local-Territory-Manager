@@ -42,7 +42,7 @@ def _persist_paper_fence(root, card_id, handoff_id):
     _write_card_sidecar(root,"paper-handoff.json",{"card_id":card_id,"handoff_id":handoff_id})
 
 
-def _read_card_sidecar(root, name, keys):
+def _read_card_sidecar(root, name, keys, *, limit=1024):
     from desktop_outbox import canonical, checked_uuid
     from portal.storage import _private, _safe_ancestors
     import os
@@ -54,8 +54,8 @@ def _read_card_sidecar(root, name, keys):
     _private(path)
     fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
     with os.fdopen(fd,"rb") as source:
-        raw = source.read(1025)
-    require(0 < len(raw) <= 1024)
+        raw = source.read(limit+1)
+    require(0 < len(raw) <= limit)
     parsed = json.loads(raw)
     require(type(parsed) is dict and parsed.keys()==keys and canonical(parsed)==raw
             and type(parsed["card_id"]) is str and 0 < len(parsed["card_id"]) <= 64
@@ -128,6 +128,26 @@ def _record_adopted_card_progress(store, root):
             _write_card_sidecar(root,f"portal-card-progress-{sequence}.json",status)
         except FileExistsError:
             require(_read_card_sidecar(root,f"portal-card-progress-{sequence}.json",set(status))==status)
+        # Report data is another minimized read model, not an ordinary loan
+        # in the paper workspace. Include only completions from exact adopted receipts.
+        completions = outbox.db.execute("""SELECT c.local_id FROM main.d23_inbox i
+            LEFT JOIN main.d20_objects c ON c.module='completions' AND c.object_id=i.completion_id
+            WHERE i.local_loan_id=? AND i.completion_id IS NOT NULL AND i.sequence<=?
+            AND json_extract(i.envelope,'$.event_type') IN ('digital.retain','digital.return')
+            ORDER BY i.sequence""",(loan_id,sequence)).fetchall()
+        require(all(ident for (ident,) in completions))
+        allowed_loan = ("id","card_id","publisher_id","assigned","cycle_start","returned","return_completion_id")
+        allowed_completion = ("id","card_id","loan_id","date","assigned","previous_completed")
+        report = dict(fence,sequence=sequence,loan={k:loan[k] for k in allowed_loan if k in loan},
+                      completions=[{k:entry[k] for k in allowed_completion if k in entry}
+                                   for (ident,) in completions
+                                   for entry in [store.require("completions",ident)]])
+        require(outbox.verify() == current)
+        file = f"portal-card-report-{sequence}.json"
+        try:
+            _write_card_sidecar(root,file,report)
+        except FileExistsError:
+            require(_read_card_sidecar(root,file,set(report),limit=32768)==report)
 
 
 def _portal_progress_state(root, card_id):
@@ -150,6 +170,58 @@ def _portal_progress_state(root, card_id):
                 and (completed is None or date.fromisoformat(completed).isoformat() == completed))
         return {key:progress[key] for key in ("state","date","completed")}
     return None
+
+
+def _portal_report_state(root, state):
+    """Overlay only a confirmed historical read model for authorized S-13 views."""
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+    from datetime import date
+
+    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    result = {"loans":[],"completions":[]}
+    if not fence or not any(c["id"] == fence["card_id"] for c in state["cards"] + state.get("archived_cards",[])):
+        return result
+
+    def valid_day(value):
+        return type(value) is str and date.fromisoformat(value).isoformat() == value
+
+    for sequence in range(NORMAL_CARD_HISTORY_LIMIT, 1, -1):
+        report = _read_card_sidecar(root,f"portal-card-report-{sequence}.json",
+            {"card_id","handoff_id","sequence","loan","completions"},limit=32768)
+        if report is None:
+            continue
+        loan, completions = report["loan"], report["completions"]
+        require(report["sequence"] == sequence and
+                (report["card_id"],report["handoff_id"]) == (fence["card_id"],fence["handoff_id"])
+                and type(loan) is dict and loan.get("card_id") == fence["card_id"]
+                and type(completions) is list and len(completions) <= sequence
+                and all(valid_day(loan[k]) for k in ("assigned","cycle_start"))
+                and (not loan.get("returned") or valid_day(loan["returned"])))
+        # Do not export old credentials, names, notes or identifiable records
+        # for a user absent from the entitled local view.
+        if (not any(p["id"] == loan.get("publisher_id") for p in state["publishers"])
+                or any(row["id"] == loan["id"] or (row["card_id"] == loan["card_id"] and not row.get("returned"))
+                       for row in state["loans"])):
+            return result
+        ids = {e["id"] for e in state["completions"]}
+        for entry in completions:
+            require(type(entry) is dict and entry.get("card_id") == loan["card_id"]
+                    and entry.get("loan_id") == loan["id"] and entry.get("id") not in ids
+                    and valid_day(entry["date"])
+                    and all(not entry.get(k) or valid_day(entry[k]) for k in ("assigned","previous_completed")))
+            ids.add(entry["id"])
+        return {"loans":[loan],"completions":completions}
+    return result
+
+
+def portal_report_rows(store, state):
+    read = getattr(store,"_haos_portal_report_state",None)
+    if callable(read):
+        try:
+            return read(state)
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError,PermissionError):
+            pass
+    return {"loans":[],"completions":[]}
 
 
 def _snapshot(store, card_id):
@@ -330,6 +402,7 @@ def bind_fictional_paper_fence(store, deployment_root):
     store._haos_paper_fence = paper_is_held
     store._haos_portal_publication_state = lambda: _portal_publication_state(deployment_root)
     store._haos_portal_progress_state = lambda card_id: _portal_progress_state(deployment_root,card_id)
+    store._haos_portal_report_state = lambda scoped: _portal_report_state(deployment_root,scoped)
     return True
 
 

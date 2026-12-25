@@ -79,6 +79,7 @@ POST={
  '/api/portal/publisher-preview':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/publisher-confirm':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/invite-mail-settings':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/origin-policy':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/publisher-access':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/card-plan':('settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'),
  '/api/portal/card-preview':('settings.manage','users.manage','roles.manage',

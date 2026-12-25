@@ -1196,6 +1196,7 @@ const I18n={
   "Skriv NULSTIL BETA":"Type NULSTIL BETA",
   "Sikkerhedskopien kan hentes nu. Start derefter forfra med opsætningsguiden. Login og Google-/Datafordeler-forbindelser er bevaret.":"The backup is ready to download. You can then restart the setup guide. Login and Google/Datafordeler connections have been retained.",
   "Hent sikkerhedskopien fra før nulstilling":"Download the backup from before the reset",
+  "Seneste godkendte Portal-login":"Latest successful Portal sign-in",
   "Seneste Portal-godkendelse i Desktop":"Latest Portal approval in Desktop",
   "Nulstil Portal-adgang":"Reset Portal access",
   "Kontrollér den nye mailadresse":"Review the new email address",

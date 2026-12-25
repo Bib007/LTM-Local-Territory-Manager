@@ -627,7 +627,9 @@ function monthlyChart(){let events=eventsInYear(),counts=Array.from({length:12},
 function allocationRows(start=`${year-1}-09-01`,end=`${year}-08-31`){
   const rows=[];
   const loansByCard=new Map(),completionsByCard=new Map();
-  for(const [records,index] of [[state.loans,loansByCard],[state.completions,completionsByCard]]){
+  const portal=state.haos_portal_report;
+  for(const [records,index] of [[state.loans.concat(portal?.loans||[]),loansByCard],
+      [state.completions.concat(portal?.completions||[]),completionsByCard]]){
     for(const record of records){
       if(!index.has(record.card_id))index.set(record.card_id,[]);
       index.get(record.card_id).push(record);
@@ -1220,7 +1222,11 @@ document.addEventListener('submit',async event=>{
     ?new Date(result.last_desktop_approval_at*1000):null;
    const lastApproval=stamp&&!Number.isNaN(stamp.getTime())
     ?` · ${I18n.text('Seneste Portal-godkendelse i Desktop')}: ${stamp.toLocaleString()}`:'';
-   portalInviteStatus(output,`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text(stage||'Ingen invitation er sendt.')}${lastApproval}`);
+   const loginStamp=Number.isSafeInteger(result.last_portal_sign_in_at)&&result.last_portal_sign_in_at>0
+    ?new Date(result.last_portal_sign_in_at*1000):null;
+   const lastSignIn=loginStamp&&!Number.isNaN(loginStamp.getTime())
+    ?` · ${I18n.text('Seneste godkendte Portal-login')}: ${loginStamp.toLocaleString()}`:'';
+   portalInviteStatus(output,`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text(stage||'Ingen invitation er sendt.')}${lastApproval}${lastSignIn}`);
    for(const action of form.querySelectorAll('[data-publisher-access]')){
     action.hidden=!((result.access_stage==='ready'&&action.dataset.publisherAccess==='enabled')||
        (result.access_stage==='enabled'&&action.dataset.publisherAccess==='disabled'));

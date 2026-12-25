@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from .access_policy import AccessDenied, Freshness, require, uuid
 from .account_administration import AccountAdministration
 from .content_transport import ContentTransport, Reply, Route
-from .haos_account_version import _pointer
+from .haos_account_version import _pointer, record_committed_sign_in
 from .haos_version_gate import HAOSVersionGate, VersionPointer
 from .haos_account_store import APPLICATION_ID, SCHEMA_VERSION, HAOSAccountStore
 from .haos_deployment import BETA_ORIGIN
@@ -328,6 +328,10 @@ class _VersionedLogin(_HAOSLoginTransport):
             self._owned_card_view._checked_inbox()
         result = super()._dispatch(m, *args)
         require(self._db.in_transaction)
+        if (self._scope_broker is not None and not self._fictional_session
+                and m["operation"] == "auth.complete" and result[0].get("kind") == "authenticated"):
+            scope = self._require_live_scope()[0]
+            record_committed_sign_in(self._db,scope.account_id,scope.revision,int(self._checked_utc().timestamp()))
         if _pointer(self._db) != before[1]:
             # Invalid codes and failed signatures have already raised. Do not
             # reserve for these denials, rate limiting, or ephemeral sessions.
