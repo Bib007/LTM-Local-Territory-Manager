@@ -940,7 +940,26 @@ if not Access(Path('/data/$login_profile')).verify('ci-fictional-beta10-only'):
     ha apps restart "$portal_id"
     app=$portal_id
     require_portal_home
-    require_app_state "$normal_portal_version"
+    normal_portal_ready() {
+      local snapshot
+      snapshot="$(app_info)" || return 1
+      jq -e --arg app "$app" --arg version "$normal_portal_version"         '.slug == $app and .version == $version and .state == "started"' <<<"$snapshot" >/dev/null || return 1
+      portal_home_ready || return 1
+      timeout 8 docker exec "$name" docker exec --user 10001:10001 "$nested_app" python3 -c '
+import json
+from urllib.request import urlopen
+with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
+    status=json.load(reply)
+    assert reply.status==200 and status["status"]=="ok" and status["synthetic_only"] is True
+' 2>/dev/null
+    }
+    # The private data directory survives restart and cannot show that the
+    # new process is ready. Require a live health reply before verifying it.
+    if ! wait_for 35 normal_portal_ready; then
+      echo 'Normal Portal did not become healthy after the Supervisor restart.' >&2
+      report_app_startup
+      exit 1
+    fi
     PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
        "$name" "$revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile"
     desktop_existing_receipt
