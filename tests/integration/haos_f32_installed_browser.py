@@ -1,0 +1,180 @@
+"""Opt-in F32 rehearsal through both Supervisor-started apps."""
+import base64
+import json
+from urllib.parse import parse_qs, urlsplit
+
+from f32_supervisor_mail import KEY
+from haos_normal_browser_journey import _GET
+from haos_supervisor_desktop_browser import FETCH, ORIGIN
+from portal.haos_deployment import BETA_ORIGIN
+
+ORIGINAL = "f32-original@example.test"
+REPLACEMENT = "f32-replacement@example.test"
+
+
+def run_reset_browser(transport, desktop_context, old_context, new_context, *,
+                      administrator, publisher, private_response, take_invitation, paper_snapshot):
+    """No browser request reaches the public network; use existing private relays."""
+    desktop = desktop_context.new_page()
+    desktop.add_init_script("localStorage.setItem('ltm-language','da')")
+    desktop.set_default_timeout(16000)
+
+    def desktop_relay(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if f"{url.scheme}://{url.netloc}" != ORIGIN or req.method not in ("GET", "POST"):
+            route.abort()
+            return
+        path = url.path or "/"
+        if url.query:
+            path += "?" + url.query
+        body = base64.b64encode(req.post_data_buffer or b"").decode()
+        packet = json.dumps([req.method, path, list(req.all_headers().items()), body]).encode()
+        result = transport.command("desktop", "python3", "-c", FETCH, data=packet, timeout=12)
+        status, headers, raw = json.loads(result.stdout)
+        route.fulfill(status=status, headers=headers, body=base64.b64decode(raw, validate=True))
+
+    def reply_for(path):
+        return desktop.expect_response(lambda r: r.url == ORIGIN + path and r.request.method == "POST")
+
+    def invite(recipient, reset=False):
+        form = desktop.locator("#portalPublisherPreviewForm")
+        form.locator("#portalPublisher").select_option(publisher)
+        form.locator("button[type=submit]").first.click()
+        if reset:
+            with reply_for("/api/portal/publisher-preview") as reply:
+                form.locator("[data-publisher-reset]").click()
+            if reply.value.status != 200 or reply.value.json().get("reset") is not True:
+                raise ValueError("F32 installed Desktop did not authorize reset")
+        form.locator("#portalInviteAddress").fill(recipient)
+        send = form.locator("[data-send-invite-mail]")
+        with reply_for("/api/portal/publisher-confirm") as review:
+            send.click()
+        if review.value.status != 200 or review.value.json().get("recipient") != recipient:
+            raise ValueError("F32 installed Desktop did not review the fictional address")
+        desktop.once("dialog", lambda dialog: dialog.accept())
+        with reply_for("/api/portal/publisher-confirm") as submitted:
+            send.click()
+        if submitted.value.status != 200 or submitted.value.json().get("status") != "mail_accepted":
+            raise ValueError("F32 disposable mail was not accepted")
+        if not reset:
+            with reply_for("/api/portal/publisher-access") as activated:
+                button = form.locator('[data-publisher-access="enabled"]')
+                desktop.once("dialog", lambda dialog: dialog.accept())
+                button.click()
+            if activated.value.status != 200 or activated.value.json() != {"status": "enabled"}:
+                raise ValueError("F32 original account was not enabled")
+        return take_invitation()
+
+    def portal_page(context):
+        page = context.new_page()
+        page.set_default_timeout(16000)
+        cdp = context.new_cdp_session(page)
+        cdp.send("WebAuthn.enable")
+        authenticator = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+            "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
+        }})["authenticatorId"]
+
+        def relay(route):
+            req = route.request
+            url = urlsplit(req.url)
+            path = url.path or "/"
+            if (f"{url.scheme}://{url.netloc}" != BETA_ORIGIN or url.query
+                    or not (req.method == "GET" and path in _GET
+                            or req.method == "POST" and path == "/v1/content")):
+                route.abort()
+                return
+            status, headers, body = private_response(req.method, path, req.all_headers(),
+                                                      req.post_data_buffer or b"")
+            route.fulfill(status=status, headers=headers, body=body)
+
+        def ids():
+            result = cdp.send("WebAuthn.getCredentials", {"authenticatorId": authenticator})
+            return {item["credentialId"] for item in result["credentials"]}
+
+        page.route("**/*", relay)
+        return page, ids
+
+    def open_entry(page, handoff):
+        page.goto(handoff["link"], wait_until="domcontentloaded")
+        page.locator("#language").select_option("en")
+        page.locator("#portal-login[data-reviewed-card-actions]").wait_for()
+
+    def enter_code(page, code):
+        page.get_by_role("button", name="I have an invitation", exact=True).click()
+        page.get_by_label("Invitation code", exact=True).fill(code)
+        page.get_by_role("button", name="Verify invitation", exact=True).click()
+
+    def accept(page):
+        page.get_by_role("button", name="Continue on this device", exact=True).click()
+        page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
+
+    def deny(page):
+        page.get_by_text("Access could not be verified.", exact=False).wait_for()
+
+    desktop.route("**/*", desktop_relay)
+    steps = "desktop-auth"
+    try:
+        desktop.goto(ORIGIN, wait_until="domcontentloaded")
+        desktop.locator("#loginName").fill("TEST HAOS Admin")
+        desktop.locator("#loginPassword").fill(administrator)
+        with reply_for("/api/login") as logged_in:
+            desktop.locator("#loginForm button[type=submit]").click()
+        if logged_in.value.status != 200:
+            raise ValueError("F32 installed Desktop login failed")
+        desktop.locator("#nav button:visible").first.wait_for()
+        welcome = desktop.locator("[data-profile=welcome-done]")
+        if welcome.count() and welcome.is_visible():
+            welcome.click()
+        desktop.locator("#nav").get_by_role("button", name="Portal", exact=True).click()
+        steps = "desktop-mock-mail-configure"
+        desktop.locator("#portalBrevoKey").fill(KEY)
+        desktop.once("dialog", lambda dialog: dialog.accept())
+        with reply_for("/api/portal/invite-mail-settings") as configured:
+            desktop.locator('[data-portal-mail-setting="configure"]').click()
+        if configured.value.status != 200 or configured.value.json().get("mode") != "reviewed":
+            raise ValueError("F32 reviewed fictional mail configuration failed")
+        steps = "desktop-original-mail"
+        before = paper_snapshot()
+        original = invite(ORIGINAL)
+        steps = "portal-original-key"
+        old, old_ids = portal_page(old_context)
+        open_entry(old, original)
+        enter_code(old, original["code"])
+        accept(old)
+        original_key = old_ids()
+        if len(original_key) != 1:
+            raise ValueError("F32 original fictional key was not registered")
+        # End the original session before proving that its stored key cannot sign in again.
+        old.get_by_role("button", name="Sign out of the test", exact=True).click()
+        old.locator("#portal-login[data-auth-state=idle]").wait_for()
+        steps = "desktop-reviewed-reset"
+        replacement = invite(REPLACEMENT, reset=True)
+        def account(handoff):
+            return parse_qs(urlsplit(handoff["link"]).fragment, strict_parsing=True)["account"]
+        if account(original) != account(replacement) or replacement["code"] == original["code"]:
+            raise ValueError("F32 reset did not keep identity with a fresh code")
+        steps = "portal-old-key-and-code-denied"
+        open_entry(old, original)
+        old.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+        deny(old)
+        enter_code(old, original["code"])
+        deny(old)
+        if old_ids() != original_key:
+            raise ValueError("F32 old-key denial did not use the old browser credential")
+        steps = "portal-replacement-new-key"
+        fresh, fresh_ids = portal_page(new_context)
+        open_entry(fresh, replacement)
+        enter_code(fresh, replacement["code"])
+        accept(fresh)
+        new_keys = fresh_ids()
+        if len(new_keys) != 1 or not new_keys.isdisjoint(original_key):
+            raise ValueError("F32 replacement did not register a distinct fictional key")
+        steps = "desktop-paper-and-publisher-preserved"
+        if paper_snapshot() != before:
+            raise ValueError("F32 reset changed Desktop publisher or paper records")
+    except Exception as error:
+        raise RuntimeError(f"Installed F32 rehearsal stopped at {steps}: {type(error).__name__}.") from None
+    finally:
+        desktop.close()

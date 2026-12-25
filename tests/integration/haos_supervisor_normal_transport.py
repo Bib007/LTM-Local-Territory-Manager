@@ -546,7 +546,7 @@ def invite(publisher):
            {"status":"enabled"},"publisher-access")
     stage("access-enabled")
 
-if packet["action"] in ("prepare","prepare-shared"):
+if packet["action"] in ("prepare","prepare-shared","prepare-reset"):
     expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-card")
     expect(packet["bootstrap"] in ("ci-fictional-beta10-only","ci-fictional-candidate-only"),
            "fictional-bootstrap-only")
@@ -608,12 +608,30 @@ if packet["action"] in ("prepare","prepare-shared"):
     change("geo.boundary",{"card_id":card,
         "polygon":[[9.75,55.55],[9.755,55.55],[9.755,55.555],[9.75,55.555],[9.75,55.55]]})
     stage("boundary-saved")
-    invite(staff)
+    if packet["action"] == "prepare-reset":
+        today=call("/api/state")["today"]
+        for i in range(2):
+            physical=change("card.save",{"number":"TEST-F32-PAPER-"+str(i),"name":"Test paper F32"})["id"]
+            row=change("loan.issue",{"card_id":physical,"publisher_id":publisher,"date":today,"initial":True})
+            if i == 0:
+                change("loan.finish",{"id":row["id"],"date":today,"complete":True})
+    else:
+        invite(staff)
     print(json.dumps({"card":card,"publisher":publisher,"staff":staff},separators=(",",":")))
 else:
     expect(login().get("ok") is True,"profile-login")
     csrf=csrf_token()
     action=packet["action"]
+    if action=="reset-paper-snapshot":
+        state=call("/api/state")
+        identities={c["id"] for c in state["cards"] if c["number"] in ("TEST-F32-PAPER-0","TEST-F32-PAPER-1")}
+        paper=[row for row in state["loans"] if row["card_id"] in identities
+               and row["publisher_id"]==packet["publisher"]]
+        person=[row for row in state["publishers"] if row["id"]==packet["publisher"]]
+        expect(len(person)==1 and len(paper)==2 and
+               sum(bool(row.get("returned")) for row in paper)==1,"f32-desktop-paper-pair")
+        print(json.dumps({"publisher":person[0],"paper":sorted(paper,key=lambda row:row["id"])}))
+        raise SystemExit(0)
     if action=="invite":
         invite(packet["publisher"])
         print(json.dumps({"status":"invited"}))
@@ -856,7 +874,8 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
     return review,page.close
 
 
-def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False):
+def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False,
+                          reset_context=None):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -865,7 +884,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     if type(transport) is not NormalInstalledTransport:
         raise ValueError("Exact installed normal transport is required")
     administrator = "Test!" + token_urlsafe(24) + "7"
-    packet = dict(action="prepare-shared" if shared else "prepare", administrator=administrator,
+    packet = dict(action="prepare-reset" if reset_context is not None else ("prepare-shared" if shared else "prepare"),
+                  administrator=administrator,
                   bootstrap="ci-fictional-beta10-only",
                   number=number)
     transport.checkpoint = "normal-desktop-operator-setup"
@@ -935,7 +955,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     response = transport.browser_bridge()
 
     def operator(action,publisher,**fields):
-        if action not in ("statistics-review","statistics","group","proposal-review","invite","ib-review"):
+        if action not in ("statistics-review","statistics","group","proposal-review","invite","ib-review","reset-paper-snapshot"):
             raise ValueError("Unexpected normal Desktop browser operation")
         transport.checkpoint = "normal-operator-" + action
         packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
@@ -968,6 +988,14 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         transport.checkpoint = "normal-portal-take-invitation"
         return json.loads(transport.command(PORT,"python3","-m","portal.haos_invitation_handoff",
                                             "--take",accounts[0]).stdout)
+
+    if reset_context is not None:
+        from haos_f32_installed_browser import run_reset_browser
+
+        run_reset_browser(transport,context,staff_context,reset_context,administrator=administrator,
+            publisher=chosen["publisher"],private_response=response,take_invitation=invitation,
+            paper_snapshot=lambda:operator("reset-paper-snapshot",chosen["publisher"]))
+        return {"installed_fictional_reset":True}
 
     if shared:
         first_handoff = invitation()
@@ -1188,6 +1216,9 @@ def main():
     catalog = mode == "--catalog-journey"
     shared = mode == "--shared-group-journey" or catalog
     upgrade = mode == "--active-beta4-upgrade"
+    reset = os.environ.get("LTM_F32_NO_NETWORK_MAIL") == "1"
+    if reset and mode != "--normal-journey":
+        raise SystemExit("F32 is only permitted in the private normal Supervisor rehearsal")
     folder = Path(work)
     if (folder.name != "normal-witness" or not folder.is_absolute()
             or folder.is_symlink() or folder.stat().st_mode & 0o077):
@@ -1221,8 +1252,17 @@ def main():
             args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
         with browser.new_context(service_workers="block") as context, \
              browser.new_context(service_workers="block") as staff_context:
-            result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
+            if reset:
+                with browser.new_context(service_workers="block") as replacement:
+                    result = run_installed_journey(transport,context,staff_context,reset_context=replacement)
+            else:
+                result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
         browser.close()
+    if reset:
+        if result != {"installed_fictional_reset":True}:
+            raise RuntimeError("The installed F32 reset journey did not complete")
+        print("Installed F32 reset rejected the old fictional passkey and code, registered a new key and preserved Desktop paper records.")
+        return
     if catalog:
         if result != {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True,
                       "paper_without_portal":True,"catalog_both_returned":True,"both_paper_fences":True}:

@@ -38,6 +38,13 @@ elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-p
 else
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 fi
+# Only an explicitly labeled, private hosted normal journey can opt in.
+# The release archives above this test boundary are not edited.
+unset LTM_F32_NO_NETWORK_MAIL
+if [[ $fresh_profile == --normal-journey &&
+      $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f32-reset '* ]]; then
+  export LTM_F32_NO_NETWORK_MAIL=1
+fi
 paired_full=
 if [[ $fresh_profile == --paired-full ]]; then
   paired_full=1
@@ -111,6 +118,20 @@ if [[ -n $normal ]]; then
   (umask 022; tar -xzf "$normal_stage/LTM-Portal-$normal_portal_version-HAOS.tar.gz" -C "$temp/normal-portal")
   (umask 022; tar -xzf "$normal_stage/LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" -C "$temp/normal-desktop")
   stage="$temp/normal-portal/$slug"
+  if [[ ${LTM_F32_NO_NETWORK_MAIL:-} == 1 ]]; then
+    # Keep this opt-in on the disposable normal journey; do not touch either
+    # release archive or install an overlay on any other image or environment.
+    [[ $fresh_profile == --normal-journey && -z $active_upgrade ]] || exit 64
+    overlay="$temp/normal-desktop/distrikt"
+    original='exec python3 -I /opt/distrikt/normal_private_beta.py'
+    [[ $(grep -Fxc "$original" "$overlay/run.sh") == 1 ]]
+    install -m 0644 tests/integration/f32_supervisor_mail.py "$overlay/f32_supervisor_mail.py"
+    sed -i 's@^exec python3 -I /opt/distrikt/normal_private_beta\.py$@exec python3 -I /opt/distrikt/f32_supervisor_mail.py@' "$overlay/run.sh"
+    cat >> "$overlay/Dockerfile" <<'F32_OVERLAY'
+COPY f32_supervisor_mail.py /opt/distrikt/f32_supervisor_mail.py
+ENV LTM_CI_F32_MAIL_OVERLAY=1
+F32_OVERLAY
+  fi
   if [[ $fresh_profile == --catalog-journey ]]; then
     # Mutate only this disposable extraction, never the checked release archive.
     printf '\nENV LTM_CATALOG_SUPERVISOR_REHEARSAL=1\n' >> "$stage/Dockerfile"
@@ -923,6 +944,10 @@ if ! wait_for 25 desktop_ping; then
   exit 1
 fi
 require_app_state "$wanted"
+if [[ ${LTM_F32_NO_NETWORK_MAIL:-} == 1 ]]; then
+  # A successful app ping alone must never be mistaken for an active sink.
+  docker exec "$name" docker logs "$nested_app" 2>&1 | grep -Fx 'LTM-F32-MAIL-NO-NETWORK READY' >/dev/null
+fi
 if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
   login_profile=distrikt-beta
   [[ -z $normal ]] || login_profile=ltm-operator-beta10/workspace
