@@ -943,7 +943,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
     <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
     <p class="hint" role="status">${ui(this.portalPairingLabel())}</p></div>
-    ${this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
+    ${typeof ProfilesUI!=='undefined'&&ProfilesUI.pageAllowed('Portal')?'<button type="button" class="attentionLink" data-navigation="2:3">'+ui('Åbn Portaladministration')+'</button>':this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
   </section>`;
  },
  dashboard(){
@@ -1246,6 +1246,9 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);render();
  },
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
+ portalAdminEnabled(){
+  return this.separatePortalSettings() && state.settings.portal_setup.state==='setup';
+ },
  separatePortalSettings(){
   return ['configured','not_configured','invalid'].includes(state?.haos_deployment_state)
    && ['disabled','setup'].includes(state?.settings?.portal_setup?.state);

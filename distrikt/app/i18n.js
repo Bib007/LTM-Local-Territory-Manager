@@ -618,6 +618,7 @@ const I18n={
   "Den lokale Portalopsætning er sat på pause.":"Local Portal setup is paused.",
   "Aktivér Portal før opsætning.":"Enable Portal before setup.",
   "Angiv en HTTPS-adresse til Portal uden sti eller login.":"Enter an HTTPS Portal address without a path or sign-in details.",
+  "Åbn Portaladministration":"Open Portal administration",
   "Portal er parret med Desktop.":"Portal is paired with Desktop.",
   "Portalens parring er ikke bekræftet.":"Portal pairing has not been confirmed.",
   "Den lokale HAOS-opsætning er gemt.":"The local HAOS setup was saved.",
