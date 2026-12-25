@@ -139,10 +139,6 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         page.get_by_label("Invitation code", exact=True).fill(code)
         page.get_by_role("button", name="Verify invitation", exact=True).click()
 
-    def accept(page):
-        page.get_by_role("button", name="Continue on this device", exact=True).click()
-        page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
-
     def deny(page):
         page.get_by_text("Access could not be verified.", exact=False).wait_for()
 
@@ -187,16 +183,24 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         steps = phase("desktop-original-mail")
         before = paper_snapshot()
         original = invite(ORIGINAL)
-        steps = phase("portal-original-key")
+        steps = phase("portal-original-open-origin")
         old, old_ids = portal_page(old_context)
         open_entry(old, original)
+        steps = phase("portal-original-fill-and-submit-code")
         enter_code(old, original["code"])
-        accept(old)
+        steps = phase("portal-original-code-confirmation")
+        old.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        steps = phase("portal-original-create-passkey")
+        old.get_by_role("button", name="Continue on this device", exact=True).click()
+        steps = phase("portal-original-session-confirmation")
+        old.locator("#portal-login[data-auth-state=confirmed]").wait_for()
         original_key = old_ids()
         if len(original_key) != 1:
             raise ValueError("F32 original fictional key was not registered")
         # End the original session before proving that its stored key cannot sign in again.
-        old.get_by_role("button", name="Sign out of the test", exact=True).click()
+        steps = phase("portal-original-account-sign-out")
+        old.locator('[data-territory-tab="account"]').click()
+        old.locator("[data-auth-logout]").click()
         old.locator("#portal-login[data-auth-state=idle]").wait_for()
         steps = phase("desktop-reviewed-reset")
         replacement = invite(REPLACEMENT, reset=True)
@@ -215,8 +219,14 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         steps = phase("portal-replacement-new-key")
         fresh, fresh_ids = portal_page(new_context)
         open_entry(fresh, replacement)
+        steps = phase("portal-replacement-fill-and-submit-code")
         enter_code(fresh, replacement["code"])
-        accept(fresh)
+        steps = phase("portal-replacement-code-confirmation")
+        fresh.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        steps = phase("portal-replacement-create-passkey")
+        fresh.get_by_role("button", name="Continue on this device", exact=True).click()
+        steps = phase("portal-replacement-session-confirmation")
+        fresh.locator("#portal-login[data-auth-state=confirmed]").wait_for()
         new_keys = fresh_ids()
         if len(new_keys) != 1 or not new_keys.isdisjoint(original_key):
             raise ValueError("F32 replacement did not register a distinct fictional key")
