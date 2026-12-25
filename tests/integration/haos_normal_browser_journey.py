@@ -296,9 +296,10 @@ def _check_shared_login_shell(page, *, unlinked=False):
 
 
 def run_shared_browser_journey(first_context, second_context, *, private_response,
-                               first_invitation, second_invitation, card_number, issue, restart, receipt):
+                               first_invitation, invite_second, card_number, issue, restart, receipt):
     """Two independent normal invite/passkey sessions use the exact same shared offer."""
-    if first_context is second_context or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number):
+    if (first_context is second_context or not callable(invite_second)
+            or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
         raise ValueError("Expected distinct disposable browser contexts and a fictional card")
 
     def bridge(route):
@@ -323,7 +324,9 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         page.get_by_role("button", name="Continue on this device", exact=True).click()
         page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
 
-    def enroll(context, invitation):
+    def enroll(context, invitation, slot):
+        nonlocal phase
+        phase = f"{slot}-handoff"
         if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
             raise ValueError("Expected a private fictional invitation")
         address = urlsplit(invitation["link"])
@@ -350,6 +353,7 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 raise ValueError("Expected one virtual credential in each device")
             return records[0]["credentialId"]
 
+        phase = f"{slot}-guest"
         visit(page,BETA_ORIGIN+"/",unlinked=True)
         page.get_by_role("heading",name="No passkey linked to this browser",exact=True).wait_for()
         page.get_by_text("Contact your group overseer or a territory servant for access.",exact=False).wait_for()
@@ -357,22 +361,28 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             raise ValueError("An unlinked browser must not offer an account")
         # A fragment-only navigation from the root does not reload the
         # entry module. Open the received link as a new document.
+        phase = f"{slot}-open-invite"
         page.goto("about:blank")
         visit(page,invitation["link"])
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
+        phase = f"{slot}-verify-code"
         page.get_by_role("button", name="Verify invitation", exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        phase = f"{slot}-create-passkey"
         confirm(page)
         return page, key
 
     phase = "enroll-first"
     try:
-        first, first_key = enroll(first_context,first_invitation)
-        phase = "enroll-second"
-        second, second_key = enroll(second_context,second_invitation)
+        first, first_key = enroll(first_context, first_invitation, "enroll-first")
+        first_credential = first_key()
+        # The second invitation starts only when its own browser is about to
+        # use it. It must not spend validity time enrolling another account.
+        phase = "invite-second"
+        second, second_key = enroll(second_context, invite_second(), "enroll-second")
         credential = second_key()
-        if first_key() == credential:
+        if first_credential == credential:
             raise ValueError("Two accounts require two distinct passkeys")
         phase = "desktop-group-operator"
         if issue() != {"status":"received"}:

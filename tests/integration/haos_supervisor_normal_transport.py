@@ -745,9 +745,11 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                                             "--take",accounts[0]).stdout)
 
     if shared:
-        second_handoff = invitation()
-        operator("invite",chosen["publisher"])
         first_handoff = invitation()
+
+        def invite_second():
+            operator("invite", chosen["publisher"])
+            return invitation()
 
         def run_desktop(action, **fields):
             transport.checkpoint = "normal-operator-" + action
@@ -779,7 +781,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
 
         from haos_normal_browser_journey import run_shared_browser_journey
         result = run_shared_browser_journey(context, staff_context, private_response=response,
-            first_invitation=first_handoff, second_invitation=second_handoff, card_number=number,
+            first_invitation=first_handoff, invite_second=invite_second, card_number=number,
             issue=lambda:run_desktop("issue-shared",second_publisher=chosen["staff"]),
             restart=transport.restart_pair, receipt=shared_receipt)
         transport.checkpoint="paper-without-portal"
