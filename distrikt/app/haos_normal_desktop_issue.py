@@ -77,6 +77,19 @@ def _snapshot(store, card_id):
 
 
 
+def _hold_paper_source(store, root, card_id, *, handoff_id, expires):
+    """Fence the source before committing the change to its restorable profile."""
+    with store.transaction():
+        original,reviewed = _snapshot(store,card_id)
+        require(datetime.now(timezone.utc) < expires)
+        store.put("cards",dict(original,haos_portal_hold=handoff_id))
+        # Commit the independent fence before SQLite lets another operator
+        # acquire the write lock. If the profile commit is interrupted, the
+        # surviving fence deliberately keeps paper closed, never the reverse.
+        _persist_paper_fence(root,card_id,handoff_id)
+    return reviewed
+
+
 def _fictional_source(store, deployment):
     volume = deployment.parent
     # The normal launcher marks the migrated shadow only after checking the
@@ -113,11 +126,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         expires = datetime.fromisoformat(grant["expires_at"].replace("Z","+00:00"))
         verify()
         handoff_id = str(uuid4())
-        with store.transaction():
-            original,reviewed = _snapshot(store,expected.card_id)
-            require(datetime.now(timezone.utc) < expires)
-            store.put("cards",dict(original,haos_portal_hold=handoff_id))
-        _persist_paper_fence(DESKTOP,expected.card_id,handoff_id)
+        reviewed = _hold_paper_source(store,DESKTOP,expected.card_id,handoff_id=handoff_id,expires=expires)
 
         def recheck():
             require(monotonic() < deadline and datetime.now(timezone.utc) < expires

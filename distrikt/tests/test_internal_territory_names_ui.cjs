@@ -40,6 +40,7 @@ const ctx={
 vm.createContext(ctx);
 vm.runInContext(
   section('function searchText(c)','function cardLocation(c)')+
+  section('function portalPlanBadge(c)','function quickLoanAction(c)')+
   section('function moreCardActions(','function controls(')+
   section('function details(c)','function folderPlan(')+
   section(' function folderCardPickerRows(',' function folderCardPickerFooter(')+
@@ -57,6 +58,10 @@ const table=ctx.table([card]);
 assert(table.includes('Internt navn:'),'list includes internal name label');
 assert(table.includes('&lt;script&gt;'),'internal name is HTML escaped');
 assert(!table.includes('<script>'),'private name cannot inject HTML');
+assert(!table.includes('Portal: klargjort lokalt'),'unselected cards show no Portal badge');
+ctx.state.settings.portal_setup={planned_portal_cards:[card.id]};
+assert(ctx.table([card]).includes('Portal: klargjort lokalt'),'preselection is marked as local only');
+delete ctx.state.settings.portal_setup;
 assert(ctx.details(card).includes('Ved den fiktive skole'),'card details show name');
 assert(ctx.folderCardPickerRows('fiktive skole').includes('Ved den fiktive skole'),
   'folder picker supports searching and showing internal name');

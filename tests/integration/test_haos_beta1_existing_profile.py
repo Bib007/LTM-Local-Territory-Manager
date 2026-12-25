@@ -1,6 +1,6 @@
 """One fictional same-app Desktop admission, with restart and restore fences."""
-from contextlib import closing
-from datetime import date
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -89,3 +89,42 @@ class ExistingBetaProfileTests(unittest.TestCase):
                                                "from_box": True, "date": date.today().isoformat()})
                 self.assertIsNone(restored.active_loan(held))
                 self.assertIsNotNone(restored.active_loan(other))
+
+    def test_interrupted_paper_profile_commit_keeps_independent_hold(self):
+        from unittest.mock import patch
+
+        from haos_normal_desktop_issue import bind_fictional_paper_fence, _hold_paper_source
+        from store import Store
+
+        with TemporaryDirectory() as work:
+            volume = Path(work)
+            deployment = volume / "ltm-deployment"
+            deployment.mkdir(mode=0o700)
+            root = volume / "ltm-2.0-beta-fictional" / "workspace"
+            with closing(Store(root)) as source:
+                held = source.mutate("card.save", {"number": "713", "name": "Portal fixture"})["id"]
+                publisher = source.mutate("publisher.save", {"name": "Fiktiv forkynder"})["id"]
+                with source.transaction():
+                    source.put("cards", dict(source.require("cards", held),
+                                            geo_polygon=[[9.75,55.55],[9.752,55.55],[9.752,55.553]]))
+                transaction = source.transaction
+
+                @contextmanager
+                def before_commit_interrupted():
+                    with transaction():
+                        yield
+                        raise OSError("Profile commit interrupted")
+
+                with patch.object(source, "transaction", before_commit_interrupted):
+                    with self.assertRaisesRegex(OSError, "Profile commit interrupted"):
+                        _hold_paper_source(source, deployment, held,
+                                           handoff_id="3d531180-1f30-445d-a649-496b5420fe58",
+                                           expires=datetime.now(timezone.utc)+timedelta(seconds=30))
+
+            with closing(Store(root)) as restored:
+                self.assertIsNone(restored.get("cards", held).get("haos_portal_hold"))
+                self.assertTrue(bind_fictional_paper_fence(restored, deployment))
+                with self.assertRaisesRegex(ValueError, "spærret for papirudlån"):
+                    restored.mutate("loan.issue", {"card_id": held, "publisher_id": publisher,
+                                                   "from_box": True, "date": date.today().isoformat()})
+                self.assertIsNone(restored.active_loan(held))

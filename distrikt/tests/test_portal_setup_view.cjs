@@ -11,7 +11,10 @@ const scope = {state:{}, document:{addEventListener() {}}, ui: value => value, e
     Date:{now:()=>now}, performance:{now:()=>now},
     setTimeout:(fn,delay)=>{ const id=++callTimer;scheduled.set(id,{fn,delay});return id; },
     clearTimeout:id=>scheduled.delete(id)};
-vm.runInNewContext(renderer+'\nvar expiry=PortalProbeDisplay;', scope);
+const workspace = fs.readFileSync(path.join(__dirname, '../app/workspace.js'), 'utf8');
+const pairing = workspace.slice(workspace.indexOf(' portalPairingLabel(){'), workspace.indexOf(' portalSetupNotice(){'));
+assert.ok(pairing.includes('haos_pairing_state'));
+vm.runInNewContext('const Workspace={'+pairing+'};\n'+renderer+'\nvar expiry=PortalProbeDisplay;', scope);
 const show = scope.portalSetupSettings;
 assert.equal(show({}), '');
 const disabled = show({portal_setup:{state:'disabled'}});
