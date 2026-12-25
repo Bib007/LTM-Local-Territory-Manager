@@ -465,7 +465,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                                     authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
                                 reader = open_shared_browser_read(_pack(history),offer,registry=normal,
                                     binding=binding,credential_id=cred,tls=tls,connection=server,
-                                    witness_key=key,read_live_scope=lambda:membership,deadline=end)
+                                    witness_key=key,read_live_scope=lambda:membership,deadline=end,allow_return=extra_member)
                                 waiting.result(timeout=5)
                                 session = Session(membership.account_id,membership.publisher_id,membership.installation_id,
                                                   membership.epoch_id,membership.revision,"authenticated")
@@ -513,6 +513,45 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 with closing(sqlite3.connect(target)) as db:
                                     self.assertEqual(db.execute("SELECT account_id FROM c64_loans WHERE active=1").fetchall(),
                                                      [(second_scope.account_id,)])
+                                from portal.card_delivery import REQUEST_KEYS
+
+                                payload = _pack({**{k:assigned[k] for k in REQUEST_KEYS},
+                                                 "idempotency_key":str(uuid4()),"complete":True})
+                                returned = replace(browser,operation="loans.return",body=payload,
+                                    payload_sha256=sha256(payload).hexdigest(),
+                                    request_id=str(uuid4()),operation_id=str(uuid4()))
+                                result = reader._apply_committed_browser_action(session,returned,reauthorize=reauthorize)
+                                self.assertIs(result["closed"],True)
+                                self.assertEqual(reader.browser_read(session,replace(browser,operation="cards.mine")).result,
+                                                 {"assignments":[]})
+                                self.assertEqual(reader.browser_read(session,browser).result,{"cards":[]})
+                                body = {"receive_after":{"stream_id":ps,"sequence":0},"max_events":2}
+                                request_return = _pack(dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
+                                    security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,
+                                    endpoint="/v1/sync/exchange",occurred_at=history["events"][3]["occurred_at"],
+                                    request_id=str(uuid4()),operation_id=str(uuid4()),idempotency_key=str(uuid4()),
+                                    payload_sha256=sha256(_pack(body)).hexdigest(),body=body))
+                                from distrikt.app.desktop_inbox import _prepare_committed_portal_poll, adopt_portal_poll
+
+                                pending_return = _prepare_committed_portal_poll(store,desktop,client,cred,
+                                    request_return,witness_key=key,recheck=authorize)
+                                result,proof = reader._inbox.poll_shared_return(request_return,connection=server,
+                                    source=reader._source,scope=second_scope,recheck=reauthorize)
+                                returned_events = json.loads(result)["result"]["batch"]["events"]
+                                self.assertEqual([x["event_type"] for x in returned_events],["digital.claim","digital.return"])
+                                self.assertEqual(returned_events[-1]["payload"]["loan_id"],loan["loan_id"])
+                                self.assertEqual(proof["proof"]["batch_sha256"],
+                                    sha256(_pack(json.loads(result)["result"]["batch"])).hexdigest())
+                                end = monotonic()+5
+                                waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
+                                    authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
+                                _negotiate_portal_card_journal(server,registry=normal,binding=binding,
+                                    credential_id=cred,tls=tls,deadline=end)
+                                return_marker = waiting.result(timeout=5)
+                                store._desktop_outbox._fixture_marker = return_marker.participant("desktop")
+                                self.assertEqual(adopt_portal_poll(pending_return,result,proof)["contiguous_sequence"],2)
+                                self.assertIsNone(store.active_loan(card))
+                                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.d23_inbox").fetchone()[0],2)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
                                          ("reserved",))
                         with self.assertRaisesRegex(ValueError,"spærret for papir"):

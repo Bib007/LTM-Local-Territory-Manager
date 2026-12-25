@@ -408,8 +408,16 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
 
 def _verify_terminal_return(inbox, offer, *, owned_scope=None):
     """Recover only the exact already durable D21 claim and return, not a browser lease."""
+    from portal.haos_shared_card_source import SharedCardSource
+    from portal.haos_shared_card_intake import SharedCardIntake
+
     events = offer.snapshot["events"]
     count = 4 if owned_scope is not None else 3
+    if type(offer) is SharedCardSource:
+        require(type(inbox) is SharedCardIntake and owned_scope is not None
+                and offer.history_watermark in (4,5))
+        offer.group.match_live_group(owned_scope,card_pair=inbox.binding)
+        count = offer.history_watermark
     require(len(events) == count)
     with _slot_lock(inbox.path.parent), inbox._db() as db:
         require(not os.path.lexists(inbox.pending))

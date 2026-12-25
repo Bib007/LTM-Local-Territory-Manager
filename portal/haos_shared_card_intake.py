@@ -14,8 +14,10 @@ from .shared_group_card_delivery import SharedGroupCardDelivery
 class SharedCardIntake(_CongregationIntake):
     """Fail closed for all unscoped, addressed, browser and offline routes."""
 
-    def __init__(self, *, marker, **kwargs):
+    def __init__(self, *, marker, allow_browser_return=False, **kwargs):
+        require(type(allow_browser_return) is bool)
         self._shared_marker = marker
+        self._allow_browser_return = allow_browser_return
         self._shared_context = ContextVar("ltm_private_shared_group_offer", default=None)
         super().__init__(marker=marker,trusted_recipient=lambda *_: None,**kwargs)
 
@@ -81,11 +83,13 @@ class SharedCardIntake(_CongregationIntake):
         context = self._shared_context.get()
         require(type(source) is SharedCardSource and context is not None and context[0] is source
                 and self._normal_card_action.get() == operation
-                and operation in ("available","mine","claim") and hasattr(source,"_reviewed_live_access"))
+                and (operation in ("available","mine","claim") or (operation == "return" and self._allow_browser_return))
+                and hasattr(source,"_reviewed_live_access"))
         return source.current_account_freshness
 
     def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
-        require(operation in ("available","mine","claim") and type(source) is SharedCardSource
+        require((operation in ("available","mine","claim") or (operation == "return" and self._allow_browser_return))
+                and type(source) is SharedCardSource
                 and self._shared_context.get() is None and hasattr(source,"_reviewed_live_access")
                 and callable(recheck))
 
@@ -97,8 +101,71 @@ class SharedCardIntake(_CongregationIntake):
         token = self._shared_context.set((source,check))
         try:
             with self._shared_marker.desktop_offer(source.snapshot["state"]):
+                if operation in ("claim","return"):
+                    self._check_action_before_writer(operation,connection,source,session,evidence,check)
                 return super().publisher_card_action(operation,connection=connection,source=source,
                     session=session,evidence=evidence,recheck=check)
+        finally:
+            self._shared_context.reset(token)
+
+    def _check_action_before_writer(self, operation, connection, source, session, evidence, check):
+        """A losing, stale or foreign operation must not prepare a durable write."""
+        from uuid import uuid4
+
+        from .access_policy import AccessPolicy
+        from .account_administration import AccountAdministration
+        from .contract_version import service_day
+
+        require(self._normal_card_action.get() is None)
+        token = self._normal_card_action.set("available")
+        try:
+            with self._guarded_transaction(connection=connection,source=source,write=False) as (db, checks):
+                accounts = AccountAdministration(db,freshness_for=self._domain_account_freshness(db,source,"available"))
+                api = self._api(db,accounts,source)
+                policy = AccessPolicy(db,api,clock=self.clock)
+                if operation == "claim":
+                    request = api._request(session,evidence)
+                    actor,instance = policy._actor(session)
+                    if api._receipt(actor,evidence,request) is not None:
+                        api.retry(policy,session,evidence,final_checks=checks)
+                    else:
+                        proof,data = api._ready(policy,instance,request["card_id"])
+                        require(all(request[k] == data[k] for k in ("generation","card_revision","projection_revision")))
+                        guard = api._claim_readiness(policy,session,actor,proof,data,str(uuid4()),
+                                                     service_day(db,self.clock()).isoformat())
+                        checks.append(lambda:api._fresh_all(guard(False)))
+                else:
+                    from .card_assignments import DIGITAL
+                    binding,data,complete = api._return_request(session,evidence)
+                    if api._return_receipt(session,evidence,data) is not None:
+                        api.retry_return(policy,session,evidence,final_checks=checks)
+                    else:
+                        before = api._snapshot(session,binding,material=False)
+                        assignment,projection,proofs,expiry = api._authorize(policy,session,binding,before)
+                        require(assignment["scope"] == DIGITAL and expiry is None)
+                        row = api._loan_row(binding["loan_id"])
+                        require(row is not None and row["active"] == 1)
+                        if complete:
+                            api._completion_date(projection,row["cycle_start"],data,today=service_day(db,self.clock()))
+                        checks.append(lambda:api._fresh_all(proofs))
+                checks.append(check)
+        finally:
+            self._normal_card_action.reset(token)
+
+    def poll_shared_return(self, request, *, connection, source, scope, recheck):
+        require(type(source) is SharedCardSource and callable(recheck)
+                and self._shared_context.get() is None and hasattr(source,"_reviewed_live_access"))
+
+        def check():
+            source.audience_under_witness(self._shared_marker)
+            source._reviewed_live_access(source.actor_event["payload"])
+            return min(recheck(),source.check())
+
+        token = self._shared_context.set((source,check))
+        try:
+            with self._shared_marker.desktop_offer(source.snapshot["state"]):
+                return super().returned_card_poll(request,connection=connection,source=source,
+                                                 scope=scope,recheck=check)
         finally:
             self._shared_context.reset(token)
 
@@ -116,6 +183,15 @@ class SharedCardIntake(_CongregationIntake):
         locked, check = self._shared_context.get()
         require(source is locked and db.execute("PRAGMA user_version").fetchone()[0] >= 27)
         group, expected = source.group, source.batch
+        if self._return_check.get() is not None:
+            body = message["body"]
+            require(message["endpoint"] == "/v1/sync/exchange" and body.keys() == {"receive_after","max_events"}
+                    and body["receive_after"] == {"stream_id":self.portal_stream,"sequence":0}
+                    and body["max_events"] == 2 and self._stored_group(db,group) == (group.group_id,)
+                    and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+                        == (source.history_watermark,))
+            check()
+            return
         require(message["endpoint"] == "/v1/sync/exchange" and message["body"] == {
             "batch":expected,"max_events":1,"receive_after":{"stream_id":self.portal_stream,"sequence":0}})
         watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
