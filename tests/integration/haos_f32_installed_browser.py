@@ -51,6 +51,63 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
     desktop = desktop_context.new_page()
     desktop.add_init_script("localStorage.setItem('ltm-language','da')")
     desktop.set_default_timeout(16000)
+    boot = {"watch":True,"posted":False,"login_ok":False,"cookie_set":False,
+            "forwarded":False,"document":"absent","state":"absent","script_error":False}
+    cookie_name = "ltm_profiles_beta"
+
+    def category(status):
+        return str(status) if status in (200,301,302,400,401,403,404,429,500,503) else "other"
+
+    def observe(req,path,status,headers,body):
+        if not boot["watch"]:
+            return
+        if req.method == "POST" and path == "/api/login":
+            boot["posted"] = True
+            try:
+                data = json.loads(body)
+            except (ValueError,UnicodeError):
+                data = None
+            boot["login_ok"] = status == 200 and type(data) is dict and data.get("ok") is True
+            boot["cookie_set"] = any(k.lower()=="set-cookie" and v.startswith(cookie_name+"=")
+                                     for k,v in headers.items())
+            print("F32 login receipt: http-" + category(status)
+                  + " json-" + ("ok" if boot["login_ok"] else "not-ok")
+                  + " cookie-" + ("set" if boot["cookie_set"] else "missing") + ".", flush=True)
+        elif boot["posted"] and req.method == "GET":
+            if path in ("/","/api/state"):
+                boot["forwarded"] |= any(c.strip().startswith(cookie_name+"=")
+                    for c in req.all_headers().get("cookie","").split(";"))
+                if path == "/":
+                    boot["document"] = category(status)
+                else:
+                    boot["state"] = category(status)
+                    if status == 200:
+                        try:
+                            data = json.loads(body)
+                        except (ValueError,UnicodeError):
+                            data = None
+                        boot["state"] = ("200-profile" if type(data) is dict and type(data.get("profile")) is dict
+                                         else "200-no-profile")
+            elif req.resource_type == "script" and status >= 400:
+                boot["script_error"] = True
+
+    def summarize_boot():
+        try:
+            accepted = any(c["name"] == cookie_name for c in desktop_context.cookies(ORIGIN))
+        except Exception:
+            accepted = False
+        print("F32 boot: cookie-" + ("accepted" if accepted else "not-observed")
+              + " forwarded-" + ("yes" if boot["forwarded"] else "no")
+              + " document-" + boot["document"] + " state-" + boot["state"]
+              + " script-error-" + ("yes" if boot["script_error"] else "no") + ".", flush=True)
+        for label, selector in (("login-form","#loginName"),("welcome","#dialog[open] [data-profile=welcome-done]"),
+                                ("recap","#dialog[open] [data-recap-modal]"),("startup-error",".startupError"),
+                                ("nav","#nav button:visible")):
+            try:
+                if desktop.locator(selector).first.is_visible():
+                    print("F32 boot visible: " + label + ".", flush=True)
+            except Exception:
+                pass
 
     def desktop_relay(route):
         req = route.request
@@ -65,7 +122,9 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         packet = json.dumps([req.method, path, list(req.all_headers().items()), body]).encode()
         result = transport.command("desktop", "python3", "-c", FETCH, data=packet, timeout=12)
         status, headers, raw = json.loads(result.stdout)
-        route.fulfill(status=status, headers=headers, body=base64.b64decode(raw, validate=True))
+        body_decoded = base64.b64decode(raw, validate=True)
+        observe(req,path,status,headers,body_decoded)
+        route.fulfill(status=status, headers=headers, body=body_decoded)
 
     def reply_for(path):
         return desktop.expect_response(lambda r: r.url == ORIGIN + path and r.request.method == "POST")
@@ -196,13 +255,15 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             steps = phase("desktop-auth-submit-and-receipt")
             with reply_for("/api/login") as logged_in:
                 desktop.locator("#loginForm button[type=submit]").click()
-            if logged_in.value.status != 200:
+            if logged_in.value.status != 200 or not boot["login_ok"] or not boot["cookie_set"]:
                 raise ValueError("F32 installed Desktop login failed")
             phase("desktop-auth-receipt-ok")
         else:
             phase("desktop-auth-existing-navigation")
         steps = phase("desktop-authenticated-nav")
-        desktop.locator("#nav button:visible").first.wait_for()
+        desktop.locator("#nav button:visible").first.wait_for(timeout=30000)
+        summarize_boot()
+        boot["watch"] = False
         steps = phase("desktop-open-portal-admin")
         open_portal_admin(desktop, phase)
         steps = phase("desktop-mock-mail-configure")
@@ -266,6 +327,8 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         if paper_snapshot() != before:
             raise ValueError("F32 reset changed Desktop publisher or paper records")
     except Exception:
+        if boot["watch"]:
+            summarize_boot()
         # Do not let Playwright output URLs, selector values, or request data.
         print("F32 failed at: " + steps + ".", flush=True)
         raise RuntimeError("Installed F32 rehearsal stopped.") from None
