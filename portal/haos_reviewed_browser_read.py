@@ -139,6 +139,72 @@ class _ReviewedBrowserRead:
         return ProtectedResult(result,final)
 
 
+class _ReviewedEmptyBrowserRead:
+    """A proved empty initial journal, not a fallback for an unavailable card."""
+    def __init__(self, *, initial, read_scope, check_empty, deadline):
+        self._initial, self._read_scope = initial, read_scope
+        self._check_empty, self._deadline = check_empty, deadline
+
+    def _checked_scope(self):
+        require(monotonic() < self._deadline and self._read_scope() == self._initial)
+
+    def _publication_check(self):
+        self._checked_scope()
+        self._check_empty()
+        self._checked_scope()
+
+    def browser_read(self, session, evidence):
+        from hashlib import sha256
+        from .haos_deployment import BETA_ORIGIN
+
+        scope = self._initial
+        require(type(session) is Session and session.kind == "authenticated"
+                and (session.account_id,session.publisher_id,session.installation_id,
+                     session.epoch_id,session.auth_revision)
+                    == (scope.account_id,scope.publisher_id,scope.installation_id,scope.epoch_id,scope.revision)
+                and type(evidence) is VerifiedEnvelope and evidence.contract_version == V1
+                and (evidence.installation_id,evidence.epoch_id,evidence.auth_revision)
+                    == (session.installation_id,session.epoch_id,session.auth_revision)
+                and evidence.origin == BETA_ORIGIN
+                and evidence.operation in ("cards.mine","cards.available")
+                and evidence.body == b"{}" and evidence.payload_sha256 == sha256(b"{}").hexdigest())
+        cutoff = datetime.fromtimestamp(evidence.expires_at,timezone.utc)
+
+        def final():
+            self._checked_scope()
+            require(datetime.now(timezone.utc) < cutoff)
+            return cutoff
+
+        final()
+        return ProtectedResult({"assignments" if evidence.operation == "cards.mine" else "cards":[]},final)
+
+
+def open_empty_browser_read(marker, *, registry, binding, credential_id, tls, connection,
+                            read_live_scope, deadline):
+    from .haos_card_activation import _authorize_portal
+    from .haos_card_journal import _open_portal_card_snapshot
+
+    initial = read_live_scope()
+    require(initial.enabled is True and initial.invitation is None
+            and marker._pair["desktop"]["revision"] == marker._pair["portal"]["revision"] == 1
+            and monotonic() < deadline)
+
+    def check_empty():
+        require(monotonic() < deadline and read_live_scope() == initial)
+        with _open_portal_card_snapshot(registry,binding) as (db,current):
+            _authorize_portal(db,connection,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
+            observed = current()
+            require((observed["state"]["revision"],observed["state"]["watermark"]) == (1,0))
+            marker.participant("portal")("verify",None,observed)
+            _authorize_portal(db,connection,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
+
+    # Recheck at publication too, when the account scope and the original
+    # request still have to be live. A mismatch fails closed, not as empty.
+    check_empty()
+    return _ReviewedEmptyBrowserRead(initial=initial,read_scope=read_live_scope,
+                                     check_empty=check_empty,deadline=deadline)
+
+
 def open_reviewed_browser_read(snapshot, offer, *, registry, binding, credential_id, tls, connection,
                                witness_key, read_live_scope, deadline):
     """Build a bounded read under the original peer transport and current card witness."""

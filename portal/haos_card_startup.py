@@ -29,6 +29,7 @@ _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
+_EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
 _BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
 _DIRECTORY_POINTERS = b"LTM-D66--POINTERS-1"
 _DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
@@ -208,7 +209,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 from .haos_card_delivery_transport import _frame
                 from .haos_card_journal import _negotiate_portal_card_journal
                 from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
-                from .haos_reviewed_browser_read import open_reviewed_browser_read
+                from .haos_reviewed_browser_read import open_empty_browser_read, open_reviewed_browser_read
 
                 lease = getattr(getattr(server.runtime,"_login",None),"_reviewed_card_lease",None)
                 if type(lease) is not HAOSReviewedBrowserLease:
@@ -225,8 +226,15 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         key = file.read(33)
                     require(len(key) == 32)
                     link.sendall(b"1")
-                    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
                     offer = _frame(link,b"T",MAX_SYNC,deadline)
+                    if offer == _EMPTY_BROWSER_OFFER:
+                        reader = open_empty_browser_read(marker, connection=link,
+                            read_live_scope=scope, deadline=deadline, **inputs)
+                        serve(reader)
+                        authorize()
+                        link.sendall(b"1")
+                        return
                     snapshot = _frame(link,b"O",MAX_SYNC,deadline)
                     reader = open_reviewed_browser_read(snapshot,offer,connection=link,witness_key=key,
                         read_live_scope=scope,deadline=deadline,**inputs)

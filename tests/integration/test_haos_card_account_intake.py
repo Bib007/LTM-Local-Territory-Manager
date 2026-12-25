@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from desktop_outbox import delivery_high
+from desktop_outbox import OutboxQuarantined, delivery_high
 from haos_card_account_sender import _request_for_committed_account, _send_sealed_account
 from profile_accounts import ProfileAccounts
 from haos_card_authorization import stage_normal_first_card_account
@@ -44,8 +44,73 @@ from scripts.ltm2_v2_fictional_certificates import disposable_certificates
 from scripts.ltm2_v2_fictional_pair import pair_fresh_fixture_registry, paired_fixture_link
 
 
+class EmptyCardReadSenderTests(unittest.TestCase):
+    def test_only_the_witnessed_initial_prefix_can_send_empty(self):
+        from threading import RLock
+        from unittest.mock import Mock
+        import haos_reviewed_browser_peer as peer
+
+        link, peers = Mock(), Mock()
+        state = {"guard_revision":1,"commit_watermark":0,"stream_sequence":0}
+        outbox = SimpleNamespace(verify=lambda:state.copy(),lock=RLock(),db=object())
+        store = SimpleNamespace(_desktop_outbox=outbox,
+            _haos_card_exchange=(link,peers,"fictional-credential",Mock(),Mock(),object()))
+        args = dict(peers=peers,credential_id="fictional-credential",witness_key=b"x"*32)
+        @contextmanager
+        def opened(*_,**__):
+            yield store
+
+        with (patch("distrikt.app.haos_card_workspace._open_haos_desktop_card_store", opened),
+              patch.object(peer,"delivery_high",return_value=0),
+              patch.object(peer,"_frame") as frame,
+              patch.object(peer,"_read",return_value=b"1")):
+            self.assertTrue(peer._answer_reviewed_read(link,deadline=monotonic()+3,**args))
+            self.assertEqual(frame.call_args.args[-1],peer._EMPTY_BROWSER_OFFER)
+            self.assertEqual(frame.call_count,1)
+            for key in ("stream_sequence","commit_watermark","guard_revision"):
+                state[key] += 1
+                with self.assertRaises(OutboxQuarantined):
+                    peer._answer_reviewed_read(link,deadline=monotonic()+3,**args)
+                state[key] -= 1
+            self.assertEqual(frame.call_count,1)
+
+
 @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD") == "1", "requires independent workerd witness")
 class CardAccountIntakeTests(unittest.TestCase):
+    def _check_empty_browser_baseline(self, marker, registry, binding, credential, tls, link, portal_root):
+        from time import time
+        from portal.access_policy import Session
+        from portal.content_transport import VerifiedEnvelope
+        from portal.haos_reviewed_browser_read import open_empty_browser_read
+
+        account,publisher,group = (str(uuid4()) for _ in range(3))
+        scope = VerifiedDesktopScope(account,publisher,group,1,True,binding.portal_id,binding.epoch_id,
+            VersionPointer("desktop",1,"a"*64),binding=replace(binding,contract_version="1.0.0"))
+        current = [scope]
+        session = Session(account,publisher,binding.portal_id,binding.epoch_id,1,"authenticated")
+        now = int(time())
+        marker_id = str(uuid4())
+        evidence = VerifiedEnvelope("cards.mine",b"{}",sha256(b"{}").hexdigest(),marker_id,marker_id,
+            marker_id,"sign","encrypt",binding.portal_id,binding.epoch_id,marker_id,1,BETA_ORIGIN,
+            "server-sign","server-encrypt",marker_id,now,now+25,"request")
+        with patch.object(haos_pair_setup,"PORTAL",portal_root):
+            reader = open_empty_browser_read(marker,registry=registry,binding=binding,credential_id=credential,
+                tls=tls,connection=link,read_live_scope=lambda:current[0],deadline=monotonic()+10)
+            mine = reader.browser_read(session,evidence)
+            self.assertEqual(mine.result,{"assignments":[]})
+            mine.final_check()
+            self.assertEqual(reader.browser_read(session,replace(evidence,operation="cards.available")).result,{"cards":[]})
+            reader._publication_check()
+            for wrong in (replace(evidence,operation="cards.detail"), replace(evidence,auth_revision=2),
+                          replace(evidence,expires_at=now-1), replace(evidence,body=b'{"card":true}')):
+                with self.assertRaises(AccessDenied):
+                    reader.browser_read(session,wrong)
+            with self.assertRaises(AccessDenied):
+                reader.browser_read(replace(session,account_id=str(uuid4())),evidence)
+            current[0] = replace(scope,enabled=False)
+            with self.assertRaises(AccessDenied):
+                reader._publication_check()
+
     def test_witnessed_first_account_applies_to_the_empty_journal_once(self):
         with TemporaryDirectory() as work, TemporaryDirectory() as witness, disposable_certificates() as certs:
             root = Path(work)
@@ -93,6 +158,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                       closing(open_fixture(workspace,contract_version="2.0.0")) as store,
                       closing(Store(source)) as profile):
                     marker.provision(store._desktop_outbox.verify(),_read_guard(guard))
+                    self._check_empty_browser_baseline(marker,normal,binding,cred,tls,server,portal_root)
                     store._desktop_outbox._fixture_marker = marker.participant("desktop")
                     credentials = ProfileAccounts(profile.root)
                     credentials.bootstrap("Example admin","Example-test-Only-27!")
