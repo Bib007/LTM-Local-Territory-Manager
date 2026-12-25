@@ -56,7 +56,8 @@ class CongregationLoginStartupTests(unittest.TestCase):
         ticks = [100]
         box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: ticks[0])
         invitation = PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200)
-        runtime = object()
+        from types import SimpleNamespace
+        runtime = SimpleNamespace()
         seen = []
 
         @contextmanager
@@ -72,6 +73,7 @@ class CongregationLoginStartupTests(unittest.TestCase):
                 self.assertEqual(set(seen[0]), {"_normal_sink"})
                 seen[0]["_normal_sink"](invitation)
                 linked.assert_called_once_with(runtime, invitation)
+                self.assertEqual(owner._invitation_handoff(self.account)["code"], self.code)
         self.assertEqual(box.pending(), [self.account])
         self.assertNotIn(self.code, box.take(self.account)["link"])
         with self.assertRaises(FileNotFoundError):
@@ -90,6 +92,18 @@ class CongregationLoginStartupTests(unittest.TestCase):
         self.assertEqual(box.pending(), [])
         with self.assertRaises(AccessDenied):
             box.put(invite, self.link)
+
+    def test_committed_reissue_replaces_expired_but_not_live_handoff(self):
+        ticks = [100]
+        box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: ticks[0])
+        box.put(PublisherInvitation(BETA_ORIGIN, self.code, self.account, 200), self.link)
+        renewal = PublisherInvitation(BETA_ORIGIN, "d" * 64, self.account, 220, reissued=True)
+        with self.assertRaises(AccessDenied):
+            box.put(renewal, self.link)
+        self.assertEqual(box.read_for_new_enrollment(self.account)["code"], self.code)
+        ticks[0] = 200
+        box.put(renewal, self.link)
+        self.assertEqual(box.take(self.account)["code"], renewal.code)
 
     def test_rejects_mismatched_account_or_code_in_url(self):
         box = handoff.InvitationHandoff(self.home / "handoff", clock=lambda: 100)

@@ -289,6 +289,56 @@ class HAOSOwnedPairTests(fixture.PairingTests):
             self.assertEqual(db.execute("SELECT label FROM publishers WHERE publisher_id=?",
                                         (fresh.publisher_id,)).fetchall(), [("",)])
 
+        # Retry through the same guarded receiver without creating an account.
+        def retry(candidate):
+            retry_now = datetime.fromtimestamp(candidate.decision.issued, timezone.utc)
+            return enroll_and_issue(accounts, gate, candidate, read_desktop=lambda: desktop_current,
+                verify_enrollment=lambda approval: approval == candidate, deadline=2,
+                clock=lambda: retry_now, freshness_for=lambda _,i,e: Freshness(
+                    i,e,retry_now,retry_now+timedelta(minutes=10),True))
+
+        renewal = replace(new_publisher, for_mail=True, decision=replace(fresh,
+            sequence=fresh.sequence+1, issued=fresh.expires, expires=fresh.expires+600))
+        early = replace(renewal, decision=replace(renewal.decision, issued=fresh.expires-1,
+                                                expires=fresh.expires+599))
+        operations.clear()
+        with patch.object(BetaDataVersion, "__call__", side_effect=witness):
+            for denied in (early, replace(renewal, group_id=group),
+                           replace(renewal, decision=replace(renewal.decision, publisher_id=str(uuid4())))):
+                with self.assertRaises(AccessDenied):
+                    retry(denied)
+            self.assertEqual(operations, [])
+            renewed = retry(renewal)
+            self.assertTrue(renewed.reissued)
+            self.assertEqual(renewed.account_id, first_code.account_id)
+            self.assertNotEqual(renewed.code, first_code.code)
+            with self.assertRaises(AccessDenied):
+                retry(renewal)
+            self.assertEqual([x["op"] for x in operations], ["verify","prepare","finish"])
+        with accounts.open() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts WHERE publisher_id=?",
+                                        (fresh.publisher_id,)).fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT sequence FROM c13_invitations WHERE account_id=?",
+                                        (fresh.account_id,)).fetchone(), (renewal.decision.sequence,))
+
+        # Model a previously registered key independently of redemption state.
+        # The same operation must be refused without changing that credential.
+        credential = (b"fixture-key", b"fixture-public", 7, fresh.account_id, fresh.publisher_id,
+                      portal_id, epoch_id, 1, BETA_ORIGIN, "betaportal.localterritorymanager.com", "0"*64, 0)
+        with accounts.open() as db:
+            db.execute("INSERT INTO b12_credentials VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", credential)
+        next_retry = replace(renewal, decision=replace(renewal.decision,
+            sequence=renewal.decision.sequence+1, issued=renewal.decision.expires,
+            expires=renewal.decision.expires+600))
+        operations.clear()
+        with patch.object(BetaDataVersion, "__call__", side_effect=witness):
+            with self.assertRaises(AccessDenied):
+                retry(next_retry)
+            self.assertEqual(operations, [])
+        with accounts.open() as db:
+            self.assertEqual(db.execute("SELECT * FROM b12_credentials WHERE account_id=?",
+                                        (fresh.account_id,)).fetchone(), credential)
+
         # First-run setup cannot manufacture replacement keys for an account store.
         with redirect_stderr(StringIO()):
             self.assertEqual(setup(["prepare-first-login"]), 2)

@@ -83,12 +83,11 @@ def decode_publisher_enrollment(raw):
 
 def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment,
                      freshness_for, deadline, clock=None, _owned_db=None, _allow_fictional_staff=False):
-    """Use a trusted current Desktop receipt, not a browser or mTLS assertion.
+    """Create an account or reissue an expired, unused fictional mail invitation.
 
-    This operation is restricted to new accounts. Staff require the explicit
-    normal fictional beta runtime and an independently checked Desktop role. It
-    cannot activate, link, move groups, or change roles of an existing
-    account. Publication of the code waits for the independent commit.
+    Reissuance requires the same publisher, group and active account revision.
+    It cannot change access, replace a passkey or overlap another invitation.
+    Publication of the code waits for the independent commit.
     """
     now = clock or (lambda: datetime.now(timezone.utc))
     require(type(store) is HAOSAccountStore and type(enrollment) is PublisherEnrollment
@@ -111,14 +110,34 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
 
     def preflight(db):
         verify()
-        require(not emergency_stopped(db)
-                and db.execute("SELECT 1 FROM accounts WHERE account_id=? OR publisher_id=? LIMIT 1",
-                               (d.account_id, d.publisher_id)).fetchone() is None
-                and db.execute("SELECT 1 FROM publishers WHERE publisher_id=?",
+        require(not emergency_stopped(db))
+        existing = db.execute(
+            "SELECT a.account_id,a.publisher_id,a.auth_revision,a.enabled,"
+            "s.group_id,s.role,s.state,s.local_deny,p.group_id "
+            "FROM accounts a LEFT JOIN account_authorization s USING(account_id) "
+            "JOIN publishers p USING(publisher_id) WHERE a.account_id=? OR a.publisher_id=?",
+            (d.account_id, d.publisher_id)).fetchall()
+        if not existing:
+            require(db.execute("SELECT 1 FROM publishers WHERE publisher_id=?",
                                (d.publisher_id,)).fetchone() is None)
+            return False
+        # The mail transport is issued only for reviewed fictional publishers.
+        # Neither the mail branch nor this retry can alter an account snapshot.
+        require(enrollment.for_mail and existing == [(
+            d.account_id, d.publisher_id, d.revision, 1, enrollment.group_id,
+            "publisher", "active", 0, enrollment.group_id)])
+        prior = db.execute(
+            "SELECT publisher_id,installation_id,epoch_id,revision,purpose,sequence,expires,redemption_hash "
+            "FROM c13_invitations WHERE account_id=?", (d.account_id,)).fetchone()
+        require(prior is not None and prior[:5] == (
+            d.publisher_id, d.installation_id, d.epoch_id, d.revision, d.purpose)
+            and prior[5] < d.sequence and prior[6] <= d.issued and prior[7] is None)
+        require(db.execute("SELECT 1 FROM b12_credentials WHERE account_id=? LIMIT 1",
+                           (d.account_id,)).fetchone() is None)
+        return True
 
     def action(db):
-        preflight(db)
+        reissued = preflight(db)
 
         def verify_account(command, installation, epoch):
             verify()
@@ -129,24 +148,25 @@ def enroll_and_issue(store, gate, enrollment, *, read_desktop, verify_enrollment
             return decision == d
 
         authority = AccountAdministration(db, verify_desktop=verify_account, freshness_for=freshness_for)
-        db.execute("INSERT INTO groups(group_id,label) VALUES (?,'') ON CONFLICT(group_id) DO NOTHING",
-                   (enrollment.group_id,))
-        db.execute("INSERT INTO publishers(publisher_id,group_id,label) VALUES (?,?,'')",
-                   (d.publisher_id, enrollment.group_id))
-        authority.apply(create)
-        authority.apply(activate)
+        if not reissued:
+            db.execute("INSERT INTO groups(group_id,label) VALUES (?,'') ON CONFLICT(group_id) DO NOTHING",
+                       (enrollment.group_id,))
+            db.execute("INSERT INTO publishers(publisher_id,group_id,label) VALUES (?,?,'')",
+                       (d.publisher_id, enrollment.group_id))
+            authority.apply(create)
+            authority.apply(activate)
         invitations = HAOSPublisherInvitations(store.peers.deployment, authority, clock=now,
                                                 verify_desktop_decision=verify_invitation,
                                                 _enrollment_role=enrollment.role)._issuer
         token, cutoff = invitations._issue_locked(d)
         verify()
         require(now() < cutoff)
-        return token, cutoff
+        return token, cutoff, reissued
 
-    code, cutoff = guarded_account_change(store, gate, read_desktop=read_desktop,
+    code, cutoff, reissued = guarded_account_change(store, gate, read_desktop=read_desktop,
                                            action=action, deadline=deadline, preflight=preflight, _owned_db=_owned_db)
     require(now() < cutoff)
-    return PublisherInvitation(BETA_ORIGIN, code, d.account_id, int(cutoff.timestamp()))
+    return PublisherInvitation(BETA_ORIGIN, code, d.account_id, int(cutoff.timestamp()), reissued)
 
 
 

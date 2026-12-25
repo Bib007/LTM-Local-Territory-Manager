@@ -158,6 +158,10 @@ class DesktopPublisherApprovals:
         from portal.invitations import TTL
         require(type(for_mail) is bool and (not for_mail or (guarded and actual.portal_role == "publisher"
                 and actual.name.startswith("TEST-") and actual.group.startswith("TEST-"))))
+        if for_mail and self._access_table(db):
+            access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                                (actual.publisher_id,)).fetchone()
+            require(access is None or access == (1,))
         seq, expires = previous_seq + 1, now + (TTL if for_mail else APPROVAL_SECONDS)
         db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?)",
                    (seq, actual.publisher_id, actual.actor, actual.actor_revision, now, expires, int(guarded)))
@@ -476,6 +480,11 @@ class DesktopPublisherApprovals:
                         and row[6:] == (approval.sequence, approval.issued, approval.expires)
                         and _approved_role(db, approval.sequence) == approval.role == actual.portal_role
                         and approval.issued <= int(self.clock()) < min(approval.expires, approval.issued + APPROVAL_SECONDS))
+
+                if self._access_table(db):
+                    access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
+                                        (actual.publisher_id,)).fetchone()
+                    require(access is None or access == (1,))
 
                 yield db
 
