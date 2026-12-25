@@ -27,6 +27,7 @@ _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
+_REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
 _EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
@@ -244,9 +245,10 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     # Desktop must still import the separately witnessed proof.
                     link.sendall(b"2" if reader._return_ready else b"1")
                 return
-            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN):
+            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP):
                 from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
-                                                            receive_reviewed_return_frames)
+                                                            receive_reviewed_return_frames,
+                                                            receive_shared_group_reservation_frames)
                 from .haos_card_journal import _negotiate_portal_card_journal
 
                 phase = "version-marker"
@@ -261,7 +263,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     # account material. This also rejects restored journals.
                     _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
                     receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
-                               _REVIEWED_RETURN:receive_reviewed_return_frames}[request]
+                               _REVIEWED_RETURN:receive_reviewed_return_frames,
+                               _REVIEWED_GROUP:receive_shared_group_reservation_frames}[request]
                     phase = "receive-and-recheck"
                     receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
                     authorize()

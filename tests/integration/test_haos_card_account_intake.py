@@ -332,32 +332,38 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertEqual(checked_group.audience_under_witness(current_marker).group_id, group)
                             with self.assertRaises(AccessDenied):
                                 checked_group.audience_under_witness(current_marker)
-                            from portal.haos_shared_card_intake import SharedCardIntake
+                            from portal.haos_card_delivery_transport import (
+                                _receive_shared_group_reservation_frames, send_shared_group_reservation_frames)
 
-                            def shared_intake():
-                                return SharedCardIntake(registry=normal,binding=binding,credential_id=cred,
-                                    slot=slot,tls=tls,witness_key=key,marker=current_marker)
-                            group_args = dict(connection=server,source=checked_group,
-                                              read_live_scope=lambda:scope,deadline=monotonic()+5)
-                            response,receipt = shared_intake().receive_shared_group(group_request,offer,**group_args)
+                            def exchange_group():
+                                deadline = monotonic()+5
+
+                                def compare():
+                                    marker = negotiate_congregation_card_marker("desktop",client,
+                                        authorize=authorize,deadline=deadline,
+                                        local_journal=store._desktop_outbox.verify)
+                                    store._desktop_outbox._fixture_marker = marker.participant("desktop")
+                                    return marker
+
+                                waiting = pool.submit(send_shared_group_reservation_frames,client,offer=offer,
+                                    snapshot=wire,request=group_request,authorize=authorize,
+                                    compare_versions=compare,deadline=deadline)
+                                _receive_shared_group_reservation_frames(server,registry=normal,binding=binding,
+                                    credential_id=cred,tls=tls,witness_key=key,pin_scope=pin_for,deadline=deadline)
+                                return waiting.result(timeout=5)
+
+                            response,receipt,_ = exchange_group()
                             self.assertEqual(receipt["proof"]["ack"]["contiguous_sequence"],4)
                             self.assertEqual(receipt["proof"]["shared_offer_sha256"],sha256(offer).hexdigest())
                             self.assertNotIn("targeted_offer_sha256",receipt["proof"])
-                            self.assertEqual(shared_intake().receive_shared_group(group_request,offer,**group_args),
-                                             (response,receipt))
+                            again_response,again_receipt,desktop_marker = exchange_group()
+                            self.assertEqual((again_response,again_receipt),(response,receipt))
                             with closing(sqlite3.connect(target)) as db:
                                 self.assertEqual(db.execute("SELECT group_id FROM c64_shared_groups").fetchall(),
                                                  [(group,)])
                                 self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0],1)
                                 self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservation_recipients").fetchone()[0],0)
                             self.assertEqual(delivery_high(store.db),1)  # Lost response does not imply a Desktop ACK.
-                            end = monotonic()+5
-                            waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
-                                authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
-                            _negotiate_portal_card_journal(server,registry=normal,binding=binding,
-                                credential_id=cred,tls=tls,deadline=end)
-                            desktop_marker = waiting.result(timeout=5)
-                            store._desktop_outbox._fixture_marker = desktop_marker.participant("desktop")
                             import hmac
 
                             bad_proof = dict(receipt["proof"],shared_offer_sha256="0"*64)

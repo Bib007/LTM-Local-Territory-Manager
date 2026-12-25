@@ -98,6 +98,7 @@ def _open_haos_desktop_card_store(connection, *, peers, credential_id, deadline)
                 # Refresh this after a durable Portal write before a Desktop
                 # receipt commit; never keep using its earlier Portal pointer.
                 outbox._fixture_marker = verified_marker
+                outbox._haos_card_marker_observation = (marker,verified_marker)
                 return marker
 
             initial = compare_versions()

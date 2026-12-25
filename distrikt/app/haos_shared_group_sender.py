@@ -70,7 +70,36 @@ def adopt_shared_group_receipt(attempt, response, receipt, *, marker, recheck):
             and receipt["proof"].get("guard_revision") == marker._pair["portal"]["revision"])
     outbox = attempt.store._desktop_outbox
     with outbox.lock:
-        require(outbox._fixture_marker is marker.participant("desktop"))
+        require(outbox._fixture_marker is marker.participant("desktop")
+                or getattr(outbox,"_haos_card_marker_observation",None) == (marker,outbox._fixture_marker))
         state = outbox.verify()
         require(marker.participant("desktop")("verify",None,state) is True)
         return _accept_committed_ack(attempt,response,receipt,recheck=recheck)
+
+
+def send_committed_shared_group(connection, *, peers, credential_id, witness_key, deadline, _prepare=None):
+    """Existing private HAOS card link only, with no automatic reconnect."""
+    from time import monotonic
+
+    from .haos_card_workspace import _open_haos_desktop_card_store
+    from portal.haos_card_delivery_transport import send_shared_group_reservation_frames
+    from portal.haos_card_startup import _REVIEWED_GROUP
+
+    require(monotonic() < deadline)
+    before = peers.authorize_transport(connection,credential_id)
+    connection.settimeout(min(deadline-monotonic(),3))
+    connection.sendall(_REVIEWED_GROUP)
+    with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
+                                      deadline=deadline) as store:
+        owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
+        require((owned,registry,credential) == (connection,peers,credential_id)
+                and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
+        if _prepare is not None:
+            require(callable(_prepare))
+            _prepare(store)
+            authorize()
+        attempt,offer,snapshot,request = prepare_shared_group_delivery(store,
+                    peers=peers,connection=connection,credential_id=credential_id,witness_key=witness_key)
+        response,receipt,marker = send_shared_group_reservation_frames(connection,offer=offer,
+            snapshot=snapshot,request=request,authorize=authorize,compare_versions=compare,deadline=deadline)
+        return adopt_shared_group_receipt(attempt,response,receipt,marker=marker,recheck=authorize)
