@@ -101,10 +101,10 @@ class CardAccountIntakeTests(unittest.TestCase):
                         prefs = dict(profile.get("settings","config"),portal_opt_in=True,portal_browser_origin=BETA_ORIGIN)
                         profile.put("settings",prefs)
                     person = profile.mutate("publisher.save",{"name":"Fictional publisher","group":"Example"})["id"]
-                    expected = select_publisher(profile,credentials,operator,settings,{"publisher_id":person})
                     store._haos_card_exchange = (client,desktop,cred,lambda:binding,None,None)
                     with (patch.object(haos_pair_setup,"DESKTOP",desk_root),
                           patch.object(BetaDataVersion,"__call__",return_value=True)):
+                        expected = select_publisher(profile,credentials,operator,settings,{"publisher_id":person})
                         stop = monotonic()+5
                         approval = journal_writer.approve_guarded(profile,credentials,operator,expected=expected,
                             gate=gate,read_portal=lambda:pointer,deadline=stop)
