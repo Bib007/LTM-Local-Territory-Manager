@@ -740,6 +740,121 @@ else:
 """
 
 
+def check_f71_in_installed_desktop(transport, context, *, administrator, staff, publisher):
+    """Use the real private Desktop UI, not direct review calls or seeded browser state."""
+    from urllib.parse import urlsplit
+    from playwright.sync_api import expect
+    from haos_supervisor_desktop_browser import FETCH, ORIGIN
+
+    if (type(transport) is not NormalInstalledTransport or transport.active_upgrade is not None
+            or not re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7",administrator)
+            or any(not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",value) for value in (staff,publisher))):
+        raise ValueError("Exact fictional installed Desktop required")
+    page = context.new_page()
+    page.set_default_timeout(16000)
+    page.add_init_script("localStorage.setItem('ltm-language','da')")
+
+    def relay(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if f"{url.scheme}://{url.netloc}" != ORIGIN or request.method not in ("GET","POST"):
+            route.abort()
+            return
+        path = url.path or "/"
+        if url.query:
+            path += "?" + url.query
+        raw = base64.b64encode(request.post_data_buffer or b"").decode()
+        packet = json.dumps([request.method,path,list(request.all_headers().items()),raw]).encode()
+        result = transport.command(DESK,"python3","-c",FETCH,data=packet,timeout=12)
+        status, headers, body = json.loads(result.stdout)
+        route.fulfill(status=status,headers=headers,body=base64.b64decode(body,validate=True))
+
+    def response(path):
+        return page.expect_response(lambda item: item.url == ORIGIN + path and item.request.method == "POST")
+
+    def select(identity):
+        page.locator("#portalPublisher").select_option(identity)
+        with response("/api/portal/publisher-preview") as reply:
+            page.locator('#portalPublisherPreviewForm button[type=submit]').first.click()
+        if reply.value.status != 200:
+            raise ValueError("Installed publisher preview failed")
+
+    def open_admin():
+        page.wait_for_function("document.querySelector('#loginName')?.getClientRects().length || "
+                               "(typeof state!=='undefined' && state?.profile && SaveStatus.kind==='saved')")
+        login = page.locator("#loginName")
+        if login.is_visible():
+            login.fill("TEST HAOS Admin")
+            page.locator("#loginPassword").fill(administrator)
+            with response("/api/login") as reply:
+                page.locator("#loginForm button[type=submit]").click()
+            if reply.value.status != 200:
+                raise ValueError("Installed Desktop rejected fictional browser login")
+        page.wait_for_function("typeof state!=='undefined' && state?.profile && SaveStatus.kind==='saved'")
+        welcome = page.locator('[data-profile=welcome-done]')
+        if welcome.count() and welcome.is_visible():
+            welcome.click()
+        page.locator("#nav").get_by_role("button",name="Portal",exact=True).click()
+        page.locator("#portalPublisher").wait_for()
+
+    page.route("**/*",relay)
+    try:
+        transport.checkpoint = "f71-desktop-cutoff-save-and-reload"
+        page.goto(ORIGIN,wait_until="domcontentloaded")
+        open_admin()
+        select(staff)
+        cutoff = page.locator("[data-portal-group-cutoff]")
+        expect(cutoff).to_be_visible()
+        month = cutoff.locator("input")
+        chosen = "7" if month.input_value() == "6" else "6"
+        month.fill(chosen)
+        with response("/api/mutate") as reply:
+            cutoff.locator("[data-portal-group-cutoff-save]").click()
+        if reply.value.status != 200 or reply.value.json().get("ok") is not True:
+            raise ValueError("Installed Desktop did not confirm group cutoff save")
+        page.wait_for_function("SaveStatus.kind==='saved'")
+        page.reload(wait_until="domcontentloaded")
+        open_admin()
+        select(staff)
+        expect(month).to_have_value(chosen)
+    except BaseException:
+        page.close()
+        raise
+    print("Mounted Desktop browser confirmed the fictional group cutoff after reload.",flush=True)
+    previous = None
+
+    def review(*,decision=None):
+        nonlocal previous
+        transport.checkpoint = "f71-desktop-ib-inbox-browser"
+        if decision is None:
+            # The Portal journey can restart the apps and clear its browser
+            # context's cookies. Reload and authenticate normally before a read;
+            # decisions use the exact form and case that were just reviewed.
+            page.reload(wait_until="domcontentloaded")
+            open_admin()
+            select(publisher)
+            button = page.locator('[data-fictional-ib="fetch"]')
+        else:
+            if previous is None or decision != {"case_id":previous["case_id"],"digest":previous["digest"],"status":"approved"}:
+                raise ValueError("No matching browser-reviewed IB case")
+            button = page.locator('[data-fictional-ib="approved"]')
+            page.once("dialog",lambda dialog: dialog.accept())
+        with response("/api/portal/fictional-ib-review") as reply:
+            button.click()
+        if reply.value.status != 200:
+            raise ValueError("Installed IB inbox operation did not confirm")
+        value = reply.value.json()
+        item = value.get("case")
+        previous = item if item and item.get("status") == "pending_admin" else None
+        if item and item.get("status") == "approved":
+            expected = ("Den fiktive IB-adresse er registreret" if item.get("kind") == "address"
+                        else "IB-afgørelsen er gemt og kvitteret i Portal.")
+            expect(page.locator("[data-portal-ib-output]")).to_contain_text(expected)
+        return value
+
+    return review,page.close
+
+
 def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
@@ -1034,9 +1149,14 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 print(report.decode("ascii"),flush=True)
             raise ValueError("Desktop did not confirm the original normal return")
 
+        review_ib = lambda **fields:operator("ib-review",chosen["publisher"],**fields)
+        if transport.active_upgrade is None:
+            review_ib, close_ib = check_f71_in_installed_desktop(transport,context,administrator=administrator,
+                staff=chosen["staff"],publisher=chosen["publisher"])
+            lifetime.callback(close_ib)
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
             card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
-            read_desktop_receipt=last_receipt,review_ib=lambda **fields:operator("ib-review",chosen["publisher"],**fields),
+            read_desktop_receipt=last_receipt,review_ib=review_ib,
             check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None)
 
 
