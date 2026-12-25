@@ -45,7 +45,12 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
               proposals:root.hasAttribute('data-reviewed-proposals')}) : null;
     const editableIb = !!ib && root.hasAttribute('data-reviewed-ib-cases');
     const caseSummary = editableIb ? await import('/ib-case-summary.mjs') : null;
-    const mountIbList = ib ? (panel, options) => ib.mountProtectedIbList(panel,{...options,allowDelete:!editableIb}) : null;
+    const mountIbList = ib ? (panel, options) => ib.mountProtectedIbList(panel,{
+      ...options,allowDelete:!editableIb,
+      // Normal HAOS refs expire after 120 seconds on the server. Prompt for
+      // refresh just before then; the server remains the source of authority.
+      editAgeLimitMs:editableIb ? 115_000 : null,
+    }) : null;
     const readS12Back = ib ? response => {
       const current = ib.readIbDisplay(response,editableIb);
       if (current.state !== 'ready') throw new Error('Unconfirmed S-12 back');

@@ -1013,7 +1013,9 @@ class PasskeyWireBrowser(unittest.TestCase):
                           const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
                           const {mountIbCaseSummary}=await import('/ib-case-summary.mjs');
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:(panel,options)=>mountProtectedIbList(panel,{
+                              ...options,editAgeLimitMs:115000,clock:()=>performance.now()+(window.ibTimeOffset||0),
+                            }),
                             mountIbCases:mountIbCaseSummary,mountIbNote,editIb:true,
                             createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
@@ -1129,6 +1131,19 @@ class PasskeyWireBrowser(unittest.TestCase):
                         panel.get_by_role("button",name="Show approved addresses").click()
                         self.assertEqual(target.locator("time").get_attribute("datetime"),date)
                         self.assertEqual(target.get_by_label("New date").input_value(),date)
+                        before_expiry=f.db.execute("SELECT COUNT(*) FROM c65_cases").fetchone()[0]
+                        page.evaluate("()=>window.ibTimeOffset=120000")
+                        target.get_by_label("New date").fill(earlier)
+                        target.get_by_role("button",name="Request date change").click()
+                        panel.get_by_text("This edit option has expired. Reload approved addresses before submitting.",exact=True).wait_for()
+                        self.assertTrue(panel.get_by_role("button",name="Reload approved addresses").evaluate("e=>e===document.activeElement"))
+                        self.assertTrue(target.get_by_role("button",name="Request deletion").is_disabled())
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases").fetchone()[0],before_expiry)
+                        panel.get_by_role("button",name="Hide IB").click()
+                        self.assertNotIn(ib_label,page.content())
+                        self.assertEqual(panel.get_by_role("button",name="Show approved addresses").get_attribute("aria-expanded"),"false")
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        self.assertTrue(target.get_by_role("button",name="Request deletion").is_enabled())
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
                         page.evaluate("()=>unmountLogin()")
