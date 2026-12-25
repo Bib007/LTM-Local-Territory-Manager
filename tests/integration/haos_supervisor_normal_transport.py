@@ -882,6 +882,21 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                     print(phases[-1].decode("ascii"),flush=True)
                 if failures:
                     print(failures[-1].decode("ascii"),flush=True)
+                if action=="issue-catalog":
+                    # One bounded read of disposable logs per role. Emit
+                    # only fixed source coordinates; never replay the issue.
+                    labels=re.compile(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT "
+                        rb"(?:desktop catalog-followup|portal catalog-publication)"
+                        rb"(?: (?:haos_|desktop_|ltm2_|beta_data_version)[a-z0-9_]*\.py:"
+                        rb"[1-9][0-9]{0,4}){1,4}\r?$")
+                    for role in (DESK,PORT):
+                        try:
+                            logs=transport.run("docker","logs","--tail","45",transport.app(role),timeout=10,check=False)
+                            reports=labels.findall((logs.stdout or b"")+b"\n"+(logs.stderr or b""))
+                            if reports:
+                                print(reports[-1].decode("ascii").rstrip(),flush=True)
+                        except (OSError,ValueError,subprocess.SubprocessError):
+                            pass
                 raise ValueError(f"Desktop {action} did not complete")
             return json.loads(result.stdout)
 

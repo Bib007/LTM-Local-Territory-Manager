@@ -126,11 +126,22 @@ def _dispatch_catalog_publication(request,link,*,server,inputs,authorize,deadlin
     if request not in (CATALOG_GROUP_PROBE,CATALOG_GROUP_PUBLISH):
         return False
     trial = getattr(server,"_fictional_catalog_publish_trial",None)
-    require(type(trial) is FictionalCatalogPublishTrial)
-    if request==CATALOG_GROUP_PROBE:
-        serve_catalog_publication_probe(link,trial,authorize=authorize,deadline=deadline,**inputs)
-    else:
-        trial.serve(link,authorize=authorize,deadline=deadline,**inputs)
+    try:
+        require(type(trial) is FictionalCatalogPublishTrial)
+        if request==CATALOG_GROUP_PROBE:
+            serve_catalog_publication_probe(link,trial,authorize=authorize,deadline=deadline,**inputs)
+        else:
+            trial.serve(link,authorize=authorize,deadline=deadline,**inputs)
+    except (OSError,ValueError,TypeError,RuntimeError) as exc:
+        # Only code coordinates, never the request, reply or exception text.
+        from pathlib import Path
+        from traceback import extract_tb
+
+        sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                 for entry in extract_tb(exc.__traceback__)
+                 if Path(entry.filename).name.startswith(("haos_","ltm2_","beta_data_version"))]
+        print(f"LTM-NORMAL-CARD-CHECKPOINT portal catalog-publication {' '.join(sites[-4:])}",flush=True)
+        raise
     return True
 
 
