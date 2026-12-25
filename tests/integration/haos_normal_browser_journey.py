@@ -355,6 +355,9 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         page.get_by_text("Contact your group overseer or a territory servant for access.",exact=False).wait_for()
         if page.get_by_role("button",name="Sign in with a passkey",exact=True).count():
             raise ValueError("An unlinked browser must not offer an account")
+        # A fragment-only navigation from the root does not reload the
+        # entry module. Open the received link as a new document.
+        page.goto("about:blank")
         visit(page,invitation["link"])
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
