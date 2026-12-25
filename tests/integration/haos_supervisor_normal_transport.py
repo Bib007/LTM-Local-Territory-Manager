@@ -13,6 +13,9 @@ from scripts.assemble_haos_beta1_manifest import PACKAGES
 
 _START = "/config/ltm-deployment/paired-origin"
 _VERSIONS = {DESK: PACKAGES["desktop"][3], PORT: PACKAGES["portal"][3]}
+_BETA4_VERSIONS = {DESK: "2.0.0-beta.4", PORT: "0.1.9"}
+_BETA4_REVISION = "5c3568664b0e42702cfe2740499088c17b1b95d7"
+
 from haos_normal_browser_journey import _GET
 
 _DESKTOP_ACCOUNT_READINESS = """
@@ -111,13 +114,17 @@ assert all(not os.path.lexists(root/name) for name in (
 class NormalInstalledTransport(InstalledOwnedPair):
     """Reuse the nested-host fence; never use its fixture runtime discovery."""
 
-    def __init__(self, outer, *, expected_revision, operator_backup_sha256):
+    def __init__(self, outer, *, expected_revision, operator_backup_sha256, active_upgrade=None):
         if not re.fullmatch(r"[a-f0-9]{40}", expected_revision):
             raise ValueError("An exact candidate revision is required")
         if not re.fullmatch(r"[a-f0-9]{64}", operator_backup_sha256):
             raise ValueError("The exact disposable operator backup checksum is required")
         self.operator_backup_sha256 = operator_backup_sha256
         self.expected_revision = expected_revision
+        if active_upgrade is not None and (expected_revision != _BETA4_REVISION or not callable(active_upgrade)):
+            raise ValueError("An active upgrade must start from the exact published Beta 4")
+        self.active_upgrade = active_upgrade
+        self.versions = _BETA4_VERSIONS if active_upgrade is not None else _VERSIONS
         self.checkpoint = 'verify-installed-apps'
         super().__init__(outer)
 
@@ -189,7 +196,7 @@ class NormalInstalledTransport(InstalledOwnedPair):
         raise TimeoutError("The installed normal application did not reach its expected checkpoint")
 
     def verify_installed(self):
-        for role, version in _VERSIONS.items():
+        for role, version in self.versions.items():
             slug = "local_" + SLUGS[role]
             self.checkpoint = "verify-installed-" + role + "-metadata"
             info = json.loads(self.run("ha", "apps", "info", slug, "--raw-json").stdout)
@@ -334,7 +341,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             # Registry entries are written during the ceremony, before both
             # application workers have announced readiness.
             self.checkpoint = 'desktop-http-after-pairing'
-            self.await_result(DESK,_DESKTOP_HTTP_READY,_VERSIONS[DESK],seconds=30)
+            self.await_result(DESK,_DESKTOP_HTTP_READY,self.versions[DESK],seconds=30)
             self.checkpoint = 'portal-owned-peer-after-pairing'
             self.await_result(PORT,_PORTAL_PEER_HEALTH,seconds=25)
             self.checkpoint = 'independent-account-marker'
@@ -449,11 +456,22 @@ finally:
 
     def restart_pair(self):
         self.checkpoint = 'paired-restart'
-        self.restart(PORT)
-        self.restart(DESK)
+        if self.active_upgrade is None:
+            self.restart(PORT)
+            self.restart(DESK)
+        else:
+            self.checkpoint = "active-beta4-cutover"
+            self.verify_installed()
+            revision = self.active_upgrade()
+            if not re.fullmatch(r"[a-f0-9]{40}", revision) or revision == self.expected_revision:
+                raise ValueError("No exact successor revision after the active upgrade")
+            self.expected_revision = revision
+            self.versions = _VERSIONS
+            if self.versions != {DESK: "2.0.0-beta.5", PORT: "0.1.10"}:
+                raise ValueError("Unexpected successor package versions")
         self._browser_runtime = self._checked_origin()
         if self.paired_credential() != self._verified_account_pair:
-            raise ValueError("Restart changed the installed account pairing")
+            raise ValueError("Maintenance changed the installed account pairing")
 
     def private_request(self, runtime, method, path, headers, body):
         if not ((method == "GET" and path in _GET and body == b"")
@@ -777,6 +795,14 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 if result.returncode == 0 and json.loads(result.stdout)=={"card":number,"receipts":1,"completions":1}:
                     return
                 sleep(1)
+            labels = re.compile(rb"(?m)^(?:LTM-RETURN-CHECKPOINT desktop"
+                rb"|LTM-NORMAL-CARD-CHECKPOINT portal (?:version-marker|receive-and-recheck))"
+                rb"(?: (?:haos_|desktop_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){1,3}$")
+            for role in (DESK, PORT):
+                logs = transport.run("docker", "logs", "--tail", "60", transport.app(role), check=False)
+                reports = labels.findall(logs.stdout + b"\n" + logs.stderr)
+                if reports:
+                    print(reports[-1].decode("ascii"), flush=True)
             raise ValueError("Desktop did not confirm the shared return")
 
         from haos_normal_browser_journey import run_shared_browser_journey
@@ -899,16 +925,23 @@ def main():
     import sys
     from playwright.sync_api import sync_playwright
 
-    if len(sys.argv) != 6 or sys.argv[-1] not in ("--normal-journey","--shared-group-journey"):
+    if len(sys.argv) != 6 or sys.argv[-1] not in ("--normal-journey","--shared-group-journey",
+                                                   "--active-beta4-upgrade"):
         raise SystemExit(64)
     outer, revision, work, operator_backup_sha256, mode = sys.argv[1:]
     shared = mode == "--shared-group-journey"
-    transport = NormalInstalledTransport(outer,expected_revision=revision,
-                                         operator_backup_sha256=operator_backup_sha256)
+    upgrade = mode == "--active-beta4-upgrade"
     folder = Path(work)
     if (folder.name != "normal-witness" or not folder.is_absolute()
             or folder.is_symlink() or folder.stat().st_mode & 0o077):
         raise SystemExit("Expected private disposable normal-witness inputs")
+    active_upgrade = None
+    if upgrade:
+        from haos_active_beta4_signal import await_cutover
+        candidate = os.environ.get("LTM_ACTIVE_BETA4_SUCCESSOR", "")
+        active_upgrade = lambda: await_cutover(folder, candidate)
+    transport = NormalInstalledTransport(outer, expected_revision=revision,
+        operator_backup_sha256=operator_backup_sha256, active_upgrade=active_upgrade)
     with (folder/"operator.json").open("rb") as source:
         setup = json.loads(source.read(2049))
     with (folder/"ca.crt").open("rb") as source:
@@ -943,7 +976,10 @@ def main():
     if result != {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
                   "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}:
         raise RuntimeError("The installed normal journey did not complete")
-    print("Normal installed Portal used the same key after restart and Desktop recorded exactly one return.")
+    if upgrade:
+        print("Active fictional Beta 4 loan survived the verified Beta 5 upgrade with the same passkey and one Desktop return.")
+    else:
+        print("Normal installed Portal used the same key after restart and Desktop recorded exactly one return.")
     print("Normal installed check passed for wrong account, repeat reservation and guarded paper loans with Portal stopped.")
 
 

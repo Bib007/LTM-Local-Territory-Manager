@@ -3,14 +3,22 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey || $3 == --active-beta4-upgrade ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
 bundle=$2
 fresh_profile=${3:-}
 targeted_profile=
 normal=
-if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey ]]; then
+active_upgrade=
+revision="$(git rev-parse HEAD)"
+first_revision="$revision"
+if [[ $fresh_profile == --active-beta4-upgrade ]]; then
+  active_upgrade=1
+  first_revision=5c3568664b0e42702cfe2740499088c17b1b95d7
+  source tests/integration/haos_active_beta4_cutover.sh
+fi
+if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --active-beta4-upgrade ]]; then
   normal=1
   normal_desktop_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["desktop"][3])')
   normal_portal_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["portal"][3])')
@@ -21,9 +29,12 @@ if [[ $fresh_profile == --paired-targeted ]]; then
      $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
-elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey ]]; then
-  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
-     $(git log -1 --format=%s) == "[supervisor-ci] ${fresh_profile#--} "* ]] || exit 64
+elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --active-beta4-upgrade ]]; then
+  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta ]] || exit 64
+  subject=$(git log -1 --format=%s)
+  [[ $subject == "[supervisor-ci] ${fresh_profile#--} "* ||
+     ( $fresh_profile == --shared-group-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
+       $subject == '[supervisor-ci] active-beta4-upgrade '* ) ]] || exit 64
 else
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 fi
@@ -79,9 +90,26 @@ if [[ -n $normal ]]; then
   revision="$(git rev-parse HEAD)"
   python3 scripts/build_normal_haos_beta1.py --expected-revision "$revision" --portal-bundle "$bundle" \
     --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)" --output "$temp/normal-packages"
+  normal_stage="$temp/normal-packages"
+  if [[ -n $active_upgrade ]]; then
+    [[ $normal_desktop_version == 2.0.0-beta.5 && $normal_portal_version == 0.1.10 ]]
+    mkdir "$temp/successor-portal" "$temp/successor-desktop"
+    (umask 022; tar -xzf "$normal_stage/LTM-Portal-0.1.10-HAOS.tar.gz" -C "$temp/successor-portal")
+    (umask 022; tar -xzf "$normal_stage/LTM-Desktop-2.0.0-beta.5-HAOS.tar.gz" -C "$temp/successor-desktop")
+    normal_stage="${LTM_ACTIVE_BETA4_BASELINE:?}"
+    normal_desktop_version=2.0.0-beta.4
+    normal_portal_version=0.1.9
+    (
+      cd "$normal_stage"
+      printf '%s\n' \
+        'e6d6f173bb2bed489662f21037fa0e5f0cd50c6b124ab619361c85e94693708c  LTM-Desktop-2.0.0-beta.4-HAOS.tar.gz' \
+        'baeecc46af87e5ec76a0d6b8add486614854f8784642809eb26ddf5440d1cd30  LTM-Portal-0.1.9-HAOS.tar.gz' |
+        sha256sum --check --status
+    )
+  fi
   mkdir "$temp/normal-portal" "$temp/normal-desktop"
-  (umask 022; tar -xzf "$temp/normal-packages/LTM-Portal-$normal_portal_version-HAOS.tar.gz" -C "$temp/normal-portal")
-  (umask 022; tar -xzf "$temp/normal-packages/LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" -C "$temp/normal-desktop")
+  (umask 022; tar -xzf "$normal_stage/LTM-Portal-$normal_portal_version-HAOS.tar.gz" -C "$temp/normal-portal")
+  (umask 022; tar -xzf "$normal_stage/LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" -C "$temp/normal-desktop")
   stage="$temp/normal-portal/$slug"
 else
 stage="$(
@@ -102,7 +130,7 @@ if [[ -n $fresh_profile ]]; then
   [[ ! -e "$stage/ci-local-peer" ]]
   stage_manifest="$stage/stage.json"
   [[ -z $normal ]] || stage_manifest="$temp/normal-portal/haos-release-input.json"
-  jq -e --arg revision "$(git rev-parse HEAD)" '.source_revision == $revision' "$stage_manifest" >/dev/null
+  jq -e --arg revision "$first_revision" '.source_revision == $revision' "$stage_manifest" >/dev/null
 fi
 wanted="$(jq -er .version "$stage/config.json")"
 [[ $wanted == "$([[ -n $normal ]] && echo "$normal_portal_version" || echo 0.1.6)" && $(basename "$stage") == "$slug" ]]
@@ -113,7 +141,7 @@ stage_fresh_desktop() {
       --commit "$(git rev-parse HEAD)" --output "$temp/desktop-candidate" "${desktop_args[@]}"
   )/distrikt"
   [[ -f "$desktop_stage/fresh-fictional-profile" && ! -e "$desktop_stage/ci-restart.json" ]]
-  [[ $(cat "$desktop_stage/source-commit.txt") == "$(git rev-parse HEAD)" ]]
+  [[ $(cat "$desktop_stage/source-commit.txt") == "$first_revision" ]]
   grep -Fx '  8788/tcp: null' "$desktop_stage/config.yaml" >/dev/null
 }
 if [[ -n $paired_full ]]; then
@@ -960,9 +988,44 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
       report_app_startup
       exit 1
     fi
-    PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
-       "$name" "$revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile"
+    if [[ -n $active_upgrade ]]; then
+      # Keep the original browser context alive through the verified update.
+      # Only the fixture marker crosses this rendezvous, never the invitation.
+      portal_before=$nested_app
+      desktop_before_app=
+      for candidate in "app_local_distrikt_beta" "addon_local_distrikt_beta"; do
+        if [[ $(docker exec "$name" docker inspect --format '{{.State.Running}}' "$candidate" 2>/dev/null) == true ]]; then
+          desktop_before_app=$candidate
+          break
+        fi
+      done
+      [[ -n $desktop_before_app ]]
+      LTM_ACTIVE_BETA4_SUCCESSOR="$revision" PYTHONPATH=.:distrikt/app \
+        python3 tests/integration/haos_supervisor_normal_transport.py \
+          "$name" "$first_revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile" &
+      passkey_browser=$!
+      for ((deadline=SECONDS+360; SECONDS<deadline; )); do
+        [[ ! -s "$temp/normal-witness/active-beta4-request" ]] || break
+        kill -0 "$passkey_browser" 2>/dev/null || { wait "$passkey_browser"; exit 1; }
+        sleep 1
+      done
+      [[ $(cat "$temp/normal-witness/active-beta4-request") == active-fictional-loan ]]
+      active_beta4_cutover "$temp/successor-desktop/distrikt" \
+        "$temp/successor-portal/ltm_portal_fixture_preview" "$desktop_before_app" "$portal_before" \
+        tests/integration/haos_active_beta4_copy.sh
+      printf '%s\n' "$revision" > "$temp/normal-witness/upgrade-verified.tmp"
+      mv -T -- "$temp/normal-witness/upgrade-verified.tmp" "$temp/normal-witness/active-beta4-complete"
+      wait "$passkey_browser"
+      passkey_browser=
+    else
+      PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
+        "$name" "$revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile"
+    fi
     desktop_existing_receipt
+    if [[ -n $active_upgrade ]]; then
+      (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.5-HAOS.tar.gz LTM-Portal-0.1.10-HAOS.tar.gz)
+      exit 0
+    fi
     # Record the exact successfully rehearsed normal archives, no publication.
     (cd "$temp/normal-packages" && sha256sum "LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" "LTM-Portal-$normal_portal_version-HAOS.tar.gz")
     exit 0
