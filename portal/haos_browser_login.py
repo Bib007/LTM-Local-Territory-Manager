@@ -164,10 +164,12 @@ def create_haos_browser_login(login, *, bundle):
 <p data-entry-copy="intro">Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.</p>
 </section>
 <section class="panel haos-entry-help" id="login-help" aria-labelledby="entry-title">
-<h2 id="entry-title" data-entry-copy="entryTitle">Åbn din invitation</h2>
-<p id="login-message" role="status">Brug startlinket fra din invitation. Har du allerede en adgangsnøgle, bruger du det samme startlink til at logge ind.</p>
+<h2 id="entry-title">Ingen adgangsnøgle registreret i denne browser</h2>
+<p id="login-message" role="status">Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang.</p>
 </section>
 <section id="portal-login" class="panel" __CARD_READS__ hidden></section>
+<p id="login-entry-hint" class="haos-shortcut" hidden></p>
+<button type="button" class="haos-shortcut" id="login-forget" hidden>Glem denne browser</button>
 <p id="login-shortcut" class="haos-shortcut" hidden></p>
 </main><footer class="frame footer" data-entry-copy="footer">LTM Portal Beta · Kun fiktive testdata</footer></body></html>""".replace("__CARD_READS__", attrs))
 

@@ -8,37 +8,75 @@ const message = document.querySelector('#login-message');
 const welcome = document.querySelector('.haos-welcome');
 const shortcut = document.querySelector('#login-shortcut');
 const language = document.querySelector('#language');
-const params = new URLSearchParams(location.hash.slice(1));
-const fingerprint = params.get('device-key');
-const accountId = params.get('account');
+const forget = document.querySelector('#login-forget');
+const hint = document.querySelector('#login-entry-hint');
+const BROWSER_LINK = 'ltm-haos-beta-browser-link-v1';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const valid = (accountId,fingerprint) => typeof accountId==='string' && uuid.test(accountId)
+  && typeof fingerprint==='string' && /^[a-f0-9]{64}$/.test(fingerprint);
+const hasInvitation = location.hash.length > 1;
+let saved = null;
+try {
+  const raw = localStorage.getItem(BROWSER_LINK);
+  if (raw && raw.length < 180) {
+    const value = JSON.parse(raw);
+    if (value?.length === 2 && Array.isArray(value) && valid(...value)) saved = value;
+  }
+} catch {}
+const params = new URLSearchParams(location.hash.slice(1));
+const fromLink = [...params.keys()].length === 2 && params.has('account') && params.has('device-key')
+  ? [params.get('account'),params.get('device-key')] : [];
+// A broken invitation never silently opens a different saved account.
+const [accountId, fingerprint] = hasInvitation ? fromLink : saved ?? [];
+let entryState = valid(accountId,fingerprint) ? 'checking' : (hasInvitation ? 'invalid' : 'missing');
+let mounted = false;
 const entryCopy = {
   da:{language:'Sprog', eyebrow:'DIT DISTRIKTSOVERBLIK', welcome:'Velkommen til LTM Portal',
     intro:'Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.',
-    entryTitle:'Åbn din invitation', footer:'LTM Portal Beta · Kun fiktive testdata',
-    help:'Brug startlinket fra din invitation. Har du allerede en adgangsnøgle, bruger du det samme startlink til at logge ind.'},
+    footer:'LTM Portal Beta · Kun fiktive testdata', forget:'Glem denne browser',
+    missingTitle:'Ingen adgangsnøgle registreret i denne browser',
+    missing:'Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang. Har du allerede en adgangsnøgle, så åbn dit gamle startlink én gang for at knytte den til denne browser.',
+    checkingTitle:'Gør login klar', checking:'Kontrollerer den gemte Portal-forbindelse…',
+    invalidTitle:'Startlinket kunne ikke læses', invalid:'Åbn startlinket fra din invitation igen, eller bed om et nyt.',
+    unavailableTitle:'Portal kunne ikke åbne login', unavailable:'Prøv at opdatere siden. Hvis det ikke hjælper, så åbn dit startlink igen eller kontakt en distriktstjener.',
+    hint:'Du logger ind med din adgangsnøgle. Brug Glem denne browser, hvis du deler enheden.'},
   en:{language:'Language', eyebrow:'YOUR TERRITORIES', welcome:'Welcome to LTM Portal',
     intro:'Find your territories, open the map and report a territory as completed when you’re ready.',
-    entryTitle:'Open your invitation', footer:'LTM Portal Beta · Fictional test data only',
-    help:'Use the start link from your invitation. If you already have a passkey, use the same start link to sign in.'}
+    footer:'LTM Portal Beta · Fictional test data only', forget:'Forget this browser',
+    missingTitle:'No passkey linked to this browser',
+    missing:'Contact your group overseer or a territory servant for access. If you already have a passkey, open your original start link once to link it to this browser.',
+    checkingTitle:'Preparing sign-in', checking:'Checking the saved Portal connection…',
+    invalidTitle:'This start link could not be read', invalid:'Open the start link from your invitation again or ask for a new one.',
+    unavailableTitle:'Portal could not open sign-in', unavailable:'Reload the page. If that does not help, open your start link again or contact a territory servant.',
+    hint:'Use your passkey to sign in. Use Forget this browser on a shared device.'}
 };
-function paint() {
+function paint(notify = true) {
   const en = language.value === 'en';
   document.documentElement.lang = en ? 'en' : 'da';
   const t = entryCopy[document.documentElement.lang];
   for (const node of document.querySelectorAll('[data-entry-copy]')) node.textContent = t[node.dataset.entryCopy];
   language.setAttribute('aria-label', t.language);
-  message.textContent = t.help;
+  document.querySelector('#entry-title').textContent = t[entryState+'Title'];
+  message.textContent = t[entryState];
+  forget.textContent = t.forget;
+  const signedIn = root.dataset.authState === 'confirmed';
+  forget.hidden = !saved || signedIn;
+  hint.hidden = !mounted || signedIn || !saved;
+  hint.textContent = t.hint;
   shortcut.textContent = en
-    ? 'Save this page as a home-screen shortcut on your phone or a bookmark on your computer. You still sign in with your passkey.'
-    : 'Gem siden som genvej på telefonens hjemmeskærm eller bogmærke på computeren. Du logger stadig ind med din adgangsnøgle.';
-  document.dispatchEvent(new Event('portal-language-change'));
+    ? 'Next time, open the Portal start address in this browser and sign in with your passkey.'
+    : 'Næste gang kan du åbne Portalens startadresse i denne browser og logge ind med din adgangsnøgle.';
+  if (notify) document.dispatchEvent(new Event('portal-language-change'));
 }
+forget.addEventListener('click', () => {
+  if (root.dataset.authState === 'confirmed') return;
+  try { localStorage.removeItem(BROWSER_LINK); } catch { return; }
+  location.replace(location.pathname);
+});
 language.addEventListener('change', paint);
 paint();
 
-if (globalThis.isSecureContext && [...params.keys()].length === 2
-    && /^[a-f0-9]{64}$/.test(fingerprint ?? '') && uuid.test(accountId ?? '')) {
+if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
   try {
     const response = await fetch('/haos-sign-in', {cache:'no-store', credentials:'omit', redirect:'error'});
     if (!response.ok) throw new Error('Unavailable');
@@ -80,15 +118,31 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
       await client.bootstrap();
       return client;
     }});
+    mounted = true;
     help.hidden = true;
     const showShortcut = () => {
       const confirmed = root.dataset.authState === 'confirmed';
-      shortcut.hidden = !confirmed;
+      if (confirmed && (saved?.[0] !== accountId || saved?.[1] !== fingerprint)) {
+        // Remember only the original public trust pin and opaque account
+        // locator after successful passkey authentication. No code, session,
+        // credential, card data or key material is persisted here.
+        try {
+          localStorage.setItem(BROWSER_LINK,JSON.stringify([accountId,fingerprint]));
+          saved = [accountId,fingerprint];
+        } catch { /* blocked storage leaves the personal start link usable */ }
+      }
+      shortcut.hidden = !confirmed || !saved;
       welcome.hidden = confirmed;
+      paint(false);
     };
     new MutationObserver(showShortcut).observe(root, {attributes:true, attributeFilter:['data-auth-state']});
     showShortcut();
   } catch {
-    // Stay on the invite-link instruction; never fall back to a test account.
+    // Never adopt the descriptor from the server or fall back to another account.
+    entryState = 'unavailable';
+    paint();
   }
+} else if (entryState === 'checking') {
+  entryState = 'unavailable';
+  paint();
 }
