@@ -49,7 +49,7 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await beta.route('**/api/portal/publisher-preview',route=>{
    assert.deepEqual(route.request().postDataJSON(),{publisher_id:'test-invite'});
    return route.fulfill({json:{status:'preview_only',name:'TEST-Publisher',group:'TEST-PORTAL',
-    confirmation:permit,delivery:true,mail_recipients:[mail],access_action:true}});
+    confirmation:permit,delivery:true,mail_recipients:[mail],access_action:true,access_stage:'unapproved'}});
   });
   let sends=0;
   await beta.route('**/api/portal/publisher-confirm',route=>{
@@ -73,7 +73,14 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await portal.getByText('Choose the test email address to receive the invitation.',{exact:true}).waitFor();
   assert.equal(sends,0);
   await portal.getByLabel('Approved test email address').selectOption(mail);
+  const review = [];
+  portal.once('dialog', async dialog => {
+   review.push([dialog.type(),dialog.message()]);
+   await dialog.accept();
+  });
   await send.click();
+  assert.equal(review[0]?.[0],'confirm');
+  assert.match(review[0][1],/approved@example\.test/);
   await portal.getByText('The mail service accepted the invitation. Inbox delivery is not confirmed.',{exact:true}).waitFor();
   assert.equal(sends,1);
   const codeValue=portal.locator('#portalInviteCodeValue');
