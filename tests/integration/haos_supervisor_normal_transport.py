@@ -780,8 +780,9 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             raise ValueError("Installed publisher preview failed")
 
     def open_admin():
-        page.wait_for_function("document.querySelector('#loginName')?.getClientRects().length || "
-                               "(typeof state!=='undefined' && state?.profile && SaveStatus.kind==='saved')")
+        # Match the actual login or navigation DOM. Chromium's CSP does not
+        # permit Playwright's string-evaluated predicate on this live page.
+        page.locator("#loginName:visible, #nav button:visible").first.wait_for()
         login = page.locator("#loginName")
         if login.is_visible():
             login.fill("TEST HAOS Admin")
@@ -790,7 +791,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 page.locator("#loginForm button[type=submit]").click()
             if reply.value.status != 200:
                 raise ValueError("Installed Desktop rejected fictional browser login")
-        page.wait_for_function("typeof state!=='undefined' && state?.profile && SaveStatus.kind==='saved'")
+        page.locator("#nav button:visible").first.wait_for()
         welcome = page.locator('[data-profile=welcome-done]')
         if welcome.count() and welcome.is_visible():
             welcome.click()
@@ -812,7 +813,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             cutoff.locator("[data-portal-group-cutoff-save]").click()
         if reply.value.status != 200 or reply.value.json().get("ok") is not True:
             raise ValueError("Installed Desktop did not confirm group cutoff save")
-        page.wait_for_function("SaveStatus.kind==='saved'")
+        expect(page.locator("#saveState")).to_have_attribute("data-save-kind","saved")
         page.reload(wait_until="domcontentloaded")
         open_admin()
         select(staff)
