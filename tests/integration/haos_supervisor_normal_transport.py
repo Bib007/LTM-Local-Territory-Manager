@@ -558,20 +558,35 @@ if packet["action"] in ("prepare","prepare-shared"):
     state = call("/api/state")
     if state.get("settings",{}).get("portal_setup",{}).get("can_manage_origin") is True:
         from time import monotonic,sleep
-        def read_origin(mode):
+        def read_origin(mode, phase):
+            stage(phase)
             deadline=monotonic()+12
+            transient=None
             while monotonic()<deadline:
-                observed=call("/api/portal/origin-policy",{"action":"status"})
-                if observed.get("mode")==observed.get("active")==mode:
-                    return observed
+                try:
+                    observed=call("/api/portal/origin-policy",{"action":"status"})
+                except SystemExit as error:
+                    # Approved reads may be temporarily unverifiable while the
+                    # origin is reopening. Never retry a configure request, or
+                    # treat HTTP 400 as evidence of any desired/active state.
+                    if str(error)!="LTM-DESKTOP-CI /api/portal/origin-policy http-400":
+                        raise
+                    transient=error
+                else:
+                    transient=None
+                    if observed.get("mode")==observed.get("active")==mode:
+                        return observed
                 sleep(.25)
+            if transient is not None:
+                raise transient
             expect(False,"origin-policy-mode")
-        original=read_origin("local")
+        original=read_origin("local","origin-read-initial")
         expect(original.get("eligible")==["local","off"],"origin-policy-eligible")
         for mode, generation in (("off",original["generation"]),("local",original["generation"]+1)):
+            stage("origin-write-"+mode)
             changed=call("/api/portal/origin-policy",{"action":"configure","mode":mode,"generation":generation})
             expect(changed.get("mode")==mode and changed.get("generation")==generation+1,"origin-policy-receipt")
-            read_origin(mode)
+            read_origin(mode,"origin-read-"+mode)
         stage("origin-control-verified")
     else:
         expect(state.get("version")=="2.0.0-beta.4","origin-policy-availability")
@@ -734,7 +749,9 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         # Docker transports can forward terminal diagnostics on either stream.
         # Classify only named, fixed phases; never emit the streams or packet.
         channels = (result.stdout or b"", result.stderr or b"")
-        phases = ("prepare-entered","bootstrap-login","profiles-active","origin-control-verified","publishers-saved",
+        phases = ("prepare-entered","bootstrap-login","profiles-active","origin-read-initial",
+                  "origin-write-off","origin-read-off","origin-write-local","origin-read-local",
+                  "origin-control-verified","publishers-saved",
                   "card-saved","boundary-saved","preview-start","preview-verified",
                   "invite-acknowledged","access-enabled")
         reached = [phase for phase in phases if any(
