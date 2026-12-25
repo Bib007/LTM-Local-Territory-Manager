@@ -160,18 +160,36 @@ class NormalInstalledTransport(InstalledOwnedPair):
     def verify_installed(self):
         for role, version in _VERSIONS.items():
             slug = "local_" + SLUGS[role]
+            self.checkpoint = "verify-installed-" + role + "-metadata"
             info = json.loads(self.run("ha", "apps", "info", slug, "--raw-json").stdout)
             data = info.get("data") or {}
             if (info.get("result") != "ok" or data.get("slug") != slug
                     or data.get("version") != version or data.get("state") != "started"):
+                print("Installed metadata checks (result, slug, version, started):",info.get("result")=="ok",
+                      data.get("slug")==slug,data.get("version")==version,data.get("state")=="started",flush=True)
                 raise ValueError("Wrong installed app identity, version or state")
-            actual = json.loads(self.run("docker", "inspect", self.app(role),
+            self.checkpoint = "verify-installed-" + role + "-container"
+            container = self.app(role)
+            self.checkpoint = "verify-installed-" + role + "-image"
+            actual = json.loads(self.run("docker", "inspect", container,
                                          "--format", "{{json .Config.Labels}}").stdout)
-            bindings = json.loads(self.run("docker", "inspect", self.app(role),
+            if actual.get("org.opencontainers.image.revision") != self.expected_revision:
+                # A Docker container can also receive Supervisor labels. Read
+                # only the immutable image ID for diagnostics, never the full
+                # inspect output, and keep the original container-label gate.
+                image = self.run("docker","inspect",container,"--format","{{.Image}}").stdout.decode().strip()
+                if re.fullmatch(r"sha256:[a-f0-9]{64}",image):
+                    labels = json.loads(self.run("docker","image","inspect",image,
+                                  "--format","{{json .Config.Labels}}").stdout) or {}
+                    print("Installed immutable image revision matches candidate:",
+                          labels.get("org.opencontainers.image.revision")==self.expected_revision,flush=True)
+                raise ValueError("Wrong installed image revision")
+            self.checkpoint = "verify-installed-" + role + "-ports"
+            bindings = json.loads(self.run("docker", "inspect", container,
                                            "--format", "{{json .HostConfig.PortBindings}}").stdout)
-            if (actual.get("org.opencontainers.image.revision") != self.expected_revision
-                    or any(bindings.values() if bindings else ())):
-                raise ValueError("Wrong image revision or an unexpected host port")
+            if any(bindings.values() if bindings else ()):
+                raise ValueError("Unexpected host port")
+            self.checkpoint = "verify-installed-" + role + "-fixture-boundary"
             self.command(role, "python3", "-c", _NO_FIXTURE,
                          "/opt/ltm" if role == PORT else "/opt/distrikt")
 
