@@ -798,6 +798,7 @@ const I18n={
   "Dataversionerne kunne ikke bekræftes ved opstart.":"The app data versions could not be verified at startup.",
   "Portaladresse":"Portal address",
   "Gem Portaladresse":"Save Portal address",
+  "Brug den parrede Portaladresse":"Use the paired Portal address",
   "Synkronisering er ikke aktiveret.":"Sync is not enabled.",
   "Digitale kortkvitteringer":"Digital territory receipts",
   "Afventer kvittering fra Portal":"Waiting for Portal receipt",

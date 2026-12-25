@@ -681,9 +681,10 @@ else:
     if action=="prepare-catalog-card":
         expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-catalog-card")
         card=change("card.save",{"number":packet["number"],"name":"TEST-HAOS second catalog card",
-            "kind":"By","temporary":False})["id"]
+            "kind":"By","temporary":False,
+            "addresses":[{"road":"TEST-HAOS Katalogvej","numbers":"2","count":1,"type":"Hus"}]})["id"]
         change("geo.boundary",{"card_id":card,
-            "polygon":[[9.76,55.55],[9.765,55.55],[9.765,55.555],[9.76,55.55]]})
+            "polygon":[[9.76,55.55],[9.765,55.55],[9.765,55.555],[9.76,55.555],[9.76,55.55]]})
         print(json.dumps({"card":card}))
         raise SystemExit(0)
     if action=="check-catalog-fences":

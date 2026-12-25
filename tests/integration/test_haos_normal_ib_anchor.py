@@ -182,3 +182,63 @@ class FictionalIBDeletionTest(unittest.TestCase):
         self.assertIsNone(snapshot["address"])
         with self.assertRaises(AccessDenied):
             journal.fictional_ib_snapshot(self.anchor,guard=lambda:{"card_number":"TEST-OTHER"})
+
+    def test_desktop_registers_the_exact_fixture_address_but_requires_note_approval(self):
+        import sqlite3
+        from hashlib import sha256
+        from uuid import uuid4
+        from portal import content_profile as p
+        from portal.haos_directory_receipts import DesktopDirectoryReceipts
+        from portal.haos_ib_anchor import REPORT_ADDRESS, REPORT_NOTE, ib_case_slot
+
+        anchor={**self.anchor,"epoch_id":str(uuid4()),"loan_id":str(uuid4())}
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE ib_cases(anchor TEXT PRIMARY KEY,envelope TEXT,status TEXT,decided_by TEXT)")
+        journal=object.__new__(DesktopDirectoryReceipts)
+        journal._binding=SimpleNamespace(epoch_id=anchor["epoch_id"])
+
+        @contextmanager
+        def open_test_db():
+            yield db,object()
+
+        journal._open=open_test_db
+        writes=[]
+        def append(_db,_observed,apply):
+            with _db:
+                apply()
+            writes.append(1)
+        journal._append=append
+        guard=lambda candidate:candidate==anchor
+        def case(kind,**fields):
+            key=str(uuid4())
+            return p.canonical(dict(self.case,anchor=anchor,kind=kind,case_id=key,
+                                    request_id=key,ib_date="2025-12-02",**fields))
+
+        address=case("address",address_id=REPORT_ADDRESS["address_id"],
+                     address_revision=REPORT_ADDRESS["address_revision"])
+        note=case("note",note=REPORT_NOTE)
+        received=journal.receive_fictional_ib(address,verify_active_anchor=guard)
+        self.assertEqual(received["status"],"approved")
+        self.assertEqual(received["projection"],{"address":REPORT_ADDRESS["label"],
+                                                 "date":"2025-12-02","editable":False})
+        self.assertEqual(journal.receive_fictional_ib(address,verify_active_anchor=guard),received)
+        pending=journal.receive_fictional_ib(note,verify_active_anchor=guard)
+        self.assertEqual(pending["status"],"pending_admin")
+        self.assertNotIn("projection",pending)
+        decision={"case_id":pending["case_id"],"digest":sha256(note).hexdigest(),
+                  "status":"approved","actor":"fixture-admin"}
+        for supplied,verifier in ((dict(decision,digest=received["digest"]),guard),
+                                  (decision,lambda _:False),
+                                  (dict(decision,case_id=received["case_id"]),guard)):
+            with self.assertRaises(AccessDenied):
+                journal.receive_fictional_ib(note,verify_active_anchor=verifier,decision=supplied)
+        self.assertEqual(len(writes),2)
+        accepted=journal.receive_fictional_ib(note,verify_active_anchor=guard,decision=decision)
+        self.assertEqual(accepted["projection"],{"address":REPORT_NOTE,"date":"2025-12-02","editable":False})
+        self.assertEqual(journal.receive_fictional_ib(note,verify_active_anchor=guard,decision=decision),accepted)
+        with self.assertRaises(AccessDenied):
+            journal.receive_fictional_ib(note,verify_active_anchor=guard,decision=dict(decision,status="rejected"))
+        self.assertEqual(len(writes),3)
+        self.assertEqual(db.execute("SELECT status,decided_by FROM ib_cases WHERE anchor=?",
+                                    (ib_case_slot(anchor,"note"),)).fetchone(),("approved","fixture-admin"))

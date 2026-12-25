@@ -50,3 +50,54 @@ class GroupOverduePolicyTest(unittest.TestCase):
         del legacy['overdue_policy']
         self.assertEqual(reviewed_roster_calendar_months(legacy),4)
         self.assertFalse(late(legacy))
+
+    def test_desktop_saved_rules_project_distinct_groups_and_only_paper_members(self):
+        """Exercise real saves and issuance, then Desktop-to-Portal roster calculation."""
+        from contextlib import nullcontext
+        from datetime import datetime, timezone
+        import sqlite3
+        from unittest.mock import patch
+        from distrikt.app.haos_directory_projection import _roster
+        from portal.haos_directory_receipts import DirectoryIssuer
+
+        groups = {
+            "TEST-NORD": {"group":str(uuid4()),"account":str(uuid4()),"staff":str(uuid4()),
+                          "months":2,"number":"TEST-PAPER-1","overdue":True},
+            "TEST-SYD": {"group":str(uuid4()),"account":str(uuid4()),"staff":str(uuid4()),
+                         "months":5,"number":"TEST-PAPER-2","overdue":False},
+        }
+        with TemporaryDirectory() as work, closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE people(local_id,group_name,account_id,group_id,publisher_id)")
+            with closing(Store(work)) as store:
+                for name,item in groups.items():
+                    lead=store.mutate("publisher.save",{"name":name+"-LEDER","group":name,
+                                                        "group_role":"overseer"})["id"]
+                    paper=store.mutate("publisher.save",{"name":name+"-PAPIR","group":name})["id"]
+                    card=store.mutate("card.save",{"number":item["number"],"name":name+"-KORT"})["id"]
+                    store.mutate("loan.issue",{"card_id":card,"publisher_id":paper,
+                                               "date":"2025-10-31","initial":True})
+                    store.mutate("settings.save",{"portal_group_overdue":{"group":name,"months":item["months"]}})
+                    db.execute("INSERT INTO people VALUES (?,?,?,?,?)",
+                               (lead,name,item["account"],item["group"],item["staff"]))
+                fenced=store.mutate("card.save",{"number":"TEST-FENCED","name":"TEST-FENCED"})["id"]
+                store.mutate("loan.issue",{"card_id":fenced,"publisher_id":paper,
+                                           "date":"2025-10-31","initial":True})
+            approvals=SimpleNamespace(_open=lambda:nullcontext(db))
+            stamp=datetime(2026,1,31,12,tzinfo=timezone.utc)
+            with closing(Store(work)) as store, patch("distrikt.app.haos_directory_projection._paper_fence",
+                                                     side_effect=lambda _,card:card==fenced):
+                for name,item in groups.items():
+                    issuer=DirectoryIssuer(item["account"],1,item["group"],3,"group_overseer")
+                    exact=_roster(store,approvals,issuer,stamp,7)
+                    self.assertEqual(exact["overdue_policy"],{"rule":"calendar_months",
+                                                              "months":item["months"],"group_revision":7})
+                    scope=SimpleNamespace(role=issuer.role,group_id=issuer.group_id,publisher_id=item["staff"])
+                    shown=reviewed_fictional_paper_roster(exact,scope)["members"]
+                    self.assertEqual({row["display_name"] for row in shown},{name+"-LEDER",name+"-PAPIR"})
+                    loans=[loan for row in shown for loan in row["loans"]]
+                    self.assertEqual([(loan["card_number"],loan["overdue_boolean"]) for loan in loans],
+                                     [(item["number"],item["overdue"])])
+                    wrong=next(g["group"] for g in groups.values() if g["group"]!=item["group"])
+                    with self.assertRaises(Denied):
+                        reviewed_fictional_paper_roster(exact,SimpleNamespace(
+                            role=scope.role, group_id=wrong,publisher_id=scope.publisher_id))

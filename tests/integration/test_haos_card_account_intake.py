@@ -1542,37 +1542,46 @@ class CardAccountIntakeTests(unittest.TestCase):
                                                 inbox=writable,live_scope=lambda:second_scope,connection=server,
                                                 deadline=end,second=second) for second in (False,True))
 
+                                        def fresh_evidence(evidence):
+                                            # A new fictional browser envelope for this check, not an
+                                            # extension of the earlier browser's expired grant. Keep
+                                            # the original intent and idempotency key for replay tests.
+                                            stamp = int(time())
+                                            return replace(evidence,issued_at=stamp,expires_at=stamp+25)
+
                                         scoped = action_pair()
                                         old_row, = [row for row in own.result["assignments"] if row["loan_id"]==loan["loan_id"]]
                                         new_row, = [row for row in own.result["assignments"] if row["loan_id"]==claimed["loan_id"]]
                                         with self.assertRaises(AccessDenied):
-                                            scoped[1]._apply_committed_browser_action(session,action("loans.retain",old_row),
+                                            scoped[1]._apply_committed_browser_action(session,fresh_evidence(action("loans.retain",old_row)),
                                                 reauthorize=reauthorize)
-                                        second_keep = action("loans.retain",new_row)
+                                        second_keep = fresh_evidence(action("loans.retain",new_row))
                                         with self.assertRaises(AccessDenied):
                                             apply_verified_catalog_action(scoped,first_session,second_keep,reauthorize=reauthorize)
+                                        scoped = action_pair()
                                         keep_plan,_ = reserve_scoped_successor(session,second_keep,readers=scoped)
                                         kept_second = acknowledged_browser(second_keep)
                                         self.assertIs(kept_second["retained"],True)
                                         self.assertEqual(kept_second["loan_id"],claimed["loan_id"])
                                         scoped = action_pair()
-                                        advanced = read_fictional_catalog_list(scoped,session,mine_evidence)
+                                        advanced = read_fictional_catalog_list(scoped,session,fresh_evidence(mine_evidence))
                                         second_row, = [row for row in advanced.result["assignments"] if row["loan_id"]==claimed["loan_id"]]
                                         self.assertEqual(second_row["cycle_revision"],2)
                                         self.assertEqual([row for row in advanced.result["assignments"]
                                                           if row["loan_id"]==loan["loan_id"]],[old_row])
-                                        second_return = action("loans.return",second_row,complete=False)
+                                        second_return = fresh_evidence(action("loans.return",second_row,complete=False))
+                                        scoped = action_pair()
                                         return_plan,_ = reserve_scoped_successor(session,second_return,readers=scoped)
                                         self.assertIs(acknowledged_browser(second_return)["closed"],True)
                                         self.assertIs(acknowledged_browser(second_return)["closed"],True)
                                         scoped = action_pair()
-                                        self.assertEqual(apply_verified_catalog_action(tuple(reversed(scoped)),session,retain,
+                                        self.assertEqual(apply_verified_catalog_action(tuple(reversed(scoped)),session,fresh_evidence(retain),
                                             reauthorize=reauthorize),keep)
                                         wrong_card_revision = dict(old_row,card_revision=old_row["card_revision"]+1)
                                         with self.assertRaises(AccessDenied):
                                             apply_verified_catalog_action(scoped,session,
-                                                action("loans.return",wrong_card_revision,complete=False),reauthorize=reauthorize)
-                                        final_live = read_fictional_catalog_list(scoped,session,mine_evidence)
+                                                fresh_evidence(action("loans.return",wrong_card_revision,complete=False)),reauthorize=reauthorize)
+                                        final_live = read_fictional_catalog_list(scoped,session,fresh_evidence(mine_evidence))
                                         final_live.final_check()
                                         self.assertEqual(final_live.result["assignments"],[old_row])
                                         self.assertEqual(store.active_loan(card),before_first)

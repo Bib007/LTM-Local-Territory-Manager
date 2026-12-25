@@ -39,7 +39,7 @@ assert.match(provisioned,/data-portal-connection-test/);
 assert.match(provisioned,/role="status" data-portal-connection-result/);
 
 vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection('),
-    app.indexOf("document.addEventListener('click',event=>{\n const button=event.target.closest?.('[data-portal-connection-test]');")), scope);
+    app.indexOf('function useProvisionedPortalOrigin(')), scope);
 (async () => {
     let calls = 0, release;
     scope.I18n = {text: value => value, errorContent: (node,error) => {node.textContent=error.message;}};
@@ -142,6 +142,11 @@ assert.match(admin, /Forbind Desktop og Portal/);
 assert.match(admin, /Invitationer og adgang/);
 assert.match(admin, /portalAddressForm/);
 assert.match(admin, /data-portal-connection-test/);
+assert.doesNotMatch(admin,/data-use-provisioned-portal-origin/);
+scope.state.settings.portal_setup.provisioned_origin='https://betaportal.localterritorymanager.com';
+assert.match(scope.portalAdminPage(),/data-use-provisioned-portal-origin/);
+scope.state.settings.portal_setup.origin=scope.state.settings.portal_setup.provisioned_origin;
+assert.doesNotMatch(scope.portalAdminPage(),/data-use-provisioned-portal-origin/);
 assert.equal((admin.match(/portalPublisherPreviewForm/g)||[]).length,1);
 assert.match(admin, /portalDisableForm/);
 assert.doesNotMatch(admin, /portalCardPlanForm|portalCardIssueForm|fiktiv/);
@@ -165,6 +170,31 @@ allowAdmin=false;
 assert.equal(scope.portalAdminPage(),'');
 
 const test=require('node:test');
+test('the paired address shortcut submits the existing local form only when authorized and active',()=>{
+ const begin=app.indexOf('function useProvisionedPortalOrigin(');
+ const end=app.indexOf("document.addEventListener('click',event=>{",begin);
+ let submits=0, sync=0, allowed=true;
+ const address={value:'old address'};
+ const form={dataset:{},querySelector:()=>address,requestSubmit(){submits++;}};
+ const button={closest:()=>form};
+ const setup={state:'setup',provisioned_origin:'https://betaportal.localterritorymanager.com'};
+ const context={page:'Portal',state:{settings:{portal_setup:setup}},
+  ProfilesUI:{pageAllowed:()=>allowed},syncPortalConnectionAddress(input){assert.equal(input,address);sync++;}};
+ vm.runInNewContext(app.slice(begin,end),context);
+ context.useProvisionedPortalOrigin(button);
+ assert.equal(address.value,setup.provisioned_origin);
+ assert.equal(submits,1);
+ assert.equal(sync,1);
+ setup.state='disabled';
+ context.useProvisionedPortalOrigin(button);
+ setup.state='setup';
+ allowed=false;
+ context.useProvisionedPortalOrigin(button);
+ allowed=true;
+ form.dataset.saving='yes';
+ context.useProvisionedPortalOrigin(button);
+ assert.equal(submits,1);
+});
 test('new mail key is confirmed once, submitted only on a secure page and cleared',async()=>{
  const begin=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest?.('[data-portal-mail-setting]');");
  const finish=app.indexOf('const PORTAL_ORIGIN_NAMES',begin);

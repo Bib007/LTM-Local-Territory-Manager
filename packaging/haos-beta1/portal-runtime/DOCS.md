@@ -12,14 +12,16 @@ LTM Portal er den mobile del af Local Territory Manager. Brug den sammen med **D
 
 1. Behold de eksisterende Beta-apps. Opdatér **Distrikt Beta** og **LTM Portal Beta** på de aftalte betakanaler. Lad **Distrikt** (Stable) og normal Portal være urørt.
 2. Klargør den separate **Beta 10-backup** før en Desktop-opgradering. Hvis Desktop stopper med en fejl om manglende backup, så stop og afinstallér ikke.
-3. Aktivér parring og login, når begge beta-apps er klargjort til samme test. Login er slået fra som udgangspunkt. I den parrede testinstallation bruges [Betaportal](https://betaportal.localterritorymanager.com). Brug den eksisterende parrede adgangsnøgle efter en opdatering, hvis den allerede er oprettet.
+3. Når installatøren har klargjort den sikre forbindelse mellem appsene, skal du åbne **Distrikt Beta → Open Web UI** og aktivere LTM Portal under Indstillinger. Vælg **Portal → Forbind Desktop og Portal → Brug den parrede Portaladresse**, og test forbindelsen. Under **Hvor Portal kan åbnes** kan en administrator vælge mellem de adgangsveje, installationen er klargjort til. Brug din eksisterende adgangsnøgle efter opdatering.
+
+Førstegangsparring og godkendelse af en ny offentlig forbindelse er installationsopgaver. De almindelige Portal-indstillinger ændres i Desktop; kopiér ikke installationsnøgler eller tunneloplysninger til browseren.
 
 **Denne beta er kun til opdigtede personer, adresser og kort.** Brug ikke rigtige distrikts- eller IB-oplysninger. Portal erstatter ikke Stable eller den normale Portal.
 
-### Invitationer på mail i Beta 4
+### Invitationer på mail
 
-1. Under Home Assistant → Distrikt Beta → Konfiguration indstiller operatøren `beta_invitation_mail` til sand, angiver den godkendte testmailadresse i `beta_invitation_mailboxes` og gemmer nøglen under `beta_invitation_brevo_key`. Genstart Distrikt Beta. Som standard er funktionen slået fra. Brug en godkendt afsenderopsætning for `noreply@auth.localterritorymanager.com` uden kliksporing eller omskrivning af links.
-2. Åbn Desktop → Indstillinger → LTM Portal → Invitationer. Vælg en ny opdigtet forkynder i en testgruppe (begge navne starter med `TEST-`), kontrollér valget, vælg den godkendte testmailadresse og tryk **Send invitation på mail**.
-3. Aktivér Portal-adgangen og giv engangskoden separat. Modtageren trykker **Åbn LTM Portal** i mailen, indtaster koden og opretter sin adgangsnøgle. Mailen indeholder ikke koden. **Mailtjenesten har modtaget** betyder ikke **leveret til indbakken**. Send ikke automatisk igen ved ukendt resultat. Beta 4 sender stadig den første mail til en ny, opdigtet konto. Genudstedelse til en eksisterende konto kræver et separat, godkendt forløb.
+1. Åbn **Distrikt Beta → Open Web UI → Portal → Invitationsmail**. Vælg **Vis mailstatus**. Mailopsætningen kan flyttes fra en eksisterende installation uden at indtaste den gamle nøgle. Hvis installationen ikke har en mailnøgle, skal en administrator åbne Desktop via den beskyttede lokale adgang på `127.0.0.1` for at gemme en ny Brevo-nøgle. Nøglen vises ikke igen, og gemning sender ingen mail. Brug en godkendt afsenderopsætning uden kliksporing eller omskrevne links.
+2. Under **Invitationer og adgang** vælges den godkendte modtager. Læs den viste mailadresse igennem, før du godkender afsendelsen. Brug kun adresser, du har lov til at teste med.
+3. Modtageren åbner Portal fra knappen i mailen og bruger engangskoden fra mailen til at oprette en adgangsnøgle. **Mailtjenesten har modtaget** betyder ikke **leveret til indbakken**. Forsøg ikke automatisk igen ved et ukendt resultat.
 
-Brug kun adresser, som operatøren har fået lov at teste med. Den godkendte mailudbyder behandler testmailens adresse og startlink, men får ikke engangskoden, forkyndernavnet, gruppen eller distriktsdata. Dette er ikke C63's separate engangskodepilot.
+Portal og Desktop beholder deres eksisterende adgangskontrol. Der sendes aldrig distriktskort eller IB-oplysninger med invitationen.

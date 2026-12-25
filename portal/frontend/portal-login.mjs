@@ -74,7 +74,7 @@ const mapCopies = {
     zoomHint:'Du ser kun en del af kortet. Nulstil visningen for at se hele distriktet.',
     lock:'Lås kort',unlock:'Lås kort op',locked:'Kortet er låst. Stryg for at rulle på siden.',
     instructions:'Træk for at flytte kortet. Zoom med to fingre eller brug knapperne. Lås kortet for at rulle på siden.',
-    tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
+    cover:'Distriktskort',beta:'Portal Beta',documents:'Distriktsformular · S-12',tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
     front:'Show S-12 front',hideFront:'Hide S-12 front',frontTitle:'S-12 front',
@@ -87,7 +87,7 @@ const mapCopies = {
     zoomHint:'Only part of the map may be visible. Reset the view to see the whole territory.',
     lock:'Lock map',unlock:'Unlock map',locked:'Map locked. Swipe to scroll the page.',
     instructions:'Drag to pan. Pinch or use the controls to zoom. Lock the map to scroll the page.',
-    tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
+    cover:'Territory card',beta:'Portal Beta',documents:'Territory record · S-12',tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
 };
 const actionCopies = {
   da:{return:'Aflever kort',retain:'Meld gennemgået og behold kort',complete:'Markér som gennemgået',
@@ -314,6 +314,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     </section>` : ''}
     ${showMap ? `<section class="territory-map" aria-labelledby="territory-map-title" hidden>
       <button type="button" data-map-close data-map-copy="close"></button>
+      ${autoLoadAvailable ? '<div class="territory-detail-cover"><div class="territory-detail-mast"><span data-map-copy="cover"></span><span data-map-copy="beta"></span></div>' : ''}
       <div class="territory-detail-heading">
         ${autoLoadAvailable ? '<span class="territory-detail-number" aria-hidden="true"></span>' : ''}
         <div><h2 id="territory-map-title" tabindex="-1"></h2>${autoLoadAvailable ? '<p class="territory-detail-area"></p>' : ''}</div>
@@ -326,12 +327,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         <svg data-map-viewport viewBox="0 0 360 260" role="img" tabindex="0" aria-describedby="territory-map-help">
           <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
         </svg>
+        ${autoLoadAvailable ? '<div class="territory-map-openers">' : ''}
         <button type="button" data-map-size></button>
+        ${autoLoadAvailable ? '<button type="button" data-map-google data-map-copy="maps"></button></div>' : ''}
         <p data-map-rotate data-map-copy="rotateHint"></p>
         <p data-map-zoom data-map-copy="zoomHint" role="status" hidden></p>
         <p id="territory-map-help" data-map-copy="instructions"></p>
         <div class="territory-map-tools" role="group">
-          <button type="button" data-map-google data-map-copy="maps"></button>
+          ${autoLoadAvailable ? '' : '<button type="button" data-map-google data-map-copy="maps"></button>'}
           <button type="button" data-map-lock></button>
           <button type="button" data-map-command="plus" data-map-copy="plus"></button>
           <button type="button" data-map-command="minus" data-map-copy="minus"></button>
@@ -339,11 +342,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           <button type="button" data-map-command="reset" data-map-copy="reset"></button>
         </div>
       </div>
-      ${renderS12 ? `<button type="button" data-front hidden aria-controls="portal-s12-front"></button>
+      ${autoLoadAvailable ? '</div>' : ''}
+      ${renderS12 ? `${autoLoadAvailable ? '<section class="territory-document-section" data-map-documents aria-labelledby="portal-documents-title" hidden><h3 id="portal-documents-title" data-map-copy="documents"></h3><div class="territory-document-controls">' : ''}
+        <button type="button" data-front hidden aria-controls="portal-s12-front"></button>
         ${readS12Back ? '<button type="button" data-back hidden aria-controls="portal-s12-back"></button>' : ''}
+        ${autoLoadAvailable ? '</div>' : ''}
         <p data-s12-status role="status"></p>
         <div id="portal-s12-front" data-front-view></div>
-        ${readS12Back ? '<div id="portal-s12-back" data-back-view></div>' : ''}` : ''}
+        ${readS12Back ? '<div id="portal-s12-back" data-back-view></div>' : ''}
+        ${autoLoadAvailable ? '</section>' : ''}` : ''}
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
       ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
@@ -674,6 +681,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelector('[data-map-copy="instructions"]').textContent=mapLocked?t.locked:t.instructions;
     map.querySelectorAll('[data-map-command]').forEach(button=>{button.disabled=mapLocked;});
     if(frontButton) {
+      const documents=map.querySelector('[data-map-documents]');
+      if(documents) documents.hidden=mapState!=='ready';
       frontButton.hidden=mapState!=='ready';
       frontButton.disabled=!!mapRead;
       frontButton.textContent=frontState==='visible'?t.hideFront:t.front;

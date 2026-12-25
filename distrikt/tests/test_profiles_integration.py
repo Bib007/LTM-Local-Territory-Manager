@@ -482,7 +482,13 @@ class ProfilesIntegrationTests(unittest.TestCase):
         reader,_,_ = self.reader(['cards.view','settings.manage','publishers.view'])
         rejected(reader)
         rejected(self.admin,'wrong-csrf')
-        self.assertTrue(self.state(self.admin)['settings']['portal_setup']['can_manage_origin'])
+        setup = self.state(self.admin)['settings']['portal_setup']
+        self.assertTrue(setup['can_manage_origin'])
+        self.assertNotIn('provisioned_origin', setup)
+        self.server.haos_pairing_state = 'paired'
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup']['provisioned_origin'],
+                         'https://betaportal.localterritorymanager.com')
+        self.assertNotIn('portal_setup', self.state(reader)['settings'])
         self.assertEqual(self.value(uri,status,self.admin),response)
         self.assertEqual(calls,[status])
         self.change(self.admin,self.state(self.admin),'portal.setup.disable',{})

@@ -1534,7 +1534,8 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
   `<h3 id="settings-portal-title">${ui('LTM Portal')}</h3>`;
  const connectionControls=`<form id="portalAddressForm"><div class="settingsField"><label for="portalBrowserOrigin">${ui('Portaladresse')}</label>
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
- <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
+ <button type="submit">${ui('Gem Portaladresse')}</button>
+ ${onPortal&&setup.provisioned_origin&&setup.provisioned_origin!==setup.origin?`<button type="button" data-use-provisioned-portal-origin>${ui('Brug den parrede Portaladresse')}</button>`:''}</div></form>
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${!onPortal&&setup.can_preview_publisher===true?portalPublisherPreview(setup):''}${onPortal?'':issue()}`;
  return `<section class="${onPortal?'panel portalAdminConnection':'settingsSection'}" id="settings-portal" aria-labelledby="settings-portal-title">
@@ -1591,7 +1592,22 @@ async function testPortalConnection(button){
   if(stillCurrent())button.disabled=false;
  }
 }
+function useProvisionedPortalOrigin(button){
+ if(page!=='Portal'||!ProfilesUI.pageAllowed('Portal'))return;
+ const setup=state.settings?.portal_setup;
+ if(setup?.state!=='setup'||!setup.provisioned_origin||button.disabled)return;
+ const form=button.closest('#portalAddressForm');
+ const address=form?.querySelector('#portalBrowserOrigin');
+ if(!address||form.dataset.saving==='yes')return;
+ // Save via the existing reviewed mutation and form, never via an external
+ // request or by replacing the authority recorded during installation.
+ address.value=setup.provisioned_origin;
+ syncPortalConnectionAddress(address);
+ form.requestSubmit();
+}
 document.addEventListener('click',event=>{
+ const pairedAddress=event.target.closest?.('[data-use-provisioned-portal-origin]');
+ if(pairedAddress){event.preventDefault();useProvisionedPortalOrigin(pairedAddress);return;}
  const button=event.target.closest?.('[data-portal-connection-test]');
  if(button){event.preventDefault();void testPortalConnection(button);}
 });

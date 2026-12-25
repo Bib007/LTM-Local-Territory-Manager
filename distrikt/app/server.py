@@ -182,6 +182,9 @@ class Server(ThreadingHTTPServer):
                         from haos_publisher_selection import RIGHTS, _reviewed_fictional_workspace
                         if RIGHTS <= user['permissions'] and _reviewed_fictional_workspace(self.store):
                             setup['can_manage_origin'] = True
+                            if self.haos_pairing_state == 'paired':
+                                from portal.haos_deployment import BETA_ORIGIN
+                                setup['provisioned_origin'] = BETA_ORIGIN
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup

@@ -86,6 +86,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                                   accountId:'00000000-0000-4000-8000-000000000001',
                                   showMine:true, showAvailable:true, showMap:true, autoLoadAvailable:auto,
                                   showActions:auto, returnOnly:false, reviewOnReturn:auto,
+                                  renderS12:auto ? async()=>document.createElement('canvas') : null,
                                   createReadyClient:async () => ({discard(){}, async send(op,body) {
                                     requests.push(op);
                                     if (op==='auth.options') return {kind:'authentication',
@@ -109,9 +110,13 @@ class AvailableInitialViewTests(unittest.TestCase):
                                         card_id:body.card_id,generation:body.generation,
                                         loan_revision:1,cycle_revision:1};
                                     }
-                                    if (op==='cards.detail') return new Promise(resolve => {
-                                      window.finishMap = () => resolve({status:'rejected'});
-                                    });
+                                    if (op==='cards.detail') {
+                                      if (window.showMapContent) return {...body,number:'T81',
+                                        boundary_simplified:[[[9,55],[9.1,55],[9.1,55.1],[9,55]]]};
+                                      return new Promise(resolve => {
+                                        window.finishMap = () => resolve({status:'rejected'});
+                                      });
+                                    }
                                     if (op==='loans.retain') {
                                       window.retainChoice = body;
                                       return new Promise(resolve => {
@@ -195,6 +200,25 @@ class AvailableInitialViewTests(unittest.TestCase):
                             page.wait_for_function("document.querySelector('[data-map-index]').getAttribute('aria-disabled') === 'false'")
                             self.assertTrue(card_map.evaluate("el=>el===document.activeElement"))
                             if auto:
+                                page.evaluate("window.showMapContent=true")
+                                card_map.click()
+                                cover = page.locator(".territory-detail-cover")
+                                sheet = page.locator("[data-map-documents]")
+                                sheet.wait_for()
+                                self.assertTrue(cover.locator("[data-map-viewport]").is_visible())
+                                self.assertTrue(cover.locator(".territory-map-openers [data-map-google]").is_visible())
+                                self.assertTrue(sheet.get_by_role("heading",name="Distriktsformular · S-12").is_visible())
+                                self.assertNotIn("cards.s12",page.evaluate("requests"))
+                                for width in (320,1024):
+                                    page.set_viewport_size({"width":width,"height":780})
+                                    self.assertEqual(page.evaluate("document.documentElement.scrollWidth"),width)
+                                page.get_by_role("button",name="Stor visning",exact=True).click()
+                                dialog = page.locator("dialog[data-map-dialog][open]")
+                                self.assertTrue(dialog.locator("[data-map-viewport]").is_visible())
+                                page.get_by_role("button",name="Luk stor visning",exact=True).click()
+                                self.assertTrue(cover.locator("[data-map-viewport]").is_visible())
+                                page.get_by_role("button",name="Tilbage til Mine distrikter",exact=True).click()
+                                self.assertFalse(sheet.is_visible())
                                 page.get_by_role("button", name="Meld gennemgået og behold kort · Distrikt T81").click()
                                 retain_prompt = page.get_by_role("button", name="Bekræft gennemgang")
                                 retain_prompt.click()
