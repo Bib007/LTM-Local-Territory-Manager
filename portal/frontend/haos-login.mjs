@@ -74,7 +74,7 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
       mountCongregation, mountIbList, readS12Back, editIb:editableIb,
       mountIbCases:caseSummary?.mountIbCaseSummary ?? null,
-      showMap:protectedCards,showClaim:cardActions,showActions:cardActions,returnOnly:cardActions,reviewOnReturn:reviewedActions,
+      showMap:protectedCards,mapBrowserBack:reviewedCards,showClaim:cardActions,showActions:cardActions,returnOnly:cardActions,reviewOnReturn:reviewedActions,
       renderS12:reviewedCards ? renderS12Front : null,createReadyClient: async () => {
       const client = await makeClient();
       await client.bootstrap();

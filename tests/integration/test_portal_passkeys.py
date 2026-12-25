@@ -619,7 +619,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,
+                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,mapBrowserBack:true,
                             renderS12:async asset=>{
                               const canvas=await renderS12Front(asset);
                               if(window.holdE67Front){
@@ -697,8 +697,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                         # E28 reads C17 details only when the owner opens this card.
                         self.assertNotIn("cards.detail",page.evaluate("()=>mineOps"))
                         map_button=page.get_by_role("button",name="View map · Territory "+number)
-                        # Simulate a long list on a short screen. This mount
-                        # does not opt into browser-history integration.
+                        # Simulate a long list on a short screen with normal HAOS navigation.
                         map_button.evaluate("""button=>{
                           document.querySelector('.territory-map').style.marginTop='1000px';
                           button.addEventListener('click',()=>{window.mapListScroll=scrollY},
@@ -816,11 +815,23 @@ class PasskeyWireBrowser(unittest.TestCase):
                             self.assertTrue(page.evaluate("()=>document.documentElement.scrollWidth===innerWidth"))
                             self.assertGreater(viewport.bounding_box()["height"],185)
                         page.set_viewport_size({"width":320,"height":700})
-                        page.get_by_role("button",name="Back to My territories").click()
+                        self.assertEqual(page.evaluate("()=>Object.keys(history.state)"),["ltmFictionalMap"])
+                        self.assertRegex(page.evaluate("()=>history.state.ltmFictionalMap"), r"^[a-f0-9-]{36}$")
+                        current_url=page.url
+                        page.evaluate("()=>history.back()")
+                        map_heading.wait_for(state="hidden")
+                        self.assertEqual(page.url,current_url)
                         self.assertEqual(outline.get_attribute("d"),"")
                         self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.detail').length"),1)
                         self.assertTrue(map_button.evaluate("e=>document.activeElement===e"))
                         self.assertAlmostEqual(page.evaluate("()=>scrollY"),page.evaluate("()=>mapListScroll"),delta=1)
+                        page.evaluate("""()=>{window.e67Forwarded=false;
+                            addEventListener('popstate',()=>{window.e67Forwarded=true},{once:true});
+                            history.forward();}""")
+                        page.wait_for_function("()=>window.e67Forwarded && history.state===null")
+                        self.assertFalse(map_heading.is_visible())
+                        self.assertEqual(outline.get_attribute("d"),"")
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.detail').length"),1)
                         page.evaluate("()=>document.querySelector('.territory-map').style.removeProperty('margin-top')")
                         for protected in (ADDRESS,STREET,CANARY,own["loan_id"],own["card_id"]):
                             self.assertNotIn(protected,page.content())

@@ -314,7 +314,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
   let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null;
   const pointers=new Map();
-  // Only the dedicated fictional trial opts in. History stores an opaque
+  // The reviewed HAOS view and the fictional trial opt in. History stores an opaque
   // view marker, never a card identifier, geometry, address or credential.
   const mapHistoryKey=map&&mapBrowserBack&&typeof globalThis.crypto?.randomUUID==='function'
     ? globalThis.crypto.randomUUID() : null;
