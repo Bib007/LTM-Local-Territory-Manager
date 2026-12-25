@@ -113,8 +113,12 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
     def deny(page):
         page.get_by_text("Access could not be verified.", exact=False).wait_for()
 
+    def phase(name):
+        print("F32 checkpoint: " + name + ".", flush=True)
+        return name
+
     desktop.route("**/*", desktop_relay)
-    steps = "desktop-auth"
+    steps = phase("desktop-auth")
     try:
         desktop.goto(ORIGIN, wait_until="domcontentloaded")
         desktop.locator("#loginName").fill("TEST HAOS Admin")
@@ -127,18 +131,20 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         welcome = desktop.locator("[data-profile=welcome-done]")
         if welcome.count() and welcome.is_visible():
             welcome.click()
+        steps = phase("desktop-open-portal-admin")
         desktop.locator("#nav").get_by_role("button", name="Portal", exact=True).click()
-        steps = "desktop-mock-mail-configure"
+        desktop.locator("#portalPublisher").wait_for()
+        steps = phase("desktop-mock-mail-configure")
         desktop.locator("#portalBrevoKey").fill(KEY)
         desktop.once("dialog", lambda dialog: dialog.accept())
         with reply_for("/api/portal/invite-mail-settings") as configured:
             desktop.locator('[data-portal-mail-setting="configure"]').click()
         if configured.value.status != 200 or configured.value.json().get("mode") != "reviewed":
             raise ValueError("F32 reviewed fictional mail configuration failed")
-        steps = "desktop-original-mail"
+        steps = phase("desktop-original-mail")
         before = paper_snapshot()
         original = invite(ORIGINAL)
-        steps = "portal-original-key"
+        steps = phase("portal-original-key")
         old, old_ids = portal_page(old_context)
         open_entry(old, original)
         enter_code(old, original["code"])
@@ -149,13 +155,13 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         # End the original session before proving that its stored key cannot sign in again.
         old.get_by_role("button", name="Sign out of the test", exact=True).click()
         old.locator("#portal-login[data-auth-state=idle]").wait_for()
-        steps = "desktop-reviewed-reset"
+        steps = phase("desktop-reviewed-reset")
         replacement = invite(REPLACEMENT, reset=True)
         def account(handoff):
             return parse_qs(urlsplit(handoff["link"]).fragment, strict_parsing=True)["account"]
         if account(original) != account(replacement) or replacement["code"] == original["code"]:
             raise ValueError("F32 reset did not keep identity with a fresh code")
-        steps = "portal-old-key-and-code-denied"
+        steps = phase("portal-old-key-and-code-denied")
         open_entry(old, original)
         old.get_by_role("button", name="Sign in with a passkey", exact=True).click()
         deny(old)
@@ -163,7 +169,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         deny(old)
         if old_ids() != original_key:
             raise ValueError("F32 old-key denial did not use the old browser credential")
-        steps = "portal-replacement-new-key"
+        steps = phase("portal-replacement-new-key")
         fresh, fresh_ids = portal_page(new_context)
         open_entry(fresh, replacement)
         enter_code(fresh, replacement["code"])
@@ -171,10 +177,12 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         new_keys = fresh_ids()
         if len(new_keys) != 1 or not new_keys.isdisjoint(original_key):
             raise ValueError("F32 replacement did not register a distinct fictional key")
-        steps = "desktop-paper-and-publisher-preserved"
+        steps = phase("desktop-paper-and-publisher-preserved")
         if paper_snapshot() != before:
             raise ValueError("F32 reset changed Desktop publisher or paper records")
-    except Exception as error:
-        raise RuntimeError(f"Installed F32 rehearsal stopped at {steps}: {type(error).__name__}.") from None
+    except Exception:
+        # Do not let Playwright output URLs, selector values, or request data.
+        print("F32 failed at: " + steps + ".", flush=True)
+        raise RuntimeError("Installed F32 rehearsal stopped.") from None
     finally:
         desktop.close()

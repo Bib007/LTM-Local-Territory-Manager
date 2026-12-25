@@ -609,12 +609,14 @@ if packet["action"] in ("prepare","prepare-shared","prepare-reset"):
         "polygon":[[9.75,55.55],[9.755,55.55],[9.755,55.555],[9.75,55.555],[9.75,55.55]]})
     stage("boundary-saved")
     if packet["action"] == "prepare-reset":
+        stage("f32-paper-seed")
         today=call("/api/state")["today"]
         for i in range(2):
             physical=change("card.save",{"number":"TEST-F32-PAPER-"+str(i),"name":"Test paper F32"})["id"]
             row=change("loan.issue",{"card_id":physical,"publisher_id":publisher,"date":today,"initial":True})
             if i == 0:
                 change("loan.finish",{"id":row["id"],"date":today,"complete":True})
+        stage("f32-paper-seed-confirmed")
     else:
         invite(staff)
     print(json.dumps({"card":card,"publisher":publisher,"staff":staff},separators=(",",":")))
@@ -889,6 +891,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                   bootstrap="ci-fictional-beta10-only",
                   number=number)
     transport.checkpoint = "normal-desktop-operator-setup"
+    if reset_context is not None:
+        print("F32 checkpoint: desktop-fixture-setup.",flush=True)
     result = transport.command(DESK, "python3", "-c", _DESKTOP_OPERATOR, "8788",
                                data=json.dumps(packet).encode(),timeout=90,check=False)
     if result.returncode:
@@ -898,7 +902,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         phases = ("prepare-entered","bootstrap-login","profiles-active","origin-read-initial",
                   "origin-write-off","origin-read-off","origin-write-local","origin-read-local",
                   "origin-control-verified","publishers-saved",
-                  "card-saved","boundary-saved","preview-start","preview-verified",
+                  "card-saved","boundary-saved","f32-paper-seed","f32-paper-seed-confirmed","preview-start","preview-verified",
                   "invite-acknowledged","access-enabled")
         reached = [phase for phase in phases if any(
             b"LTM-NORMAL-STAGE "+phase.encode("ascii") in channel for channel in channels)]
@@ -952,6 +956,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     if type(chosen) is not dict or set(chosen) != {"card", "publisher","staff"}:
         raise ValueError("The normal Desktop operator did not select the fictional roster and card")
     # The origin cycle intentionally replaced its private socket and CA.
+    if reset_context is not None:
+        print("F32 checkpoint: portal-private-origin.",flush=True)
     response = transport.browser_bridge()
 
     def operator(action,publisher,**fields):
