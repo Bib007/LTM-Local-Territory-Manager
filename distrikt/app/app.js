@@ -773,7 +773,25 @@ function portalCardPlan(setup){
  ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
  <button type="submit">${ui('Klargør i Desktop')}</button></form>`:''}
  <p class="hint" role="status" data-portal-plan-status></p>
+ ${portalSharedGroupForm(setup,all.filter(card=>planned.has(card.id)))}
  </section>`;
+}
+function portalSharedGroupForm(setup,cards){
+ if(setup.can_issue_beta_card!==true||!cards.length)return '';
+ const people=(state.publishers||[]).filter(person=>person.group);
+ if(people.length<2)return '';
+ const select=(name,label)=>`<label>${ui(label)} <select name="${name}" required><option value="">${ui('Vælg en person')}</option>
+   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.group)} · ${esc(person.name)}</option>`).join('')}</select></label>`;
+ return `<form id="portalSharedGroupForm" class="settingsField">
+  <h3>${ui('Gør et kort ledigt for en gruppe i Portal')}</h3>
+  <p class="hint">${ui('Vælg to godkendte brugere fra samme gruppe. Når du bekræfter, skal papirkortet tages ud af omløb.')}</p>
+  <label>${ui('Klargjort distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
+   ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
+  ${select('publisher_id','Første godkendte bruger')}
+  ${select('second_publisher_id','Anden godkendte bruger')}
+  <button type="submit">${ui('Kontrollér gruppe og kort')}</button>
+  <p class="hint" role="status" data-portal-card-result></p>
+ </form>`;
 }
 async function savePortalCardPlan(button, card_id, planned){
  const panel=button.closest('[data-portal-card-plan]'), output=panel?.querySelector('[data-portal-plan-status]');
@@ -811,19 +829,26 @@ function portalCardIssue(setup,people){
 }
 document.addEventListener('submit',async event=>{
  const form=event.target;
- if(form.id!=='portalCardIssueForm')return;
+ const shared=form.id==='portalSharedGroupForm';
+ if(!shared&&form.id!=='portalCardIssueForm')return;
  event.preventDefault();
  const output=form.querySelector('[data-portal-card-result]'),button=form.querySelector('button');
  if(button.disabled||!form.reportValidity())return;
  button.disabled=true;
  try{
   const card=form.elements.card_id.value, person=form.elements.publisher_id.value;
-  const preview=await(await api('/api/portal/card-preview',{card_id:card,publisher_id:person})).json();
-  if(!form.isConnected||form.elements.card_id.value!==card||form.elements.publisher_id.value!==person)return;
-  if(!window.confirm(preview.card+' · '+preview.publisher+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
+  const second=shared?form.elements.second_publisher_id.value:null;
+  if(shared&&second===person){output.textContent=I18n.text('Vælg to forskellige brugere fra samme gruppe.');return;}
+  const preview=await(await api('/api/portal/card-preview',{card_id:card,publisher_id:person,
+     ...(shared?{second_publisher_id:second}:{})})).json();
+  if(!form.isConnected||form.elements.card_id.value!==card||form.elements.publisher_id.value!==person||
+     (shared&&form.elements.second_publisher_id.value!==second))return;
+  const destination=shared?preview.group:preview.publisher;
+  if(typeof destination!=='string'||!destination)return;
+  if(!window.confirm(preview.card+' · '+destination+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
   const result=await(await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
   if(!form.isConnected)return;
-  output.textContent=I18n.text(({received:'Portal har kvitteret for kortet.',
+  output.textContent=I18n.text(({received:shared?'Portal har bekræftet kortet for gruppen.':'Portal har kvitteret for kortet.',
    receipt_unknown:'Kvitteringen mangler. Kortet er fortsat spærret for papirudlån.',
    not_sent:'Kortet blev ikke sendt.'})[result.status]||'Portal kunne ikke bekræfte kortet.');
   if(result.status!=='not_sent'){form.elements.card_id.disabled=true;return;}

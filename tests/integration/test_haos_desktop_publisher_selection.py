@@ -71,6 +71,59 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         self.assertEqual(_save_portal_card_plan(store,accounts,deployment,token,dict(data,planned=False)),{"status":"removed"})
         self.assertEqual(_planned_portal_cards(store.require("settings","config")),[])
 
+    def test_shared_card_requires_two_approved_people_in_same_group_and_a_prepared_card(self):
+        from types import SimpleNamespace
+        from time import monotonic
+        from haos_normal_desktop_issue import bind_fictional_card_issue
+        from profile_accounts import ProfileAccounts
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        deployment = root/"ltm-deployment"
+        deployment.mkdir(mode=0o700)
+        settings = HAOSDeployment(str(uuid4()),"desktop",BETA_ORIGIN,"https://version.example.test")
+        settings.write_new(deployment)
+        for file in ("beta-card-data-version.json","card-startup-receipt.key"):
+            (deployment/file).touch(mode=0o600)
+        journal = DesktopPublisherApprovals(deployment)
+        journal.initialize()
+        store = Store(root/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(store.close)
+        accounts = ProfileAccounts(store.root)
+        accounts.bootstrap("Example","Fictional-admin-12345")
+        token = accounts.login("Example","Fictional-admin-12345","test")
+        card = store.mutate("card.save", {"number":"700","name":"Fictional territory"})["id"]
+        people = [store.mutate("publisher.save",{"name":f"Fictional person {n}","group":group})["id"]
+                  for n,group in enumerate(("Nord","Nord","Syd"))]
+        with store.transaction():
+            store.put("cards",dict(store.require("cards",card),geo_polygon=[[9.75,55.55],[9.752,55.55],[9.752,55.553]]))
+            prefs = store.require("settings","config")
+            store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+        pointer = VersionPointer("portal",1,"a"*64)
+        gate = HAOSVersionGate(settings,BetaDataVersion("https://version.example.test","desktop","v"*43))
+        approvals = [select_publisher(store,accounts,token,settings,{"publisher_id":person}) for person in people]
+        with patch.object(BetaDataVersion,"__call__",return_value=True):
+            for expected in approvals:
+                journal.approve_guarded(store,accounts,token,expected=expected,gate=gate,
+                                        read_portal=lambda:pointer,deadline=monotonic()+3)
+        server = SimpleNamespace(store=store,accounts=accounts,portal_probe_lock=threading.Lock())
+        bind_fictional_card_issue(server,deployment)
+        data = {"card_id":card,"publisher_id":people[0],"second_publisher_id":people[1]}
+        with self.assertRaises(ValueError):
+            server.haos_card_offer_preview(token,data)
+        server.haos_card_plan_save(token,{"card_id":card,"planned":True})
+        with self.assertRaises(ValueError):
+            server.haos_card_offer_preview(token,dict(data,second_publisher_id=people[0]))
+        with self.assertRaises(ValueError):
+            server.haos_card_offer_preview(token,dict(data,second_publisher_id=people[2]))
+        preview = server.haos_card_offer_preview(token,data)
+        self.assertEqual(preview["group"],"Nord")
+        self.assertNotIn("publisher",preview)
+        from desktop_outbox import OutboxQuarantined
+        with self.assertRaises(OutboxQuarantined):
+            server.haos_card_offer_issue(token,{"confirmation":preview["confirmation"],"paper_removed":False})
+        self.assertFalse((deployment/"paper-handoff.json").exists())
+        self.assertIsNone(store.active_loan(card))
+
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():
             server.shutdown()

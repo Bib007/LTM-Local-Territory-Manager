@@ -173,6 +173,47 @@ def issue_one_fictional_card(store, accounts, journal, token, *, publisher_id, e
     return _run_pending_exchange(issue,deadline=deadline)
 
 
+def issue_one_fictional_group_card(store, accounts, journal, token, *, publisher_id, second_id, expected,
+                                   paper_removed, gate, portal_pointer, deadline):
+    """Offer one prepared card to two individually approved group members."""
+    from distrikt.app.haos_card_account_sender import send_committed_first_card_account
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from distrikt.app.haos_shared_group_sender import check_empty_shared_group_pair, send_committed_shared_group
+    from distrikt.app.haos_shared_member_sender import send_committed_shared_member
+    from haos_card_authorization import stage_normal_first_card_account
+
+    require(type(expected) is CardOfferCandidate and paper_removed is True and publisher_id != second_id
+            and type(second_id) is str and monotonic() < deadline)
+    args = dict(gate=gate,portal_pointer=portal_pointer)
+    for local_id in (publisher_id,second_id):
+        with journal.checked_live_card_target(store,accounts,token,publisher_id=local_id,
+                 deadline=deadline,**args) as (access,verify):
+            require(access.group_id == expected.group_id and access.enabled is True
+                    and store.revision == expected.workspace_revision
+                    and expected.card_id in _planned_portal_cards(store.require("settings","config")))
+            if local_id == publisher_id:
+                require((access.account_id,access.publisher_id) == (expected.account_id,expected.publisher_id))
+            verify()
+
+    def first(link, **wire):
+        return send_committed_first_card_account(link,**wire,_prepare=lambda checked:stage_normal_first_card_account(
+            checked,store,accounts,journal,token,publisher_id=publisher_id,deadline=wire["deadline"],**args))
+
+    def issue(link, **wire):
+        return send_committed_shared_group(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
+            checked,store,accounts,journal,token,publisher_id=publisher_id,expected=expected,paper_removed=True,
+            shared_group=expected.group_id,deadline=wire["deadline"],**args))
+
+    def second(link, **wire):
+        return send_committed_shared_member(link,**wire,_prepare=lambda checked:stage_normal_first_card_account(
+            checked,store,accounts,journal,token,publisher_id=second_id,shared_member=True,deadline=wire["deadline"],**args))
+
+    require(_run_pending_exchange(check_empty_shared_group_pair,deadline=deadline) is True)
+    require(_run_pending_exchange(first,deadline=deadline)["contiguous_sequence"] == 1)
+    require(_run_pending_exchange(issue,deadline=deadline)["contiguous_sequence"] == 4)
+    return _run_pending_exchange(second,deadline=deadline)
+
+
 def bind_fictional_paper_fence(store, deployment_root):
     """Preserve the paper hold even if pairing or the version witness is offline."""
     from portal.haos_deployment import isolated_owned_login_image
@@ -262,12 +303,25 @@ def bind_fictional_card_issue(server, deployment_root):
         return not os.path.lexists(deployment_root/"paper-handoff.json")
 
     def prepare(token, request):
-        require(available() and type(request) is dict and request.keys() == {"card_id","publisher_id"})
+        require(available() and type(request) is dict and request.keys() in (
+            {"card_id","publisher_id"},{"card_id","publisher_id","second_publisher_id"}))
+        shared = "second_publisher_id" in request
+        second = request.get("second_publisher_id")
+        if shared and (type(second) is not str or second == request["publisher_id"]):
+            raise ValueError("Vælg to forskellige brugere fra samme gruppe.")
         target = inspect_card_offer(store,accounts,journal,token,card_id=request["card_id"],
                                     publisher_id=request["publisher_id"])
+        alternate = inspect_card_offer(store,accounts,journal,token,card_id=request["card_id"],
+                                       publisher_id=second) if shared else None
         with store.lock:
             card = store.require("cards",target.card_id)
             recipient = store.require("publishers",request["publisher_id"])
+            if shared:
+                if (alternate.group_id != target.group_id or alternate.workspace_revision != store.revision
+                        or alternate.account_id == target.account_id):
+                    raise ValueError("Vælg to forskellige brugere fra samme gruppe.")
+                if target.card_id not in _planned_portal_cards(store.require("settings","config")):
+                    raise ValueError("Klargør kortet i Desktop først.")
             require(target.workspace_revision == store.revision and card.get("haos_portal_hold") is None
                     and card.get("geo_polygon"))
         with mutex:
@@ -276,8 +330,9 @@ def bind_fictional_card_issue(server, deployment_root):
                 pending.pop(stale)
             require(len(pending) < 16)
             permit = token_urlsafe(24)
-            pending[permit] = (token,request["publisher_id"],target,time+60)
-        return {"confirmation":permit,"card":str(card["number"]),"publisher":recipient["name"]}
+            pending[permit] = (token,request["publisher_id"],target,second,time+60)
+        return {"confirmation":permit,"card":str(card["number"]),
+                **({"group":recipient["group"]} if shared else {"publisher":recipient["name"]})}
 
     def send(token, request):
         require(type(request) is dict and request.keys() == {"confirmation","paper_removed"}
@@ -286,7 +341,7 @@ def bind_fictional_card_issue(server, deployment_root):
             item = pending.get(request["confirmation"])
             require(item is not None and item[0] == token and monotonic() < item[-1])
             pending.pop(request["confirmation"])
-        _,publisher_id,target,_ = item
+        _,publisher_id,target,second,_ = item
         require(active.acquire(blocking=False))
         phase = "availability"
         try:
@@ -301,10 +356,14 @@ def bind_fictional_card_issue(server, deployment_root):
                 pointer = read_verified_portal_pointer()
             require(type(pointer) is VersionPointer and pointer.role == "portal")
             phase = "card-delivery"
-            result = issue_one_fictional_card(store,accounts,journal,token,publisher_id=publisher_id,
-                expected=target,paper_removed=True,gate=gate,portal_pointer=pointer,deadline=monotonic()+14)
-            phase = "card-receipt"
-            require(result["contiguous_sequence"] == 4)
+            args = dict(publisher_id=publisher_id,expected=target,paper_removed=True,gate=gate,portal_pointer=pointer)
+            if second is None:
+                result = issue_one_fictional_card(store,accounts,journal,token,deadline=monotonic()+14,**args)
+                require(result["contiguous_sequence"] == 4)
+            else:
+                result = issue_one_fictional_group_card(store,accounts,journal,token,second_id=second,
+                                                       deadline=monotonic()+27,**args)
+                require(result["contiguous_sequence"] == 5)
             return {"status":"received"}
         except (OSError,ValueError,TypeError,RuntimeError) as exc:
             # Log source coordinates only; nothing from the card or wire.
@@ -316,7 +375,12 @@ def bind_fictional_card_issue(server, deployment_root):
                      if Path(entry.filename).name.startswith(("haos_", "desktop_", "ltm2_"))]
             print(f"LTM-NORMAL-CARD-CHECKPOINT desktop {phase} {' '.join(sites[-3:])}",flush=True)
             current = store.get("cards",target.card_id)
-            return {"status":"receipt_unknown" if current and current.get("haos_portal_hold") else "not_sent"}
+            held = current and current.get("haos_portal_hold")
+            try:
+                held = held or _paper_fence(deployment_root,target.card_id)
+            except (OSError,ValueError,TypeError):
+                held = True
+            return {"status":"receipt_unknown" if held else "not_sent"}
         finally:
             active.release()
 

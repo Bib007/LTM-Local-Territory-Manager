@@ -28,6 +28,7 @@ _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
+_GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
 _SHARED_MEMBER = b"LTM-CARD-MEMBER---1"
 _SHARED_RETURN = b"LTM-CARD-GRETURN--1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
@@ -260,7 +261,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     else:
                         link.sendall(b"2" if reader._return_ready else b"1")
                 return
-            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN):
+            if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
                 from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
                                                             receive_reviewed_return_frames,
                                                             receive_shared_group_reservation_frames,
@@ -278,7 +279,22 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     require(len(key) == 32)
                     # Compare the version before the Desktop transmits any
                     # account material. This also rejects restored journals.
-                    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                    if request in (_REVIEWED_GROUP,_GROUP_CAPABILITY):
+                        from .haos_card_activation import _authorize_portal
+                        from .haos_card_journal import _open_portal_card_snapshot
+
+                        with _open_portal_card_snapshot(server.registry,binding) as (db,current):
+                            observed = current()
+                            allowed = (0,) if request == _GROUP_CAPABILITY else (1,4)
+                            require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                                    and observed["state"]["watermark"] in allowed)
+                            _authorize_portal(db,link,**inputs)
+                            require(readiness.participant("portal")("verify",None,observed) is True)
+                            _authorize_portal(db,link,**inputs)
+                        link.sendall(b"1")
+                        if request == _GROUP_CAPABILITY:
+                            return
                     receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
                                _REVIEWED_RETURN:receive_reviewed_return_frames,
                                _REVIEWED_GROUP:receive_shared_group_reservation_frames,

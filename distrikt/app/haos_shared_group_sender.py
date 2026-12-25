@@ -84,6 +84,7 @@ def send_committed_shared_group(connection, *, peers, credential_id, witness_key
     from .haos_card_workspace import _open_haos_desktop_card_store
     from portal.haos_card_delivery_transport import send_shared_group_reservation_frames
     from portal.haos_card_startup import _REVIEWED_GROUP
+    from portal.haos_peer_transport import _read
 
     require(monotonic() < deadline)
     before = peers.authorize_transport(connection,credential_id)
@@ -94,6 +95,10 @@ def send_committed_shared_group(connection, *, peers, credential_id, witness_key
         owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
         require((owned,registry,credential) == (connection,peers,credential_id)
                 and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
+        # Old guarded Portal schemas do not admit shared reservations.
+        # Prove matched readiness before the operator's physical hold is stored.
+        require(_read(connection,1,deadline) == b"1")
+        authorize()
         if _prepare is not None:
             require(callable(_prepare))
             _prepare(store)
@@ -103,3 +108,27 @@ def send_committed_shared_group(connection, *, peers, credential_id, witness_key
         response,receipt,marker = send_shared_group_reservation_frames(connection,offer=offer,
             snapshot=snapshot,request=request,authorize=authorize,compare_versions=compare,deadline=deadline)
         return adopt_shared_group_receipt(attempt,response,receipt,marker=marker,recheck=authorize)
+
+def check_empty_shared_group_pair(connection, *, peers, credential_id, witness_key, deadline):
+    """Check readiness for a first group operation without touching either profile."""
+    from time import monotonic
+
+    from .desktop_outbox import delivery_high
+    from .haos_card_workspace import _open_haos_desktop_card_store
+    from portal.haos_card_startup import _GROUP_CAPABILITY
+    from portal.haos_peer_transport import _read
+
+    require(monotonic() < deadline)
+    before = peers.authorize_transport(connection,credential_id)
+    connection.settimeout(min(deadline-monotonic(),3))
+    connection.sendall(_GROUP_CAPABILITY)
+    with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
+                                      deadline=deadline) as store:
+        owned, registry, credential, authorize, _, _ = store._haos_card_exchange
+        require((owned,registry,credential) == (connection,peers,credential_id)
+                and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
+        current = store._desktop_outbox.verify()
+        require(current["stream_sequence"] == delivery_high(store.db) == 0
+                and _read(connection,1,deadline) == b"1")
+        authorize()
+    return True

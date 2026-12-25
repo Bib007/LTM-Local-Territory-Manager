@@ -558,7 +558,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if (not self.server.profiles.enabled or not self.profile_user
                         or self.profile_user.get('desk_only') or not callable(offer)):
                     raise PermissionError()
-                return self.send(offer(self.profile_token(),data))
+                from desktop_outbox import OutboxQuarantined
+                try:
+                    return self.send(offer(self.profile_token(),data))
+                except OutboxQuarantined:
+                    return self.send({'error':'Kortets digitale status kunne ikke bekræftes.'},status=409)
             if self.path=='/api/portal/fixture-owned-card-scope':
                 isolated_scope=getattr(self.server,'isolated_owned_card_scope',None)
                 if isolated_scope is None or self.client_address[0]!='127.0.0.1':
