@@ -283,6 +283,18 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         context.clear_cookies()
 
 
+def _check_shared_login_shell(page, *, unlinked=False):
+    reviewed = page.locator("#portal-login[data-reviewed-card-actions]")
+    if unlinked:
+        reviewed.wait_for(state="attached")
+        if reviewed.is_visible():
+            raise ValueError("An unlinked browser must keep the private login panel hidden")
+    else:
+        reviewed.wait_for(state="visible")
+    if page.locator("#portal-login[data-owned-card-actions]").count():
+        raise ValueError("Fixture-only card access cannot verify the installed shared flow")
+
+
 def run_shared_browser_journey(first_context, second_context, *, private_response,
                                first_invitation, second_invitation, card_number, issue, restart, receipt):
     """Two independent normal invite/passkey sessions use the exact same shared offer."""
@@ -302,12 +314,10 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                                                  req.post_data_buffer or b"")
         route.fulfill(status=status, headers=headers, body=body)
 
-    def visit(page, target):
+    def visit(page, target, *, unlinked=False):
         page.goto(target)
         page.locator("#language").select_option("en")
-        page.locator("#portal-login[data-reviewed-card-actions]").wait_for()
-        if page.locator("#portal-login[data-owned-card-actions]").count():
-            raise ValueError("Fixture-only card access cannot verify the installed shared flow")
+        _check_shared_login_shell(page, unlinked=unlinked)
 
     def confirm(page):
         page.get_by_role("button", name="Continue on this device", exact=True).click()
@@ -340,7 +350,7 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 raise ValueError("Expected one virtual credential in each device")
             return records[0]["credentialId"]
 
-        visit(page,BETA_ORIGIN+"/")
+        visit(page,BETA_ORIGIN+"/",unlinked=True)
         page.get_by_role("heading",name="No passkey linked to this browser",exact=True).wait_for()
         page.get_by_text("Contact your group overseer or a territory servant for access.",exact=False).wait_for()
         if page.get_by_role("button",name="Sign in with a passkey",exact=True).count():
