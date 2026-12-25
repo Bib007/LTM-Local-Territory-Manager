@@ -600,8 +600,9 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         links = Links()
                         links.feed(posted["htmlContent"])
                         self.assertEqual(links.links,[publisher_start_link(runtime,issued_in_portal[0])])
-                        self.assertNotIn(result["code"],posted["textContent"])
-                        self.assertNotIn(result["code"],posted["htmlContent"])
+                        self.assertIn(result["code"],posted["textContent"])
+                        self.assertIn(result["code"],posted["htmlContent"])
+                        self.assertNotIn(result["code"],links.links[0])
                         created_version = runtime.pointer()
                         self.assertEqual(created_version.revision, portal_version.revision + 1)
 

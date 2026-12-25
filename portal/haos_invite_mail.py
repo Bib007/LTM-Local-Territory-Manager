@@ -1,4 +1,4 @@
-"""Opt-in HAOS Beta mail. The separate one-time code is never mailed."""
+"""Opt-in mail for fictional HAOS Beta accounts and allowlisted inboxes."""
 from contextlib import closing
 from hashlib import sha256
 from html import escape
@@ -31,15 +31,17 @@ def invitation_link(link, account):
     return link
 
 
-def mail_payload(link, account, recipient):
+def mail_payload(link, account, recipient, code):
     link = invitation_link(link, account)
     require(type(recipient) is str and len(recipient) <= 254 and MAILBOX.fullmatch(recipient))
+    require(type(code) is str and HEX.fullmatch(code) is not None)
     text = (
         "Du er inviteret til LTM Portal Beta.\n\n"
         "Åbn LTM Portal: " + link + "\n\n"
-        "Indtast engangskoden, du får separat, og opret derefter din adgangsnøgle. "
+        "Engangskode: " + code + "\n\n"
+        "Kopiér koden, åbn LTM Portal, og vælg Jeg har en invitation. Opret så din adgangsnøgle. "
         "Invitationen udløber. Kontakt din administrator, hvis du ikke kan komme ind.\n\n"
-        "Forventede du ikke invitationen? Du kan bare se bort fra mailen."
+        "Forventede du ikke invitationen? Du kan bare se bort fra mailen. Videresend ikke invitationen."
     )
     html = f"""<!doctype html><html lang="da"><meta charset="utf-8">
 <body style="margin:0;background:#eef3f8;color:#182a3a;font:16px Arial,sans-serif">
@@ -49,11 +51,13 @@ def mail_payload(link, account, recipient):
 <strong style="font-size:21px">LTM Portal</strong> <span style="font-size:12px;color:#b9eaff;letter-spacing:1px">BETA</span></td></tr>
 <tr><td style="padding:28px 30px;line-height:1.55">
 <h1 style="margin:0 0 12px;font-size:26px;line-height:1.2">Du er inviteret</h1>
-<p style="margin:0 0 22px">Åbn LTM Portal, indtast engangskoden, du får separat, og opret din adgangsnøgle.</p>
+<p style="margin:0 0 22px">Kopiér engangskoden, åbn LTM Portal, og vælg <strong>Jeg har en invitation</strong>. Opret så din adgangsnøgle.</p>
+<p style="margin:0 0 6px;font-weight:bold">Din engangskode</p>
+<p style="margin:0 0 22px;padding:12px;background:#e8eff5;border-radius:8px;overflow-wrap:anywhere;word-break:break-all"><code style="font:15px monospace">{escape(code)}</code></p>
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#045bb0" style="border-radius:8px">
 <a href="{escape(link, quote=True)}" style="display:inline-block;padding:13px 22px;background:#045bb0;color:#fff;border-radius:8px;font-weight:bold;text-decoration:none">Åbn LTM Portal</a></td></tr></table>
 <p style="margin:22px 0 0;color:#43566a;font-size:14px">Invitationen udløber. Kontakt din administrator, hvis du ikke kan komme ind.</p>
-</td></tr><tr><td style="padding:16px 30px;border-top:1px solid #dce5ef;color:#53687d;font-size:13px">Forventede du ikke invitationen? Du kan bare se bort fra mailen.</td></tr>
+</td></tr><tr><td style="padding:16px 30px;border-top:1px solid #dce5ef;color:#53687d;font-size:13px">Videresend ikke invitationen. Forventede du den ikke, kan du se bort fra mailen.</td></tr>
 </table></td></tr></table></body></html>"""
     return {"sender": {"name": "LTM Portal Beta", "email": SENDER},
             "to": [{"email": recipient}], "subject": "Din invitation til LTM Portal Beta",
@@ -133,7 +137,7 @@ class BetaInviteMail:
             code = handoff.get("code")
             require(type(code) is str and HEX.fullmatch(code) is not None)
             require(type(handoff["expires_at"]) is int and self.clock() + 15 < handoff["expires_at"])
-            data = mail_payload(handoff["link"], account, recipient)
+            data = mail_payload(handoff["link"], account, recipient, code)
             self._reserve(int(self.clock()), sha256(code.encode("ascii")).hexdigest())
         except (OSError, ValueError):
             return "mail_not_sent"

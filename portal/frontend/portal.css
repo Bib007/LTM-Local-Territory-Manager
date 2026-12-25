@@ -179,3 +179,69 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .haos-preview-card svg { display: block; inline-size: min(100%, 22rem); margin-block: .5rem; color: inherit; }
 .haos-preview-card path { stroke: currentColor; stroke-width: 2; fill: currentColor; fill-opacity: .12; }
 #haos-test-cards [hidden] { display: none; }
+
+/* The installed Portal uses the demo's light blue palette, even when the OS is dark. */
+.haos-portal {
+  color-scheme: light;
+  --bg: #f2f5f8;
+  --surface: #fff;
+  --hero: #e8eff5;
+  --text: #1e3345;
+  --muted: #4d6578;
+  --accent: #245f8b;
+  --accent-ink: #fff;
+  --line: #bdcbd6;
+  --error: #a02e23;
+  --portal-shadow: 0 8px 26px rgb(26 55 82 / 7%);
+}
+.haos-portal :is([hidden], #portal-login [hidden]) { display: none !important; }
+.haos-portal .frame { width: min(100% - 2rem, 66rem); }
+.haos-portal .shell-header { background: #e8eff5; }
+.haos-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  column-gap: .8rem; row-gap: .35rem; padding-block: .7rem; }
+.haos-header .brand { gap: .55rem; }
+.haos-mark { flex: 0 0 auto; width: 2rem; height: 2rem; }
+.haos-beta { padding: .12rem .45rem; border: 1px solid #a48a58; border-radius: .4rem;
+  background: #fff0cf; color: #654512; font-size: .73rem; font-weight: 700; }
+.haos-header .locale select { min-width: 5.2rem; }
+.haos-content .hero { border-radius: 1rem; background: linear-gradient(125deg,#dceaf5,#eef5fa); }
+.haos-content h1 { letter-spacing: -.025em; }
+.haos-welcome p:last-child { font-size: clamp(.94rem,2vw,1.08rem); }
+.haos-entry-help, .haos-portal #portal-login { box-shadow: var(--portal-shadow); }
+.haos-entry-help { margin-top: 1rem; max-width: 38rem; }
+.haos-portal #portal-login:not([data-auth-state="confirmed"]) { max-width: 38rem; }
+.haos-portal #portal-login[data-auth-state="confirmed"] { margin-top: 0; }
+.haos-portal #portal-login [data-auth-status]:empty { display: none; }
+.haos-portal #portal-login button { padding: .52rem .9rem; font-weight: 620; }
+.haos-portal button:hover { background: #e8eff5; }
+.haos-portal :is([data-auth-login],[data-auth-continue],.territory-primary,[data-claim-index],#portal-invitation-form button) {
+  background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+}
+.haos-portal :is([data-auth-login],[data-auth-continue],.territory-primary,[data-claim-index],#portal-invitation-form button):hover {
+  background: #1b4c71; color: #fff;
+}
+.haos-portal button:disabled { opacity: .63; cursor: default; }
+.haos-portal input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.haos-portal #portal-invitation-form { background: #f2f5f8; padding: 1rem; border-radius: .75rem; }
+.haos-portal #portal-invitation-form label { font-weight: 620; }
+.haos-shortcut { color: var(--muted); font-size: .9rem; margin-top: 1rem; }
+.haos-portal :is([data-mine-list],[data-available-list]) {
+  list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr));
+  gap: .8rem; margin-block: .8rem;
+}
+.haos-portal :is([data-mine-list],[data-available-list]) > li {
+  margin: 0; background: #fbfcfe; border-radius: .75rem; padding: 1rem; align-items: start;
+}
+.haos-portal [data-mine-list] > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .45rem .7rem; }
+.haos-portal [data-mine-list] .territory-badge {
+  color: #244d6c; background: #e1edf7; padding: .15rem .45rem; border-radius: 1rem; font-size: .76rem; align-self: start;
+}
+.haos-portal :is(.mine-card-facts,.territory-loan-choices) { grid-column: 1 / -1; }
+.haos-portal .mine-card-facts { flex-direction: column; gap: .18rem; margin-block: .12rem; }
+.haos-portal .territory-loan-choices { padding-top: 0; }
+.haos-portal .territory-primary { justify-self: start; margin-top: .2rem; }
+.haos-portal .territory-map [data-map-viewport] { background: #edf3f8; border-radius: .85rem; }
+@media (max-width: 26rem) {
+  .haos-header .locale > span { display: none; }
+  .haos-portal .auth-actions button { width: 100%; }
+}

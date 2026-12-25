@@ -794,7 +794,7 @@ function portalPublisherPreview(setup){
   <div class="portalInviteIntro">
    <div><p class="portalInviteLabel">${ui('LTM Portal')} <span>Beta</span></p>
     <h3>${ui('Invitationer')}</h3>
-    <p class="hint">${ui('Send et personligt link. Engangskoden deles separat.')}</p>
+    <p class="hint">${ui('Send startlink og engangskode i én mail.')}</p>
    </div>
    <div class="portalInviteMark" aria-hidden="true">✉</div>
   </div>
@@ -816,7 +816,7 @@ function portalPublisherPreview(setup){
     <div data-publisher-mail hidden>
      <label for="portalInviteRecipient">${ui('Godkendt testmailadresse')}</label>
      <select id="portalInviteRecipient" name="recipient" aria-describedby="portalInviteMailHint"></select>
-     <p class="hint" id="portalInviteMailHint">${ui('Godkendelsen gælder i ét minut. Vælg adressen og send med det samme.')}</p>
+     <p class="hint" id="portalInviteMailHint">${ui('Vælg en godkendt adresse. Mailen indeholder startlink og engangskode.')}</p>
      <button class="primary" type="button" data-publisher-confirm data-send-invite-mail>${ui('Send invitation på mail')}</button>
     </div>
     <div data-portal-invite-manual hidden>
@@ -829,7 +829,7 @@ function portalPublisherPreview(setup){
    <span class="portalInviteNumber" aria-hidden="true">3</span>
    <div class="portalInviteStepBody">
     <strong>${ui('Adgang og engangskode')}</strong>
-    <p class="hint">${ui('Efter invitationen: Aktivér Portal-adgangen og del engangskoden separat.')}</p>
+    <p class="hint">${ui('Aktivér Portal-adgangen efter afsendelse. Ved lokal overførsel skal du selv dele koden.')}</p>
     <div class="portalInviteCode" data-publisher-invite-code hidden>
      <button type="button" data-portal-code-toggle aria-expanded="false" aria-controls="portalInviteCodeValue">${ui('Vis engangskode')}</button>
      <code id="portalInviteCodeValue" tabindex="0" hidden></code>

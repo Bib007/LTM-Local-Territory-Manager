@@ -4,16 +4,31 @@ import {renderS12Front} from '/s12-front.mjs';
 
 const root = document.querySelector('#portal-login');
 const help = document.querySelector('#login-help');
+const message = document.querySelector('#login-message');
+const welcome = document.querySelector('.haos-welcome');
 const shortcut = document.querySelector('#login-shortcut');
 const language = document.querySelector('#language');
 const params = new URLSearchParams(location.hash.slice(1));
 const fingerprint = params.get('device-key');
 const accountId = params.get('account');
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const entryCopy = {
+  da:{language:'Sprog', eyebrow:'DIT DISTRIKTSOVERBLIK', welcome:'Velkommen til LTM Portal',
+    intro:'Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.',
+    entryTitle:'Åbn din invitation', footer:'LTM Portal Beta · Kun fiktive testdata',
+    help:'Brug startlinket fra din invitation. Har du allerede en adgangsnøgle, bruger du det samme startlink til at logge ind.'},
+  en:{language:'Language', eyebrow:'YOUR TERRITORIES', welcome:'Welcome to LTM Portal',
+    intro:'Find your territories, open the map and report a territory as completed when you’re ready.',
+    entryTitle:'Open your invitation', footer:'LTM Portal Beta · Fictional test data only',
+    help:'Use the start link from your invitation. If you already have a passkey, use the same start link to sign in.'}
+};
 function paint() {
   const en = language.value === 'en';
   document.documentElement.lang = en ? 'en' : 'da';
-  help.textContent = en ? 'Open the personal start link from your invitation.' : 'Åbn det personlige startlink fra din invitation.';
+  const t = entryCopy[document.documentElement.lang];
+  for (const node of document.querySelectorAll('[data-entry-copy]')) node.textContent = t[node.dataset.entryCopy];
+  language.setAttribute('aria-label', t.language);
+  message.textContent = t.help;
   shortcut.textContent = en
     ? 'Save this page as a home-screen shortcut on your phone or a bookmark on your computer. You still sign in with your passkey.'
     : 'Gem siden som genvej på telefonens hjemmeskærm eller bogmærke på computeren. Du logger stadig ind med din adgangsnøgle.';
@@ -66,7 +81,11 @@ if (globalThis.isSecureContext && [...params.keys()].length === 2
       return client;
     }});
     help.hidden = true;
-    const showShortcut = () => { shortcut.hidden = root.dataset.authState !== 'confirmed'; };
+    const showShortcut = () => {
+      const confirmed = root.dataset.authState === 'confirmed';
+      shortcut.hidden = !confirmed;
+      welcome.hidden = confirmed;
+    };
     new MutationObserver(showShortcut).observe(root, {attributes:true, attributeFilter:['data-auth-state']});
     showShortcut();
   } catch {

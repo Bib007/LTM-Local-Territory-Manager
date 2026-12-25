@@ -220,7 +220,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <form id="portal-invitation-form" autocomplete="off" hidden>
       <p data-auth-copy="inviteHelp"></p>
       <label for="portal-invitation-code" data-auth-copy="${otpId ? 'otp' : 'token'}"></label>
-      <input id="portal-invitation-code" type="password" maxlength="${otpId ? '8' : '64'}" ${otpId ? 'inputmode="numeric"' : ''} required>
+      <input id="portal-invitation-code" type="password" autocapitalize="none" spellcheck="false" maxlength="${otpId ? '8' : '64'}" ${otpId ? 'inputmode="numeric"' : ''} required>
       <button type="submit" data-auth-copy="verify"></button>
     </form>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
@@ -442,6 +442,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       ? 'Test card saved here. Nothing was sent to Desktop.'
       : 'Testkortet er gemt her. Intet er sendt til Desktop.';
     root.querySelectorAll('[data-auth-copy]').forEach(node => { node.textContent=t[node.dataset.authCopy]; });
+    if (root.closest('.haos-portal')) logout.textContent = lang==='en'?'Sign out':'Log ud';
     status.textContent = t[note] || '';
     root.dataset.authState = stage;
     login.disabled = invite.disabled = stage !== 'idle';
@@ -486,7 +487,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     mineList.replaceChildren(...mineRows.map((item,index) => {
       const {number,type,binding}=item;
       const row=document.createElement('li'), label=document.createElement('strong');
-      const badge=document.createElement('span');
+      const badge=document.createElement('span'); badge.className='territory-badge';
       label.textContent = `${t.territory} ${number}`; badge.textContent=t[type];
       row.append(label,badge);
       const {facts}=item, ft=availableCopies[document.documentElement.lang === 'en' ? 'en' : 'da'];
@@ -503,7 +504,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(metadata.childElementCount) row.append(metadata);
       if(binding&&showMap){
         const button=document.createElement('button'), mt=mapCopies[document.documentElement.lang==='en'?'en':'da'];
-        button.type='button';button.dataset.mapIndex=String(index);button.textContent=mt.open;
+        button.type='button';button.className='territory-primary';button.dataset.mapIndex=String(index);button.textContent=mt.open;
         button.setAttribute('aria-label',mt.open+' · '+label.textContent);row.append(button);
       }
       if(binding&&showActions&&type==='digital'){

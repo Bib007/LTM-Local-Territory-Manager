@@ -148,12 +148,28 @@ def create_haos_browser_login(login, *, bundle):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LTM Portal Beta</title><link rel="stylesheet" href="/portal.css">
 <script type="module" src="/haos-login.mjs"></script></head>
-<body><main class="frame content"><h1>LTM Portal Beta</h1>
-<label>Sprog / Language <select id="language"><option value="da">Dansk</option>
-<option value="en">English</option></select></label>
-<p id="login-help" role="status">Åbn det personlige startlink fra din invitation.</p>
+<body class="haos-portal">
+<header class="shell-header"><div class="frame haos-header">
+<div class="brand"><svg class="haos-mark" viewBox="0 0 36 36" aria-hidden="true">
+<rect width="36" height="36" rx="9" fill="#245f8b"/>
+<path d="M7 11l6-3v17l-6 3zm8-3 6 3v17l-6-3zm8 3 6-3v17l-6 3z" fill="#fff"/>
+</svg><span>LTM Portal</span><span class="haos-beta">Beta</span></div>
+<label class="locale"><span data-entry-copy="language">Sprog</span>
+<select id="language" aria-label="Sprog"><option value="da">Dansk</option><option value="en">English</option></select></label>
+</div></header>
+<main class="frame content haos-content">
+<section class="hero haos-welcome" aria-labelledby="welcome-title">
+<p class="eyebrow" data-entry-copy="eyebrow">DIT DISTRIKTSOVERBLIK</p>
+<h1 id="welcome-title" data-entry-copy="welcome">Velkommen til LTM Portal</h1>
+<p data-entry-copy="intro">Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.</p>
+</section>
+<section class="panel haos-entry-help" id="login-help" aria-labelledby="entry-title">
+<h2 id="entry-title" data-entry-copy="entryTitle">Åbn din invitation</h2>
+<p id="login-message" role="status">Brug startlinket fra din invitation. Har du allerede en adgangsnøgle, bruger du det samme startlink til at logge ind.</p>
+</section>
 <section id="portal-login" class="panel" __CARD_READS__ hidden></section>
-<p id="login-shortcut" hidden></p></main></body></html>""".replace("__CARD_READS__", attrs))
+<p id="login-shortcut" class="haos-shortcut" hidden></p>
+</main><footer class="frame footer" data-entry-copy="footer">LTM Portal Beta · Kun fiktive testdata</footer></body></html>""".replace("__CARD_READS__", attrs))
 
     @app.get("/haos-sign-in")
     async def sign_in():
