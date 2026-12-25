@@ -38,10 +38,11 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
                 require(outbox.verify() == current)
                 authorize()
                 return True
-            require(current["stream_sequence"] == high == 4)
+            require(current["stream_sequence"] == high and high in (4,5))
             row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
             require(row is not None)
             shared = json.loads(row[0]).get("kind") == "haos-beta-shared-reservation-1"
+            require(shared or high == 4)
             offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
         evidence = _capture_snapshot(store,peers,link,credential_id,
                                      shared_group=offer if shared else None,targeted=None if shared else offer,

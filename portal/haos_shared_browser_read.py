@@ -16,7 +16,7 @@ def open_shared_browser_read(snapshot, offer, *, registry, binding, credential_i
     initial = read_live_scope()
     slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
     source = SharedCardSource.from_shared_offer(snapshot,offer,registry=registry,binding=binding,
-                credential_id=credential_id,slot=slot,scope=initial)
+                credential_id=credential_id,slot=slot,scope=initial,acknowledged=True)
     marker,_ = _negotiate_portal_card_journal(connection,registry=registry,binding=binding,
                                                credential_id=credential_id,tls=tls,deadline=deadline)
     inbox = SharedCardIntake(registry=registry,binding=binding,credential_id=credential_id,slot=slot,
@@ -25,6 +25,6 @@ def open_shared_browser_read(snapshot, offer, *, registry, binding, credential_i
     details = source.snapshot["events"][2]["payload"]["card"]
     target = SimpleNamespace(card_id=source.group.card_id,generation=source.group.generation,
         card_revision=source.group.card_revision,projection_revision=source.group.projection_revision,
-        authorization_revision=source.snapshot["events"][0]["payload"]["auth_revision"])
+        authorization_revision=source.actor_event["payload"]["auth_revision"])
     return _ReviewedBrowserRead(inbox=inbox,source=source,target=target,connection=connection,
         read_scope=read_live_scope,deadline=deadline,initial=initial,front=details)

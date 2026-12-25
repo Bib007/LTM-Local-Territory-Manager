@@ -449,49 +449,70 @@ class CardAccountIntakeTests(unittest.TestCase):
                                     self.assertCountEqual(db.execute("SELECT account_id,enabled FROM accounts").fetchall(),
                                                           [(scope.account_id,1),(second_scope.account_id,1)])
                                     self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0],1)
-                            else:
-                                from distrikt.app.assignment_sync import _capture_snapshot
-                                from portal.access_policy import Session
-                                from portal.content_transport import VerifiedEnvelope
-                                from portal.haos_shared_browser_read import open_shared_browser_read
-                                from time import time
-                                from datetime import datetime, timedelta, timezone
+                            from distrikt.app.assignment_sync import _capture_snapshot
+                            from portal.access_policy import Session
+                            from portal.content_transport import VerifiedEnvelope
+                            from portal.haos_shared_browser_read import open_shared_browser_read
+                            from time import time
+                            from datetime import datetime, timedelta, timezone
 
-                                history = _capture_snapshot(store,desktop,client,cred,shared_group=offer,
-                                                            owned_card_profile=True,terminal_return=True)
+                            history = _capture_snapshot(store,desktop,client,cred,shared_group=offer,
+                                                        owned_card_profile=True,terminal_return=True)
+
+                            def browser_for(membership):
                                 end = monotonic()+5
                                 waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
                                     authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
                                 reader = open_shared_browser_read(_pack(history),offer,registry=normal,
                                     binding=binding,credential_id=cred,tls=tls,connection=server,
-                                    witness_key=key,read_live_scope=lambda:scope,deadline=end)
+                                    witness_key=key,read_live_scope=lambda:membership,deadline=end)
                                 waiting.result(timeout=5)
-                                session = Session(scope.account_id,scope.publisher_id,scope.installation_id,
-                                                  scope.epoch_id,scope.revision,"authenticated")
+                                session = Session(membership.account_id,membership.publisher_id,membership.installation_id,
+                                                  membership.epoch_id,membership.revision,"authenticated")
                                 stamp = int(time())
                                 handle = str(uuid4())
                                 browser = VerifiedEnvelope("cards.available",b"{}",sha256(b"{}").hexdigest(),
-                                    handle,handle,handle,"sign","encrypt",scope.installation_id,scope.epoch_id,
-                                    handle,scope.revision,BETA_ORIGIN,"server-sign","server-encrypt",handle,
+                                    handle,handle,handle,"sign","encrypt",membership.installation_id,membership.epoch_id,
+                                    handle,membership.revision,BETA_ORIGIN,"server-sign","server-encrypt",handle,
                                     stamp,stamp+25,"request")
-                                visible = reader.browser_read(session,browser)
-                                visible.final_check()
-                                summary, = visible.result["cards"]
-                                self.assertEqual(summary["number"],"700")
-                                self.assertTrue({"addresses","street_lines","s12_front"}.isdisjoint(summary))
-                                with self.assertRaises(AccessDenied):
-                                    reader.browser_read(replace(session,account_id=str(uuid4())),browser)
+                                return reader,session,browser
+
+                            def claim_for(summary,browser):
                                 payload = _pack({**{k:summary[k] for k in ("card_id","generation","card_revision",
                                     "projection_revision")},"idempotency_key":str(uuid4())})
-                                claim = replace(browser,operation="cards.claim",body=payload,
+                                return replace(browser,operation="cards.claim",body=payload,
                                     payload_sha256=sha256(payload).hexdigest(),
                                     request_id=str(uuid4()),operation_id=str(uuid4()))
-                                loan = reader._apply_committed_browser_action(session,claim,
-                                    reauthorize=lambda:datetime.now(timezone.utc)+timedelta(seconds=5))
-                                self.assertIn("loan_id",loan)
-                                self.assertEqual(reader.browser_read(session,browser).result,{"cards":[]})
-                                assigned, = reader.browser_read(session,replace(browser,operation="cards.mine")).result["assignments"]
-                                self.assertEqual(assigned["loan_id"],loan["loan_id"])
+
+                            first,first_session,first_browser = browser_for(scope)
+                            visible = first.browser_read(first_session,first_browser)
+                            visible.final_check()
+                            summary, = visible.result["cards"]
+                            self.assertEqual(summary["number"],"700")
+                            self.assertTrue({"addresses","street_lines","s12_front"}.isdisjoint(summary))
+                            with self.assertRaises(AccessDenied):
+                                first.browser_read(replace(first_session,account_id=str(uuid4())),first_browser)
+                            reader,session,browser = browser_for(second_scope) if extra_member else (
+                                first,first_session,first_browser)
+                            self.assertEqual(reader.browser_read(session,browser).result,visible.result)
+                            reauthorize = lambda:datetime.now(timezone.utc)+timedelta(seconds=5)
+                            loan = reader._apply_committed_browser_action(session,claim_for(summary,browser),
+                                                                          reauthorize=reauthorize)
+                            self.assertIn("loan_id",loan)
+                            self.assertEqual(reader.browser_read(session,browser).result,{"cards":[]})
+                            assigned, = reader.browser_read(session,replace(browser,operation="cards.mine")).result["assignments"]
+                            self.assertEqual(assigned["loan_id"],loan["loan_id"])
+                            if extra_member:
+                                first,first_session,first_browser = browser_for(scope)
+                                self.assertEqual(first.browser_read(first_session,first_browser).result,{"cards":[]})
+                                self.assertEqual(first.browser_read(first_session,replace(first_browser,
+                                                 operation="cards.mine")).result,{"assignments":[]})
+                                with self.assertRaises(AccessDenied):
+                                    first._apply_committed_browser_action(first_session,claim_for(summary,first_browser),
+                                                                          reauthorize=reauthorize)
+                                with closing(sqlite3.connect(target)) as db:
+                                    self.assertEqual(db.execute("SELECT account_id FROM c64_loans WHERE active=1").fetchall(),
+                                                     [(second_scope.account_id,)])
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
                                          ("reserved",))
                         with self.assertRaisesRegex(ValueError,"spærret for papir"):

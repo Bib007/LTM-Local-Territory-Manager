@@ -81,6 +81,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                  current["contract_version"]) ==
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         group_scope = None
+        extended_history = False
         if shared_group is not None:
             from portal.haos_shared_reservation import decode_shared_group_offer, encode_shared_reservation
 
@@ -92,7 +93,12 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                 require(outbox.pending_shared_group_batch(card_pair) ==
                         (encode_shared_reservation(group_scope),batch))
             else:
-                require(delivery_high(outbox.db) == 4 and current["stream_sequence"] == (5 if shared_member else 4))
+                high = delivery_high(outbox.db)
+                if shared_member:
+                    require(high == 4 and current["stream_sequence"] == 5)
+                else:
+                    require(high == current["stream_sequence"] and high in (4,5))
+                    extended_history = high == 5
                 saved,scope_digest = delivery_batch(outbox.db,current,2,4,None,shared=shared_group)
                 require(saved == batch and outbox.db.execute("""SELECT 1 FROM main.d21_delivery
                     WHERE first_sequence=2 AND last_sequence=4 AND batch_sha256=?""",
@@ -148,7 +154,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             body = event["payload"]
             admin = [event["event_id"]]
             wanted_accounts = [(body["account_id"],body["publisher_id"])]
-            if shared_member:
+            if shared_member or extended_history:
                 extra = events[-1]
                 extra_body = extra["payload"]
                 require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == 5
@@ -180,6 +186,11 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             # The terminal/normal browser exchange carries an already acknowledged
             # prefix as history. Portal requires a separate current account check.
             owned = {"directory_delivery_commit":(prior if pending_owned_card else commit)[0]}
+            if extended_history:
+                delivered_member = outbox.db.execute("""SELECT commit_id FROM main.d21_delivery
+                    WHERE first_sequence=5 AND last_sequence=5""").fetchone()
+                require(delivered_member is not None)
+                owned["membership_delivery_commit"] = delivered_member[0]
         require(len(events) == current["stream_sequence"] and outbox.verify() == current)
     require(peer_store.authorize_transport(connection, credential_id) == binding)
     return dict(state=current, events=events, cards=cards, credential_id=credential_id,

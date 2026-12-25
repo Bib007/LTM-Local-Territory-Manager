@@ -59,7 +59,7 @@ class SharedCardIntake(_CongregationIntake):
         from .card_assignments import _pack
 
         initial = read_live_scope()
-        event = source.snapshot["events"][0]
+        event = source.actor_event
         authority = event["payload"]
 
         def check_live(account):
@@ -72,8 +72,8 @@ class SharedCardIntake(_CongregationIntake):
         with self._shared_marker.desktop_offer(source.snapshot["state"]):
             source.audience_under_witness(self._shared_marker)
             require(self._verify_committed_account_evidence(_pack(event),stream_id=self.desktop_stream,
-                watermark=4,delivery_commit=source.snapshot["directory_delivery_commit"],connection=connection,
-                check_current=check_live))
+                watermark=source.history_watermark,delivery_commit=source.history_commit,connection=connection,
+                check_current=check_live,shared_history=source.history_watermark==5))
             check_live(authority)
         source._reviewed_live_access = check_live
 
@@ -91,7 +91,7 @@ class SharedCardIntake(_CongregationIntake):
 
         def check():
             source.audience_under_witness(self._shared_marker)
-            source._reviewed_live_access(source.snapshot["events"][0]["payload"])
+            source._reviewed_live_access(source.actor_event["payload"])
             return min(recheck(),source.check())
 
         token = self._shared_context.set((source,check))

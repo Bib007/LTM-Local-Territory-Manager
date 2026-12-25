@@ -854,9 +854,12 @@ class SyntheticInbox(TargetedInboxMixin):
                 delivery_commit=delivery_commit, connection=connection)
 
     def _verify_committed_account_evidence(self, raw, *, stream_id, watermark, delivery_commit,
-                                           connection, check_current=None):
+                                           connection, check_current=None, shared_history=False):
         require(type(raw) is bytes and 0 < len(raw) <= 8192
-                and type(watermark) is int and watermark > 0)
+                and type(watermark) is int and watermark > 0 and type(shared_history) is bool)
+        if shared_history:
+            from .haos_shared_card_intake import SharedCardIntake
+            require(type(self) is SharedCardIntake and callable(check_current) and watermark == 5)
         uuid(stream_id)
         uuid(delivery_commit)
         event = _load(raw)
@@ -897,7 +900,7 @@ class SyntheticInbox(TargetedInboxMixin):
                         # Historical evidence is only identity/provenance;
                         # the dedicated normal card adapter supplies a new
                         # live, role-bound proof for the current request.
-                        require(issued <= self.clock() and issued < expires and watermark == 4)
+                        require(issued <= self.clock() and issued < expires and watermark == (5 if shared_history else 4))
                         check_current(account)
 
                 authority_cutoff()
