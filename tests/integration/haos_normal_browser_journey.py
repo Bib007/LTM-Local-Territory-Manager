@@ -361,6 +361,8 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}",followup_number or "") or followup_number==card_number)):
         raise ValueError("Expected a distinct second fictional card")
 
+    catalog_http = {}
+
     def bridge(route):
         req = route.request
         address = urlsplit(req.url)
@@ -372,6 +374,10 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             return
         status, headers, body = private_response(req.method, path, req.all_headers(),
                                                  req.post_data_buffer or b"")
+        if req.method == "POST" and phase.startswith("catalog-member-"):
+            # Report only fixed stages and HTTP response codes. The encrypted
+            # request, response, account and session never enter the CI log.
+            catalog_http.setdefault(phase, []).append(status)
         route.fulfill(status=status, headers=headers, body=body)
 
     def visit(page, target, *, unlinked=False):
@@ -502,11 +508,15 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             if issue_followup() != {"status":"received"}:
                 raise ValueError("Desktop did not confirm the second catalog offer")
             second_name = f"Territory {followup_number}"
-            phase = "ordinary-member-claim-second"
+            phase = "catalog-member-open-available"
             second.get_by_role("button",name="Available cards",exact=True).click()
+            phase = "catalog-member-load-available"
             second.locator("[data-available-load]").click()
+            phase = "catalog-member-find-second"
             second.get_by_role("button",name=f"Take territory · {second_name}",exact=True).click()
+            phase = "catalog-member-confirm-second"
             second.get_by_role("button",name="Confirm assignment",exact=True).click()
+            phase = "catalog-member-receipt-second"
             second.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
             phase = "both-catalog-cards-in-same-member-mine"
             second.get_by_role("button",name="My cards",exact=True).click()
@@ -557,5 +567,24 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             returned["catalog_both_returned"] = True
         return returned
     except Exception as error:
+        if phase.startswith("catalog-member-"):
+            print("Shared catalog HTTP: " + ", ".join(
+                f"{step}={'/'.join(map(str,statuses[-4:]))}" for step,statuses in catalog_http.items()),flush=True)
+            try:
+                states = {
+                    "Your territories could not be loaded securely.": "denied",
+                    "No digital territories are available.": "empty",
+                    "Loading available territories…": "loading",
+                    "": "no-message",
+                }
+                label = second.locator("[data-available-status]").text_content(timeout=1000)
+                claim = second.locator("[data-claim-result]").text_content(timeout=1000) or ""
+                print(f"Shared catalog page: available={states.get(label,'other')}, "
+                      f"buttons={second.locator('[data-claim-index]').count()}, "
+                      f"claim_unknown={claim.startswith('Assignment could not be confirmed.')}, "
+                      f"confirmed={second.locator('#portal-login[data-auth-state=confirmed]').count() == 1}.",
+                      flush=True)
+            except Exception:
+                print("Shared catalog page: state unavailable.",flush=True)
         print(f"Shared installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         raise RuntimeError(f"Installed shared journey stopped at {phase}") from None
