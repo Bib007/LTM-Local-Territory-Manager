@@ -1063,7 +1063,7 @@ document.addEventListener('submit',async event=>{
     }else if(Array.isArray(recipients)){
      wait.textContent=I18n.text('Betamail er ikke sat op under Distrikt Beta i Home Assistant.');
     }else{
-     wait.textContent=I18n.text('Mailinvitationer kræver en fiktiv forkynder og gruppe, hvor begge navne starter med TEST-.');
+     wait.textContent=I18n.text('Mailinvitationer kræver en godkendt Beta-testprofil og en forkynder med almindelig Portal-adgang.');
     }
    }
   }

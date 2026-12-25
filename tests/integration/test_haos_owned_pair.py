@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from distrikt.app import haos_peer_registry as desktop_registry
-from portal import haos_peer_registry as portal_registry, haos_peer_transport
+from portal import haos_pair_setup, haos_peer_registry as portal_registry, haos_peer_transport
 from portal.access_policy import AccessDenied, Freshness
 from portal.account_administration import AccountAdministration, AccountCommand
 from portal.haos_account_store import HAOSAccountStore
@@ -76,6 +76,18 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 marker.write_bytes(b"unexpected mode\n")
                 with self.assertRaises(ValueError):
                     haos_pair_setup._version_host()
+
+    def test_normal_labels_require_a_reviewed_beta_profile(self):
+        from haos_publisher_selection import _reviewed_fictional_workspace
+
+        volume = Path("/fictional-tests")
+        shadow = SimpleNamespace(root=volume / "distrikt-beta")
+        with patch.object(haos_pair_setup, "DESKTOP", volume / "ltm-2.0-beta"):
+            self.assertFalse(_reviewed_fictional_workspace(shadow))
+            shadow._haos_approved_existing_profile = True
+            self.assertTrue(_reviewed_fictional_workspace(shadow))
+            shadow.root = volume / "distrikt"
+            self.assertFalse(_reviewed_fictional_workspace(shadow))
 
     def test_both_owned_registries_reopen_same_approved_credential(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -395,9 +407,10 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         from haos_publisher_selection import select_publisher, verified_selection
         from profile_accounts import ProfileAccounts
         from store import Store
-        local = Store(root / "desktop-workspace")
+        self.enterContext(patch.object(haos_pair_setup, "DESKTOP", desktop_path))
+        local = Store(root / "ltm-2.0-beta-fictional" / "workspace")
         self.addCleanup(local.close)
-        person = local.mutate("publisher.save", {"name":"TEST-HELENE","group":"TEST-NORD"})["id"]
+        person = local.mutate("publisher.save", {"name":"Helene Eksempel","group":"Nord"})["id"]
         with local.transaction():
             settings_record = local.get("settings", "config")
             settings_record.update(portal_opt_in=True, portal_browser_origin=BETA_ORIGIN)
@@ -406,6 +419,9 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         admin.bootstrap("TEST Admin","Fictional local 123!")
         token = admin.login("TEST Admin","Fictional local 123!","TEST")
         selection = select_publisher(local, admin, token, desktop_settings, {"publisher_id":person})
+        self.assertTrue(selection.mail_eligible)
+        self.assertFalse(replace(selection, fictional_workspace=False).mail_eligible)
+        self.assertFalse(replace(selection, portal_role="group_overseer").mail_eligible)
         desktop_marker = BetaDataVersion(settings.data_version_origin,"desktop","x"*43)
         desktop_gate = HAOSVersionGate(desktop_settings, desktop_marker, monotonic=lambda:1.0)
         known_pair = {"desktop":journal.pointer().request_value(),

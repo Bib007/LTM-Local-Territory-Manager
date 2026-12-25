@@ -156,8 +156,7 @@ class DesktopPublisherApprovals:
             ids = (str(uuid4()), str(uuid4()), actual.group, group[0][0] if group else str(uuid4()))
             db.execute("INSERT INTO people VALUES(?,?,?,?,?)", (actual.publisher_id, *ids))
         from portal.invitations import TTL
-        require(type(for_mail) is bool and (not for_mail or (guarded and actual.portal_role == "publisher"
-                and actual.name.startswith("TEST-") and actual.group.startswith("TEST-"))))
+        require(type(for_mail) is bool and (not for_mail or (guarded and actual.mail_eligible)))
         if for_mail and self._access_table(db):
             access = db.execute("SELECT enabled FROM portal_access WHERE local_id=?",
                                 (actual.publisher_id,)).fetchone()

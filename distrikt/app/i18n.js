@@ -632,7 +632,7 @@ const I18n={
   "Skjul engangskode":"Hide one-time code",
   "Kontrollerer valget…":"Reviewing the selection…",
   "Vælg en mailadresse":"Choose an email address",
-  "Mailinvitationer kræver en fiktiv forkynder og gruppe, hvor begge navne starter med TEST-.":"Email invitations require a fictional publisher and group whose names both start with TEST-.",
+  "Mailinvitationer kræver en godkendt Beta-testprofil og en forkynder med almindelig Portal-adgang.":"Email invitations require an approved Beta test profile and a publisher with standard Portal access.",
   "Vælg den testmailadresse, invitationen skal sendes til.":"Choose the test email address to receive the invitation.",
   "Godkendelsen er udløbet. Klik Kontrollér valget igen.":"Approval expired. Select Review selection again.",
   "Overfører til Portal…":"Transferring to Portal…",

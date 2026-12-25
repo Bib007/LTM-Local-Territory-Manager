@@ -21,6 +21,14 @@ class PublisherSelection:
     name: str
     group: str
     portal_role: str = "publisher"
+    fictional_workspace: bool = False
+
+    @property
+    def mail_eligible(self):
+        # Ordinary labels are permitted only on a server-recognized Beta profile.
+        # Keep the older explicitly fictional fixture lane working unchanged.
+        return self.portal_role == "publisher" and (self.fictional_workspace is True
+                or (self.name.startswith("TEST-") and self.group.startswith("TEST-")))
 
     def preview(self):
         # The browser only sees what is necessary to confirm the selection.
@@ -31,13 +39,17 @@ class PublisherSelection:
         return result
 
 
-def reviewed_portal_role(store, row):
-    """Only the normal, explicitly approved fictional workspace can assign staff."""
+def _reviewed_fictional_workspace(store):
     from haos_normal_desktop_issue import _fictional_source
     from portal.haos_deployment import isolated_owned_login_image
     from portal.haos_pair_setup import DESKTOP
 
-    if (row is None or isolated_owned_login_image() or not _fictional_source(store, DESKTOP)
+    return not isolated_owned_login_image() and _fictional_source(store, DESKTOP)
+
+
+def reviewed_portal_role(store, row):
+    """Only the normal, explicitly approved fictional workspace can assign staff."""
+    if (row is None or not _reviewed_fictional_workspace(store)
             or not row.get("name", "").startswith("TEST-") or not row.get("group", "").startswith("TEST-")):
         return "publisher"
     return {"assistant": "group_assistant", "overseer": "group_overseer"}.get(
@@ -65,7 +77,8 @@ def verified_selection(store, accounts, token, settings, request, *, extra_right
         if row is None or row.get("id") != selected or not row.get("name") or not row.get("group"):
             raise ValueError("Forkynderen skal være aktiv og høre til en tjenestegruppe.")
         yield PublisherSelection(settings.installation, admin["id"], admin["revision"],
-                                  selected, row["name"], row["group"], reviewed_portal_role(store, row))
+                                  selected, row["name"], row["group"], reviewed_portal_role(store, row),
+                                  fictional_workspace=_reviewed_fictional_workspace(store))
 
 
 def select_publisher(store, accounts, token, settings, request):
@@ -107,8 +120,8 @@ class SelectionConfirmation:
                                     {"publisher_id": selected.publisher_id}) as current:
                 if current != selected:
                     raise PermissionError()
-            # Code is displayed once to the authenticated admin only, never
-            # put in email, logs, local storage or a URL.
+            # The mailer sends only to its configured test inbox. This response
+            # is for the authenticated admin, not logs, local storage or URLs.
             return {"status": status, "code": handoff["code"], "expires_at": handoff["expires_at"]}
 
         return cls(
@@ -137,8 +150,7 @@ class SelectionConfirmation:
     @staticmethod
     def _test_mail_target(selection):
         # Do not expose or store contact records from the publisher register.
-        return (selection.portal_role == "publisher" and selection.name.startswith("TEST-")
-                and selection.group.startswith("TEST-"))
+        return selection.mail_eligible
 
     def commit(self, session, request):
         if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"})
