@@ -691,6 +691,19 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
               f"last={reached[-1] if reached else 'before-first-step'}, "
               f"reason={','.join(known) if known else 'unclassified'}, "
               f"stderr_present={bool(channels[1])}.",flush=True)
+        if ("publisher-confirm/http-400" in known or
+                "publisher-confirm/http-500" in known):
+            try:
+                logs = transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
+                lines = re.findall(
+                    rb"(?m)^LTM-INVITE-CHECKPOINT (?:type|missing-key|value)"
+                    rb"(?: [a-z0-9_]+\.py:[0-9]{1,5}){1,3}\r?$",
+                    (logs.stdout or b"")+b"\n"+(logs.stderr or b""),
+                )
+                for line in lines[-2:]:
+                    print(line.decode("ascii").strip(),flush=True)
+            except (OSError,ValueError,subprocess.SubprocessError):
+                pass
         raise RuntimeError("The installed normal Desktop preparation did not complete")
     chosen = json.loads(result.stdout)
     if type(chosen) is not dict or set(chosen) != {"card", "publisher","staff"}:

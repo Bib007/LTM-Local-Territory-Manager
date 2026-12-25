@@ -372,16 +372,23 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         # guarded peer adapter. Only the transport boundaries are stubbed here.
         from portal.haos_peer_transport import EnrollmentDelivery
 
-        bind_haos_publisher_selection(server, deployment_root)
-        with post(route, {"publisher_id":selected}) as response:
-            local_preview = json.load(response)
-        self.assertNotIn("delivery", local_preview)
+        local_only = store.mutate("publisher.save", {"name":"TEST Lokal", "group":"TEST Nord"})["id"]
+        with patch("haos_publisher_approvals.DesktopPublisherApprovals",return_value=journal):
+            bind_haos_publisher_selection(server, deployment_root)
+            with post(route, {"publisher_id":selected}) as response:
+                local_preview = json.load(response)
+            self.assertNotIn("delivery", local_preview)
+            with post(route, {"publisher_id":local_only}) as response:
+                local_permit = json.load(response)["confirmation"]
+            with post("/api/portal/publisher-confirm", {"confirmation":local_permit}) as response:
+                self.assertEqual(json.load(response), {"status":"saved_locally"})
         # No downgrade to the old save-only path if the gate is enabled
         # after a form was rendered. An ordinary Portal listener cannot send.
         version_file = deployment_root / "beta-data-version.json"
         version_file.touch(mode=0o600)
-        with self.assertRaises(HTTPError):
+        with self.assertRaises(HTTPError) as rejected:
             post("/api/portal/publisher-confirm", {"confirmation":local_preview["confirmation"]})
+        self.assertEqual(rejected.exception.code,403)
 
         bind_haos_publisher_selection(server, deployment_root)
         with post(route, {"publisher_id":selected}) as response:

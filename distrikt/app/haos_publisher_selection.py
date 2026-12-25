@@ -264,7 +264,7 @@ def bind_haos_publisher_selection(server, deployment_root):
     version_file = deployment_root / "beta-data-version.json"
     guarded = os.path.lexists(version_file)
 
-    def save_only(token, *, expected):
+    def save_only(token, expected):
         # If a version gate is configured after startup, do not silently
         # create unguarded approvals; restart to enable the proper route.
         if os.path.lexists(version_file):

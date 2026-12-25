@@ -537,7 +537,25 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/portal/publisher-confirm':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
                     raise PermissionError()
-                return self.send(self.server.haos_publisher_confirm(self.profile_token(), data))
+                try:
+                    result=self.server.haos_publisher_confirm(self.profile_token(), data)
+                except (ValueError,TypeError,KeyError) as error:
+                    # Source coordinates only; never log the request or exception message.
+                    frames={'server.py','haos_publisher_selection.py','haos_publisher_approvals.py',
+                            'haos_version_gate.py','ltm2_fictional_pair_marker.py',
+                            'haos_deployment.py','haos_peer_transport.py','haos_peer_registry.py',
+                            'access_policy.py','beta_data_version.py','storage.py'}
+                    points=[]
+                    trace=error.__traceback__
+                    while trace is not None:
+                        name=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                        if name in frames:
+                            points.append(f'{name}:{trace.tb_lineno}')
+                        trace=trace.tb_next
+                    kind='type' if isinstance(error,TypeError) else 'missing-key' if isinstance(error,KeyError) else 'value'
+                    print(f"LTM-INVITE-CHECKPOINT {kind} {' '.join(points[-3:])}",flush=True)
+                    raise
+                return self.send(result)
             if self.path=='/api/portal/publisher-access':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
                     raise PermissionError()
