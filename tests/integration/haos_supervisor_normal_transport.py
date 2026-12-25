@@ -467,7 +467,7 @@ finally:
                 raise ValueError("No exact successor revision after the active upgrade")
             self.expected_revision = revision
             self.versions = _VERSIONS
-            if self.versions != {DESK: "2.0.0-beta.5", PORT: "0.1.10"}:
+            if self.versions != {DESK: "2.0.0-beta.6", PORT: "0.1.11"}:
                 raise ValueError("Unexpected successor package versions")
         self._browser_runtime = self._checked_origin()
         if self.paired_credential() != self._verified_account_pair:
@@ -978,7 +978,7 @@ def main():
                   "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}:
         raise RuntimeError("The installed normal journey did not complete")
     if upgrade:
-        print("Active fictional Beta 4 loan survived the verified Beta 5 upgrade with the same passkey and one Desktop return.")
+        print("Active fictional Beta 4 loan survived the verified candidate upgrade with the same passkey and one Desktop return.")
     else:
         print("Normal installed Portal used the same key after restart and Desktop recorded exactly one return.")
     print("Normal installed check passed for wrong account, repeat reservation and guarded paper loans with Portal stopped.")

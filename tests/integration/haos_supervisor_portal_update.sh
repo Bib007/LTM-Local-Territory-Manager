@@ -92,10 +92,10 @@ if [[ -n $normal ]]; then
     --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)" --output "$temp/normal-packages"
   normal_stage="$temp/normal-packages"
   if [[ -n $active_upgrade ]]; then
-    [[ $normal_desktop_version == 2.0.0-beta.5 && $normal_portal_version == 0.1.10 ]]
+    [[ $normal_desktop_version == 2.0.0-beta.6 && $normal_portal_version == 0.1.11 ]]
     mkdir "$temp/successor-portal" "$temp/successor-desktop"
-    (umask 022; tar -xzf "$normal_stage/LTM-Portal-0.1.10-HAOS.tar.gz" -C "$temp/successor-portal")
-    (umask 022; tar -xzf "$normal_stage/LTM-Desktop-2.0.0-beta.5-HAOS.tar.gz" -C "$temp/successor-desktop")
+    (umask 022; tar -xzf "$normal_stage/LTM-Portal-0.1.11-HAOS.tar.gz" -C "$temp/successor-portal")
+    (umask 022; tar -xzf "$normal_stage/LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz" -C "$temp/successor-desktop")
     normal_stage="${LTM_ACTIVE_BETA4_BASELINE:?}"
     normal_desktop_version=2.0.0-beta.4
     normal_portal_version=0.1.9
@@ -1023,7 +1023,7 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
     fi
     desktop_existing_receipt
     if [[ -n $active_upgrade ]]; then
-      (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.5-HAOS.tar.gz LTM-Portal-0.1.10-HAOS.tar.gz)
+      (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz LTM-Portal-0.1.11-HAOS.tar.gz)
       exit 0
     fi
     # Record the exact successfully rehearsed normal archives, no publication.

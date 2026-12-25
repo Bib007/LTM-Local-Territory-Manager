@@ -118,6 +118,7 @@ jobs:
             args+=(--fresh-profile)
           fi
           if [[ ${args[2]:-} == --active-beta4-upgrade ]]; then
+            sudo env "PYTHONPATH=$PWD/packaging/haos-beta1/desktop-runtime:$PWD/distrikt/app:$PWD" "$(command -v python3)" -m unittest discover -s tests/integration -p test_haos_operator_legacy_import.py
             baseline=5c3568664b0e42702cfe2740499088c17b1b95d7
             published=5688ecdf30246b84d232e7d203a4204c69a5a2df
             git fetch --no-tags --depth=1 origin "$baseline" "$published"

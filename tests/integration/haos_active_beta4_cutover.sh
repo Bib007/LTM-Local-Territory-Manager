@@ -50,18 +50,18 @@ active_beta4_cutover() (
   cold=$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-beta4-active.XXXXXXXX) || return 1
   [[ $cold =~ ^/mnt/supervisor/ltm-beta4-active[.][a-zA-Z0-9]{8}$ ]] || return 1
   docker exec -i "$name" bash -s -- "$desk_mount" "$port_mount" "$cold/checked" < "$copy_helper" || return 1
-  slug=distrikt; app=$desk; wanted=2.0.0-beta.5
+  slug=distrikt; app=$desk; wanted=2.0.0-beta.6
   replace_store_source "$newer_desktop" config.yaml || return 1
   wait_for 45 update_visible 2.0.0-beta.4 || return 1
-  slug=ltm_portal_fixture_preview; app=$port; wanted=0.1.10
+  slug=ltm_portal_fixture_preview; app=$port; wanted=0.1.11
   replace_store_source "$newer_portal" config.json || return 1
   wait_for 45 update_visible 0.1.9 || return 1
   ha apps update "$port" || return 1
   ha apps update "$desk" || return 1
   ha apps start "$port" || return 1
   ha apps start "$desk" || return 1
-  wait_for 45 running_at "$port" 0.1.10 || return 1
-  wait_for 45 running_at "$desk" 2.0.0-beta.5 || return 1
+  wait_for 45 running_at "$port" 0.1.11 || return 1
+  wait_for 45 running_at "$desk" 2.0.0-beta.6 || return 1
   [[ $(app_mount "$(running_container "$desk")" /data) == "$desk_mount" &&
      $(app_mount "$(running_container "$port")" /config) == "$port_mount" &&
      $(docker exec "$name" stat -c '%d:%i' "$desk_mount/ltm-deployment") == "$desk_inode" &&

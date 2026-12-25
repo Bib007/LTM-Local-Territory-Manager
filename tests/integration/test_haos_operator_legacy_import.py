@@ -15,27 +15,33 @@ from store import Store
 
 
 class OperatorProofTest(unittest.TestCase):
-    def test_beta3_keeps_only_the_exact_beta2_import_and_same_backup(self):
+    def test_beta6_keeps_original_proof_through_supported_beta_upgrades(self):
         from operator_legacy_import import _matches_operator_proof
 
         wanted = {"format":"ltm-operator-beta10-import-v1","source":"1.16.0-beta.10",
-                  "revision":"d"*40, "target":"2.0.0-beta.3", "portable_sha256":"a"*64}
-        live = dict(wanted, target="2.0.0-beta.2", revision="a2d13c65480c42ecc220d3c914b15f08165ea8ed")
-        self.assertTrue(_matches_operator_proof(live, wanted))
-        self.assertFalse(_matches_operator_proof(dict(live, portable_sha256="b"*64), wanted))
-        self.assertFalse(_matches_operator_proof(dict(live, revision="a"*40), wanted))
-        b4 = dict(wanted, target="2.0.0-beta.4")
-        b3 = dict(wanted, revision="d6232e852ae3013f15bac11c6255edbbc6dc981d")
-        self.assertTrue(_matches_operator_proof(live, b4))
-        self.assertTrue(_matches_operator_proof(b3, b4))
-        self.assertFalse(_matches_operator_proof(dict(b3,portable_sha256="b"*64), b4))
-        self.assertFalse(_matches_operator_proof(live, dict(wanted, target="2.0.0-beta.5")))
-        b5 = dict(wanted, target="2.0.0-beta.5")
-        published_b4 = dict(b4, revision="5c3568664b0e42702cfe2740499088c17b1b95d7")
-        self.assertTrue(_matches_operator_proof(published_b4, b5))
-        self.assertFalse(_matches_operator_proof(dict(published_b4, revision="e"*40), b5))
-        self.assertFalse(_matches_operator_proof(dict(published_b4, portable_sha256="b"*64), b5))
-        self.assertFalse(_matches_operator_proof(b5, published_b4))
+                  "revision":"d"*40, "target":"2.0.0-beta.6", "portable_sha256":"a"*64}
+        originals = {
+            "2.0.0-beta.2": "a2d13c65480c42ecc220d3c914b15f08165ea8ed",
+            "2.0.0-beta.3": "d6232e852ae3013f15bac11c6255edbbc6dc981d",
+            "2.0.0-beta.4": "5c3568664b0e42702cfe2740499088c17b1b95d7",
+            "2.0.0-beta.5": "a5aba16d37ea62826fc4d3763dfa392656b62687",
+        }
+        for target, revision in originals.items():
+            stored = dict(wanted, target=target, revision=revision)
+            with self.subTest(target=target):
+                self.assertTrue(_matches_operator_proof(stored, wanted))
+                for field, value in (("portable_sha256", "b"*64), ("revision", "e"*40),
+                                     ("source", "1.16.0"), ("format", "other")):
+                    self.assertFalse(_matches_operator_proof(dict(stored, **{field:value}), wanted))
+                self.assertFalse(_matches_operator_proof(wanted, stored))
+
+        beta2, beta3, beta4, beta5 = (dict(wanted, target=t, revision=r) for t, r in originals.items())
+        self.assertTrue(_matches_operator_proof(beta2, beta3))
+        self.assertTrue(_matches_operator_proof(beta2, beta4))
+        self.assertTrue(_matches_operator_proof(beta3, beta4))
+        self.assertFalse(_matches_operator_proof(beta4, beta3))
+        self.assertTrue(_matches_operator_proof(beta4, beta5))
+        self.assertFalse(_matches_operator_proof(beta2, beta5))
 
 
 @unittest.skipUnless(os.geteuid() == 0, "root only in isolated fake HAOS workspace")
@@ -46,7 +52,7 @@ class NormalOperatorImportTest(unittest.TestCase):
             source = volume / "distrikt-beta"
             archive = volume / OPERATOR_ARCHIVE
             password = "Fictional-test-password-2026"
-            version = "2.0.0-beta.1"
+            version = "2.0.0-beta.2"
             with closing(Store(source)) as old:
                 card = old.mutate("card.save", {"number": "TEST-10", "temporary": True})["id"]
                 who = old.mutate("publisher.save", {"name": "Fiktiv test"})["id"]
@@ -65,7 +71,7 @@ class NormalOperatorImportTest(unittest.TestCase):
             before = inventory()
             checksum = sha256(archive.read_bytes()).hexdigest()
 
-            def run(digest=checksum, revision="a"*40):
+            def run(digest=checksum, revision="a2d13c65480c42ecc220d3c914b15f08165ea8ed"):
                 return operator_workspace(volume, digest, revision=revision, version=version,
                                           uid=os.geteuid())
 
@@ -92,6 +98,17 @@ class NormalOperatorImportTest(unittest.TestCase):
                 self.assertEqual(data.require("cards", inserted)["number"], "TEST-20")
             with self.assertRaises(ValueError):
                 run(revision="b"*40)
+            original_proof = (new.parent / OPERATOR_PROOF).read_bytes()
+            for version, revision in (
+                ("2.0.0-beta.4", "5c3568664b0e42702cfe2740499088c17b1b95d7"),
+                ("2.0.0-beta.6", "d"*40),
+            ):
+                self.assertEqual(run(revision=revision), new)
+                self.assertEqual((new.parent / OPERATOR_PROOF).read_bytes(), original_proof)
+                self.assertTrue(Access(new).verify(password))
+                with closing(Store(new)) as data:
+                    self.assertEqual(data.require("cards", inserted)["number"], "TEST-20")
+                    self.assertEqual(len(data.all("loans")), 1)
             self.assertEqual(inventory(), before)
             self.assertEqual(sha256(archive.read_bytes()).hexdigest(), checksum)
             self.assertFalse((volume / "fictional-beta10-proof.json").exists())

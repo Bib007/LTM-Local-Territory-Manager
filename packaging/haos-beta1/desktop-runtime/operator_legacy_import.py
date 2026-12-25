@@ -148,11 +148,14 @@ def _matches_operator_proof(stored, record):
         "2.0.0-beta.2":"a2d13c65480c42ecc220d3c914b15f08165ea8ed",
         "2.0.0-beta.3":"d6232e852ae3013f15bac11c6255edbbc6dc981d",
         "2.0.0-beta.4":"5c3568664b0e42702cfe2740499088c17b1b95d7",
+        "2.0.0-beta.5":"a5aba16d37ea62826fc4d3763dfa392656b62687",
     }
     allowed = {
         "2.0.0-beta.3":("2.0.0-beta.2",),
         "2.0.0-beta.4":("2.0.0-beta.2","2.0.0-beta.3"),
         "2.0.0-beta.5":("2.0.0-beta.4",),
+        # Earlier releases preserve the original receipt rather than rewriting it.
+        "2.0.0-beta.6":("2.0.0-beta.2","2.0.0-beta.3","2.0.0-beta.4","2.0.0-beta.5"),
     }.get(record["target"], ())
     return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
 
