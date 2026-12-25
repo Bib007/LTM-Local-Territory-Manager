@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from .access_policy import require
 from .haos_peer_transport import VerifiedDesktopScope
-from .haos_reviewed_browser_read import _ReviewedBrowserRead
+from .haos_reviewed_browser_read import _ReviewedBrowserRead, _ReviewedEmptyBrowserRead
 
 
 class HAOSReviewedBrowserLease:
@@ -26,7 +26,7 @@ class HAOSReviewedBrowserLease:
         try:
             require(job.ready.wait(max(0,deadline-monotonic())))
             with self._changed:
-                require(type(job.reader) is _ReviewedBrowserRead and self._pending is job and not job.done.is_set())
+                require(type(job.reader) in (_ReviewedBrowserRead, _ReviewedEmptyBrowserRead) and self._pending is job and not job.done.is_set())
             yield job.reader
         finally:
             with self._changed:
@@ -53,7 +53,7 @@ class HAOSReviewedBrowserLease:
         def serve(reader):
             with self._changed:
                 scope()
-                require(type(reader) is _ReviewedBrowserRead and job.reader is None)
+                require(type(reader) in (_ReviewedBrowserRead, _ReviewedEmptyBrowserRead) and job.reader is None)
                 job.reader = reader
                 job.ready.set()
             require(job.done.wait(max(0,min(job.deadline,deadline)-monotonic())))

@@ -37,13 +37,29 @@ class InvitationHandoff:
                 and len(fields["device-key"]) == 1 and _CODE.fullmatch(fields["device-key"][0]) is not None)
         raw = json.dumps({"link": link, "code": invite.code, "expires_at": invite.expires_at},
                          separators=(",", ":"), ensure_ascii=True).encode("ascii")
-        with _slot_lock(self.folder), NamedTemporaryFile(dir=self.folder, prefix=".invite-") as staging:
-            staging.write(raw)
-            staging.flush()
-            os.fsync(staging.fileno())
-            # A repeated or ambiguous commit cannot replace a prior handoff.
-            os.link(staging.name, self.folder / (account + ".json"), follow_symlinks=False)
-        self._sync()
+        path = self.folder / (account + ".json")
+        require(type(invite.reissued) is bool)
+        with _slot_lock(self.folder):
+            # A duplicate never overwrites a live handoff. A verified reissue
+            # may atomically replace an expired one without a restart.
+            require(self.clock() < invite.expires_at)
+            with NamedTemporaryFile(dir=self.folder, prefix=".invite-", delete=False) as staging:
+                staged_path = Path(staging.name)
+                try:
+                    staging.write(raw)
+                    staging.flush()
+                    os.fsync(staging.fileno())
+                    try:
+                        os.link(staged_path, path, follow_symlinks=False)
+                    except FileExistsError:
+                        if not invite.reissued:
+                            raise
+                        expires = self._read(path)["expires_at"]
+                        require(expires <= self.clock() < invite.expires_at)
+                        os.replace(staged_path, path)
+                finally:
+                    staged_path.unlink(missing_ok=True)
+            self._sync()
 
     def _sync(self):
         fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

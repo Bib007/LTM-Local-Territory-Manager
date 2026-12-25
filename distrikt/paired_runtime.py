@@ -517,6 +517,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 pairing = "failed"
             if pairing == "paired":
                 print("Desktop har gemt parringen. Forbindelsen kontrolleres nu.", flush=True)
+        if congregation_transport:
+            from haos_peer_registry import desktop_pairing_status
+
+            server.haos_pairing_state = desktop_pairing_status(pairing)
         scope_work = None
         if congregation_transport and pairing in ("existing", "paired"):
             from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,
@@ -527,8 +531,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
             deployment_root = volume / "ltm-deployment"
             if normal_private_beta:
                 from portal.haos_invite_mail import BetaInviteMail
-                server.haos_beta_invitation_mailer = BetaInviteMail.from_options(
-                    deployment_root / "invite-mail", options)
+                from portal.haos_invite_mail_settings import InviteMailSettings
+                mail_root = deployment_root / "invite-mail"
+                server.haos_beta_invitation_settings = InviteMailSettings(
+                    mail_root,legacy_mailer=BetaInviteMail.from_options(mail_root,options))
             bind_haos_publisher_selection(server, deployment_root)
             from portal.haos_deployment import isolated_owned_login_image
             if isolated_owned_login_image():
@@ -555,15 +561,21 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 from time import monotonic
                 from haos_reviewed_browser_peer import supply_pending_card_read
                 from haos_reviewed_card_return import fetch_reviewed_card_return
+                from distrikt.app.haos_shared_card_return import fetch_shared_group_return
 
                 def follow_card_read():
-                    if supply_pending_card_read(deadline=monotonic()+3) != "return_ready":
+                    result = supply_pending_card_read(deadline=monotonic()+3)
+                    shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
+                    if result != "return_ready" and not shared:
                         return
                     # Both operations use the same local card port. Continue
                     # in the single-flight card worker; the independent V1
                     # account worker stays free for the receipt rechecks.
                     try:
-                        fetch_reviewed_card_return(deadline=monotonic()+7)
+                        if shared:
+                            fetch_shared_group_return(result[1],deadline=monotonic()+7)
+                        else:
+                            fetch_reviewed_card_return(deadline=monotonic()+7)
                     except (OSError,ValueError,TypeError,RuntimeError) as error:
                         from traceback import extract_tb
 

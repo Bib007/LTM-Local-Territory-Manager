@@ -33,7 +33,7 @@ const visitsText=c=>visitsKnown(c)?ui('{count} besøg',{count:visitsCount(c)}):u
 const visitTotal=cards=>cards.some(c=>!visitsKnown(c))?null:cards.reduce((n,c)=>n+visitsCount(c),0);
 const folderEnabled=()=>state?.settings?.folder_enabled!==false;
 const position=c=>c.planned?'Under opbygning':loanFor(c.id)?'Udleverede distriktskort':folderEnabled()&&c.in_folder?'Kort i mappen':'Kort i kassen';
-const cardMatchesStatus=(c,filter)=>filter==='Alle'||filter===position(c)||filter==='Ledige kort'&&!c.planned&&!loanFor(c.id)||filter==='Midlertidige'&&c.temporary;
+const cardMatchesStatus=(c,filter)=>filter==='Alle'||filter===position(c)||filter==='Ledige kort'&&!c.planned&&!loanFor(c.id)||filter==='Midlertidige'&&c.temporary||filter==='Portal: klargjort lokalt'&&isPlannedForPortal(c);
 const age=c=>{const date=typeof SplitSuggestions!=='undefined'?SplitSuggestions.effectiveDate(c):c.last_completed;return date?dayDiff(state.today,date):Infinity;};
 function fourMonths(day){let d=new Date(day+'T12:00:00'),n=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+4);let max=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();d.setDate(Math.min(n,max));return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
 const SaveStatus={kind:'loading',message:'Åbner dine data…',detail:'',guidance:'',
@@ -314,23 +314,35 @@ function cardSearchRank(c,needle){
 }
 function internalCardName(c){return c?.internal_name?`<small class="internalCardName" style="display:block;max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.35;margin-top:3px">${ui('Internt navn')}: ${esc(c.internal_name)}</small>`:'';}
 function cardLocation(c){return loanFor(c.id)?'issued':folderEnabled()&&c.in_folder?'folder':'box';}
+function portalPlanIds(){
+ const setup=state.settings?.portal_setup;
+ return setup?.state==='setup'&&Array.isArray(setup.planned_portal_cards)
+  ? setup.planned_portal_cards : null;
+}
+function isPlannedForPortal(c){
+ return portalPlanIds()?.includes(c.id)===true&&!c.haos_portal_hold&&
+  !c.planned&&!c.archived&&!c.in_folder&&!loanFor(c.id);
+}
+function portalPlanBadge(c){
+ return isPlannedForPortal(c)?`<span class="badge">${ui('Portal: klargjort lokalt')}</span>`:'';
+}
 function quickLoanAction(c){if(c.planned)return '';const loan=loanFor(c.id);if(loan)return `<button class="returnAction" data-action="return" data-id="${esc(loan.id)}">${ui('Aflever til kassen')}</button>`;const blocked=state.settings.require_revision&&(c.front_revision||c.back_revision);return `<button class="issueAction" data-action="issue" data-id="${esc(c.id)}" ${blocked?'disabled':''}>${ui(folderEnabled()&&c.in_folder?'Udlever kort':'Udlever fra kassen')}</button>`;}
 function moreCardActions(content){
  return `<details class="cardActionMenu"><summary ${I18n.attribute('aria','Flere handlinger')} title="${esc(I18n.text('Flere handlinger'))}"><span aria-hidden="true">···</span></summary><div class="cardActionItems">${content}</div></details>`;
 }
 function table(cards,selectable=false){
  if(selectable)AdminUI.visible=cards.map(c=>c.id);
- return `<div class="tablewrap"><table class="responsiveCardTable" role="table"><thead role="rowgroup"><tr role="row">${selectable?`<th role="columnheader">${ui('Vælg')}</th>`:''}<th role="columnheader">${ui('Kort')}</th><th role="columnheader">${ui('Område')}</th><th role="columnheader">${ui('Senest gennemgået')}</th><th role="columnheader">${ui('Status')}</th><th role="columnheader"></th></tr></thead><tbody role="rowgroup">${cards.map(c=>`<tr role="row" data-location="${cardLocation(c)}" class="cardRow ${c.id===selected?'selected':''}" data-card-row="${esc(c.id)}" tabindex="0" ${I18n.attribute('aria','Vælg kort {number}',{number:c.number})} aria-selected="${c.id===selected}">${selectable?`<td role="cell"><input type="checkbox" data-bulk-id="${esc(c.id)}" ${I18n.attribute('aria','Vælg kort {number}',{number:c.number})} ${AdminUI.selected.has(c.id)?'checked':''}></td>`:''}<td role="cell"><button class="link" data-action="select" data-id="${c.id}"><b>${esc(c.number)}</b>${c.internal_number?'<small> · Internt: '+esc(c.internal_number)+'</small>':''}${c.name?' · '+esc(c.name):''}${internalCardName(c)}</button><small>${c.temporary?ui('Midlertidigt kort · kun register'):visitsText(c)}</small></td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Område')}</span>${esc(areaName(c.area_id))}<small>${ui(c.kind)}</small></td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Senest gennemgået')}</span>${fmt(c.last_completed)}${!c.last_completed?`<small>${ui('Ikke oplyst')}</small>`:''}</td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Status')}</span><span class="badge statusBadge ${cardLocation(c)}">${ui(position(c))}</span>${taskBadge(c.id)}${c.front_revision||c.back_revision?`<small>${ui(c.front_revision&&c.back_revision?'Ændret forside og bagside':c.front_revision?'Ændret forside':'Ændret bagside')}</small>`:''}</td><td role="cell"><div class="actions rowActions">${quickLoanAction(c)}<button data-action="detail" data-id="${c.id}">${ui('Åbn kort')}</button>${moreCardActions(`${selectable&&folderEnabled()&&!loanFor(c.id)?`<button data-action="folder" data-id="${esc(c.id)}">${ui(c.in_folder?'Flyt til kassen':'Læg i mappen')}</button>`:''}<button data-action="show-map" data-id="${c.id}">${ui('Se på kort')}</button>`)}</div></td></tr>`).join('')||`<tr role="row"><td role="cell" colspan="${selectable?6:5}">${ui('Ingen kort fundet.')}</td></tr>`}</tbody></table></div>`;
+ return `<div class="tablewrap"><table class="responsiveCardTable" role="table"><thead role="rowgroup"><tr role="row">${selectable?`<th role="columnheader">${ui('Vælg')}</th>`:''}<th role="columnheader">${ui('Kort')}</th><th role="columnheader">${ui('Område')}</th><th role="columnheader">${ui('Senest gennemgået')}</th><th role="columnheader">${ui('Status')}</th><th role="columnheader"></th></tr></thead><tbody role="rowgroup">${cards.map(c=>`<tr role="row" data-location="${cardLocation(c)}" class="cardRow ${c.id===selected?'selected':''}" data-card-row="${esc(c.id)}" tabindex="0" ${I18n.attribute('aria','Vælg kort {number}',{number:c.number})} aria-selected="${c.id===selected}">${selectable?`<td role="cell"><input type="checkbox" data-bulk-id="${esc(c.id)}" ${I18n.attribute('aria','Vælg kort {number}',{number:c.number})} ${AdminUI.selected.has(c.id)?'checked':''}></td>`:''}<td role="cell"><button class="link" data-action="select" data-id="${c.id}"><b>${esc(c.number)}</b>${c.internal_number?'<small> · Internt: '+esc(c.internal_number)+'</small>':''}${c.name?' · '+esc(c.name):''}${internalCardName(c)}</button><small>${c.temporary?ui('Midlertidigt kort · kun register'):visitsText(c)}</small></td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Område')}</span>${esc(areaName(c.area_id))}<small>${ui(c.kind)}</small></td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Senest gennemgået')}</span>${fmt(c.last_completed)}${!c.last_completed?`<small>${ui('Ikke oplyst')}</small>`:''}</td><td role="cell"><span class="cardFieldLabel" aria-hidden="true">${ui('Status')}</span><span class="badge statusBadge ${cardLocation(c)}">${ui(position(c))}</span>${portalPlanBadge(c)}${taskBadge(c.id)}${c.front_revision||c.back_revision?`<small>${ui(c.front_revision&&c.back_revision?'Ændret forside og bagside':c.front_revision?'Ændret forside':'Ændret bagside')}</small>`:''}</td><td role="cell"><div class="actions rowActions">${quickLoanAction(c)}<button data-action="detail" data-id="${c.id}">${ui('Åbn kort')}</button>${moreCardActions(`${selectable&&folderEnabled()&&!loanFor(c.id)?`<button data-action="folder" data-id="${esc(c.id)}">${ui(c.in_folder?'Flyt til kassen':'Læg i mappen')}</button>`:''}<button data-action="show-map" data-id="${c.id}">${ui('Se på kort')}</button>`)}</div></td></tr>`).join('')||`<tr role="row"><td role="cell" colspan="${selectable?6:5}">${ui('Ingen kort fundet.')}</td></tr>`}</tbody></table></div>`;
 }
 function cardSearchControl(){return `<input id="search" ${I18n.attribute('aria','Søg kort')} ${I18n.attribute('placeholder','Søg nummer, navn, vej eller adressetype')} value="${esc(query)}">`;}
 function areaFilterControl(){return `<select id="areaFilter" ${I18n.attribute('aria','Område')}><option value="" data-ui="Alle områder" lang="${I18n.language()}">${esc(I18n.text('Alle områder'))}</option>${state.areas.slice().sort((a,b)=>cmp(a.name,b.name)).map(a=>`<option value="${esc(a.id)}" ${area===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select>`;}
 function controls(extra='',classes=''){return `<div class="toolbar${classes?' '+classes:''}">${cardSearchControl()}${areaFilterControl()}${extra}</div>`;}
-function territoryStatuses(){return ['Alle','Ledige kort','Udleverede distriktskort',...(folderEnabled()?['Kort i mappen']:[]),'Kort i kassen','Midlertidige','Under opbygning'];}
+function territoryStatuses(){return ['Alle','Ledige kort','Udleverede distriktskort',...(folderEnabled()?['Kort i mappen']:[]),'Kort i kassen','Midlertidige','Under opbygning',...(portalPlanIds()?['Portal: klargjort lokalt']:[])];}
 
 function details(c){
  if(!c)return `<section class="panel">${empty(ui('Vælg et kort for at udlevere eller se oplysninger.'))}</section>`;
  const l=loanFor(c.id),blocked=state.settings.require_revision&&(c.front_revision||c.back_revision);
- return `<section class="panel details"><span class="badge statusBadge ${cardLocation(c)}">${ui(position(c))}</span>${taskBadge(c.id)}<strong>${ui('Kort')} ${esc(c.number)}</strong><p>${esc(c.name)}${internalCardName(c)}<br><small>${esc(areaName(c.area_id))} · ${ui(c.kind)}</small></p><div class="line"><span>${ui('Senest gennemgået')}</span><b>${fmt(c.last_completed)}</b></div><div class="line"><span>${ui('Besøg')}</span><b>${visitsKnown(c)?visitsCount(c):ui('Ukendt')}</b></div>${l?`<div class="line"><span>${ui('Udleveret til')}</span><b>${esc(publisherName(l.publisher_id))}</b></div>`:''}<div class="actions">${l?`<button class="primary returnAction" data-action="return" data-id="${l.id}">${ui('Aflever til kassen')}</button><button data-action="complete" data-id="${l.id}">${ui('Gennemgået · behold kort')}</button>`:c.planned?'':`<button class="primary issueAction" data-action="issue" data-id="${c.id}" ${blocked?'disabled':''}>${ui(folderEnabled()&&c.in_folder?'Udlever kort':'Udlever fra kassen')}</button>${folderEnabled()?`<button data-action="folder" data-id="${c.id}">${ui(c.in_folder?'Flyt til kassen':'Læg i mappen')}</button>`:''}`}<button data-action="detail" data-id="${c.id}">${ui('Åbn kort')}</button>${moreCardActions(`<button data-action="show-map" data-id="${c.id}">${ui('Se på kort')}</button>`)}</div>${l&&c.back_revision?`<p class="notice warning">${ui('Det udleverede fysiske kort skal have ajourført IB-bagsiden.')}</p>`:''}${blocked?`<p class="hint">${ui('Print af en ændret side skal bekræftes før udlevering.')}</p>`:''}</section>`;
+ return `<section class="panel details"><span class="badge statusBadge ${cardLocation(c)}">${ui(position(c))}</span>${portalPlanBadge(c)}${taskBadge(c.id)}<strong>${ui('Kort')} ${esc(c.number)}</strong><p>${esc(c.name)}${internalCardName(c)}<br><small>${esc(areaName(c.area_id))} · ${ui(c.kind)}</small></p><div class="line"><span>${ui('Senest gennemgået')}</span><b>${fmt(c.last_completed)}</b></div><div class="line"><span>${ui('Besøg')}</span><b>${visitsKnown(c)?visitsCount(c):ui('Ukendt')}</b></div>${l?`<div class="line"><span>${ui('Udleveret til')}</span><b>${esc(publisherName(l.publisher_id))}</b></div>`:''}<div class="actions">${l?`<button class="primary returnAction" data-action="return" data-id="${l.id}">${ui('Aflever til kassen')}</button><button data-action="complete" data-id="${l.id}">${ui('Gennemgået · behold kort')}</button>`:c.planned?'':`<button class="primary issueAction" data-action="issue" data-id="${c.id}" ${blocked?'disabled':''}>${ui(folderEnabled()&&c.in_folder?'Udlever kort':'Udlever fra kassen')}</button>${folderEnabled()?`<button data-action="folder" data-id="${c.id}">${ui(c.in_folder?'Flyt til kassen':'Læg i mappen')}</button>`:''}`}<button data-action="detail" data-id="${c.id}">${ui('Åbn kort')}</button>${moreCardActions(`<button data-action="show-map" data-id="${c.id}">${ui('Se på kort')}</button>`)}</div>${l&&c.back_revision?`<p class="notice warning">${ui('Det udleverede fysiske kort skal have ajourført IB-bagsiden.')}</p>`:''}${blocked?`<p class="hint">${ui('Print af en ændret side skal bekræftes før udlevering.')}</p>`:''}</section>`;
 }
 function folderPlan(){const cfg=state.settings,min=folderEnabled()?cfg.folder_minimum:0,eligible=c=>!c.planned&&!loanFor(c.id)&&!(cfg.require_revision&&(c.front_revision||c.back_revision)),inside=state.cards.filter(c=>c.in_folder&&eligible(c)),available=state.cards.filter(c=>!c.in_folder&&eligible(c)).sort((a,b)=>age(b)-age(a)||cmp(a.number,b.number)),typed=state.cards.filter(c=>!c.planned&&c.kind!=='Ukendt'),rural=cfg.rural_mode==='manual'?cfg.rural_minimum:typed.length?Math.round(min*typed.filter(c=>c.kind==='Land').length/typed.length):0,urban=min-rural,need=Math.max(0,min-inside.length),picked=[],pick=(predicate,n)=>{for(const c of available.filter(predicate)){if(n<=0)break;if(!picked.includes(c)){picked.push(c);n--;}}};pick(c=>c.kind==='Land',Math.min(need,Math.max(0,rural-inside.filter(c=>c.kind==='Land').length)));pick(c=>c.kind==='By',Math.min(need-picked.length,Math.max(0,urban-inside.filter(c=>c.kind==='By').length)));pick(()=>true,need-picked.length);return {need,picked,inside,rural,urban,typed:typed.length,shortfall:Math.max(0,need-picked.length)};}
 
@@ -489,7 +501,7 @@ function elapsedParts(day,today=state.today){
 function elapsedLabel(day){const parts=elapsedParts(day);if(!parts)return ui('Ingen dato registreret');return ui(`{months} måned${parts.months===1?'':'er'} og {days} dag${parts.days===1?'':'e'} siden`,parts);}
 
 function territoryCards(){
- if(!folderEnabled()&&status==='Kort i mappen')status='Alle';
+ if((!folderEnabled()&&status==='Kort i mappen')||(status==='Portal: klargjort lokalt'&&!portalPlanIds()))status='Alle';
  const needle=query.trim().toLowerCase();
  const filtered=state.cards.filter(c=>matches(c,needle)&&(!territoryKind||c.kind===territoryKind)&&cardMatchesStatus(c,status));
  // The same age() calculation used by the former Daily use list. Unknown
@@ -511,7 +523,7 @@ function territories(){let ds=territoryCards();return `<div class="between"><div
 function loans(){const q=query.toLowerCase(),active=state.loans.filter(l=>!l.returned&&(loanTab!=='Opfølgning'||fourMonths(l.cycle_start)<state.today)).filter(l=>[publisherName(l.publisher_id),card(l.card_id)?.number,card(l.card_id)?.internal_number,card(l.card_id)?.name,card(l.card_id)?.internal_name,areaName(card(l.card_id)?.area_id)].join(' ').toLowerCase().includes(q));const [start,end]=yearBounds();return `<div class="tabs">${['Aktive','Historik'].map(t=>`<button data-action="loan-tab" data-tab="${t}" class="${loanTab===t?'active':''}">${ui(t==='Opfølgning'?'Udleveret for længe':t)}</button>`).join('')}</div><div class="toolbar"><input id="search" data-ui-placeholder="Søg forkynder eller kortnummer" placeholder="Søg forkynder eller kortnummer" value="${esc(query)}"><button data-action="initial-loan"><span data-ui="Registrer kort, der allerede er udleveret">Registrer kort, der allerede er udleveret</span></button></div><section class="panel">${loanTab==='Forkyndere'?state.publishers.slice().sort((a,b)=>cmp(a.name,b.name)).filter(p=>p.name.toLowerCase().includes(q)).map(p=>`<div class="line"><span><b>${esc(p.name)}</b><br><small>${ui('{count} udleverede distriktskort',{count:state.loans.filter(l=>l.publisher_id===p.id&&!l.returned).length})}</small></span><div>${state.loans.filter(l=>l.publisher_id===p.id&&!l.returned).map(l=>`<button data-action="detail" data-id="${l.card_id}">${ui('Kort')} ${esc(card(l.card_id)?.number)}</button>`).join(' ')} <button data-action="publisher" data-id="${p.id}"><span data-ui="Rediger">Rediger</span></button></div></div>`).join('')+`<button data-action="publisher"><span data-ui="Tilføj forkynder">Tilføj forkynder</span></button>`:loanTab==='Historik'?`<div class="tablewrap"><table><thead><tr><th><span data-ui="Kort">Kort</span></th><th><span data-ui="Forkynder">Forkynder</span></th><th><span data-ui="Udleveret">Udleveret</span></th><th><span data-ui="Afleveret">Afleveret</span></th><th></th></tr></thead><tbody>${state.loans.filter(l=>l.assigned<=end&&(!l.returned||l.returned>=start)&&[publisherName(l.publisher_id),card(l.card_id)?.number,card(l.card_id)?.internal_number,card(l.card_id)?.name,card(l.card_id)?.internal_name].join(' ').toLowerCase().includes(q)).sort((a,b)=>cmp(b.assigned,a.assigned)).map(l=>`<tr><td>${esc(card(l.card_id)?.number)}</td><td>${esc(publisherName(l.publisher_id))}</td><td>${fmt(l.assigned)}</td><td>${fmt(l.returned)}</td><td><button data-admin="correct" data-id="${l.id}"><span data-ui="Ret">Ret</span></button> ${l.returned?`<button class="danger" data-action="delete" data-module="loans" data-id="${l.id}"><span data-ui="Slet">Slet</span></button>`:ui('Aktiv')}</td></tr>`).join('')}</tbody></table></div><p class="hint">${ui('Udlån, der overlapper tjenesteår {year}. Aflevering og gennemgang er separate registreringer.',{year:yearLabel(year)})}</p>`:`<div class="tablewrap"><table><thead><tr><th><span data-ui="Kort">Kort</span></th><th><span data-ui="Forkynder">Forkynder</span></th><th><span data-ui="Udleveret">Udleveret</span></th><th><span data-ui="Opfølgning fra">Opfølgning fra</span></th><th></th></tr></thead><tbody>${active.map(l=>`<tr><td><button class="link" data-action="detail" data-id="${l.card_id}">${esc(card(l.card_id)?.number)}</button></td><td>${esc(publisherName(l.publisher_id))}</td><td>${fmt(l.assigned)}</td><td><span class="badge ${fourMonths(l.cycle_start)<state.today?'warning':''}">${fmt(fourMonths(l.cycle_start))}</span></td><td><button data-admin="correct" data-id="${l.id}"><span data-ui="Ret">Ret</span></button> <button data-action="complete" data-id="${l.id}"><span data-ui="Gennemgået">Gennemgået</span></button> <button data-action="return" data-id="${l.id}"><span data-ui="Aflever">Aflever</span></button></td></tr>`).join('')||'<tr><td colspan="5"><span data-ui="Ingen aktive udlån fundet.">Ingen aktive udlån fundet.</span></td></tr>'}</tbody></table></div>`}<p class="hint"><span data-ui="Opfølgning efter fire kalendermåneder i den aktuelle gennemgang. Afleverede kort går til kassen.">Opfølgning efter fire kalendermåneder i den aktuelle gennemgang. Afleverede kort går til kassen.</span></p></section>`;}
 let publisherGroupFilter='',publisherActiveOnly=false;
 const publisherGroupKey=value=>String(value||'').trim().replace(/\s+/g,' ').toLocaleLowerCase();
-const publisherRoleLabels={'':'Ingen gruppefunktion',overseer:'Gruppetilsynsmand',assistant:'Assistent'};
+const publisherRoleLabels={'':'Ingen gruppefunktion',overseer:'Gruppetilsynsmand',assistant:'Assistent',territory_servant:'Distriktstjener'};
 
 const publisherGuidanceDefaults={member:1,pioneer:2,assistant:2,overseer:3};
 const publisherGuidanceRoles=[['member','Menighedsforkynder'],['pioneer','Pioner'],['assistant','Assistent i gruppen'],['overseer','Gruppetilsynsmand']];
@@ -751,6 +763,64 @@ const PortalProbeDisplay={
   else this.timers.set(output,setTimeout(expire,Math.ceil(time)));
  }
 };
+function portalCardPlan(setup){
+ if(!Array.isArray(setup.planned_portal_cards))return '';
+ const planned=new Set(setup.planned_portal_cards);
+ const all=(state.cards||[]);
+ const cards=all.filter(card=>!planned.has(card.id)&&!card.planned&&!card.archived&&!card.in_folder&&!card.haos_portal_hold&&!(state.loans||[]).some(loan=>loan.card_id===card.id&&!loan.returned));
+ const queue=[...planned].map(id=>{
+  const card=all.find(c=>c.id===id);
+  const title=card?[card.number,card.name].filter(Boolean).join(' · '):I18n.text('Kortet vises ikke længere.');
+  return `<li>${esc(title)} <button type="button" data-portal-unplan="${esc(id)}">${ui('Fjern fra klargøring')}</button></li>`;
+ });
+ return `<section class="settingsSection" data-portal-card-plan>
+ <h3>${ui('Klargøring til Ledige i Portal')}</h3>
+ <p class="hint">${ui('Valgene gemmes kun i Desktop. Kortene bliver ikke synlige i Portal eller spærret for papirudlån endnu.')}</p>
+ ${queue.length?`<ul>${queue.join('')}</ul>`:''}
+ ${cards.length?`<form id="portalCardPlanForm"><label>${ui('Distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
+ ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
+ <button type="submit">${ui('Klargør i Desktop')}</button></form>`:''}
+ <p class="hint" role="status" data-portal-plan-status></p>
+ ${portalSharedGroupForm(setup,all.filter(card=>planned.has(card.id)))}
+ </section>`;
+}
+function portalSharedGroupForm(setup,cards){
+ if(setup.can_issue_beta_card!==true||!cards.length)return '';
+ const people=(state.publishers||[]).filter(person=>person.group);
+ if(people.length<2)return '';
+ const select=(name,label)=>`<label>${ui(label)} <select name="${name}" required><option value="">${ui('Vælg en person')}</option>
+   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.group)} · ${esc(person.name)}</option>`).join('')}</select></label>`;
+ return `<form id="portalSharedGroupForm" class="settingsField">
+  <h3>${ui('Gør et kort ledigt for en gruppe i Portal')}</h3>
+  <p class="hint">${ui('Vælg to godkendte brugere fra samme gruppe. Når du bekræfter, skal papirkortet tages ud af omløb.')}</p>
+  <label>${ui('Klargjort distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
+   ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
+  ${select('publisher_id','Første godkendte bruger')}
+  ${select('second_publisher_id','Anden godkendte bruger')}
+  <button type="submit">${ui('Kontrollér gruppe og kort')}</button>
+  <p class="hint" role="status" data-portal-card-result></p>
+ </form>`;
+}
+async function savePortalCardPlan(button, card_id, planned){
+ const panel=button.closest('[data-portal-card-plan]'), output=panel?.querySelector('[data-portal-plan-status]');
+ if(!output||button.disabled||!card_id)return;
+ button.disabled=true;
+ try{
+  await api('/api/portal/card-plan',{card_id,planned});
+  if(button.isConnected)await refresh({guard:()=>button.isConnected});
+ }catch(error){if(output.isConnected)output.textContent=error.message;}
+ finally{button.disabled=false;}
+}
+document.addEventListener('submit',event=>{
+ const form=event.target;
+ if(form.id!=='portalCardPlanForm')return;
+ event.preventDefault();
+ if(form.reportValidity())void savePortalCardPlan(form.querySelector('button'),form.elements.card_id.value,true);
+});
+document.addEventListener('click',event=>{
+ const button=event.target.closest('[data-portal-unplan]');
+ if(button)void savePortalCardPlan(button,button.dataset.portalUnplan,false);
+});
 function portalCardIssue(setup,people){
  if(setup.can_issue_beta_card!==true)return '';
  const cards=(state.cards||[]).filter(card=>!card.planned&&!card.in_folder&&!card.haos_portal_hold&&!(state.loans||[]).some(loan=>loan.card_id===card.id&&!loan.returned));
@@ -767,19 +837,26 @@ function portalCardIssue(setup,people){
 }
 document.addEventListener('submit',async event=>{
  const form=event.target;
- if(form.id!=='portalCardIssueForm')return;
+ const shared=form.id==='portalSharedGroupForm';
+ if(!shared&&form.id!=='portalCardIssueForm')return;
  event.preventDefault();
  const output=form.querySelector('[data-portal-card-result]'),button=form.querySelector('button');
  if(button.disabled||!form.reportValidity())return;
  button.disabled=true;
  try{
   const card=form.elements.card_id.value, person=form.elements.publisher_id.value;
-  const preview=await(await api('/api/portal/card-preview',{card_id:card,publisher_id:person})).json();
-  if(!form.isConnected||form.elements.card_id.value!==card||form.elements.publisher_id.value!==person)return;
-  if(!window.confirm(preview.card+' · '+preview.publisher+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
+  const second=shared?form.elements.second_publisher_id.value:null;
+  if(shared&&second===person){output.textContent=I18n.text('Vælg to forskellige brugere fra samme gruppe.');return;}
+  const preview=await(await api('/api/portal/card-preview',{card_id:card,publisher_id:person,
+     ...(shared?{second_publisher_id:second}:{})})).json();
+  if(!form.isConnected||form.elements.card_id.value!==card||form.elements.publisher_id.value!==person||
+     (shared&&form.elements.second_publisher_id.value!==second))return;
+  const destination=shared?preview.group:preview.publisher;
+  if(typeof destination!=='string'||!destination)return;
+  if(!window.confirm(preview.card+' · '+destination+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
   const result=await(await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
   if(!form.isConnected)return;
-  output.textContent=I18n.text(({received:'Portal har kvitteret for kortet.',
+  output.textContent=I18n.text(({received:shared?'Portal har bekræftet kortet for gruppen.':'Portal har kvitteret for kortet.',
    receipt_unknown:'Kvitteringen mangler. Kortet er fortsat spærret for papirudlån.',
    not_sent:'Kortet blev ikke sendt.'})[result.status]||'Portal kunne ikke bekræfte kortet.');
   if(result.status!=='not_sent'){form.elements.card_id.disabled=true;return;}
@@ -794,7 +871,7 @@ function portalPublisherPreview(setup){
   <div class="portalInviteIntro">
    <div><p class="portalInviteLabel">${ui('LTM Portal')} <span>Beta</span></p>
     <h3>${ui('Invitationer')}</h3>
-    <p class="hint">${ui('Send et personligt link. Engangskoden deles separat.')}</p>
+    <p class="hint">${ui('Send startlink og engangskode i én mail.')}</p>
    </div>
    <div class="portalInviteMark" aria-hidden="true">✉</div>
   </div>
@@ -814,9 +891,16 @@ function portalPublisherPreview(setup){
     <strong>${ui('Mailinvitation')}</strong>
     <p class="hint" data-portal-mail-wait>${ui('Kontrollér valget for at se, om personen kan inviteres.')}</p>
     <div data-publisher-mail hidden>
-     <label for="portalInviteRecipient">${ui('Godkendt testmailadresse')}</label>
-     <select id="portalInviteRecipient" name="recipient" aria-describedby="portalInviteMailHint"></select>
-     <p class="hint" id="portalInviteMailHint">${ui('Godkendelsen gælder i ét minut. Vælg adressen og send med det samme.')}</p>
+     <div data-invite-allowlist>
+      <label for="portalInviteRecipient">${ui('Godkendt testmailadresse')}</label>
+      <select id="portalInviteRecipient" name="recipient" aria-describedby="portalInviteMailHint"></select>
+      <p class="hint" id="portalInviteMailHint">${ui('Vælg en godkendt adresse. Mailen indeholder startlink og engangskode.')}</p>
+     </div>
+     <div data-invite-manual-address hidden>
+      <label for="portalInviteAddress">${ui('Modtagerens mailadresse')}</label>
+      <input id="portalInviteAddress" name="review_recipient" type="email" maxlength="254" autocomplete="off" spellcheck="false">
+      <p class="hint">${ui('Kontrollér adressen før afsendelse. Mailen indeholder startlink og engangskode.')}</p>
+     </div>
      <button class="primary" type="button" data-publisher-confirm data-send-invite-mail>${ui('Send invitation på mail')}</button>
     </div>
     <div data-portal-invite-manual hidden>
@@ -829,7 +913,7 @@ function portalPublisherPreview(setup){
    <span class="portalInviteNumber" aria-hidden="true">3</span>
    <div class="portalInviteStepBody">
     <strong>${ui('Adgang og engangskode')}</strong>
-    <p class="hint">${ui('Efter invitationen: Aktivér Portal-adgangen og del engangskoden separat.')}</p>
+    <p class="hint">${ui('Aktivér Portal-adgangen efter afsendelse. Ved lokal overførsel skal du selv dele koden.')}</p>
     <div class="portalInviteCode" data-publisher-invite-code hidden>
      <button type="button" data-portal-code-toggle aria-expanded="false" aria-controls="portalInviteCodeValue">${ui('Vis engangskode')}</button>
      <code id="portalInviteCodeValue" tabindex="0" hidden></code>
@@ -840,26 +924,43 @@ function portalPublisherPreview(setup){
     </div>
    </div>
   </div>
-  <div class="portalInviteActions" data-portal-test-actions hidden>
+  <div class="portalReviewGrid" data-portal-test-actions hidden>
+  <section class="portalReviewPanel" data-portal-group-review aria-labelledby="portal-review-group" hidden>
+  <h3 id="portal-review-group">${ui('Gruppeadministration')}</h3>
+  <div class="portalInviteActions">
   <button type="button" data-directory-publish="group.status.project" hidden>${ui('Send fiktiv gruppe til Portal')}</button>
   <button type="button" data-directory-publish="congregation.statistics.project" hidden>${ui('Send gennemgået fiktiv statistik')}</button>
   <button type="button" data-directory-proposal="fetch" hidden>${ui('Hent fiktivt forslag')}</button>
   <button type="button" data-directory-proposal="processed_in_desktop" hidden>${ui('Markér forslag som behandlet')}</button>
   <button type="button" data-directory-proposal="rejected_in_desktop" hidden>${ui('Afvis forslag')}</button>
+  </div>
+  <p class="portalInviteStatus" role="status" data-portal-group-output></p>
+  </section>
+  <section class="portalReviewPanel" data-portal-ib-review aria-labelledby="portal-review-ib" hidden>
+  <h3 id="portal-review-ib">${ui('IB-indbakke')}</h3>
+  <p class="hint">${ui('Viser kun fiktive anmodninger for den valgte forkynder.')}</p>
+  <div class="portalInviteActions">
   <button type="button" data-fictional-ib="fetch" hidden>${ui('Hent fiktiv IB-sag')}</button>
   <button type="button" data-fictional-ib="approved" hidden>${ui('Godkend fiktiv IB-dato')}</button>
   <button type="button" data-fictional-ib="rejected" hidden>${ui('Afvis fiktiv IB-dato')}</button>
   </div>
+  <p class="portalInviteStatus" role="status" data-portal-ib-output></p>
+  </section>
+  </div>
   <p class="portalInviteStatus" role="status" tabindex="-1" data-publisher-preview></p>
- </form>${portalCardIssue(setup,people)}`;
+ </form>`;
 }
-const directoryReviews = new WeakMap(), fictionalIbReviews = new WeakMap();
+const directoryReviews = new WeakMap(), fictionalIbReviews = new WeakMap(), portalReviewScope = new WeakMap();
 const portalInviteCodes = new WeakMap(), portalInvitePermits = new WeakMap();
 function hidePortalPublisherAccess(form){
- directoryReviews.delete(form);fictionalIbReviews.delete(form);
+ delete form.dataset.portalAccessStage;
+ directoryReviews.delete(form);fictionalIbReviews.delete(form);portalReviewScope.delete(form);
  form.querySelector('[data-portal-test-actions]').hidden=true;
+ for(const panel of form.querySelectorAll('[data-portal-group-review],[data-portal-ib-review]'))panel.hidden=true;
+ for(const status of form.querySelectorAll('[data-portal-group-output],[data-portal-ib-output]'))portalInviteStatus(status,'');
  for(const button of form.querySelectorAll('[data-publisher-access],[data-directory-publish],[data-directory-proposal],[data-fictional-ib]')){
   button.hidden=true;
+  button.disabled=false;
   delete button.dataset.publisherId;
  }
 }
@@ -870,36 +971,57 @@ document.addEventListener('click',async event=>{
  const select=form.elements.publisher_id, output=form.querySelector('[data-publisher-preview]');
  if(select.value!==publisherId)return;
  const enabled=button.dataset.publisherAccess==='enabled', name=select.selectedOptions[0].textContent;
- if(!window.confirm(name+'\n'+I18n.text(enabled?'Aktivér Portal-adgang':'Spær Portal-adgang')+'?'))return;
+ const question=enabled?'Aktivér Portal-adgang?':'Spær Portal-adgang og gør den eksisterende invitation ugyldig? Forkynderen beholdes i Desktop.';
+ if(!window.confirm(name+'\n'+I18n.text(question)))return;
  const actions=[...form.querySelectorAll('[data-publisher-access]')];
  for(const item of actions)item.disabled=true;
  try{
   const result=await(await api('/api/portal/publisher-access',{publisher_id:publisherId,enabled})).json();
-  if(form.isConnected&&select.value===publisherId)
-   output.textContent=I18n.text(result.status==='enabled'?'Portal-adgang er aktiveret.':'Portal-adgang er spærret.');
- }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
+  if(!form.isConnected||select.value!==publisherId)return;
+  if(result.status!==(enabled?'enabled':'disabled')){
+   portalInviteStatus(output,I18n.text('Portal kunne ikke bekræfte ændringen.'),'problem');
+   return;
+  }
+  if(!enabled){
+   clearPortalMail(form);
+   hidePortalPublisherAccess(form);
+   const invite=form.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
+   invite.hidden=true;
+   delete invite.dataset.permit;
+  }else{
+   const block=form.querySelector('[data-publisher-access="disabled"]');
+   block.dataset.publisherId=publisherId;
+   block.hidden=false;
+   button.hidden=true;
+   form.dataset.portalAccessStage='enabled';
+  }
+  portalInviteStatus(output,I18n.text(enabled?'Portal-adgang er aktiveret.':'Portal-adgang er spærret. Den eksisterende invitation kan ikke længere bruges.'),'ok');
+ }catch(error){if(form.isConnected&&select.value===publisherId)portalInviteStatus(output,error.message,'error');}
  finally{for(const item of actions)item.disabled=false;}
 });
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-fictional-ib]');
  if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
  const form=button.form, select=form.elements.publisher_id, publisherId=button.dataset.publisherId;
- if(select.value!==publisherId)return;
- const output=form.querySelector('[data-publisher-preview]'), action=button.dataset.fictionalIb;
+ const scope=portalReviewScope.get(form);
+ const live=()=>form.isConnected&&select.value===publisherId&&portalReviewScope.get(form)===scope;
+ if(!scope||!live())return;
+ const output=form.querySelector('[data-portal-ib-output]'), action=button.dataset.fictionalIb;
  const actions=[...form.querySelectorAll('[data-fictional-ib]')], reviewed=fictionalIbReviews.get(form);
  const request={publisher_id:publisherId};
  if(action!=='fetch'){
   if(!reviewed||reviewed.publisherId!==publisherId||!window.confirm(button.textContent+'?'))return;
   request.decision={case_id:reviewed.case_id,digest:reviewed.digest,status:action};
  }
+ const decisionButtons=actions.filter(control=>control.dataset.fictionalIb!=='fetch');
+ fictionalIbReviews.delete(form);
+ decisionButtons.forEach(control=>{control.hidden=true;});
+ portalInviteStatus(output,I18n.text(action==='fetch'?'Kontrollerer indbakken…':'Afventer kvittering fra Portal…'));
  for(const item of actions)item.disabled=true;
  try{
   const result=await(await api('/api/portal/fictional-ib-review',request)).json();
-  if(!form.isConnected||select.value!==publisherId)return;
-  fictionalIbReviews.delete(form);
+  if(!live())return;
   const item=result.case;
-  const decisionButtons=actions.filter(control=>control.dataset.fictionalIb!=='fetch');
-  decisionButtons.forEach(control=>{control.hidden=true;});
   if(item===null){output.textContent=I18n.text('Ingen fiktiv IB-sag afventer.');return;}
   if(typeof item?.card_number!=='string'||typeof item?.new_date!=='string'||
      typeof item.case_id!=='string'||!/^[a-f0-9]{64}$/.test(item.digest))throw new Error('Ukendt IB-kvittering');
@@ -910,29 +1032,33 @@ document.addEventListener('click',async event=>{
   }else if(['approved','rejected'].includes(item.status)){
    output.textContent=I18n.text('IB-afgørelsen er gemt og kvitteret i Portal.');
   }else{throw new Error('Ukendt IB-kvittering');}
- }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
- finally{for(const item of actions)item.disabled=false;}
+ }catch(error){if(live())portalInviteStatus(output,action==='fetch'?error.message:
+     I18n.text('Afgørelsen kunne ikke bekræftes. Hent sagen igen, før du prøver igen.'),'problem');}
+ finally{if(live())for(const item of actions)item.disabled=false;}
 });
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-directory-proposal]');
  if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
  const form=button.form, select=form.elements.publisher_id, publisherId=button.dataset.publisherId;
- if(select.value!==publisherId)return;
- const output=form.querySelector('[data-publisher-preview]');
+ const scope=portalReviewScope.get(form);
+ const live=()=>form.isConnected&&select.value===publisherId&&portalReviewScope.get(form)===scope;
+ if(!scope||!live())return;
+ const output=form.querySelector('[data-portal-group-output]');
  const actions=[...form.querySelectorAll('[data-directory-proposal]')], action=button.dataset.directoryProposal;
  const request={publisher_id:publisherId}, reviewed=directoryReviews.get(form);
  if(action!=='fetch'){
   if(!reviewed||reviewed.publisherId!==publisherId||!window.confirm(button.textContent+'?'))return;
   request.decision={proposal_id:reviewed.proposal_id,digest:reviewed.digest,outcome:action};
  }
+ const decisionButtons=actions.filter(control=>control.dataset.directoryProposal!=='fetch');
+ directoryReviews.delete(form);
+ decisionButtons.forEach(control=>{control.hidden=true;});
+ portalInviteStatus(output,I18n.text(action==='fetch'?'Kontrollerer indbakken…':'Afventer kvittering fra Portal…'));
  for(const item of actions)item.disabled=true;
  try{
   const result=await(await api('/api/portal/directory-proposal',request)).json();
-  if(!form.isConnected||select.value!==publisherId)return;
-  directoryReviews.delete(form);
+  if(!live())return;
   const proposal=result.proposal;
-  const decisionButtons=actions.filter(item=>item.dataset.directoryProposal!=='fetch');
-  decisionButtons.forEach(item=>{item.hidden=true;});
   if(proposal===null){output.textContent=I18n.text('Ingen fiktive forslag afventer.');return;}
   if(typeof proposal?.name!=='string'||typeof proposal?.reason!=='string'
      ||typeof proposal.proposal_id!=='string'||!/^[a-f0-9]{64}$/.test(proposal.digest))throw new Error('Ukendt kvittering');
@@ -943,24 +1069,28 @@ document.addEventListener('click',async event=>{
   }else if(['processed_in_desktop','rejected_in_desktop'].includes(proposal.status)){
    output.textContent=I18n.text('Afgørelsen er gemt og kvitteret i Portal.');
   }else{throw new Error('Ukendt kvittering');}
- }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
- finally{for(const item of actions)item.disabled=false;}
+ }catch(error){if(live())portalInviteStatus(output,action==='fetch'?error.message:
+     I18n.text('Afgørelsen kunne ikke bekræftes. Hent sagen igen, før du prøver igen.'),'problem');}
+ finally{if(live())for(const item of actions)item.disabled=false;}
 });
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-directory-publish]');
  if(!button||button.hidden||button.disabled||!button.dataset.publisherId)return;
  const form=button.form, select=form.elements.publisher_id, publisherId=button.dataset.publisherId;
  if(select.value!==publisherId||!window.confirm(button.textContent+'?'))return;
- const output=form.querySelector('[data-publisher-preview]');
+ const scope=portalReviewScope.get(form);
+ const live=()=>form.isConnected&&select.value===publisherId&&portalReviewScope.get(form)===scope;
+ if(!scope||!live())return;
+ const output=form.querySelector('[data-portal-group-output]');
  const actions=[...form.querySelectorAll('[data-directory-publish]')];
  for(const item of actions)item.disabled=true;
  try{
   const result=await(await api('/api/portal/directory-publish',{publisher_id:publisherId,kind:button.dataset.directoryPublish})).json();
-  if(form.isConnected&&select.value===publisherId&&result.state==='delivered'){
+  if(live()&&result.state==='delivered'){
    output.textContent=I18n.text('Portal har kvitteret for den fiktive visning.');
   }
- }catch(error){if(form.isConnected&&select.value===publisherId)output.textContent=error.message;}
- finally{for(const item of actions)item.disabled=false;}
+ }catch(error){if(live())output.textContent=error.message;}
+ finally{if(live())for(const item of actions)item.disabled=false;}
 });
 function hidePortalInviteCode(form){
  const panel=form.querySelector('[data-publisher-invite-code]');
@@ -995,7 +1125,10 @@ function clearPortalMail(form){
  const panel=form.querySelector('[data-publisher-mail]');
  panel.hidden=true;
  form.elements.recipient.replaceChildren();
+ form.elements.review_recipient.value='';
+ form.elements.review_recipient.readOnly=false;
  const send=panel.querySelector('[data-send-invite-mail]');
+ send.textContent=I18n.text('Send invitation på mail');
  delete send.dataset.permit;
  form.querySelector('[data-publisher-invite-code]').hidden=true;
  hidePortalInviteCode(form);
@@ -1020,19 +1153,29 @@ document.addEventListener('submit',async event=>{
  delete confirm.dataset.permit;
  button.disabled=true;
  try{
+  const scope={};
+  portalReviewScope.set(form,scope);
   const result=await(await api('/api/portal/publisher-preview',{publisher_id:chosen})).json();
-  if(form.isConnected&&select.value===chosen&&result.status==='preview_only'){
+  if(form.isConnected&&select.value===chosen&&portalReviewScope.get(form)===scope&&result.status==='preview_only'){
    const portalRole=result.portal_role==='group_assistant'?I18n.text('Gruppeassistent'):
     result.portal_role==='group_overseer'?I18n.text('Gruppetjener'):'';
-   portalInviteStatus(output,`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text('Ingen invitation er sendt.')}`);
-   if(result.access_action===true){
-    for(const action of form.querySelectorAll('[data-publisher-access]')){
-     action.dataset.publisherId=chosen;
-     action.hidden=false;
-    }
+   const stages=new Map([
+    ['unapproved','Portal-adgang er ikke klargjort i Desktop.'],
+    ['ready','Portal-adgang kan aktiveres i Desktop.'],
+    ['enabled','Portal-adgang er aktiveret i Desktop.'],
+    ['disabled','Portal-adgang er spærret i Desktop. Forkynderen er bevaret.']
+   ]);
+   const stage=stages.get(result.access_stage);
+   if(stage)form.dataset.portalAccessStage=result.access_stage;
+   portalInviteStatus(output,`${result.name} · ${result.group}${portalRole?' · '+portalRole:''}. ${I18n.text(stage||'Ingen invitation er sendt.')}`);
+   for(const action of form.querySelectorAll('[data-publisher-access]')){
+    action.hidden=!((result.access_stage==='ready'&&action.dataset.publisherAccess==='enabled')||
+       (result.access_stage==='enabled'&&action.dataset.publisherAccess==='disabled'));
+    if(!action.hidden)action.dataset.publisherId=chosen;
    }
    if(result.directory_action===true){
     form.querySelector('[data-portal-test-actions]').hidden=false;
+    form.querySelector('[data-portal-group-review]').hidden=false;
     for(const action of form.querySelectorAll('[data-directory-publish],[data-directory-proposal="fetch"]')){
      action.dataset.publisherId=chosen;
      action.hidden=false;
@@ -1040,6 +1183,7 @@ document.addEventListener('submit',async event=>{
    }
    if(result.fictional_ib_action===true){
     form.querySelector('[data-portal-test-actions]').hidden=false;
+    form.querySelector('[data-portal-ib-review]').hidden=false;
     const action=form.querySelector('[data-fictional-ib="fetch"]');
     action.dataset.publisherId=chosen;
     action.hidden=false;
@@ -1051,19 +1195,25 @@ document.addEventListener('submit',async event=>{
     form.querySelector('[data-portal-invite-manual]').hidden=false;
     const wait=form.querySelector('[data-portal-mail-wait]');
     const recipients=result.mail_recipients;
-    if(Array.isArray(recipients)&&recipients.length){
-     const panel=form.querySelector('[data-publisher-mail]');
-     const recipient=form.elements.recipient;
-     recipient.add(new Option(I18n.text('Vælg en mailadresse'),''));
-     for(const address of recipients)recipient.add(new Option(address,address));
-     portalInvitePermits.set(form,{permit:result.confirmation,reviewedAt:Date.now()});
-     panel.querySelector('[data-send-invite-mail]').dataset.permit=result.confirmation;
+    const manualAddress=result.review_mail_address===true;
+    if(manualAddress||(Array.isArray(recipients)&&recipients.length)){
+     const panel=form.querySelector('[data-publisher-mail]'), send=panel.querySelector('[data-send-invite-mail]');
+     panel.querySelector('[data-invite-allowlist]').hidden=manualAddress;
+     panel.querySelector('[data-invite-manual-address]').hidden=!manualAddress;
+     if(manualAddress)send.textContent=I18n.text('Kontrollér mailadresse');
+     else{
+      const recipient=form.elements.recipient;
+      recipient.add(new Option(I18n.text('Vælg en mailadresse'),''));
+      for(const address of recipients)recipient.add(new Option(address,address));
+     }
+     portalInvitePermits.set(form,{permit:result.confirmation,reviewedAt:Date.now(),manualAddress,recipient:null});
+     send.dataset.permit=result.confirmation;
      panel.hidden=false;
      wait.hidden=true;
     }else if(Array.isArray(recipients)){
      wait.textContent=I18n.text('Betamail er ikke sat op under Distrikt Beta i Home Assistant.');
     }else{
-     wait.textContent=I18n.text('Mailinvitationer kræver en fiktiv forkynder og gruppe, hvor begge navne starter med TEST-.');
+     wait.textContent=I18n.text('Mailinvitationer kræver en godkendt Beta-testprofil og en forkynder med almindelig Portal-adgang.');
     }
    }
   }
@@ -1087,15 +1237,18 @@ document.addEventListener('click',async event=>{
  const form=button.form, output=form.querySelector('[data-publisher-preview]');
  const select=form.elements.publisher_id, chosen=select.value;
  const confirmation=button.dataset.permit;
- const recipient=button.hasAttribute('data-send-invite-mail')?form.elements.recipient.value:null;
+ const isMail=button.hasAttribute('data-send-invite-mail'), reviewed=portalInvitePermits.get(form);
+ const manualAddress=isMail&&reviewed?.manualAddress===true;
+ const field=manualAddress?form.elements.review_recipient:form.elements.recipient;
+ const address=isMail?field.value.trim():'', domain=manualAddress?address.lastIndexOf('@'):-1;
+ const recipient=!isMail?null:(domain<0?address:address.slice(0,domain+1)+address.slice(domain+1).toLowerCase());
  const submit=form.querySelector('button[type="submit"]');
  const ordinary=form.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
- if(recipient===''){
-  portalInviteStatus(output,I18n.text('Vælg den testmailadresse, invitationen skal sendes til.'),'problem');
-  form.elements.recipient.focus();
+ if(recipient===''||(manualAddress&&!field.checkValidity())){
+  portalInviteStatus(output,I18n.text(manualAddress?'Skriv en gyldig mailadresse.':'Vælg den testmailadresse, invitationen skal sendes til.'),'problem');
+  field.focus();
   return;
  }
- const reviewed=portalInvitePermits.get(form);
  if(recipient!==null&&reviewed?.permit===confirmation&&Date.now()-reviewed.reviewedAt>=60000){
   clearPortalMail(form);
   delete ordinary.dataset.permit;ordinary.hidden=true;
@@ -1103,6 +1256,30 @@ document.addEventListener('click',async event=>{
   submit.focus();
   return;
  }
+ if(manualAddress&&reviewed.recipient===null){
+  button.disabled=true;
+  try{
+   const result=await(await api('/api/portal/publisher-confirm',{confirmation,review_recipient:recipient})).json();
+   if(!form.isConnected||select.value!==chosen||portalInvitePermits.get(form)!==reviewed)return;
+   if(result.status!=='recipient_reviewed'||result.recipient!==recipient||typeof result.confirmation!=='string'){
+    portalInviteStatus(output,I18n.text('Portal kunne ikke bekræfte ændringen.'),'problem');
+    return;
+   }
+   field.value=recipient;
+   field.readOnly=true;
+   ordinary.hidden=true;
+   delete ordinary.dataset.permit;
+   button.textContent=I18n.text('Send invitation på mail');
+   button.dataset.permit=result.confirmation;
+   portalInvitePermits.set(form,{...reviewed,permit:result.confirmation,recipient});
+   portalInviteStatus(output,recipient+' · '+I18n.text('Kontrollér modtageren. Ingen invitation er sendt.'));
+  }catch(error){
+   if(form.isConnected&&select.value===chosen&&portalInvitePermits.get(form)===reviewed)portalInviteStatus(output,error.message,'problem');
+  }finally{button.disabled=false;}
+  return;
+ }
+ if(manualAddress&&(reviewed.permit!==confirmation||reviewed.recipient!==recipient))return;
+ if(isMail&&!window.confirm(select.selectedOptions[0].textContent+' · '+recipient+'\n'+I18n.text('Send invitation på mail')+'?'))return;
  clearPortalMail(form);
  portalInviteStatus(output,I18n.text(recipient===null?'Overfører til Portal…':'Sender invitation…'));
  delete ordinary.dataset.permit;
@@ -1124,6 +1301,12 @@ document.addEventListener('click',async event=>{
   if(form.isConnected&&select.value===chosen&&Object.hasOwn(statusText,result.status)){
    const kind=['mail_accepted','received','saved_locally'].includes(result.status)?'ok':'problem';
    portalInviteStatus(output,I18n.text(statusText[result.status]),kind);
+   if(form.dataset.portalAccessStage==='unapproved'&&['received','mail_accepted'].includes(result.status)){
+    const activate=form.querySelector('[data-publisher-access="enabled"]');
+    activate.dataset.publisherId=chosen;
+    activate.hidden=false;
+    form.dataset.portalAccessStage='ready';
+   }
    output.focus();
    if(recipient!==null&&typeof result.code==='string'&&/^[0-9a-f]{64}$/.test(result.code)
       &&Number.isInteger(result.expires_at)&&result.expires_at*1000>Date.now()){
@@ -1188,14 +1371,15 @@ function portalFixtureProposalInbox(cfg){
  <p class="hint" role="status" data-fixture-decision-status></p>
  </section>`:'';
 }
-function portalSetupSettings(cfg){
+function portalSetupSettings(cfg,{location='legacy'}={}){
+ const onPortal=location==='portal', onSettings=location==='settings';
  const setup=cfg.portal_setup;
  // This form only controls local setup, never a paired installation.
  if(!setup||!['disabled','setup'].includes(setup.state))return '';
 
  const localDeployment={
   not_configured:'Denne HAOS-beta har endnu ingen lokal installationsopsætning.',
-  configured:'Den lokale HAOS-opsætning er gemt. Parring er ikke bekræftet.',
+  configured:'Den lokale HAOS-opsætning er gemt.',
   invalid:'HAOS-opsætningen kan ikke læses. Den eksisterende konfiguration er ikke ændret.'
  }[state.haos_deployment_state];
  const startupTransport={
@@ -1214,17 +1398,25 @@ function portalSetupSettings(cfg){
   unverified:'Portal svarede ved opstart, men invitationsmodtageren kunne ikke bekræftes.'
  }[state.haos_invitation_at_startup];
  const last=ui(PortalProbeDisplay.label(setup));
- return `<section class="settingsSection" id="settings-portal" aria-labelledby="settings-portal-title">
- <h3 id="settings-portal-title">${ui('LTM Portal')}</h3>${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
+ const pause=`<p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>
+ <form id="portalDisableForm"><button type="submit" aria-describedby="portalPauseScope">${ui('Sæt lokal Portalopsætning på pause')}</button></form>`;
+ const issue=()=>{
+  const people=(state.publishers||[]).filter(person=>person.group);
+  return setup.can_preview_publisher===true&&people.length?portalCardIssue(setup,people):'';
+ };
+ const heading=onPortal?`<h2 id="settings-portal-title">${ui('Forbind Desktop og Portal')}</h2>`:
+  `<h3 id="settings-portal-title">${ui('LTM Portal')}</h3>`;
+ return `<section class="${onPortal?'panel portalAdminConnection':'settingsSection'}" id="settings-portal" aria-labelledby="settings-portal-title">
+ ${heading}${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
- `<p class="hint">${setup.can_test_connection===true?ui('Synkronisering er ikke aktiveret.'):ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p>
- <p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>
- <form id="portalDisableForm"><button type="submit" aria-describedby="portalPauseScope">${ui('Sæt lokal Portalopsætning på pause')}</button></form>
+ `<p class="hint">${ui(Workspace.portalPairingLabel())}</p>
+ ${onPortal?'':pause}
+ ${onSettings?`<p><button type="button" class="link" data-navigation="2:3">${ui('Åbn Portaladministration')}</button></p>${portalCardPlan(setup)}${issue()}`:`
  <form id="portalAddressForm"><div class="settingsField"><label for="portalBrowserOrigin">${ui('Portaladresse')}</label>
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button></div></form>
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
- <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${setup.can_preview_publisher===true?portalPublisherPreview(setup):''}`}</section>`;
+ <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${!onPortal&&setup.can_preview_publisher===true?portalPublisherPreview(setup):''}${onPortal?'':issue()}`}`}</section>`;
 }
 function syncPortalConnectionAddress(address){
  const output=address.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
@@ -1277,6 +1469,79 @@ document.addEventListener('click',event=>{
  const button=event.target.closest?.('[data-portal-connection-test]');
  if(button){event.preventDefault();void testPortalConnection(button);}
 });
+function portalMailSettings(setup){
+ if(!setup?.can_manage_invite_mail)return '';
+ return `<section class="panel portalAdminMail" aria-labelledby="portal-admin-mail">
+   <h2 id="portal-admin-mail">${ui('Invitationsmail')}</h2>
+   <p class="hint">${ui('Flyt den eksisterende mailopsætning uden at indtaste nøglen igen.')}</p>
+   <div class="actions">
+    <button type="button" data-portal-mail-setting="status">${ui('Vis mailstatus')}</button>
+    <button type="button" data-portal-mail-setting="use_existing" hidden>${ui('Brug eksisterende mailopsætning')}</button>
+    <button type="button" data-portal-mail-setting="pause" hidden>${ui('Sæt invitationsmail på pause')}</button>
+    <button type="button" data-portal-mail-setting="resume" hidden>${ui('Genoptag invitationsmail')}</button>
+   </div>
+   <p role="status" data-portal-mail-setting-result></p>
+  </section>`;
+}
+document.addEventListener('click',async event=>{
+ const button=event.target.closest?.('[data-portal-mail-setting]');
+ if(!button||button.hidden||button.disabled)return;
+ const panel=button.closest('.portalAdminMail'), action=button.dataset.portalMailSetting;
+ if(!panel||!['status','use_existing','pause','resume'].includes(action))return;
+ const question={
+  use_existing:'Brug eksisterende mailopsætning og tillad bekræftede testadresser?',
+  pause:'Sæt invitationsmail på pause? Tidligere invitationer tilbagekaldes ikke.',
+  resume:'Genoptag invitationsmail med samme opsætning? Ingen invitation sendes nu.',
+ }[action];
+ if(question&&!window.confirm(I18n.text(question)))return;
+ const controls=[...panel.querySelectorAll('[data-portal-mail-setting]')];
+ const output=panel.querySelector('[data-portal-mail-setting-result]');
+ for(const control of controls)control.disabled=true;
+ try{
+  const result=await(await api('/api/portal/invite-mail-settings',{action})).json();
+  if(!panel.isConnected)return;
+  const messages={
+   legacy:'Den eksisterende Home Assistant-opsætning bruges stadig.',
+   unconfigured:'Der er ikke gemt en mailopsætning.',
+   reviewed:'Invitationsmail er sat op i Desktop. Ingen mail er sendt.',
+   paused:'Invitationsmail er sat på pause. Ingen mail er sendt.',
+  };
+  if(!Object.hasOwn(messages,result.mode))throw new Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
+  output.textContent=I18n.text(messages[result.mode]);
+  panel.querySelector('[data-portal-mail-setting="use_existing"]').hidden=result.mode!=='legacy';
+  panel.querySelector('[data-portal-mail-setting="pause"]').hidden=!['legacy','reviewed'].includes(result.mode);
+  panel.querySelector('[data-portal-mail-setting="resume"]').hidden=result.mode!=='paused'||result.can_resume!==true;
+  if(action!=='status'){
+   const invite=document.getElementById('portalPublisherPreviewForm');
+   if(invite){
+    clearPortalMail(invite);
+    const ordinary=invite.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
+    ordinary.hidden=true;
+    delete ordinary.dataset.permit;
+   }
+  }
+ }catch(error){if(panel.isConnected)output.textContent=error.message;}
+ finally{for(const control of controls)control.disabled=false;}
+});
+function portalAdminPage(){
+ if(!ProfilesUI.pageAllowed('Portal'))return '';
+ const cfg=state.settings, setup=cfg.portal_setup;
+ if(setup?.state!=='setup')return '';
+ const people=setup.can_preview_publisher===true?portalPublisherPreview(setup):'';
+ return `<div class="portalAdminGrid" data-portal-admin-page>
+  <div class="portalAdminOverview">
+   <p>${ui('Gem Portaladressen og test forbindelsen her. Administrér invitationer og adgang, når forbindelsen er klar.')}</p>
+   <p class="hint">${ui('Kort, der skal være ledige i Portal, vælges stadig i Indstillinger → LTM Portal.')}</p>
+  </div>
+  ${portalSetupSettings(cfg,{location:'portal'})}
+  <section class="panel portalAdminPeople" aria-labelledby="portal-admin-people">
+   <h2 id="portal-admin-people">${ui('Invitationer og adgang')}</h2>
+   ${people||`<p class="hint">${ui('Invitationer kan først administreres, når den lokale opsætning er klar og der er en forkynder i en tjenestegruppe.')}</p>`}
+  </section>
+  ${portalMailSettings(setup)}
+  ${portalFixtureProposalInbox(cfg)}
+ </div>`;
+}
 function settingsPage(){
  const cfg=state.settings,historyYears=cfg.history_years??2;
  Workspace.normalizeSettingsSection();
@@ -1289,12 +1554,12 @@ ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.settings():''}
 <div class="settingsField"><label for="settingsRuralMode">${ui('By / land i mappen')}</label><select id="settingsRuralMode" name="rural_mode" aria-describedby="settingsRuralModeHint"><option value="auto" ${cfg.rural_mode==='auto'?'selected':''} data-ui="Automatisk by/land-fordeling">${esc(I18n.text('Automatisk by/land-fordeling'))}</option><option value="manual" ${cfg.rural_mode==='manual'?'selected':''} data-ui="Vælg minimum landkort selv">${esc(I18n.text('Vælg minimum landkort selv'))}</option></select><p id="settingsRuralModeHint" class="hint">${ui('Automatisk følger kortenes by/land-fordeling.')}</p></div>
 <div class="settingsField"><label for="settingsRuralMinimum">${ui('Ønsket minimum landkort · ved manuel fordeling')}</label><input id="settingsRuralMinimum" name="rural_minimum" type="number" min="0" max="${cfg.folder_minimum}" value="${cfg.rural_minimum}" required></div></div></fieldset><h3>${ui('Egne navne på kortenes placering')}</h3><p class="hint">${ui('Skriv den tekst, I bruger i menigheden. Tomme felter bruger standardnavne. Navnene vises i oversigter, filtre og handlinger, men ændrer ikke registrerede udleveringer eller printformularer.')}</p><div class="workflowLabels settingsFields">${[['home','Hjemme / kassen','Kort i kassen'],['folder','I mappen','Kort i mappen'],['issued','Ude / udleveret','Udleverede distriktskort']].map(([key,label,example])=>`<label class="settingsField">${ui(label)}<input name="location_${key}" type="text" maxlength="48" placeholder="${esc(I18n.text(example))}" value="${esc(cfg.location_labels?.[key]||'')}" autocomplete="off"></label>`).join('')}</div></section><div class="actions settingsSaveActions"><button class="primary">${ui('Gem indstillinger')}</button></div></form></section>
 <section class="panel"><h2 id="settings-areas">${ui('Områder')}</h2><p class="hint">${ui('Navngiv områderne efter by og land, fx Eksempelby by og Eksempelby land.')}</p>${state.areas.slice().sort((a,b)=>cmp(a.name,b.name)).map(a=>`<div class="line"><span class="areaColorName"><span class="areaColorSwatch" style="background:${areaColor(a)}" aria-hidden="true"></span>${esc(a.name)}</span><button data-action="edit-area" data-id="${a.id}">${ui('Rediger')}</button></div>`).join('')}<button data-action="edit-area">${ui('Tilføj område')}</button></section></div>
-<section class="panel"><h2 id="settings-connections">${ui('Forbindelser')}</h2><p class="hint">${ui('Administrer forbindelsen til adressehentning her.')}</p>${Workspace.separatePortalSettings()?'':portalSetupSettings(cfg)}${portalCardDeliverySettings(state.cards,state.portal_card_delivery)}${portalFixtureProposalInbox(cfg)}${!state.profile||ProfilesUI.has('settings.manage')?`<section class="settingsSection"><h3>${ui('Ekstern datahentning')}</h3><form id="externalDataForm"><label class="check"><input name="external_data_enabled" type="checkbox" role="switch" ${cfg.external_data_enabled!==false?'checked':''}> ${ui('Tillad ekstern datahentning')}</label><p class="hint">${ui('Slå fra for at arbejde med gemte adresser og lokale kortdata uden nye adresseopslag, online kortfliser eller opdateringstjek. Automatisk adressekontrol sættes på pause. Google Drive-deling styres separat.')}</p><button class="primary">${ui('Gem indstillinger')}</button></form></section>`:''}${(!state.profile||ProfilesUI.has('settings.manage'))&&typeof AddressSourceUI.providerHTML==='function'?AddressSourceUI.providerHTML():''}${AddressSourceUI.html(true)}</section>
-${Workspace.separatePortalSettings()?`<section class="panel" id="settings-portal-page" aria-labelledby="settings-portal-panel-title"><h2 id="settings-portal-panel-title">${ui('LTM Portal')}</h2>${portalSetupSettings(cfg)}</section>`:''}
+<section class="panel"><h2 id="settings-connections">${ui('Forbindelser')}</h2><p class="hint">${ui('Administrer forbindelsen til adressehentning her.')}</p>${Workspace.separatePortalSettings()?'':portalSetupSettings(cfg)}${portalCardDeliverySettings(state.cards,state.portal_card_delivery)}${Workspace.portalAdminEnabled()?'':portalFixtureProposalInbox(cfg)}${!state.profile||ProfilesUI.has('settings.manage')?`<section class="settingsSection"><h3>${ui('Ekstern datahentning')}</h3><form id="externalDataForm"><label class="check"><input name="external_data_enabled" type="checkbox" role="switch" ${cfg.external_data_enabled!==false?'checked':''}> ${ui('Tillad ekstern datahentning')}</label><p class="hint">${ui('Slå fra for at arbejde med gemte adresser og lokale kortdata uden nye adresseopslag, online kortfliser eller opdateringstjek. Automatisk adressekontrol sættes på pause. Google Drive-deling styres separat.')}</p><button class="primary">${ui('Gem indstillinger')}</button></form></section>`:''}${(!state.profile||ProfilesUI.has('settings.manage'))&&typeof AddressSourceUI.providerHTML==='function'?AddressSourceUI.providerHTML():''}${AddressSourceUI.html(true)}</section>
+${Workspace.separatePortalSettings()?`<section class="panel" id="settings-portal-page" aria-labelledby="settings-portal-panel-title"><h2 id="settings-portal-panel-title">${ui('LTM Portal')}</h2>${portalSetupSettings(cfg,{location:'settings'})}</section>`:''}
 <section class="panel"><h2 id="settings-printing">${ui('Printprofiler')}</h2><p class="hint">${ui('Forside og IB-bagside huskes hver for sig. Mål og placering kan justeres i printdialogen.')}</p><div class="twocol settingsCards">${['front','back'].map(side=>{const p=state.settings.print_profiles?.[side];return `<div><h3>${ui(side==='front'?'Kortets forside':'IB-bagside')}</h3><p class="hint">${p?`${ui(p.mode==='data'?'Fortrykt kort · kun oplysninger':'Med titler og linjer')}<br>${p.width} × ${p.height} mm · ${ui(p.orientation==='portrait'?'højkant':'liggende')}<br>${ui('Flyt {x} mm vandret / {y} mm lodret',{x:p.x,y:p.y})}`:ui('Standardmål · endnu ingen gemt profil')}</p><button data-action="profile-mode" data-side="${side}">${ui('Indstil tryk')}</button></div>`;}).join('')}</div></section>
 <section class="panel"><h2 id="settings-data">${ui('Lokale data og historik')}</h2><p class="hint">${ui('Tag en lokal sikkerhedskopi, og ryd eventuelt gammel historik.')}</p><section class="settingsSection"><h3>${ui('Sikkerhedskopi')}</h3><div class="actions"><button data-action="backup">${ui(canChooseBackupLocation()?'Gem sikkerhedskopi som…':'Hent lokal sikkerhedskopi')}</button>${canChooseBackupLocation()?`<button data-action="backup-download">${ui('Hent lokal sikkerhedskopi')}</button>`:''}</div>${TransferUI.saveHTML()}</section><section class="settingsSection"><h3>${ui('Eksport')}</h3><div class="actions"><button data-action="readable-export">${ui('Eksportér læsearkiv')}</button>${typeof TerritoryHelperExportUI!=='undefined'&&TerritoryHelperExportUI.allowed()?`<button data-action="territory-helper-export"><img src="/territory-helper-icon.webp" width="24" height="24" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui("Eksportér til Territory Helper")}</button>`:''}</div></section><section class="settingsSection"><h3>${ui('Gendan eller flyt data')}</h3>${TransferUI.html()}</section><section class="settingsSection"><h3>${ui('Historik og vedligeholdelse')}</h3><form id="historySettingsForm"><div class="settingsField"><label for="historyYears">${ui('Antal år med historik')}</label><input id="historyYears" name="history_years" type="number" min="1" max="100" step="1" required value="${esc(historyYears)}"><p class="hint">${ui('Grænsen bruges ved import og manuel oprydning. Ændringen sletter ikke eksisterende historik automatisk.')}</p></div><div class="actions settingsSaveActions"><button class="primary">${ui('Gem historikperiode')}</button></div></form><div class="actions"><button data-admin="storage">${ui('Pladsforbrug · kortdata')}</button><button data-action="open-data">${ui('Vis datamappe')}</button><button data-action="cleanup">${ui('Fjern historik ældre end {years} år',{years:historyYears})}</button></div>${TransferUI.betaHTML()}<p class="hint">${ui('Oprydning fjerner kun afsluttede udlån og gennemgange før skæringsdatoen. Aktive udlån og nyere data bevares. Seneste kendte gennemgang på kortet bevares.')}</p><p class="hint">${ui('Slettede kort, IB, besøg og historik kan gendannes i 48 timer ved fejl. Derefter fjernes de fra de aktive databasefiler. Egne sikkerhedskopier kan stadig indeholde tidligere data.')}</p></section>${state.recovery.length?`<section class="settingsSection"><h3>${ui('Gendan ved fejl · kun de seneste 48 timer')}</h3>${state.recovery.map(r=>`<div class="line"><span>${esc(r.label)}<br><small>${ui('Udført af')}: ${esc(r.actor_name||I18n.text(r.actor_id?'Tidligere bruger':'Fælles login / system'))}<br>${ui('{count} poster',{count:r.count})} · ${new Date(r.at).toLocaleString('da-DK')}</small></span><div><button data-action="restore" data-id="${r.batch}">${ui('Gendan')}</button> <button class="danger" data-action="purge-recovery" data-id="${r.batch}">${ui('Slet permanent')}</button></div></div>`).join('')}</section>`:''}</section>${ShareUI.html()}`;}
 let territoryScrollTop=0;
-function render(){if(!state)return;if(typeof LocalBrand!=='undefined'&&(!state.profile||state.profile.permissions?.includes('settings.manage')))LocalBrand.set(state.settings?.congregation);const folderScroll=FolderSuggestions.capture();const oldTerritoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(oldTerritoryList)territoryScrollTop=oldTerritoryList.scrollTop;if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(page))page='Forside';if(page!=='Forkyndere')publisherActiveOnly=false;I18n.applyShell();if(typeof SetupUI!=='undefined')SetupUI.dispose();OverviewMap.dispose();ReportMap.dispose();GeoUI.dispose();el('nav').innerHTML=Navigation.html();el('nav').lang=I18n.language();el('congregation').innerHTML=state.settings.congregation?esc(state.settings.congregation.toUpperCase()):ui('MIN MENIGHED');const years=new Set([serviceYear(state.today),year,...state.loans.map(l=>serviceYear(l.assigned)),...state.completions.map(e=>serviceYear(e.date)),...state.visits.map(v=>serviceYear(v.date))]);el('app').innerHTML=`${page==='Forside'?'':`<div class="top"><div><h1 data-ui-title lang="${I18n.language()}">${Navigation.title()}</h1><p data-ui-subtitle lang="${I18n.language()}">${Workspace.subtitle(page)}</p></div>${((page==='Rapporter'&&reportTab==='Rapport'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','history.view','loans.view','publishers.view')))||page==='Udleverede distriktskort')?`<label>${ui('Tjenesteår')} <select id="serviceYear">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===year?'selected':''}>${yearLabel(y)}</option>`).join('')}</select></label>`:''}</div>`}${typeof ProfilesUI!=='undefined'?ProfilesUI.welcome()+ProfilesUI.notice():''}${page==='Forside'&&typeof DeskScheduleUI!=='undefined'?'<div id="deskCoverSlot">'+DeskScheduleUI.coverPanel()+'</div>':''}${page==='Brugere'?ProfilesUI.adminPage():page==='Forside'&&state.profile&&!ProfilesUI.has('dashboard.view')?ProfilesUI.home():page==='Opstart'?SetupUI.page():page==='Forside'?(state.fictional_haos_sync?home():Workspace.dashboard()):page==='Vagtplan'?DeskScheduleUI.page():page==='Opgaver'?Workspace.tasks():page==='Opfølgninger'?Workspace.followups():page==='Udlevering'?home():page==='Distrikter'?territories():page==='Kortoversigt'?OverviewMap.page():page==='Udleverede distriktskort'?loans():page==='Forkyndere'?publishersPage():page==='Kortnoter'?notesList():page==='Rapporter'?reports():page==='Adresser'?addressesPage():page==='Kortopsætning'?GeoUI.page():settingsPage()}<div class="foot">LTM ${esc(state.version)} · ${ui('privat distriktsadministration')}${[...new Set([...(state.geo_info?.source_notices||[]),...state.cards.flatMap(c=>(c.geo_addresses||[]).flatMap(a=>a.source_notices||[]))])].map(n=>'<p>'+esc(n)+'</p>').join('')}</div>`;if(page==='Kortoversigt')OverviewMap.mount();if(page==='Kortopsætning')GeoUI.mount();if(page==='Rapporter'&&['Kalender','Rapport','Rullende'].includes(reportTab)&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view','history.view','loans.view','publishers.view')))ReportMap.mount();if(page==='Indstillinger'&&Navigation.settingsSection==='sharing')ShareUI.load();const territoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(territoryList)territoryList.scrollTop=territoryScrollTop;Workspace.afterRender();if(page==='Forside'&&typeof SinceLogin!=='undefined')SinceLogin.load();if(page==='Indstillinger'&&state.settings?.portal_setup)PortalProbeDisplay.mount(document.querySelector('[data-portal-connection-result]'),PortalProbeDisplay.deadlines.get(state.settings.portal_setup));if(typeof ProfilesUI!=='undefined')ProfilesUI.afterRender();I18n.applyShell();if(page==='Opstart')SetupUI.mount();FormDrafts.capture(document);if(page==='Indstillinger')SettingsViewDrafts.capture(document);FolderSuggestions.restore(folderScroll);}
+function render(){if(!state)return;if(typeof LocalBrand!=='undefined'&&(!state.profile||state.profile.permissions?.includes('settings.manage')))LocalBrand.set(state.settings?.congregation);const folderScroll=FolderSuggestions.capture();const oldTerritoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(oldTerritoryList)territoryScrollTop=oldTerritoryList.scrollTop;if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(page))page='Forside';if(page!=='Forkyndere')publisherActiveOnly=false;I18n.applyShell();if(typeof SetupUI!=='undefined')SetupUI.dispose();OverviewMap.dispose();ReportMap.dispose();GeoUI.dispose();el('nav').innerHTML=Navigation.html();el('nav').lang=I18n.language();el('congregation').innerHTML=state.settings.congregation?esc(state.settings.congregation.toUpperCase()):ui('MIN MENIGHED');const years=new Set([serviceYear(state.today),year,...state.loans.map(l=>serviceYear(l.assigned)),...state.completions.map(e=>serviceYear(e.date)),...state.visits.map(v=>serviceYear(v.date))]);el('app').innerHTML=`${page==='Forside'?'':`<div class="top"><div><h1 data-ui-title lang="${I18n.language()}">${Navigation.title()}</h1><p data-ui-subtitle lang="${I18n.language()}">${Workspace.subtitle(page)}</p></div>${((page==='Rapporter'&&reportTab==='Rapport'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','history.view','loans.view','publishers.view')))||page==='Udleverede distriktskort')?`<label>${ui('Tjenesteår')} <select id="serviceYear">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===year?'selected':''}>${yearLabel(y)}</option>`).join('')}</select></label>`:''}</div>`}${typeof ProfilesUI!=='undefined'?ProfilesUI.welcome()+ProfilesUI.notice():''}${page==='Forside'&&typeof DeskScheduleUI!=='undefined'?'<div id="deskCoverSlot">'+DeskScheduleUI.coverPanel()+'</div>':''}${page==='Brugere'?ProfilesUI.adminPage():page==='Portal'?portalAdminPage():page==='Forside'&&state.profile&&!ProfilesUI.has('dashboard.view')?ProfilesUI.home():page==='Opstart'?SetupUI.page():page==='Forside'?(state.fictional_haos_sync?home():Workspace.dashboard()):page==='Vagtplan'?DeskScheduleUI.page():page==='Opgaver'?Workspace.tasks():page==='Opfølgninger'?Workspace.followups():page==='Udlevering'?home():page==='Distrikter'?territories():page==='Kortoversigt'?OverviewMap.page():page==='Udleverede distriktskort'?loans():page==='Forkyndere'?publishersPage():page==='Kortnoter'?notesList():page==='Rapporter'?reports():page==='Adresser'?addressesPage():page==='Kortopsætning'?GeoUI.page():settingsPage()}<div class="foot">LTM ${esc(state.version)} · ${ui('privat distriktsadministration')}${[...new Set([...(state.geo_info?.source_notices||[]),...state.cards.flatMap(c=>(c.geo_addresses||[]).flatMap(a=>a.source_notices||[]))])].map(n=>'<p>'+esc(n)+'</p>').join('')}</div>`;if(page==='Kortoversigt')OverviewMap.mount();if(page==='Kortopsætning')GeoUI.mount();if(page==='Rapporter'&&['Kalender','Rapport','Rullende'].includes(reportTab)&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view','history.view','loans.view','publishers.view')))ReportMap.mount();if(page==='Indstillinger'&&Navigation.settingsSection==='sharing')ShareUI.load();const territoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(territoryList)territoryList.scrollTop=territoryScrollTop;Workspace.afterRender();if(page==='Forside'&&typeof SinceLogin!=='undefined')SinceLogin.load();if((page==='Indstillinger'||page==='Portal')&&state.settings?.portal_setup)PortalProbeDisplay.mount(document.querySelector('[data-portal-connection-result]'),PortalProbeDisplay.deadlines.get(state.settings.portal_setup));if(typeof ProfilesUI!=='undefined')ProfilesUI.afterRender();I18n.applyShell();if(page==='Opstart')SetupUI.mount();FormDrafts.capture(document);if(page==='Indstillinger')SettingsViewDrafts.capture(document);FolderSuggestions.restore(folderScroll);}
 function formEnd(label='Gem'){return `<div id="formError" class="formError" role="alert" lang="da"></div><div class="actions"><button class="primary" lang="${I18n.textLanguage(label)}">${ui(label)}</button><button type="button" data-action="close" lang="${I18n.language()}">${ui('Luk')}</button></div>`;}
 function areaOptions(id){return `<option value="" data-ui="Intet område endnu">Intet område endnu</option>${state.areas.map(a=>`<option value="${a.id}" ${id===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}`;}
 function addressRow(a={road:'',numbers:'',count:0,count_unknown:true,type:'Hus'}){return `<fieldset data-address-row class="addressRow"><div class="rowhead"><b><span data-ui="Adresse / vejlinje">Adresse / vejlinje</span></b><button type="button" data-action="remove-address"><span data-ui="Fjern linje">Fjern linje</span></button></div><div class="twocol"><div><label><span data-ui="Vejnavn">Vejnavn</span></label><input data-field="road" value="${esc(a.road)}" required maxlength="120"></div><div><label><span data-ui="Numre / interval">Numre / interval</span></label><input data-field="numbers" value="${esc(a.numbers)}" data-ui-placeholder="1–5 (ulige) eller 1–12B" placeholder="1–5 (ulige) eller 1–12B" required maxlength="100"></div><div><label><span data-ui="Antal besøg · inkl. IB">Antal besøg · inkl. IB</span></label><input data-field="count" type="number" value="${a.count_unknown?'':a.count}" min="1" max="10000" data-ui-placeholder="Ukendt" placeholder="Ukendt"></div><div><label><span data-ui="Adressetype">Adressetype</span></label><select data-field="type">${addressTypes.map(t=>`<option value="${esc(t)}" data-ui="${esc(t)}" ${t===a.type?'selected':''}>${esc(I18n.text(t))}</option>`).join('')}</select></div></div></fieldset>`;}

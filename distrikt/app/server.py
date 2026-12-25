@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='2.0.0-beta.4'
+VERSION='2.0.0-beta.5'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -72,12 +72,15 @@ class Server(ThreadingHTTPServer):
         self.portal_probe_lock=threading.Lock()
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
+        self.haos_pairing_state=None
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
         self.haos_publisher_preview=None
         self.haos_publisher_confirm=None
         self.haos_publisher_access=None
+        self.haos_card_plan_save=None
+        self.haos_card_plan_ids=None
         self.haos_card_offer_preview=None
         self.haos_card_offer_issue=None
         self.haos_card_offer_available=None
@@ -149,6 +152,8 @@ class Server(ThreadingHTTPServer):
             result['runtime_status']=self.runtime_status.status()
             if self.haos_deployment_state is not None:
                 result['haos_deployment_state']=self.haos_deployment_state()
+            if self.haos_pairing_state is not None:
+                result['haos_pairing_state']=self.haos_pairing_state
             if self.haos_transport_at_startup is not None:
                 result['haos_transport_at_startup']=self.haos_transport_at_startup
             if self.haos_data_version_at_startup is not None:
@@ -164,6 +169,13 @@ class Server(ThreadingHTTPServer):
                 with self.accounts.authorized_session(profile_token) as user:
                     scoped['desk_schedule']=view(self.store,self.accounts,user)
                     scoped['desk_cover']=cover_view(self.store,self.accounts,user)
+                    setup = scoped.get('settings',{}).get('portal_setup') or {}
+                    if (setup.get('state') == 'setup'
+                            and callable(getattr(self,'haos_invite_mail_settings',None))
+                            and not user['desk_only']):
+                        from haos_publisher_selection import RIGHTS, _reviewed_fictional_workspace
+                        if RIGHTS <= user['permissions'] and _reviewed_fictional_workspace(self.store):
+                            setup['can_manage_invite_mail'] = True
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
@@ -516,10 +528,34 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
+            if self.path=='/api/portal/invite-mail-settings':
+                admin = getattr(self.server,'haos_invite_mail_settings',None)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(admin)):
+                    raise PermissionError()
+                return self.send(admin(self.profile_token(),data))
             if self.path=='/api/portal/publisher-confirm':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
                     raise PermissionError()
-                return self.send(self.server.haos_publisher_confirm(self.profile_token(), data))
+                try:
+                    result=self.server.haos_publisher_confirm(self.profile_token(), data)
+                except (ValueError,TypeError,KeyError) as error:
+                    # Source coordinates only; never log the request or exception message.
+                    frames={'server.py','haos_publisher_selection.py','haos_publisher_approvals.py',
+                            'haos_version_gate.py','ltm2_fictional_pair_marker.py',
+                            'haos_deployment.py','haos_peer_transport.py','haos_peer_registry.py',
+                            'access_policy.py','beta_data_version.py','storage.py'}
+                    points=[]
+                    trace=error.__traceback__
+                    while trace is not None:
+                        name=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                        if name in frames:
+                            points.append(f'{name}:{trace.tb_lineno}')
+                        trace=trace.tb_next
+                    kind='type' if isinstance(error,TypeError) else 'missing-key' if isinstance(error,KeyError) else 'value'
+                    print(f"LTM-INVITE-CHECKPOINT {kind} {' '.join(points[-3:])}",flush=True)
+                    raise
+                return self.send(result)
             if self.path=='/api/portal/publisher-access':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
                     raise PermissionError()
@@ -537,13 +573,27 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                         or self.profile_user.get('desk_only') or not callable(publish)):
                     raise PermissionError()
                 return self.send(publish(self.profile_token(),data))
+            if self.path=='/api/portal/card-plan':
+                plan=self.server.haos_card_plan_save
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(plan)):
+                    raise PermissionError()
+                from desktop_outbox import OutboxQuarantined
+                try:
+                    return self.send(plan(self.profile_token(),data))
+                except OutboxQuarantined:
+                    return self.send({'error':'Kortets digitale status kunne ikke bekræftes.'},status=409)
             if self.path in ('/api/portal/card-preview','/api/portal/card-issue'):
                 offer = (self.server.haos_card_offer_preview if self.path.endswith('preview')
                          else self.server.haos_card_offer_issue)
                 if (not self.server.profiles.enabled or not self.profile_user
                         or self.profile_user.get('desk_only') or not callable(offer)):
                     raise PermissionError()
-                return self.send(offer(self.profile_token(),data))
+                from desktop_outbox import OutboxQuarantined
+                try:
+                    return self.send(offer(self.profile_token(),data))
+                except OutboxQuarantined:
+                    return self.send({'error':'Kortets digitale status kunne ikke bekræftes.'},status=409)
             if self.path=='/api/portal/fixture-owned-card-scope':
                 isolated_scope=getattr(self.server,'isolated_owned_card_scope',None)
                 if isolated_scope is None or self.client_address[0]!='127.0.0.1':

@@ -60,24 +60,33 @@ class _CongregationIntake(SyntheticInbox):
         super()._check_incoming_context(db,message,source)
         account = self._first_account.get()
         if account is not None:
-            require(message["body"] == {"batch":account[0],"max_events":1,
+            batch = account[0]
+            start = batch["from_sequence"]
+            require(message["body"] == {"batch":batch,"max_events":1,
                          "receive_after":{"stream_id":self.portal_stream,"sequence":0}}
                     and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
-                        in ((0,),(1,)))
+                        in ((start-1,),(start,)))
+            if start == 5:
+                source.check_portal_history(db,self)
 
     def _apply_batch(self, db, api, batch, state, commit_id, checks):
         account = self._first_account.get()
         if account is not None:
             expected, seed, check = account
-            require(batch == expected and state["watermark"] in (0,1))
+            start = expected["from_sequence"]
+            require(batch == expected and state["watermark"] in (start-1,start))
             checks.append(check)
-            if state["watermark"] == 0:
+            if state["watermark"] == start-1:
                 seed(db)
         return super()._apply_batch(db,api,batch,state,commit_id,checks)
 
     def first_card_account(self, request, batch, *, connection, source, seed, recheck):
         require(self._first_account.get() is None and self._incoming_offer.get() is None
                 and self._return_check.get() is None and connection is not None)
+        from .haos_shared_member_intake import SharedMemberSource
+
+        span = (batch["from_sequence"],batch["to_sequence"])
+        require(span == ((5,5) if type(source) is SharedMemberSource else (1,1)))
         token = self._first_account.set((batch,seed,recheck))
         try:
             recheck()

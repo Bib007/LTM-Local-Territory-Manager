@@ -88,6 +88,9 @@ class ProfileRuntime:
             readiness = raw.get('haos_deployment_state')
             if setup and readiness in ('configured','not_configured','invalid'):
                 result['haos_deployment_state'] = readiness
+            pairing = raw.get('haos_pairing_state')
+            if setup and setup['state']=='setup' and pairing in ('paired','setup','unconfirmed'):
+                result['haos_pairing_state'] = pairing
             inbox = getattr(self.server, 'fixture_proposal_inbox', None)
             if setup and callable(inbox):
                 result['settings']['fixture_proposal_inbox'] = inbox()
@@ -102,6 +105,12 @@ class ProfileRuntime:
                 if callable(ready) and ready() and {
                         'cards.view','loans.view','loans.issue'} <= set(user['permissions']):
                     setup['can_issue_beta_card']=True
+            plan = self.server.haos_card_plan_ids
+            if (setup and setup['state']=='setup' and callable(plan)
+                    and setup.get('origin') == 'https://betaportal.localterritorymanager.com'
+                    and {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
+                    <= set(user['permissions'])):
+                setup['planned_portal_cards'] = plan()
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe

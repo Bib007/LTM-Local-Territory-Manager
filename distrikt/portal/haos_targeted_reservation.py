@@ -103,8 +103,8 @@ _EVENT_ORDER = ("reservation.freeze", "card.projection.upsert", "reservation.gra
 _BATCH_IDENTITY = ("contract_version", "installation_id", "peer_id", "security_epoch_id", "stream_id")
 
 
-def _check_offer(binding, batch):
-    require(type(binding) is TargetedReservationBinding and type(batch) is dict
+def _check_reservation_batch(batch):
+    require(type(batch) is dict
             and batch.keys() == {*_BATCH_IDENTITY, "from_sequence", "to_sequence", "events"})
     first, last = positive(batch["from_sequence"]), positive(batch["to_sequence"])
     require(last == first + 2 and batch["contract_version"] == "2.0.0")
@@ -120,10 +120,17 @@ def _check_offer(binding, batch):
     require(type(freeze) is dict and type(project) is dict
             and freeze.keys() == {"card_id","generation","handover_id","card_revision","paper_removed"}
             and freeze["paper_removed"] is True and project.get("scope") == "digital_reservation")
+    require(type(grant) is dict and grant.keys() == set(_GRANT)
+            and all(freeze[k] == grant[k] for k in freeze if k != "paper_removed")
+            and all(project.get(k) == grant[k] for k in _GRANT))
+    return grant
+
+
+def _check_offer(binding, batch):
+    require(type(binding) is TargetedReservationBinding)
+    grant = _check_reservation_batch(batch)
     binding.match_grant(grant, desktop_id=batch["installation_id"],
                         installation_id=batch["peer_id"], epoch_id=batch["security_epoch_id"])
-    require(all(freeze[k] == grant[k] for k in freeze if k != "paper_removed")
-            and all(project.get(k) == grant[k] for k in _GRANT))
 
 
 def encode_targeted_offer(binding, batch):

@@ -1,16 +1,16 @@
 // E68 synthetic composition only. The caller must supply a live, already
 // serialized B62 read for the exact authorized card and clear on scope loss.
 const text = {
-  da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',
+  da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',current:'Registreret dato:',
        confirm:'Send anmodning om sletning af denne IB-adresse?',pending:'Sender…',
-       sent:'Anmodning modtaget. Afventer afgørelse.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
+       sent:'Anmodning modtaget. Afventer afgørelse.',expired:'Redigeringsvalget er udløbet. Hent adresserne igen, før du sender.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
        title:'Administrér IB', load:'Vis godkendte adresser', reload:'Hent adresser igen', hide:'Skjul IB',
        loading:'Henter godkendte IB-adresser…', empty:'Ingen godkendte IB-adresser.',
        unavailable:'IB-listen er ikke tilgængelig. Prøv igen efter synkronisering.',
        error:'IB-listen kunne ikke hentes sikkert.', retry:'Prøv igen'},
-  en: {change:'Request date change',remove:'Request deletion',date:'New date',
+  en: {change:'Request date change',remove:'Request deletion',date:'New date',current:'Recorded date:',
        confirm:'Request deletion of this IB address?',pending:'Submitting…',
-       sent:'Request received. Awaiting decision.',failed:'Request not confirmed. Reload the list.',
+       sent:'Request received. Awaiting decision.',expired:'This edit option has expired. Reload approved addresses before submitting.',failed:'Request not confirmed. Reload the list.',
        title:'Manage IB', load:'Show approved addresses', reload:'Reload approved addresses', hide:'Hide IB',
        loading:'Loading approved IB addresses…', empty:'No approved IB addresses.',
        unavailable:'The IB list is unavailable. Try again after synchronization.',
@@ -40,18 +40,20 @@ export function readIbDisplay(result,editable=false) {
 
 let listSerial=0;
 
-export function mountProtectedIbList(root, {read, edit=null, language='da', allowDelete=true}={}) {
+export function mountProtectedIbList(root, {read, edit=null, language='da', allowDelete=true, editAgeLimitMs=null, clock=()=>performance.now()}={}) {
   if (!root?.ownerDocument || typeof read !== 'function') throw new TypeError('Trusted IB reader required');
   const doc = root.ownerDocument, listId='portal-ib-address-'+(++listSerial);
   const title = doc.createElement('h3');
   const load = doc.createElement('button'), hide = doc.createElement('button');
   const status = doc.createElement('p'), list = doc.createElement('ul');
+  list.id=listId;
+  for(const control of [load,hide]) control.setAttribute('aria-controls',listId);
   load.type = hide.type = 'button';
   status.setAttribute('role','status');
   root.replaceChildren(title,load,hide,status,list);
   let generation = 0, pending = null, binding = null, state = '', rows = [], disposed = false;
 
-  let blocked = false, updateRows = [];
+  let blocked = false, updateRows = [], editUntil = null, expired = false;
 
   function updateControls() {
     load.disabled = !binding || state === 'loading' || blocked;
@@ -68,7 +70,8 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
     updateRows = [];
     hide.textContent = t.hide;
     hide.hidden = !state;
-    status.textContent = t[state] || '';
+    for(const control of [load,hide]) control.setAttribute('aria-expanded',String(shown));
+    status.textContent = expired ? t.expired : t[state] || '';
     list.setAttribute('aria-busy',String(state === 'loading'));
     list.hidden = state !== 'ready';
     list.replaceChildren(...rows.map((entry,index) => {
@@ -76,28 +79,42 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
       date.dateTime = entry.date;
       date.textContent = entry.date;
       if(edit) {
-        const address=doc.createElement('span');
+        const address=doc.createElement('span'), current=doc.createElement('p');
+        address.className='portalIbAddress';
         address.textContent=entry.address;
-        row.append(address,doc.createTextNode(' · '),date);
+        current.className='portalIbRecorded';
+        current.append(doc.createTextNode(t.current+' '),date);
+        row.append(address,current);
         const input=doc.createElement('input'),change=doc.createElement('button'),remove=doc.createElement('button');
+        const editor=doc.createElement('div'), label=doc.createElement('label');
         const feedback=doc.createElement('p');
         feedback.setAttribute('role','status');
+        feedback.className='portalIbFeedback';
+        editor.className='portalIbEdit';
         input.type='date';input.autocomplete='off';input.setAttribute('aria-label',t.date);
+        input.id=listId+'-date-'+index;
+        label.htmlFor=input.id;label.append(doc.createTextNode(t.date),input);
         input.max=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Copenhagen'}).format(new Date());
         input.value=entry.draft??entry.date;
         change.type=remove.type='button';change.textContent=t.change;remove.textContent=t.remove;
         address.id=listId+'-'+index;
         for(const control of [input,change,remove]) control.setAttribute('aria-describedby',address.id);
         const update=()=>{
-          input.disabled=remove.disabled=blocked||!!entry.state;
-          change.disabled=blocked||!!entry.state||!input.value||input.value===entry.date||!input.checkValidity();
+          input.disabled=remove.disabled=blocked||expired||!!entry.state;
+          change.disabled=blocked||expired||!!entry.state||!input.value||input.value===entry.date||!input.checkValidity();
           feedback.textContent=t[entry.state]||'';
         };
         input.addEventListener('input',()=>{entry.draft=input.value;update();});
         async function request(deleting) {
-          if(blocked||entry.state||!binding||disposed||!rows.includes(entry)||(deleting&&!allowDelete)) return;
-          if(deleting?!window.confirm(t.confirm):change.disabled) return;
+          if(blocked||expired||entry.state||!binding||disposed||!rows.includes(entry)||(deleting&&!allowDelete)) return;
+          function stale() {
+            if(editUntil===null || clock()<editUntil) return false;
+            expired=true;paint();load.focus({preventScroll:true});return true;
+          }
+          if(stale()) return;
           const version=generation;
+          if(deleting?!window.confirm(t.confirm):change.disabled) return;
+          if(version!==generation || blocked || stale()) return;
           entry.state='pending';update();
           try {
             const result=await edit(deleting?'ib.delete.requests':'ib.date.requests',{
@@ -108,11 +125,13 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
               throw new Error();
             entry.state='sent';
           } catch { if(version===generation) entry.state='failed'; }
-          if(version===generation) paint();
+          if(version===generation) update(); // Preserve other open editors and their focus.
         }
         change.addEventListener('click',()=>request(false));
         remove.addEventListener('click',()=>request(true));
-        updateRows.push(update);row.append(input,change);if(allowDelete)row.append(remove);row.append(feedback);
+        updateRows.push(update);editor.append(label,change);
+        if(allowDelete)editor.append(remove);
+        row.append(editor,feedback);
       } else {
         row.append(doc.createTextNode(entry.address + ' · '),date);
       }
@@ -125,6 +144,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
     pending?.abort();
     pending = null;
     rows = [];
+    editUntil=null;expired=false;
     state = '';
     paint();
   }
@@ -133,6 +153,9 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
     const expected = binding, generationAtStart = ++generation, controller = new AbortController();
     const live = () => !disposed && binding === expected && generation === generationAtStart;
     pending = controller;
+    // Use elapsed time since the read started, without trusting the device’s wall clock.
+    editUntil=edit && editAgeLimitMs!==null ? clock()+editAgeLimitMs : null;
+    expired=false;
     rows = [];
     state = 'loading';
     paint();
