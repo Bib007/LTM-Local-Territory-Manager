@@ -671,6 +671,13 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                                rb"(http-[1-5][0-9]{2}|request-failed)",b"\n".join(channels))
         if mutations:
             known += ["/".join(item.decode("ascii") for item in mutations[-1])]
+        endpoint_failures = re.findall(
+            rb"(?m)^LTM-DESKTOP-CI /api/portal/"
+            rb"(publisher-preview|publisher-confirm|publisher-access) "
+            rb"(http-[1-5][0-9]{2}|request-failed)\r?$", b"\n".join(channels),
+        )
+        if endpoint_failures:
+            known += ["/".join(item.decode("ascii") for item in endpoint_failures[-1])]
         outcomes = re.findall(rb"LTM-NORMAL-INVITATION (saved_locally|not_sent|receipt_unknown|unexpected)",
                               b"\n".join(channels))
         if outcomes:

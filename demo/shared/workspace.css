@@ -663,3 +663,21 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .portalInviteStatus[data-kind=ok]{border-color:#479573}
 .portalInviteStatus[data-kind=problem]{border-color:#bd7960}
 .portalInviteStatus:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+
+/* Portal configuration and access are independent, with one column on narrow screens. */
+.portalAdminGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:16px;align-items:start}
+.portalAdminGrid>.panel{min-width:0;margin:0}
+.portalAdminOverview,.portalAdminGrid>.settingsSection,.portalAdminMail{grid-column:1/-1}
+.portalAdminOverview p{margin:0 0 6px}
+.portalAdminGrid h2{margin-top:0}
+.portalAdminConnection .settingsField{min-width:0}
+.portalAdminConnection input[type=url]{box-sizing:border-box;width:100%;margin:6px 0 10px}
+.portalAdminConnection [data-portal-connection-test]{margin-top:12px}
+.portalAdminPeople input[type=email]{box-sizing:border-box;width:min(100%,29rem)}
+@media(max-width:950px){.portalAdminGrid{grid-template-columns:minmax(0,1fr)}}
+
+.portalReviewGrid{display:grid;gap:12px;min-width:0}
+.portalReviewPanel{border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:8px;min-width:0}
+.portalReviewPanel h3,.portalReviewPanel p{margin-block:0}
+ .portalReviewGrid[hidden],.portalReviewPanel[hidden]{display:none}
