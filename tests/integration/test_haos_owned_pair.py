@@ -408,7 +408,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
         from profile_accounts import ProfileAccounts
         from store import Store
         self.enterContext(patch.object(haos_pair_setup, "DESKTOP", desktop_path))
-        local = Store(root / "ltm-2.0-beta-fictional" / "workspace")
+        local = Store(desktop_path.parent / "ltm-2.0-beta-fictional" / "workspace")
         self.addCleanup(local.close)
         person = local.mutate("publisher.save", {"name":"Helene Eksempel","group":"Nord"})["id"]
         with local.transaction():
