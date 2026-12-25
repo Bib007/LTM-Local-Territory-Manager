@@ -559,7 +559,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 from time import monotonic
                 from haos_reviewed_browser_peer import supply_pending_card_read
                 from haos_reviewed_card_return import fetch_reviewed_card_return
-                from haos_shared_card_return import fetch_shared_group_return
+                from distrikt.app.haos_shared_card_return import fetch_shared_group_return
 
                 def follow_card_read():
                     result = supply_pending_card_read(deadline=monotonic()+3)
