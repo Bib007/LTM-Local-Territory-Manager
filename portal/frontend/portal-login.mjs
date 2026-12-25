@@ -558,7 +558,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(metadata.childElementCount) row.append(metadata);
       if(binding&&showMap){
         const button=document.createElement('button'), mt=mapCopies[document.documentElement.lang==='en'?'en':'da'];
-        button.type='button';button.className='territory-primary';button.dataset.mapIndex=String(index);button.textContent=mt.open;button.disabled=cardsBusy;
+        button.type='button';button.className='territory-primary';button.dataset.mapIndex=String(index);button.textContent=mt.open;
+        // A cancelled read can still be settling when focus returns here.
+        // Keep the button focusable but let the read guard block activation.
+        button.setAttribute('aria-disabled',String(cardsBusy));
         button.setAttribute('aria-label',mt.open+' · '+label.textContent);row.append(button);
       }
       if(binding&&showActions&&type==='digital'){
@@ -700,7 +703,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       claimTarget.textContent=claimRow?`${t.claim}: ${t.territory} ${claimRow.number}`:'';
       claimConfirm.disabled=busy||claimBlocked;
       claimCancel.disabled=busy;
-      claimResult.textContent=t[claimMessage||(claimBlocked?'claimUnknown':'')]||'';
+      const movedReceipt=navigationResult&&claimMessage==='claimDone';
+      claimResult.textContent=movedReceipt?'':t[claimMessage||(claimBlocked?'claimUnknown':'')]||'';
     }
     availableList.replaceChildren(...availableRows.map((item,index)=>{
       const row=document.createElement('li'), label=document.createElement('strong');
@@ -1087,7 +1091,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   if (map) {
     mineList.addEventListener('click',event=>{
       const button=event.target.closest('[data-map-index]');
-      if(button) void loadMap(mineRows[Number(button.dataset.mapIndex)]);
+      if(button&&button.getAttribute('aria-disabled')!=='true') void loadMap(mineRows[Number(button.dataset.mapIndex)]);
     });
     map.addEventListener('click',event=>{
       if(event.target.closest('[data-map-close]')) closeMapFromUI();

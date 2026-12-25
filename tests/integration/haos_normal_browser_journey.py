@@ -105,6 +105,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
 
         phase = "card-claimed-not-available-again"
+        page.get_by_role("button", name="Available cards", exact=True).click()
         page.get_by_role("button", name="Refresh available territories", exact=True).click()
         page.get_by_text("No digital territories are available.", exact=True).wait_for()
         if page.get_by_role("button", name=f"Take territory · {name}", exact=True).count():

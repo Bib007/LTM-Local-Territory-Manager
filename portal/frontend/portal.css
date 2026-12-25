@@ -302,3 +302,5 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
     border-radius: 0;
   }
 }
+
+[data-map-index][aria-disabled="true"] { opacity: .63; cursor: default; }

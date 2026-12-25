@@ -98,7 +98,16 @@ class AvailableInitialViewTests(unittest.TestCase):
                                         window.finishMine = () => resolve({assignments:[]});
                                       });
                                     }
-                                    if (op==='cards.available') return {cards:[]};
+                                    if (op==='cards.available') return {cards:window.offer||[]};
+                                    if (op==='cards.claim') {
+                                      window.offer=null;
+                                      return {loan_id:'00000000-0000-4000-8000-000000000023',
+                                        card_id:body.card_id,generation:body.generation,
+                                        loan_revision:1,cycle_revision:1};
+                                    }
+                                    if (op==='cards.detail') return new Promise(resolve => {
+                                      window.finishMap = () => resolve({status:'rejected'});
+                                    });
                                     if (op==='loans.return') {
                                       window.returnChoice = body;
                                       return new Promise(resolve => {
@@ -154,7 +163,15 @@ class AvailableInitialViewTests(unittest.TestCase):
                             card = page.get_by_text("Distrikt T81", exact=True)
                             card.wait_for()
                             page.get_by_text("Udleveret: 2026-12-25", exact=True).wait_for()
-                            page.get_by_role("button", name="Vis kort · Distrikt T81").wait_for()
+                            card_map = page.get_by_role("button", name="Vis kort · Distrikt T81")
+                            card_map.click()
+                            page.wait_for_function("typeof window.finishMap === 'function'")
+                            page.get_by_role("button",name="Tilbage til Mine distrikter",exact=True).click()
+                            self.assertTrue(card_map.evaluate("el=>el===document.activeElement"))
+                            self.assertEqual(card_map.get_attribute("aria-disabled"),"true")
+                            page.evaluate("window.finishMap()")
+                            page.wait_for_function("document.querySelector('[data-map-index]').getAttribute('aria-disabled') === 'false'")
+                            self.assertTrue(card_map.evaluate("el=>el===document.activeElement"))
                             if auto:
                                 page.get_by_role("button", name="Aflever kort · Distrikt T81").click()
                                 page.get_by_text("Kortet afleveres uden at registrere en gennemgang.",exact=False).wait_for()
@@ -185,6 +202,24 @@ class AvailableInitialViewTests(unittest.TestCase):
                             page.get_by_text("Du har ingen aktive distrikter.").wait_for()
                             if auto:
                                 page.get_by_text("Kun digitale udleveringer vises her.",exact=False).wait_for()
+                                page.evaluate("""window.offer = [{
+                                  card_id:'00000000-0000-4000-8000-000000000022',
+                                  number:'T81',name:'Fiktiv',area:'Nord',boundary_simplified:[],
+                                  visit_count:4,last_completed_date:null,card_revision:1,
+                                  projection_revision:1,generation:1
+                                }]""")
+                                available_tab = page.get_by_role("button",name="Ledige kort",exact=True)
+                                available_tab.click()
+                                page.locator("[data-available-load]").click()
+                                page.get_by_role("button",name="Tag kort · Distrikt T81",exact=True).click()
+                                page.get_by_role("button",name="Bekræft udlevering",exact=True).click()
+                                receipt = page.get_by_text("Kortet er gemt i Portal. Desktop synkroniserer særskilt.",exact=True)
+                                receipt.wait_for()
+                                self.assertEqual(receipt.count(),1)
+                                self.assertEqual(mine_tab.get_attribute("aria-current"),"page")
+                                available_tab.click()
+                                page.locator("[data-available-load]").click()
+                                page.get_by_text("Der er ingen ledige digitale kort.",exact=True).wait_for()
                         finally:
                             page.close()
             finally:
