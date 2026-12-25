@@ -22,6 +22,15 @@ class _ReviewedAckCatalogRead(_ReviewedBrowserRead):
         for reader in self.readers:
             reader._publication_check()
 
+    def _claim_or_return(self, session, evidence):
+        from .haos_offer_action_successor import reserve_scoped_successor
+
+        require(self.writable is True and self.progress_account is None)
+        # Intent staging only checks scope and fields. The durable per-card
+        # reservation and domain action remain in committed execution below.
+        _, reader = reserve_scoped_successor(session,evidence,readers=self.readers)
+        return reader._claim_or_return(session,evidence)
+
     def _apply_committed_browser_action(self,session,evidence,*,reauthorize):
         from .haos_offer_action_trial import apply_verified_catalog_action
 

@@ -1368,6 +1368,17 @@ class CardAccountIntakeTests(unittest.TestCase):
                                             def worker():
                                                 with ack_lease.provide(second_scope,ack_end) as opened:
                                                     if action_evidence is not None:
+                                                        from portal.haos_reviewed_browser_intent import ReviewedHAOSIntentAdmission
+
+                                                        admission = ReviewedHAOSIntentAdmission.__new__(ReviewedHAOSIntentAdmission)
+                                                        admission._owner = SimpleNamespace(_reviewed_card_reader=opened)
+                                                        admission._db = SimpleNamespace(in_transaction=True)
+                                                        admission._clock = lambda:datetime.now(timezone.utc)
+                                                        idem,_ = admission._candidate(session,action_evidence)
+                                                        self.assertEqual(idem,json.loads(action_evidence.body)["idempotency_key"])
+                                                        with self.assertRaises(AccessDenied):
+                                                            admission._candidate(first_session,action_evidence)
+                                                        self.assertIsNone(opened.progress_account)
                                                         return opened._apply_committed_browser_action(session,action_evidence,
                                                                                                      reauthorize=reauthorize)
                                                     issued_at = int(time())
