@@ -185,6 +185,46 @@ def bind_fictional_paper_fence(store, deployment_root):
     return True
 
 
+_CARD_PLAN_KEY = "haos_portal_card_plan"
+_CARD_PLAN_RIGHTS = ("settings.manage","users.manage","roles.manage","cards.view","loans.view","loans.issue")
+_CARD_PLAN_LIMIT = 20
+
+
+def _planned_portal_cards(config):
+    ids = config.get(_CARD_PLAN_KEY,[])
+    if (type(ids) is not list or len(ids) > _CARD_PLAN_LIMIT
+            or any(type(card_id) is not str or len(card_id) not in (32,36) for card_id in ids)
+            or len(set(ids)) != len(ids)):
+        return []
+    return ids
+
+
+def _save_portal_card_plan(store, accounts, root, token, request):
+    """Only save Desktop preselection; never reserve, publish or transfer a card."""
+    from portal.access_policy import require
+    from portal.haos_deployment import BETA_ORIGIN
+
+    require(type(request) is dict and request.keys() == {"card_id","planned"}
+            and type(request["card_id"]) is str and len(request["card_id"]) in (32,36)
+            and type(request["planned"]) is bool and _fictional_source(store,root)
+            and store._desktop_outbox is None)
+    card_id, planned = request["card_id"],request["planned"]
+    with accounts.authorized_session(token) as operator, store.transaction():
+        require(not operator["desk_only"] and set(_CARD_PLAN_RIGHTS) <= operator["permissions"])
+        config = store.require("settings","config")
+        require(config.get("portal_opt_in") is True and config.get("portal_browser_origin") == BETA_ORIGIN)
+        current = _planned_portal_cards(config)
+        if planned:
+            _eligible_card(store,card_id)
+            card = store.require("cards",card_id)
+            require(card.get("geo_polygon") and not card.get("haos_portal_hold") and not _paper_fence(root,card_id))
+            require(card_id in current or len(current) < _CARD_PLAN_LIMIT)
+        next_ids = sorted({*current,card_id} if planned else set(current)-{card_id})
+        if next_ids != current:
+            store.put("settings",dict(config,**{_CARD_PLAN_KEY:next_ids}))
+    return {"status":"planned_locally" if planned else "removed"}
+
+
 def bind_fictional_card_issue(server, deployment_root):
     """Offer the first Beta handoff only in the distinct fictional profile."""
     from secrets import token_urlsafe
@@ -268,5 +308,8 @@ def bind_fictional_card_issue(server, deployment_root):
         finally:
             active.release()
 
+    server.haos_card_plan_save = lambda token, data: _save_portal_card_plan(
+        store,accounts,deployment_root,token,data)
+    server.haos_card_plan_ids = lambda: _planned_portal_cards(store.require("settings","config"))
     server.haos_card_offer_preview,server.haos_card_offer_issue = prepare,send
     server.haos_card_offer_available = available

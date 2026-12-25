@@ -33,6 +33,44 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             registry.return_value.transport_credential.side_effect = PermissionError()
             self.assertEqual(desktop_pairing_status("existing"), "unconfirmed")
 
+    def test_portal_card_plan_does_not_publish_or_create_a_paper_hold(self):
+        from haos_normal_desktop_issue import _planned_portal_cards, _save_portal_card_plan
+        from profile_accounts import ProfileAccounts
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        deployment = root/"ltm-deployment"
+        deployment.mkdir(mode=0o700)
+        store = Store(root/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(store.close)
+        card = store.mutate("card.save", {"number":"PLAN-1","name":"Fictional territory"})["id"]
+        accounts = ProfileAccounts(store.root)
+        accounts.bootstrap("Example","Fictional-admin-12345")
+        token = accounts.login("Example","Fictional-admin-12345","test")
+        data = {"card_id":card,"planned":True}
+        with self.assertRaises(AccessDenied):
+            _save_portal_card_plan(store,accounts,deployment,token,data)
+        with store.transaction():
+            prefs = store.require("settings","config")
+            store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+        with self.assertRaises(AccessDenied):
+            _save_portal_card_plan(store,accounts,deployment,token,data)
+        polygon = [[[9.0,56.0],[9.1,56.0],[9.1,56.1],[9.0,56.0]]]
+        with store.transaction():
+            store.put("cards",dict(store.require("cards",card),geo_polygon=polygon))
+        before = store.require("cards",card)
+        self.assertEqual(_save_portal_card_plan(store,accounts,deployment,token,data),{"status":"planned_locally"})
+        self.assertEqual(_save_portal_card_plan(store,accounts,deployment,token,data),{"status":"planned_locally"})
+        self.assertEqual(_planned_portal_cards(store.require("settings","config")),[card])
+        self.assertEqual(store.require("cards",card),before)
+        self.assertFalse((deployment/"paper-handoff.json").exists())
+        self.assertIsNone(store.active_loan(card))
+        with store.transaction():
+            store.put("cards",dict(before,in_folder=True))
+        with self.assertRaises(AccessDenied):
+            _save_portal_card_plan(store,accounts,deployment,token,data)
+        self.assertEqual(_save_portal_card_plan(store,accounts,deployment,token,dict(data,planned=False)),{"status":"removed"})
+        self.assertEqual(_planned_portal_cards(store.require("settings","config")),[])
+
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():
             server.shutdown()

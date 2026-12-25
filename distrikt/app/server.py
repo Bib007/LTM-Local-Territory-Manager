@@ -79,6 +79,8 @@ class Server(ThreadingHTTPServer):
         self.haos_publisher_preview=None
         self.haos_publisher_confirm=None
         self.haos_publisher_access=None
+        self.haos_card_plan_save=None
+        self.haos_card_plan_ids=None
         self.haos_card_offer_preview=None
         self.haos_card_offer_issue=None
         self.haos_card_offer_available=None
@@ -540,6 +542,16 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                         or self.profile_user.get('desk_only') or not callable(publish)):
                     raise PermissionError()
                 return self.send(publish(self.profile_token(),data))
+            if self.path=='/api/portal/card-plan':
+                plan=self.server.haos_card_plan_save
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(plan)):
+                    raise PermissionError()
+                from desktop_outbox import OutboxQuarantined
+                try:
+                    return self.send(plan(self.profile_token(),data))
+                except OutboxQuarantined:
+                    return self.send({'error':'Kortets digitale status kunne ikke bekræftes.'},status=409)
             if self.path in ('/api/portal/card-preview','/api/portal/card-issue'):
                 offer = (self.server.haos_card_offer_preview if self.path.endswith('preview')
                          else self.server.haos_card_offer_issue)
