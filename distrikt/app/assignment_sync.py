@@ -178,6 +178,7 @@ class _SyntheticAttempt:
     portal_stream: str
     witness_key: bytes
     targeted: bytes | None
+    shared: bytes | None = None
 
 
 def read_synthetic_batch(store,peer_store,connection,credential_id,*,limit=100):
@@ -264,7 +265,7 @@ def _prepare_exchange(store,peer_store,connection,credential_id,raw,*,witness_ke
                                        witness_key=witness_key,targeted=targeted)
 
 
-def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None):
+def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None,shared=None):
     require(type(raw) is bytes)
     wall,mono = time.time(),elapsed()
     start = peer_store.clock()
@@ -283,7 +284,7 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         require(all(message[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version")))
         first,last = batch["from_sequence"],batch["to_sequence"]
-        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted)
+        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted,shared=shared)
         require(batch == saved_batch)
         portal_stream,key_hash = delivery_config(outbox.db)
         require(type(witness_key) is bytes and len(witness_key) == 32
@@ -294,12 +295,15 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
             if targeted is not None:
                 from desktop_outbox import targeted_offer
                 require(targeted == targeted_offer(outbox.db,current,first))
+            if shared is not None:
+                from desktop_outbox import shared_group_offer
+                require(shared == shared_group_offer(outbox.db,current,first,pending=True))
         else:
             require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
                 WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
                 (first,last,delivery_hash)).fetchone() is not None)
     peer_store.deadlines.check(window,peer_store.clock())
-    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted)
+    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted,shared)
 
 
 def accept_synthetic_ack(attempt,response_raw,receipt):
@@ -344,6 +348,10 @@ def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
     if attempt.targeted is not None:
         fields.add("targeted_offer_sha256")
         require(witness.get("targeted_offer_sha256") == hashlib.sha256(attempt.targeted).hexdigest())
+    if attempt.shared is not None:
+        require(callable(recheck))
+        fields.add("shared_offer_sha256")
+        require(witness.get("shared_offer_sha256") == hashlib.sha256(attempt.shared).hexdigest())
     require(witness.keys() == fields
             and (witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"],
                  witness["credential_id"],witness["desktop_pin"],witness["portal_pin"]) ==
@@ -355,7 +363,7 @@ def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
             and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
     evidence = SyntheticDeliveryEvidence(attempt.request,response_raw,canonical(witness),signature,attempt.witness_key,
-                                         attempt.wall,attempt.mono,final_check,attempt.targeted)
+                                         attempt.wall,attempt.mono,final_check,attempt.targeted,attempt.shared)
     with store.transaction():
         outbox.stage_delivery(evidence)
     final_check()

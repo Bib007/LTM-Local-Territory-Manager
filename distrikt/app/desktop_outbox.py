@@ -206,6 +206,7 @@ class SyntheticDeliveryEvidence:
     mono: float
     final_check: object
     targeted: bytes | None = None
+    shared: bytes | None = None
 
 
 def elapsed():
@@ -300,8 +301,34 @@ def targeted_offer(db,current,first):
     return _targeted_journal_offer(db,current,first,pending=True)
 
 
-def delivery_batch(db,current,first,last,offer):
-    """Select the isolated targeted path without weakening the legacy reader."""
+def shared_group_offer(db,current,first,*,pending=False):
+    """Rebuild the group frame from the immutable scoped row and journal events."""
+    from portal.haos_shared_reservation import decode_shared_reservation, _restore_shared_group_offer
+
+    require(targeted_enabled(db) and type(first) is int and first == 2 and current["stream_sequence"] >= 4)
+    if pending:
+        require(first == delivery_high(db)+1 and current["stream_sequence"] == 4)
+    row = db.execute("""SELECT grant_sequence,card_id,generation,binding
+        FROM main.d20_targeted_recipients WHERE first_sequence=?""",(first,)).fetchone()
+    require(row is not None)
+    last,card,generation,raw = row
+    scope = decode_shared_reservation(raw)
+    require(last == 4 and (card,generation) == (scope.card_id,scope.generation))
+    if pending:
+        reserved = db.execute("SELECT ownership,card_revision,projection_revision FROM main.d20_cards WHERE card_id=?",
+                              (card,)).fetchone()
+        require(current["targeted_tail_sha256"] == hashlib.sha256(raw).hexdigest()
+                and reserved is not None
+                and tuple(reserved) == ("reserved",scope.card_revision,scope.projection_revision))
+    return _restore_shared_group_offer(scope,_journal_batch(db,current,first,last))
+
+
+def delivery_batch(db,current,first,last,offer,*,shared=None):
+    """Select an explicit scoped path without weakening the legacy reader."""
+    if shared is not None:
+        require(offer is None and type(shared) is bytes and last == 4
+                and shared == shared_group_offer(db,current,first))
+        return _journal_batch(db,current,first,last),hashlib.sha256(shared).hexdigest()
     if offer is None:
         batch = journal_batch(db,current,first,last)
         return batch,digest(batch)
@@ -333,10 +360,15 @@ def verify_delivery(db,current):
                 and all(c in "0123456789abcdef" for c in witness))
         ack = json.loads(raw)
         require(canonical(ack).decode() == raw and commit_id == ack["commit_id"])
-        offer = (_targeted_journal_offer(db,current,first) if targeted_enabled(db)
-                 and db.execute("SELECT 1 FROM main.d20_targeted_recipients WHERE first_sequence=?",
-                                (first,)).fetchone() is not None else None)
-        require(delivery_batch(db,current,first,last,offer)[1] == batch_hash)
+        offer = shared = None
+        scoped = (db.execute("SELECT binding FROM main.d20_targeted_recipients WHERE first_sequence=?",
+                            (first,)).fetchone() if targeted_enabled(db) else None)
+        if scoped is not None:
+            if json.loads(scoped[0]).get("kind") == "haos-beta-shared-reservation-1":
+                shared = shared_group_offer(db,current,first)
+            else:
+                offer = _targeted_journal_offer(db,current,first)
+        require(delivery_batch(db,current,first,last,offer,shared=shared)[1] == batch_hash)
         _delivery_ack(current,ack,last)
         high = last
 
@@ -1391,12 +1423,16 @@ class _Ticket:
                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
         ack_raw = canonical(ack).decode()
         first,last = batch["from_sequence"],batch["to_sequence"]
-        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted)
+        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared)
         require(batch == saved_batch)
         if proof.targeted is None:
             require("targeted_offer_sha256" not in witness)
         else:
             require(witness.get("targeted_offer_sha256") == delivery_hash)
+        if proof.shared is None:
+            require("shared_offer_sha256" not in witness)
+        else:
+            require(witness.get("shared_offer_sha256") == delivery_hash)
         _delivery_ack(current,ack,last)
         previous = self.db.execute("SELECT first_sequence,commit_id,batch_sha256,ack FROM main.d21_delivery WHERE last_sequence=?",
                                    (last,)).fetchone()
@@ -1406,6 +1442,8 @@ class _Ticket:
         require(first == delivery_high(self.db)+1)
         if proof.targeted is not None:
             require(proof.targeted == targeted_offer(self.db,current,first))
+        if proof.shared is not None:
+            require(proof.shared == shared_group_offer(self.db,current,first,pending=True))
         self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
             (last,first,ack["commit_id"],delivery_hash,ack_raw,digest({"proof":witness,"signature":proof.signature})))
         return True

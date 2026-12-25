@@ -290,13 +290,14 @@ class CardAccountIntakeTests(unittest.TestCase):
                         self.assertEqual(status,"awaiting_card_receipt")
                         self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],4)
                         if shared:
-                            from distrikt.app.haos_shared_group_sender import prepare_shared_group_transfer
+                            from distrikt.app.haos_shared_group_sender import (adopt_shared_group_receipt,
+                                                                                prepare_shared_group_delivery)
                             from portal.haos_card_provision import read_card_slot
                             from portal.haos_shared_card_source import SharedCardSource
                             from portal.haos_targeted_reservation import decode_targeted_offer
 
-                            offer,wire = prepare_shared_group_transfer(store,peers=desktop,connection=client,
-                                                                      credential_id=cred)
+                            attempt,offer,wire,group_request = prepare_shared_group_delivery(store,peers=desktop,
+                                connection=client,credential_id=cred,witness_key=key)
                             with self.assertRaises(AccessDenied):
                                 decode_targeted_offer(offer)
                             slot = read_card_slot(journal,role="portal",binding=binding)
@@ -331,13 +332,11 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertEqual(checked_group.audience_under_witness(current_marker).group_id, group)
                             with self.assertRaises(AccessDenied):
                                 checked_group.audience_under_witness(current_marker)
-                            from distrikt.app.haos_shared_group_sender import shared_group_request
                             from portal.haos_shared_card_intake import SharedCardIntake
 
                             def shared_intake():
                                 return SharedCardIntake(registry=normal,binding=binding,credential_id=cred,
                                     slot=slot,tls=tls,witness_key=key,marker=current_marker)
-                            group_request = shared_group_request(checked_group.batch,ps)
                             group_args = dict(connection=server,source=checked_group,
                                               read_live_scope=lambda:scope,deadline=monotonic()+5)
                             response,receipt = shared_intake().receive_shared_group(group_request,offer,**group_args)
@@ -351,6 +350,24 @@ class CardAccountIntakeTests(unittest.TestCase):
                                                  [(group,)])
                                 self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservations").fetchone()[0],1)
                                 self.assertEqual(db.execute("SELECT COUNT(*) FROM c64_reservation_recipients").fetchone()[0],0)
+                            self.assertEqual(delivery_high(store.db),1)  # Lost response does not imply a Desktop ACK.
+                            end = monotonic()+5
+                            waiting = pool.submit(negotiate_congregation_card_marker,"desktop",client,
+                                authorize=authorize,deadline=end,local_journal=store._desktop_outbox.verify)
+                            _negotiate_portal_card_journal(server,registry=normal,binding=binding,
+                                credential_id=cred,tls=tls,deadline=end)
+                            desktop_marker = waiting.result(timeout=5)
+                            store._desktop_outbox._fixture_marker = desktop_marker.participant("desktop")
+                            import hmac
+
+                            bad_proof = dict(receipt["proof"],shared_offer_sha256="0"*64)
+                            bad = {"proof":bad_proof,"signature":hmac.digest(key,_pack(bad_proof),"sha256").hex()}
+                            with self.assertRaises((ValueError, AccessDenied, OutboxQuarantined)):
+                                adopt_shared_group_receipt(attempt,response,bad,marker=desktop_marker,recheck=authorize)
+                            self.assertEqual(delivery_high(store.db),1)
+                            self.assertEqual(adopt_shared_group_receipt(attempt,response,receipt,
+                                marker=desktop_marker,recheck=authorize),receipt["proof"]["ack"])
+                            self.assertEqual(delivery_high(store.db),4)
                         self.assertEqual(tuple(store.db.execute("SELECT ownership FROM d20_cards").fetchone()),
                                          ("reserved",))
                         with self.assertRaisesRegex(ValueError,"spærret for papir"):
@@ -383,12 +400,11 @@ class CardAccountIntakeTests(unittest.TestCase):
                         raw, = reopened.db.execute("SELECT binding FROM d20_targeted_recipients").fetchone()
                         self.assertEqual(decode_shared_reservation(raw).group_id, expected_offer.group_id)
                         self.assertEqual(current["targeted_tail_sha256"], sha256(raw).hexdigest())
-                        self.assertEqual(reopened._desktop_outbox.pending_shared_group_batch(binding)[0], raw)
                         self.assertEqual(reopened._desktop_outbox.targeted_delivery_status(), {})
                         with self.assertRaises((ValueError, AccessDenied, OutboxQuarantined)):
                             journal_batch(reopened.db,current,2,4)
                         with self.assertRaises((ValueError, AccessDenied, OutboxQuarantined)):
                             targeted_offer(reopened.db,current,2)
-                    self.assertEqual(delivery_high(reopened.db),1)
-                    self.assertEqual(reopened.db.execute("SELECT commit_id FROM d21_delivery").fetchone()[0],
+                    self.assertEqual(delivery_high(reopened.db),4 if shared else 1)
+                    self.assertEqual(reopened.db.execute("SELECT commit_id FROM d21_delivery WHERE first_sequence=1").fetchone()[0],
                                      committed)

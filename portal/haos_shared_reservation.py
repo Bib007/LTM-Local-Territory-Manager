@@ -105,15 +105,26 @@ _MAX_OFFER_BYTES = 8 * 1024 * 1024
 
 def encode_shared_group_offer(scope, batch, *, card_pair):
     """Distinguish the group audience from exact-recipient and legacy frames."""
+    from .haos_targeted_reservation import _check_reservation_batch
+
+    require(type(scope) is SharedReservationBinding)
+    scope.match_grant(_check_reservation_batch(batch), card_pair=card_pair)
+    return _restore_shared_group_offer(scope,batch)
+
+
+def _restore_shared_group_offer(scope, batch):
+    """Reconstruct bytes from already protected local journal evidence."""
     import rfc8785
 
     from .haos_targeted_reservation import _check_reservation_batch
 
     require(type(scope) is SharedReservationBinding)
+    scope.checked()
     grant = _check_reservation_batch(batch)
-    scope.match_grant(grant, card_pair=card_pair)
     require((batch["installation_id"],batch["peer_id"],batch["security_epoch_id"])
-            == card_pair.identity()[:3])
+            == tuple(getattr(scope,k) for k in _PEER)
+            and all(type(value) is type(getattr(scope,k)) and value == getattr(scope,k)
+                    for k,value in grant.items()))
     raw = rfc8785.dumps({"kind":_OFFER_KIND, "audience":json.loads(encode_shared_reservation(scope)),
                          "batch":batch})
     require(len(raw) <= _MAX_OFFER_BYTES)

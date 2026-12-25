@@ -38,3 +38,39 @@ def shared_group_request(batch, portal_stream):
         request_id=first["request_id"],operation_id=first["operation_id"],
         idempotency_key=str(uuid5(UUID(grant["event_id"]),"ltm-haos-shared-group-card-offer")),
         occurred_at=grant["occurred_at"],payload_sha256=digest(body),body=body))
+
+
+def prepare_shared_group_delivery(store, *, peers, connection, credential_id, witness_key):
+    """Prepare a pending group exchange without changing Desktop state."""
+    from .assignment_sync import _prepare_committed_exchange
+    from .desktop_outbox import delivery_config
+    from portal.haos_shared_reservation import decode_shared_group_offer
+
+    offer,snapshot = prepare_shared_group_transfer(store,peers=peers,connection=connection,
+                                                   credential_id=credential_id)
+    observed = peers.authorize_transport(connection,credential_id)
+    binding = Binding(*(getattr(observed,k) for k in Binding.__dataclass_fields__)).checked()
+    _,batch = decode_shared_group_offer(offer,card_pair=binding)
+    with store._desktop_outbox.lock:
+        stream,_ = delivery_config(store._desktop_outbox.db)
+    request = shared_group_request(batch,stream)
+    attempt = _prepare_committed_exchange(store,peers,connection,credential_id,request,
+                                           witness_key=witness_key,shared=offer)
+    return attempt,offer,snapshot,request
+
+
+def adopt_shared_group_receipt(attempt, response, receipt, *, marker, recheck):
+    """Settle only the exact group receipt after both peers reobserve their guards."""
+    from .assignment_sync import _SyntheticAttempt, _accept_committed_ack
+    from scripts.ltm2_fictional_pair_marker import PairMarker
+
+    require(type(attempt) is _SyntheticAttempt and attempt.targeted is None and type(attempt.shared) is bytes
+            and type(marker) is PairMarker and marker._writer_role == "desktop" and callable(recheck)
+            and marker._pair is not None and type(receipt) is dict and type(receipt.get("proof")) is dict
+            and receipt["proof"].get("guard_revision") == marker._pair["portal"]["revision"])
+    outbox = attempt.store._desktop_outbox
+    with outbox.lock:
+        require(outbox._fixture_marker is marker.participant("desktop"))
+        state = outbox.verify()
+        require(marker.participant("desktop")("verify",None,state) is True)
+        return _accept_committed_ack(attempt,response,receipt,recheck=recheck)
