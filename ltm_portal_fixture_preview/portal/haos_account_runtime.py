@@ -18,6 +18,7 @@ class HAOSAccountRuntime:
         self._executor = executor
         self._login = login
         self._receiver = receiver
+        self._invitation_handoff = None
         self._scope_broker = scope_broker
         self._descriptor = login.descriptor()
         self._slot = Lock()
@@ -165,6 +166,7 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None):
     runtime.pointer()
     enrollment = runtime.receive if runtime._receiver is not None else None
     with portal_transport_service(enrollment_rechecked=enrollment,account_pointer=runtime.pointer,
+            enrollment_handoff=runtime._invitation_handoff,
             account_scope_requested=scope_broker.claim if scope_broker is not None else None,
             account_scope_pointer=scope_broker.claimed_pointer if scope_broker is not None else None):
         yield

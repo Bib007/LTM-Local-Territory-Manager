@@ -1,5 +1,10 @@
 # Ændringslog · LTM Portal til Home Assistant
 
+## 0.1.8
+
+- Ny mailinvitation til opdigtede testkonti fra Distrikt Beta 3. Startlinket åbner Portal; engangskoden gives separat.
+- Det lille appikon bruger nu Portal-logoets symbol uden tekst.
+
 ## 0.1.7
 
 - Home Assistant viser Portalens eget logo, en kort appbeskrivelse og en dansk vejledning med forskellen på Portal Beta og Stable.

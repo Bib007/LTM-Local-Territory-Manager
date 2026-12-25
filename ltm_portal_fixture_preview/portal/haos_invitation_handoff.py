@@ -81,6 +81,13 @@ class InvitationHandoff:
             self._sync()
         return sorted(live)
 
+    def read_for_new_enrollment(self, account):
+        """Only the just-committed private peer enrollment may call this reader."""
+        with _slot_lock(self.folder):
+            value = self._read(self.folder / (uuid(account) + ".json"))
+            require(self.clock() < value["expires_at"])
+        return value
+
     def take(self, account):
         path = self.folder / (uuid(account) + ".json")
         with _slot_lock(self.folder):
@@ -114,6 +121,7 @@ def open_congregation_login():
         handoff.put(invite, publisher_start_link(runtime, invite))
 
     with open_existing_haos_beta_login(_normal_sink=publish) as runtime:
+        runtime._invitation_handoff = handoff.read_for_new_enrollment
         yield runtime
 
 

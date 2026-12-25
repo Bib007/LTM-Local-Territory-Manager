@@ -76,19 +76,43 @@ def select_publisher(store, accounts, token, settings, request):
 class SelectionConfirmation:
     """One-use preview bound to the same current local administrator session."""
 
-    def __init__(self, *, approve=None, deliver=None, monotonic=time.monotonic):
+    def __init__(self, *, approve=None, deliver=None, mail=None, monotonic=time.monotonic):
         if deliver is not None and not callable(approve):
             raise ValueError("Delivery requires an approval provider")
         self._approve = approve
         self._deliver = deliver
+        self._mail = mail
         self._tick = monotonic
         self._lock = RLock()
         self._pending = {}
 
     @classmethod
-    def for_peer(cls, journal, store, accounts):
+    def for_peer(cls, journal, store, accounts, *, mailer=None):
         """Compose the Desktop confirmation with its guarded peer adapter."""
+        def mail(token, selected, recipient):
+            approval = journal.approve_peer(store, accounts, token, expected=selected, for_mail=True)
+            # The pinned paired endpoint releases a handoff only after a new
+            # enrollment commit, never via an account ID supplied by the UI.
+            result = journal.deliver_peer(store, accounts, token, expected=selected,
+                                          approval=approval, mail_handoff=True)
+            if type(result) is not tuple:
+                return {"status": result.value}
+            account, handoff = result
+            with verified_selection(store, accounts, token, journal.settings,
+                                    {"publisher_id": selected.publisher_id}) as current:
+                if current != selected:
+                    raise PermissionError()
+            status = mailer.send(handoff, account, recipient)
+            with verified_selection(store, accounts, token, journal.settings,
+                                    {"publisher_id": selected.publisher_id}) as current:
+                if current != selected:
+                    raise PermissionError()
+            # Code is displayed once to the authenticated admin only, never
+            # put in email, logs, local storage or a URL.
+            return {"status": status, "code": handoff["code"], "expires_at": handoff["expires_at"]}
+
         return cls(
+            mail=(mailer, mail) if mailer is not None else None,
             approve=lambda token, selected: journal.approve_peer(
                 store, accounts, token, expected=selected),
             deliver=lambda token, selected, approval: journal.deliver_peer(
@@ -106,10 +130,18 @@ class SelectionConfirmation:
                 raise ValueError("For mange åbne forhåndsvisninger. Prøv igen.")
             permit = secrets.token_urlsafe(24)
             self._pending[permit] = (session, selection, now+60)
+        if self._test_mail_target(selection):
+            result["mail_recipients"] = self._mail[0].choices() if self._mail is not None else []
         return dict(result, confirmation=permit, delivery=True) if self._deliver else dict(result, confirmation=permit)
 
+    @staticmethod
+    def _test_mail_target(selection):
+        # Do not expose or store contact records from the publisher register.
+        return (selection.portal_role == "publisher" and selection.name.startswith("TEST-")
+                and selection.group.startswith("TEST-"))
+
     def commit(self, session, request):
-        if (self._approve is None or type(request) is not dict or set(request) != {"confirmation"}
+        if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"})
                 or type(request["confirmation"]) is not str):
             raise PermissionError()
         permit = request["confirmation"]
@@ -118,6 +150,11 @@ class SelectionConfirmation:
             if item is None or item[0] != session or item[2] <= self._tick():
                 raise PermissionError()
             self._pending.pop(permit)
+        if "recipient" in request:
+            if self._mail is None or not self._test_mail_target(item[1]):
+                raise PermissionError()
+            self._mail[0].authorize(request["recipient"])
+            return self._mail[1](session, item[1], request["recipient"])
         approval = self._approve(session, item[1])
         if self._deliver is None:
             return {"status":"saved_locally"}
@@ -179,7 +216,8 @@ def bind_haos_publisher_selection(server, deployment_root):
                 # Desktop remains usable, with no confirmation action offered.
                 pass
             else:
-                confirm = SelectionConfirmation.for_peer(journal, store, accounts)
+                confirm = SelectionConfirmation.for_peer(journal, store, accounts,
+                    mailer=getattr(server, "haos_beta_invitation_mailer", None))
                 access = lambda token, request: guarded_publisher_access(
                     journal,store,accounts,token,request,lock=server.portal_probe_lock)
         else:
