@@ -25,8 +25,8 @@ from assemble_haos_beta1_manifest import (PACKAGES, expected_descriptor, inspect
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = "packaging/haos-beta1"
-PREDECESSORS = {"desktop": "188bc0d6fe06d0f57c3c76773da1f2433ae828c5",
-                "portal": "27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620"}
+PREDECESSORS = {"desktop": "d7c854c54a3c35ad2d2b5de51b74047449f0785b",
+                "portal": "c57f71d8e74ba12273004e2287e08ad6f5026516"}
 MAX_BUNDLE = 2_000_000
 
 

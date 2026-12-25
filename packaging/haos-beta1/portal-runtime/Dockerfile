@@ -1,7 +1,7 @@
 # Normal private Portal Beta 1. No published host port or embedded credentials.
 FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 LABEL io.hass.type="addon" \
-      io.hass.version="0.1.7" \
+      io.hass.version="0.1.8" \
       io.hass.name="LTM Portal private fictional Beta 1"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONNOUSERSITE=1 HOME=/data/ltm2-private-home

@@ -451,7 +451,26 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 self.assertEqual(known_pair["portal"]["revision"], portal_version.revision+1)
                 issued_in_portal.append(invitation)
 
-            from portal.haos_browser_login import serve_haos_paired_sign_in
+            from contextlib import contextmanager
+            from portal.haos_account_runtime import open_haos_account_runtime, serve_owned_peer_transport
+            from portal.haos_browser_login import create_haos_browser_login, publisher_start_link
+            from portal.haos_invitation_handoff import InvitationHandoff
+
+            @contextmanager
+            def serve_mail_peer():
+                box = InvitationHandoff(accounts.folder.parent / "publisher-invitations")
+
+                def committed(invitation):
+                    accept_committed(invitation)
+                    box.put(invitation, publisher_start_link(owned, invitation))
+
+                with open_haos_account_runtime(accounts, gate, read_desktop=journal.pointer,
+                        verify_desktop_decision=lambda d: d == exact.decision and verify_exact(exact),
+                        freshness_for=received_freshness, on_committed=committed,
+                        clock=actual_clock, issuance_scope_only=True) as owned:
+                    owned._invitation_handoff = box.read_for_new_enrollment
+                    with serve_owned_peer_transport(owned):
+                        yield create_haos_browser_login(owned, bundle=b"export {};"), owned
 
             with patch.object(haos_peer_transport, "_addresses", return_value=("127.0.0.2", "127.0.0.3")):
                 with patch.object(haos_peer_transport, "PORT", fixture.free_port()):
@@ -473,10 +492,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                                       haos_peer_transport.EnrollmentDelivery.RECEIPT_UNKNOWN)
                         self.assertEqual(heard, [exact])
                         self.assertEqual(portal_account_pointer(accounts), portal_version)
-                    with serve_haos_paired_sign_in(accounts, gate, bundle=b"export {};", read_desktop=journal.pointer,
-                            verify_desktop_decision=lambda d: d == exact.decision and verify_exact(exact),
-                            freshness_for=received_freshness, on_committed=accept_committed,
-                            clock=actual_clock,issuance_scope_only=True) as (app, runtime):
+                    with serve_mail_peer() as (app, runtime):
                         self.assertEqual(haos_peer_transport.read_verified_enrollment_pointer(), portal_version)
                         self.assertEqual(runtime.pointer(), portal_version)
                         self.assertFalse(issued_in_portal)
@@ -498,8 +514,12 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertFalse(issued_in_portal)
                         self.assertFalse(held)
                         self.assertEqual(runtime.pointer(), portal_version)
-                        self.assertIs(journal.deliver_peer(local, admin, token, expected=selection, approval=approval),
-                                      haos_peer_transport.EnrollmentDelivery.RECEIVED)
+                        account, handoff = journal.deliver_peer(
+                            local, admin, token, expected=selection, approval=approval, mail_handoff=True)
+                        self.assertEqual(account, observed.account_id)
+                        self.assertEqual(handoff["code"], issued_in_portal[0].code)
+                        self.assertEqual(handoff["link"], publisher_start_link(runtime, issued_in_portal[0]))
+                        self.assertNotIn(handoff["code"], handoff["link"])
                         created_version = runtime.pointer()
                         self.assertEqual(created_version.revision, portal_version.revision + 1)
 

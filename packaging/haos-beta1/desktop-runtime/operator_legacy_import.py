@@ -140,6 +140,15 @@ OPERATOR_ARCHIVE = "operator-beta10-records.zip"
 OPERATOR_PROOF = "operator-import.json"
 
 
+def _matches_operator_proof(stored, record):
+    if stored == record:
+        return True
+    # Keep the exact published Beta 2 import proof intact for rollback.
+    return (record["target"] == "2.0.0-beta.3"
+            and stored == dict(record, target="2.0.0-beta.2",
+                               revision="a2d13c65480c42ecc220d3c914b15f08165ea8ed"))
+
+
 def operator_workspace(volume, expected, *, revision, version, uid):
     """Admit only a separately prepared workspace from an explicit operator import.
 
@@ -167,7 +176,9 @@ def operator_workspace(volume, expected, *, revision, version, uid):
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0 or info.st_mode & 0o077:
                 raise ValueError("Operator workspace proof is not protected")
             raw = source.read(2049)
-        if len(raw) > 2048 or json.loads(raw) != record:
+        if len(raw) > 2048:
+            raise ValueError("Oversized operator workspace proof")
+        if not _matches_operator_proof(json.loads(raw), record):
             raise ValueError("Existing operator workspace belongs to a different candidate or backup")
         workspace = installed / "workspace"
         state = workspace.lstat()

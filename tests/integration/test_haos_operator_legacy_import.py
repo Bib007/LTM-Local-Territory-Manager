@@ -14,6 +14,19 @@ from portable import snapshot
 from store import Store
 
 
+class OperatorProofTest(unittest.TestCase):
+    def test_beta3_keeps_only_the_exact_beta2_import_and_same_backup(self):
+        from operator_legacy_import import _matches_operator_proof
+
+        wanted = {"format":"ltm-operator-beta10-import-v1","source":"1.16.0-beta.10",
+                  "revision":"d"*40, "target":"2.0.0-beta.3", "portable_sha256":"a"*64}
+        live = dict(wanted, target="2.0.0-beta.2", revision="a2d13c65480c42ecc220d3c914b15f08165ea8ed")
+        self.assertTrue(_matches_operator_proof(live, wanted))
+        self.assertFalse(_matches_operator_proof(dict(live, portable_sha256="b"*64), wanted))
+        self.assertFalse(_matches_operator_proof(dict(live, revision="a"*40), wanted))
+        self.assertFalse(_matches_operator_proof(live, dict(wanted, target="2.0.0-beta.4")))
+
+
 @unittest.skipUnless(os.geteuid() == 0, "root only in isolated fake HAOS workspace")
 class NormalOperatorImportTest(unittest.TestCase):
     def test_operator_import_preserves_legacy_source_and_existing_access_after_restart(self):

@@ -1,5 +1,5 @@
 name: Distrikt Beta
-version: "2.0.0-beta.2"
+version: "2.0.0-beta.3"
 slug: distrikt_beta
 init: false
 description: "Lokalt overblik over distriktskort, udleveringer, gennemgange og print"
@@ -27,6 +27,7 @@ options:
   private_pc_browser: false
   congregation_peer_transport: false
   operator_fictional_beta10_import: false
+  beta_invitation_mail: false
   access_host: "homeassistant.local"
   password: ""
   drift_status: true
@@ -35,6 +36,9 @@ schema:
   congregation_peer_transport: bool
   operator_fictional_beta10_import: bool?
   operator_beta10_record_sha256: str?
+  beta_invitation_mail: bool?
+  beta_invitation_mailboxes: str?
+  beta_invitation_brevo_key: password?
   peer_fingerprint: str?
   version_origin: str?
   version_token: password?

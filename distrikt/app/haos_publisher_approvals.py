@@ -145,7 +145,7 @@ class DesktopPublisherApprovals:
             require(ids[2] == actual.group)
         return now, previous_seq, ids
 
-    def _append(self, db, actual, *, plan, guarded):
+    def _append(self, db, actual, *, plan, guarded, for_mail=False):
         now, previous_seq, ids = self._plan(db, actual, guarded=guarded)
         require((previous_seq, ids) == plan[1:])
         if ids is None:
@@ -154,7 +154,10 @@ class DesktopPublisherApprovals:
             require(len(group) <= 1)
             ids = (str(uuid4()), str(uuid4()), actual.group, group[0][0] if group else str(uuid4()))
             db.execute("INSERT INTO people VALUES(?,?,?,?,?)", (actual.publisher_id, *ids))
-        seq, expires = previous_seq + 1, now + APPROVAL_SECONDS
+        from portal.invitations import TTL
+        require(type(for_mail) is bool and (not for_mail or (guarded and actual.portal_role == "publisher"
+                and actual.name.startswith("TEST-") and actual.group.startswith("TEST-"))))
+        seq, expires = previous_seq + 1, now + (TTL if for_mail else APPROVAL_SECONDS)
         db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?)",
                    (seq, actual.publisher_id, actual.actor, actual.actor_revision, now, expires, int(guarded)))
         role = actual.portal_role if guarded else "publisher"
@@ -180,7 +183,7 @@ class DesktopPublisherApprovals:
                 db.commit()
                 return result
 
-    def approve_guarded(self, store, accounts, token, *, expected, gate, read_portal, deadline):
+    def approve_guarded(self, store, accounts, token, *, expected, gate, read_portal, deadline, for_mail=False):
         """Commit a fresh approval only with both independent version pointers.
 
         The trusted peer service must supply the Portal pointer. There is no
@@ -208,7 +211,7 @@ class DesktopPublisherApprovals:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     require(self._pointer(db) == before[0])
-                    result = self._append(db, actual, plan=plan, guarded=True)
+                    result = self._append(db, actual, plan=plan, guarded=True, for_mail=for_mail)
                     committed = self._pointer(db)
                     require(committed.revision == before[0].revision+1)
                     gate._live(deadline)
@@ -337,7 +340,7 @@ class DesktopPublisherApprovals:
                     return None
             return PublisherAccess(account_id,publisher,group,revision,current,role)
 
-    def approve_peer(self, store, accounts, token, *, expected):
+    def approve_peer(self, store, accounts, token, *, expected, for_mail=False):
         """Require the guarded invitation receiver before making a local approval."""
         from portal.haos_peer_transport import read_verified_enrollment_pointer
 
@@ -348,9 +351,9 @@ class DesktopPublisherApprovals:
         remote = read_verified_enrollment_pointer()
         require(type(remote) is VersionPointer and remote.role == "portal")
         return self.approve_guarded(store, accounts, token, expected=expected,
-            gate=gate, read_portal=lambda: remote, deadline=monotonic()+6)
+            gate=gate, read_portal=lambda: remote, deadline=monotonic()+6, for_mail=for_mail)
 
-    def deliver_peer(self, store, accounts, token, *, expected, approval):
+    def deliver_peer(self, store, accounts, token, *, expected, approval, mail_handoff=False):
         """Send that exact approval once over the checked private connection."""
         from portal.haos_peer_transport import transfer_publisher_enrollment
 
@@ -366,7 +369,7 @@ class DesktopPublisherApprovals:
             return self.recheck_inflight(store, accounts, token, expected=expected, approval=approval,
                 desktop_pointer=desktop_pointer, deadline=deadline)
 
-        return transfer_publisher_enrollment(export, revalidate=revalidate)
+        return transfer_publisher_enrollment(export, revalidate=revalidate, mail_handoff=mail_handoff)
 
     @contextmanager
     def _checked_card_target(self, store, accounts, token, publisher_id, *, selection=False):

@@ -321,6 +321,7 @@
     "distrikt/portal/haos_fictional_ib.py": "portal/haos_fictional_ib.py",
     "distrikt/portal/haos_first_publisher.py": "portal/haos_first_publisher.py",
     "distrikt/portal/haos_ib_anchor.py": "portal/haos_ib_anchor.py",
+    "distrikt/portal/haos_invite_mail.py": "portal/haos_invite_mail.py",
     "distrikt/portal/haos_invitation_handoff.py": "portal/haos_invitation_handoff.py",
     "distrikt/portal/haos_login.py": "portal/haos_login.py",
     "distrikt/portal/haos_login_keys.py": "portal/haos_login_keys.py",

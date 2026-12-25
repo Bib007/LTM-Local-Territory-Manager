@@ -1,5 +1,10 @@
 # Ændringslog · Distrikt Beta til Home Assistant
 
+## 2.0.0-beta.3
+
+- **Portalinvitationer:** Åbn Indstillinger → LTM Portal → Invitationer. Når betamail er konfigureret, kan en administrator sende et personligt startlink med en tydelig knap til en tilladt testmailadresse. Engangskoden vises separat.
+- **Opgradering:** En godkendt Beta 10-kopi, som allerede bruges i Beta 2, genbruges uden ny import.
+
 ## 2.0.0-beta.2
 
 - **Opgradering fra Beta 10:** Importen forbereder en separat 2.0-kopi fra en godkendt fiktiv Beta 10-backup og kontrollerer, at posterne stemmer. Den oprindelige Beta 10-profil og Stable overskrives ikke.
