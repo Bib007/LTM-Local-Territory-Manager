@@ -33,16 +33,24 @@ def require_sync_domain(db):
 
 
 def _owned_reviewed_card_action(inbox, connection, source, commit_id):
-    from .haos_card_delivery_transport import _TransferFenceSource
+    from .haos_card_delivery_transport import _ExactTransferAppendSource, _TransferFenceSource
     from .haos_peer_transport import CommittedGroupRemap, VerifiedGroupIntent
 
     pin = inbox._reviewed_card_action.get()
     if (connection is None or type(pin) is not tuple or len(pin) != 3
-            or pin[1] is not source or pin[2] is not connection or type(source) is not _TransferFenceSource):
+            or pin[1] is not source or pin[2] is not connection):
+        return False
+    if pin[0] == "append_target":
+        if type(source) is not _ExactTransferAppendSource or commit_id is None:
+            return False
+        append = inbox._transfer_disabled_snapshot.get()
+        return (type(source._intent) is CommittedGroupRemap and append is not None
+                and append[0] is source._intent and append[1] is source.event)
+    if type(source) is not _TransferFenceSource:
         return False
     if pin[0] in ("fence","read"):
         return type(source._intent) is VerifiedGroupIntent and (pin[0]=="fence" or commit_id is None)
-    if pin[0] in ("stage","read_stage"):
+    if pin[0] in ("stage","read_stage","read_target"):
         return type(source._intent) is CommittedGroupRemap and (pin[0]=="stage" or commit_id is None)
     return False
 

@@ -446,8 +446,10 @@ def _with_reviewed_card_action(inbox,connection,source,operation,apply):
 
     require(type(source) is _TransferFenceSource
             and ((operation in ("fence","read") and type(source._intent) is VerifiedGroupIntent)
-                 or (operation in ("stage","read_stage") and type(source._intent) is CommittedGroupRemap))
-            and connection is not None and callable(apply))
+                 or (operation in ("stage","read_stage","read_target") and type(source._intent) is CommittedGroupRemap))
+            or (type(source) is _ExactTransferAppendSource and operation=="append_target"
+                and type(source._intent) is CommittedGroupRemap))
+    require(connection is not None and callable(apply))
     if type(inbox) is not _CongregationIntake:
         return apply()
     require(inbox._reviewed_card_action.get() is None)
@@ -741,14 +743,16 @@ def receive_exact_reviewed_transfer_append(request,*,inbox,connection,plan,event
     source=_ExactTransferAppendSource(inbox=inbox,plan=plan,event=event,pinned=pinned,after=after,
                                       after_marker=after_marker,recheck=recheck,deadline=deadline)
     if activation is None:
-        response=inbox.receive_disabled_target_snapshot(request,connection=connection,source=source,
-                                                          plan=plan,event=event,recheck=recheck)
+        response=_with_reviewed_card_action(inbox,connection,source,"append_target",lambda:
+            inbox.receive_disabled_target_snapshot(request,connection=connection,source=source,
+                                                    plan=plan,event=event,recheck=recheck))
     else:
         require(type(activation) is tuple and len(activation)==4)
         desktop,portal,directory,read_directory=activation
-        response=inbox.receive_reviewed_target_activation(request,connection=connection,source=source,
-            plan=plan,event=event,desktop_ack=desktop,portal_ack=portal,directory=directory,
-            read_directory=read_directory,recheck=recheck,marker=after_marker)
+        response=_with_reviewed_card_action(inbox,connection,source,"append_target",lambda:
+            inbox.receive_reviewed_target_activation(request,connection=connection,source=source,
+                plan=plan,event=event,desktop_ack=desktop,portal_ack=portal,directory=directory,
+                read_directory=read_directory,recheck=recheck,marker=after_marker))
     return response,inbox._committed_receipt(request,response,connection=connection)
 
 
@@ -829,8 +833,9 @@ def receive_owned_active_target_frames(link,*,inbox_for_marker,plan,prior_marker
     pinned=_PinnedTransferAppend(connection=link,marker=prior_marker,before=before)
     inbox=inbox_for_marker(prior_marker)
     source=_TransferFenceSource(inbox=inbox,intent=plan,read_current=recheck,deadline=deadline)
-    portal=inbox._read_acknowledged_disabled_target(connection=link,source=source,plan=plan,event=disabled_event,
-        recheck=recheck,marker=prior_marker)
+    portal=_with_reviewed_card_action(inbox,link,source,"read_target",lambda:
+        inbox._read_acknowledged_disabled_target(connection=link,source=source,plan=plan,event=disabled_event,
+            recheck=recheck,marker=prior_marker))
     require(input_frame=={"disabled_sequence":portal.sequence,"disabled_event_id":portal.event_id,
                           "disabled_event_sha256":portal.event_sha256,"disabled_commit_id":portal.commit_id})
     desktop=AcknowledgedDisabledTarget(GroupSideReceipt(plan,"cards","desktop",portal.side.desktop,portal.side.portal),
@@ -872,8 +877,9 @@ def finish_owned_target_account(link,*,runtime,inbox_for_marker,plan,activated,d
     def active_receipts():
         require(authorize()==inbox.binding)
         source=_TransferFenceSource(inbox=inbox,intent=plan,read_current=current,deadline=deadline)
-        portal=inbox._read_acknowledged_active_target(connection=link,source=source,plan=plan,event=event,
-            recheck=current,marker=marker,predecessor=portal_predecessor)
+        portal=_with_reviewed_card_action(inbox,link,source,"read_target",lambda:
+            inbox._read_acknowledged_active_target(connection=link,source=source,plan=plan,event=event,
+                recheck=current,marker=marker,predecessor=portal_predecessor))
         require((portal.sequence,portal.commit_id)==(imported["sequence"],imported["commit"]))
         desktop=AcknowledgedActiveTarget(GroupSideReceipt(plan,"cards","desktop",portal.side.desktop,portal.side.portal),
             portal.sequence,portal.event_id,portal.event_sha256,portal.commit_id,desktop_predecessor,portal.card_revision)

@@ -23,6 +23,21 @@ from .peer_pairing import Binding, PairingRegistry
 from .peer_tls import BoundPortalTLS, private_key_path
 from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
 
+def _report_reviewed_card_failure(error):
+    """Emit only known source labels, never peer requests or credentials."""
+    from pathlib import Path
+    from traceback import extract_tb
+
+    known={"haos_card_startup.py","haos_card_delivery_transport.py","haos_card_journal.py",
+           "haos_peer_transport.py","haos_account_runtime.py","haos_targeted_intake.py",
+           "ltm2_fictional_pair_marker.py","storage.py","assignment_inbox.py",
+           "account_administration.py"}
+    sites=[f"{Path(entry.filename).name}:{entry.lineno}"
+           for entry in extract_tb(error.__traceback__) if Path(entry.filename).name in known]
+    if sites:
+        print(f"LTM-PORTAL-GROUP-CARD-CHECKPOINT {' '.join(sites[-3:])}",flush=True)
+
+
 _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
@@ -599,9 +614,13 @@ class _CardCheck(socketserver.BaseRequestHandler):
             with open(keyfile,"rb") as file:
                 key=file.read(33)
             require(len(key)==32)
-            receive_reviewed_transfer_side_stage(link,runtime=server.runtime,witness_key=key,
-                authorize=authorize,deadline=deadline,_disabled_append=request==_TRANSFER_DISABLED_STAGE,
-                _active_append=request in (_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE),_terminal=request==_TRANSFER_FINAL_STAGE,**inputs)
+            try:
+                receive_reviewed_transfer_side_stage(link,runtime=server.runtime,witness_key=key,
+                    authorize=authorize,deadline=deadline,_disabled_append=request==_TRANSFER_DISABLED_STAGE,
+                    _active_append=request in (_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE),_terminal=request==_TRANSFER_FINAL_STAGE,**inputs)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                _report_reviewed_card_failure(error)
+                raise
             return
         if request in (_TRANSFER_CARD_FENCE,_TRANSFER_JOINED_DRAIN):
             from .haos_card_delivery_transport import receive_reviewed_transfer_card_fence
@@ -616,17 +635,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     authorize=authorize,deadline=deadline,
                     _joined_read_only=request==_TRANSFER_JOINED_DRAIN,**inputs)
             except (OSError,ValueError,TypeError,RuntimeError) as error:
-                from pathlib import Path
-                from traceback import extract_tb
-
-                known={"haos_card_startup.py","haos_card_delivery_transport.py","haos_card_journal.py",
-                       "haos_peer_transport.py","haos_account_runtime.py","haos_targeted_intake.py",
-                       "ltm2_fictional_pair_marker.py","storage.py","assignment_inbox.py",
-                       "account_administration.py"}
-                sites=[f"{Path(entry.filename).name}:{entry.lineno}"
-                       for entry in extract_tb(error.__traceback__) if Path(entry.filename).name in known]
-                if sites:
-                    print(f"LTM-PORTAL-GROUP-CARD-CHECKPOINT {' '.join(sites[-3:])}",flush=True)
+                _report_reviewed_card_failure(error)
                 raise
             return
         if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):

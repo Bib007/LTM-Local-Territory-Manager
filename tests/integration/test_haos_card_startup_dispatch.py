@@ -97,3 +97,49 @@ class ReviewedCardFenceScopeTest(unittest.TestCase):
             delivery._with_reviewed_card_action(inbox,link,source,"read_stage",run_read)
         delivery._with_reviewed_card_action(inbox,link,source,"stage",run_fence)
         self.assertIsNone(inbox._reviewed_card_action.get())
+
+    def test_exact_append_and_ack_reads_have_separate_transaction_authority(self):
+        from portal.access_policy import AccessDenied
+        from portal.domain_guard import _owned_reviewed_card_action
+        from portal.haos_peer_transport import CommittedGroupRemap
+        from portal.haos_targeted_intake import _CongregationIntake
+
+        inbox = object.__new__(_CongregationIntake)
+        inbox._reviewed_card_action = ContextVar("test_exact_card_lanes",default=None)
+        inbox._transfer_disabled_snapshot = ContextVar("test_exact_append",default=None)
+        inbox._live_transport = Mock()
+        probe = object.__new__(delivery._TransferFenceSource)
+        append = object.__new__(delivery._ExactTransferAppendSource)
+        plan = object.__new__(CommittedGroupRemap)
+        probe._intent = append._intent = plan
+        append.event = {"kind":"exact event"}
+        probe.check = append.check = Mock()
+        link,other,commit = object(),object(),object()
+
+        def guarded_append():
+            self.assertFalse(_owned_reviewed_card_action(inbox,link,append,commit))
+            wrong = inbox._transfer_disabled_snapshot.set((plan,dict(append.event),None))
+            try:
+                self.assertFalse(_owned_reviewed_card_action(inbox,link,append,commit))
+            finally:
+                inbox._transfer_disabled_snapshot.reset(wrong)
+            exact = inbox._transfer_disabled_snapshot.set((plan,append.event,None))
+            try:
+                self.assertTrue(_owned_reviewed_card_action(inbox,link,append,commit))
+                self.assertFalse(_owned_reviewed_card_action(inbox,other,append,commit))
+                self.assertFalse(_owned_reviewed_card_action(inbox,link,append,None))
+            finally:
+                inbox._transfer_disabled_snapshot.reset(exact)
+
+        def guarded_read():
+            self.assertTrue(_owned_reviewed_card_action(inbox,link,probe,None))
+            self.assertFalse(_owned_reviewed_card_action(inbox,link,probe,commit))
+
+        with self.assertRaises(AccessDenied):
+            delivery._with_reviewed_card_action(inbox,link,probe,"append_target",guarded_append)
+        with self.assertRaises(AccessDenied):
+            delivery._with_reviewed_card_action(inbox,link,append,"read_target",guarded_read)
+        delivery._with_reviewed_card_action(inbox,link,append,"append_target",guarded_append)
+        delivery._with_reviewed_card_action(inbox,link,probe,"read_target",guarded_read)
+        self.assertIsNone(inbox._reviewed_card_action.get())
+        self.assertIsNone(inbox._transfer_disabled_snapshot.get())
