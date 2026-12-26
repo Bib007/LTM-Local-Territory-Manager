@@ -45,7 +45,7 @@ def open_portal_admin(page, phase):
 
 def run_reset_browser(transport, desktop_context, old_context, new_context, *,
                       administrator, publisher, private_response, take_invitation, paper_snapshot,
-                      migrate_options=None, verify_mail_budget=None):
+                      migrate_options=None, verify_mail_budget=None, stop_fixture_portal=None):
     """No browser request reaches the public network; use existing private relays."""
     desktop = desktop_context.new_page()
     desktop.add_init_script("localStorage.setItem('ltm-language','da')")
@@ -148,7 +148,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             raise ValueError("F32 installed action not confirmed")
         return data
 
-    def invite(recipient, reset=False):
+    def invite(recipient, reset=False, *, offline=False):
         nonlocal steps
         prefix = "desktop-reset-" if reset else "desktop-original-"
         form = desktop.locator("#portalPublisherPreviewForm")
@@ -174,10 +174,19 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         # The HTTP response can arrive before the stock form finishes applying
         # the reviewed address and rotating its one-use confirmation permit.
         form.locator("#portalInviteAddress[readonly]").wait_for()
+        if offline:
+            steps=phase("desktop-stop-portal-before-confirmed-send")
+            stop_fixture_portal()
         steps = phase(prefix + "submit-once")
         desktop.once("dialog", lambda dialog: dialog.accept())
         with reply_for("/api/portal/publisher-confirm") as submitted:
             send.click()
+        if offline:
+            if submitted.value.status!=403:
+                raise ValueError("Offline Portal did not refuse the reviewed mail submission")
+            if submitted.value.json()!={"error":"Du har ikke rettighed til denne handling."}:
+                raise ValueError("Offline attempt returned unexpected data")
+            return
         receipt(submitted.value, "mail_accepted")
         if not reset:
             steps = phase(prefix + "enable-access")
@@ -268,20 +277,26 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
 
     def mail_setting(action, mode):
         button = desktop.locator('[data-portal-mail-setting="' + action + '"]')
-        if action != "status":
-            desktop.once("dialog", lambda dialog: dialog.accept())
-        with reply_for("/api/portal/invite-mail-settings") as response:
-            button.click()
-        status = response.value.status
-        try:
-            packet = response.value.json()
-        except ValueError:
-            packet = None
+        for delay in (350, 600, 950, 1400, 0):
+            if action == "configure":
+                desktop.locator("#portalBrevoKey").fill(KEY)
+            if action != "status":
+                desktop.once("dialog", lambda dialog: dialog.accept())
+            with reply_for("/api/portal/invite-mail-settings") as response:
+                button.click()
+            status = response.value.status
+            try:
+                packet = response.value.json()
+            except ValueError:
+                packet = None
+            # This exact refusal precedes all changes and never sends mail.
+            contention = status == 400 and packet == {"error":"En forbindelsestest kører allerede."}
+            if not contention or not delay:
+                break
+            desktop.wait_for_timeout(delay)
         actual = packet.get("mode") if type(packet) is dict else None
         known_mode = actual if actual in ("legacy","reviewed","unconfigured","paused") else "unexpected"
         shape = "mode-only" if type(packet) is dict and set(packet) == {"mode"} else "other"
-        error = packet.get("error") if type(packet) is dict else None
-        contention = error == "En forbindelsestest kører allerede."
         print("F32 mail settings receipt: http-" + category(status) + " mode-" + known_mode
               + " shape-" + shape + " probe-busy-" + ("yes" if contention else "no") + ".", flush=True)
         if status != 200 or packet != {"mode": mode}:
@@ -417,6 +432,19 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         if paper_snapshot()!=before:
             raise ValueError("Expiry changed the Desktop publisher or paper records")
         print("Installed F32 verified denial of a distinct unused expired code.",flush=True)
+        if stop_fixture_portal is not None:
+            invite(REPLACEMENT,reset=True,offline=True)
+            steps=phase("desktop-offline-paper-records-unchanged")
+            if paper_snapshot()!=before:
+                raise ValueError("Offline invitation changed the Desktop publisher or paper records")
+            check=transport.command("desktop","python3","-I","-c",
+                "from pathlib import Path; import re; rows=(Path('/data/ltm-deployment/invite-mail')/"
+                "'send-budget').read_bytes().splitlines(); "
+                "raise SystemExit(0 if len(rows)==3 and all(re.fullmatch(rb'[0-9]+ [0-9a-f]{64}',r) for r in rows) else 1)",
+                check=False,timeout=6)
+            if check.returncode:
+                raise ValueError("An offline attempt must not add provider usage")
+            print("Installed F32 refused reviewed mail while Portal was stopped and preserved paper records.",flush=True)
     except Exception:
         if boot["watch"]:
             summarize_boot()

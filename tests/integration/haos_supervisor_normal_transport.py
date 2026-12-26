@@ -1596,11 +1596,19 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
     if reset_context is not None:
         from haos_f32_installed_browser import run_reset_browser
 
+        def stop_fixture_portal():
+            transport.checkpoint="paper-without-portal"
+            transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
+            info=json.loads(transport.run("ha","apps","info","local_"+SLUGS[PORT],"--raw-json").stdout)
+            if (info.get("data") or {}).get("state")!="stopped":
+                raise RuntimeError("The disposable Portal is not stopped")
+
         run_reset_browser(transport,context,staff_context,reset_context,administrator=administrator,
             publisher=chosen["publisher"],private_response=response,take_invitation=invitation,
             paper_snapshot=lambda:operator("reset-paper-snapshot",chosen["publisher"]),
             migrate_options=transport.restart_without_legacy_mail if legacy_mail else None,
-            verify_mail_budget=transport.verify_legacy_mail_fixture if legacy_mail else None)
+            verify_mail_budget=transport.verify_legacy_mail_fixture if legacy_mail else None,
+            stop_fixture_portal=None if legacy_mail else stop_fixture_portal)
         return {"installed_legacy_mail_migration" if legacy_mail else "installed_fictional_reset":True}
 
     if shared:
