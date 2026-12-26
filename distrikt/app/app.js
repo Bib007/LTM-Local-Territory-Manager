@@ -1360,6 +1360,11 @@ function showPortalGroupIntent(form,result){
  }));
  panel.hidden=false;
 }
+// This exact refusal is raised before a Portal request or any write.
+function groupIntentBusy(error){
+ return error instanceof RequestError&&error.kind==='rejected'&&error.status===400
+  &&error.uiKey==='En forbindelsestest kører allerede.';
+}
 document.addEventListener('change',event=>{
  if(!event.target.matches?.('[data-group-intent-target]'))return;
  const panel=event.target.closest('[data-group-intent]');
@@ -1413,9 +1418,13 @@ document.addEventListener('click',async event=>{
    ][post]);
    const next={1:handoff,2:keyOffer,3:keyAck,4:prospective,5:disabledTarget,6:activeCards}[post];
    if(next){next.dataset.publisher=publisher;next.hidden=false;}
-  }catch{
-   if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt)
-    output.textContent=I18n.text('Portal bekræftede ikke handlingen. Kontrollér status før et nyt forsøg.');
+  }catch(error){
+   if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt
+      &&form.elements.publisher_id.value===publisher){
+    const busy=groupIntentBusy(error);
+    if(busy)button.hidden=false;
+    output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.':'Portal bekræftede ikke handlingen. Kontrollér status før et nyt forsøg.');
+   }
   }
   return;
  }
@@ -1468,9 +1477,13 @@ document.addEventListener('click',async event=>{
      fence.dataset.publisher=publisher;fence.hidden=false;
     }
    }
-  }catch{
-   if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===stage)
-    output.textContent=I18n.text('Portal kunne ikke bekræfte handlingen. Kontrollér status før et nyt forsøg.');
+  }catch(error){
+   if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===stage
+      &&form.elements.publisher_id.value===publisher){
+    const busy=groupIntentBusy(error);
+    if(busy)button.hidden=false;
+    output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.':'Portal kunne ikke bekræfte handlingen. Kontrollér status før et nyt forsøg.');
+   }
   }
   return;
  }
@@ -1501,9 +1514,17 @@ document.addEventListener('click',async event=>{
    output.textContent=reviewingTarget?review.target_group:review.source_group+' → '+review.target_group;
    save.hidden=false;
   }
- }catch{
-  if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt)
-   output.textContent=I18n.text('Kunne ikke bekræfte flytteønsket. Kontrollér den aktuelle status.');
+ }catch(error){
+  if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt
+     &&form.elements.publisher_id.value===publisher){
+   const busy=groupIntentBusy(error);
+   if(busy&&committing){
+    portalGroupIntentReview.set(panel,prior);
+    save.hidden=false;
+   }
+   output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.'
+    :'Kunne ikke bekræfte flytteønsket. Kontrollér den aktuelle status.');
+  }
  }finally{
   if(portalGroupIntentReview.get(panel)===attempt||!save.hidden)panel.disabled=false;
  }
