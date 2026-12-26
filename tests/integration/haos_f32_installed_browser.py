@@ -149,6 +149,17 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         return data
 
     def invite(recipient, reset=False, *, offline=False):
+        for delay in (350, 600, 950, 1400, 0):
+            result = attempt_invite(recipient, reset, offline=offline)
+            if result is not probe_busy:
+                return result
+            if not delay:
+                raise ValueError("F32 contention did not clear before the reviewed send")
+            desktop.wait_for_timeout(delay)
+
+    probe_busy = object()
+
+    def attempt_invite(recipient, reset=False, *, offline=False):
         nonlocal steps
         prefix = "desktop-reset-" if reset else "desktop-original-"
         form = desktop.locator("#portalPublisherPreviewForm")
@@ -181,6 +192,13 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         desktop.once("dialog", lambda dialog: dialog.accept())
         with reply_for("/api/portal/publisher-confirm") as submitted:
             send.click()
+        # Exact pre-commit contention. The application clears the displayed
+        # review on any submission, so rerun the ordinary review before clicking.
+        # Do not retry unknown, ambiguous, or provider responses.
+        if (not offline and submitted.value.status == 400
+                and submitted.value.json() == {"error": "En forbindelsestest kører allerede."}):
+            print("F32 send refused before commit: connection probe busy.", flush=True)
+            return probe_busy
         if offline:
             if submitted.value.status!=403:
                 raise ValueError("Offline Portal did not refuse the reviewed mail submission")
@@ -190,10 +208,15 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         receipt(submitted.value, "mail_accepted")
         if not reset:
             steps = phase(prefix + "enable-access")
-            with reply_for("/api/portal/publisher-access") as activated:
-                button = form.locator('[data-publisher-access="enabled"]')
-                desktop.once("dialog", lambda dialog: dialog.accept())
-                button.click()
+            for delay in (350, 600, 950, 1400, 0):
+                with reply_for("/api/portal/publisher-access") as activated:
+                    button = form.locator('[data-publisher-access="enabled"]')
+                    desktop.once("dialog", lambda dialog: dialog.accept())
+                    button.click()
+                if not (delay and activated.value.status == 400
+                        and activated.value.json() == {"error": "En forbindelsestest kører allerede."}):
+                    break
+                desktop.wait_for_timeout(delay)
             receipt(activated.value, "enabled")
         steps = phase(prefix + "read-handoff")
         return take_invitation()
