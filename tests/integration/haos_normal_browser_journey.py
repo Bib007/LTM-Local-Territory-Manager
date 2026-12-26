@@ -29,12 +29,14 @@ def _open_available_card_list(page, *, beta4):
 
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
-                                check_other_account, beta4_before_upgrade=False, revoke_access=None):
+                                check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
     if revoke_access is not None and (beta4_before_upgrade or not callable(revoke_access)):
         raise ValueError("Revocation requires the mounted normal Desktop browser")
+    if group_action is not None and (revoke_access is None or not callable(group_action)):
+        raise ValueError("Group change requires its separately enabled mounted Desktop fixture")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
         raise ValueError("Expected the protected Portal operator handoff")
     start = invitation["link"]
@@ -282,30 +284,53 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             expect(mine_status).to_have_text("You have no active territories.",timeout=16000)
             refresh=page.locator("[data-mine-retry]")
             expect(refresh).to_be_enabled(timeout=16000)
+            if group_action is not None:
+                phase = "f71-desktop-move-fictional-borrower"
+                group_action("move")
+                phase = "f71-old-active-session-denied-before-explicit-revocation"
+                refresh.click()
+                expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
+
             phase = "f71-desktop-revoke-existing-borrower"
             revoke_access()
-            phase = "f71-revoked-active-session-cannot-read"
-            refresh.click()
-            expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
-            phase = "f71-revoked-passkey-cannot-sign-in"
-            page.goto("about:blank")
-            context.clear_cookies()
-            visit()
-            page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
-            prompt=page.get_by_role("button",name="Continue on this device",exact=True)
-            denied=page.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
-            # If the server issues a challenge before consulting the
-            # current authority, exercise it with the same virtual key.
-            prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
-            if prompt.is_visible():
-                prompt.click()
-            expect(denied).to_be_visible(timeout=16000)
-            if page.locator("#portal-login[data-auth-state=confirmed]").count() or keys() != credential:
-                raise ValueError("Revocation must deny the existing passkey, not replace it")
-            print("F71 installed browser: Desktop blocked the fictional borrower, kept the record, and denied old access.",flush=True)
+            if group_action is None:
+                phase = "f71-revoked-active-session-cannot-read"
+                refresh.click()
+                expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
 
-        return {"same_passkey": True, "claim": True, "reviewed_return": True, "desktop_receipts": 1, "fictional_ib":True,
-                "other_account_denied":True,"repeat_claim_unavailable":True}
+            def denied_old_passkey():
+                page.goto("about:blank")
+                context.clear_cookies()
+                visit()
+                page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+                prompt=page.get_by_role("button",name="Continue on this device",exact=True)
+                denied=page.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
+                # Exercise the same key if the app issues a challenge before looking up authority.
+                prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
+                if prompt.is_visible():
+                    prompt.click()
+                expect(denied).to_be_visible(timeout=16000)
+                if page.locator("#portal-login[data-auth-state=confirmed]").count() or keys() != credential:
+                    raise ValueError("Revocation must deny the existing passkey, not replace it")
+
+            phase = "f71-revoked-passkey-cannot-sign-in"
+            denied_old_passkey()
+            if group_action is not None:
+                phase = "f71-restart-both-apps-after-group-change"
+                restart_apps()
+                group_action("restarted")
+                phase = "f71-retry-old-passkey-after-group-change-restart"
+                denied_old_passkey()
+                print("F71 group-change negative: old session and unchanged key denied; Desktop edit/denial survived restart.",
+                      flush=True)
+            else:
+                print("F71 installed browser: Desktop blocked the fictional borrower, kept the record, and denied old access.",flush=True)
+
+        result = {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
+                  "other_account_denied":True,"repeat_claim_unavailable":True}
+        if group_action is not None:
+            result["f71_group_change_denied_after_restart"] = True
+        return result
     except Exception as error:
         # Never log Playwright's URLs, rendered data, or invocation arguments.
         if observing_invitation:
@@ -542,6 +567,14 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         confirm(page)
         return page, key
 
+    def refresh_catalog_mine(page):
+        # The automatic Mine read after a Portal mutation may overlap the
+        # independently acknowledged Desktop adoption. Once that receipt is
+        # verified, ask the stock UI for one fresh read (never repeat a write).
+        page.get_by_role("button",name="My cards",exact=True).click()
+        with page.expect_request(lambda req: req.method=="POST" and req.url==BETA_ORIGIN+"/v1/content"):
+            page.locator("[data-mine-retry]").click()
+
     phase = "enroll-first"
     try:
         first, first_key = enroll(first_context, first_invitation, "enroll-first")
@@ -578,25 +611,31 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             second.get_by_role("button",name=f"Take territory · {name}",exact=True).click()
             second.get_by_role("button",name="Confirm assignment",exact=True).click()
             second.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
+            phase = "catalog-member-v3-desktop-claim-receipt"
             expansion_receipt(sequence=1)
-            second.get_by_role("button",name="My cards",exact=True).click()
-            phase = "catalog-member-v3-retain"
+            phase = "catalog-member-v3-mine-after-claim"
+            refresh_catalog_mine(second)
             second.get_by_role("button",name=f"Report completed and keep territory · {name}",exact=True).click()
+            phase = "catalog-member-v3-confirm-retain"
             second.get_by_role("button",name="Confirm completion",exact=True).click()
             second.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
                                exact=True).wait_for()
+            phase = "catalog-member-v3-desktop-retain-receipt"
             expansion_receipt(sequence=2)
-            second.get_by_role("button",name="My cards",exact=True).click()
-            phase = "catalog-member-v3-return"
+            phase = "catalog-member-v3-mine-after-retain"
+            refresh_catalog_mine(second)
             second.get_by_role("button",name=f"Return territory · {name}",exact=True).click()
+            phase = "catalog-member-v3-confirm-return"
             review = second.get_by_label("Mark as completed",exact=True)
             review.wait_for(state="visible")
             if review.is_checked():
                 review.uncheck()
             second.get_by_role("button",name="Confirm return",exact=True).click()
             second.get_by_text("The return is saved in Portal. Desktop sync happens separately.",exact=True).wait_for()
+            phase = "catalog-member-v3-desktop-return-receipt"
             expansion_receipt(sequence=3)
-            second.get_by_role("button",name="My cards",exact=True).click()
+            phase = "catalog-member-v3-mine-after-return"
+            refresh_catalog_mine(second)
             second.get_by_text("You have no active territories.",exact=True).wait_for()
             phase = "catalog-member-v3-original-two-unaffected"
             second.get_by_role("button",name="Available cards",exact=True).click()
@@ -729,6 +768,15 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                     "Loading available territories…": "loading",
                     "": "no-message",
                 }
+                mine_states = {
+                    "Your territories could not be loaded securely.": "denied",
+                    "You have no active territories.": "empty",
+                    "Loading your active territories…": "loading",
+                    "": "no-message",
+                }
+                mine = second.locator("[data-mine-status]").text_content(timeout=1000)
+                print(f"Shared catalog Mine: state={mine_states.get(mine,'other')}, "
+                      f"retain_buttons={second.locator('[data-loan-choice=retain]').count()}.",flush=True)
                 label = second.locator("[data-available-status]").text_content(timeout=1000)
                 claim = second.locator("[data-claim-result]").text_content(timeout=1000) or ""
                 print(f"Shared catalog page: available={states.get(label,'other')}, "

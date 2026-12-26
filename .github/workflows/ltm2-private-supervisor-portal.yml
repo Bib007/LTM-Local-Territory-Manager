@@ -94,7 +94,8 @@ jobs:
           python3 -m playwright install --with-deps chromium
           args=(--private-fictional "$bundle")
           if [[ "$GITHUB_HEAD_REF" == feature/ltm2-haos-congregation-beta ]]; then
-            case "$(git log -1 --format=%s)" in
+            subject="$(git log -1 --format=%s)"
+            case "$subject" in
               '[supervisor-ci] candidate-startup '*) args+=(--candidate-startup) ;;
               '[supervisor-ci] candidate-pair '*) args+=(--candidate-pair) ;;
               '[supervisor-ci] paired-targeted '*) args+=(--paired-targeted) ;;
@@ -106,6 +107,9 @@ jobs:
               '[supervisor-ci] shared-group-journey '*) args+=(--shared-group-journey) ;;
               '[supervisor-ci] catalog-journey v3-three-card-and-f71 '*)
                 if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
+                  if [[ "$subject" == '[supervisor-ci] catalog-journey v3-three-card-and-f71 group-change '* ]]; then
+                    export LTM_CI_F71_GROUP_CHANGE=1
+                  fi
                   args+=(--normal-journey)
                 else
                   export LTM_CI_CATALOG_V3=1

@@ -850,7 +850,7 @@ else:
 """
 
 
-def check_f71_in_installed_desktop(transport, context, *, administrator, staff, publisher):
+def check_f71_in_installed_desktop(transport, context, *, administrator, staff, publisher, group_change=False):
     """Use the real private Desktop UI, not direct review calls or seeded browser state."""
     from urllib.parse import urlsplit
     from playwright.sync_api import expect
@@ -1031,6 +1031,41 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             expect(page.locator("[data-portal-ib-output]")).to_contain_text(expected)
         return value
 
+    def group_action(action):
+        if not group_change or action not in ("move","restarted"):
+            raise ValueError("The disposable group-change exercise is not enabled")
+        phase("group-change-"+action)
+        page.goto(ORIGIN,wait_until="domcontentloaded")
+        open_admin()
+        before = select(publisher)
+        if before.get("publisher_id") != publisher or before.get("name") != "TEST-HAOS Helene":
+            raise ValueError("Only the exact artificial group-change borrower is permitted")
+        if action == "restarted":
+            if before.get("group") != "TEST-SYD" or before.get("access_stage") != "disabled":
+                raise ValueError("The stock Desktop did not preserve the group edit and durable denial")
+            if before.get("confirmation") is not None:
+                raise ValueError("The durable denial unexpectedly offered a normal invitation")
+            expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
+            return
+        if (before.get("group"),before.get("access_stage")) != ("TEST-NORD","enabled"):
+            raise ValueError("No enabled artificial old group to change")
+        page.locator("#nav").get_by_role("button",name="Forkyndere",exact=True).click()
+        page.locator(f'[data-action="publisher"][data-id="{publisher}"]').click()
+        form = page.locator(f'#publisherForm[data-id="{publisher}"]')
+        expect(form.locator('[name="group"]')).to_have_value("TEST-NORD")
+        form.locator('[name="group"]').fill("TEST-SYD")
+        with response("/api/mutate") as reply:
+            form.get_by_role("button",name="Gem",exact=True).click()
+        if reply.value.status != 200 or reply.value.json().get("ok") is not True:
+            raise ValueError("The stock Desktop publisher edit did not commit")
+        expect(form).to_be_hidden()
+        expect(page.locator("#saveState")).to_have_attribute("data-save-kind","saved")
+        open_admin()
+        moved = select(publisher)
+        if (moved.get("publisher_id"),moved.get("name"),moved.get("group")) != (
+                publisher,before["name"],"TEST-SYD"):
+            raise ValueError("The ordinary group edit did not preserve the exact publisher")
+
     def revoke_access():
         transport.checkpoint = "f71-desktop-revoke-fictional-borrower"
         page.reload(wait_until="domcontentloaded")
@@ -1050,11 +1085,11 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             raise ValueError("Portal revocation must preserve the Desktop borrower and group")
         expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
 
-    return review,revoke_access,page.close
+    return review,revoke_access,page.close,(group_action if group_change else None)
 
 
 def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False,
-                          reset_context=None, legacy_mail=False):
+                          reset_context=None, legacy_mail=False, group_change=False):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -1397,21 +1432,20 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             raise ValueError("Desktop did not confirm the original normal return")
 
         review_ib = lambda **fields:operator("ib-review",chosen["publisher"],**fields)
-        revoke_access = None
+        revoke_access = group_action = None
         if transport.active_upgrade is None:
-            review_ib, revoke_access, close_ib = check_f71_in_installed_desktop(transport,context,administrator=administrator,
-                staff=chosen["staff"],publisher=chosen["publisher"])
+            review_ib, revoke_access, close_ib, group_action = check_f71_in_installed_desktop(transport,context,
+                administrator=administrator,staff=chosen["staff"],publisher=chosen["publisher"],group_change=group_change)
             lifetime.callback(close_ib)
         # The no-mail enrollment is valid for 60 seconds from approval.
         # Finish the unrelated Desktop cutoff journey before issuing it.
-        transport.checkpoint = "normal-card-fresh-invitation"
         operator("invite",chosen["publisher"])
         handoff=invitation()
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
             card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
             read_desktop_receipt=last_receipt,review_ib=review_ib,
             check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None,
-            revoke_access=revoke_access)
+            revoke_access=revoke_access, group_action=group_action)
 
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
@@ -1471,6 +1505,9 @@ def main():
     upgrade = mode == "--active-beta4-upgrade"
     reset = os.environ.get("LTM_F32_NO_NETWORK_MAIL") == "1"
     legacy_mail = os.environ.get("LTM_CI_LEGACY_MAIL_MIGRATION") == "1"
+    group_change = os.environ.get("LTM_CI_F71_GROUP_CHANGE") == "1"
+    if group_change and (mode != "--normal-journey" or reset or legacy_mail):
+        raise SystemExit("F71 group change is only permitted in its separate private normal rehearsal")
     if (reset and mode != "--normal-journey") or (legacy_mail and not reset):
         raise SystemExit("F32 is only permitted in the private normal Supervisor rehearsal")
     folder = Path(work)
@@ -1514,7 +1551,8 @@ def main():
                         result = run_installed_journey(transport,context,staff_context,reset_context=replacement,
                                                        legacy_mail=legacy_mail)
                 else:
-                    result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
+                    result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog,
+                                                   group_change=group_change)
             browser.close()
     except Exception:
         print(f"Normal installed journey stopped at: {_safe_journey_checkpoint(transport.checkpoint)}.", flush=True)
@@ -1551,8 +1589,11 @@ def main():
         print("Two fictional passkeys saw one shared card; only one claim persisted. "
               "Both apps restarted and Desktop verified the return and paper hold.")
         return
-    if result != {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
-                  "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}:
+    expected = {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
+                "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}
+    if group_change:
+        expected["f71_group_change_denied_after_restart"] = True
+    if result != expected:
         raise RuntimeError("The installed normal journey did not complete")
     if upgrade:
         print("Active fictional Beta 4 loan survived the verified candidate upgrade with the same passkey and one Desktop return.")

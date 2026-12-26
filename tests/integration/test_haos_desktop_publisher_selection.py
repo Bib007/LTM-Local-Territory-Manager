@@ -282,6 +282,47 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
                 self.assertEqual(journal.local_access_stage(store,accounts,token,expected=selected),stage)
         self.assertEqual(store.require("publishers",people[0]),before)
 
+    def test_stock_group_change_closes_reviewed_scope_before_explicit_denial(self):
+        from time import monotonic
+        from profile_accounts import ProfileAccounts
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        deployment = root/"ltm-deployment"
+        deployment.mkdir(mode=0o700)
+        settings = HAOSDeployment(str(uuid4()),"desktop",BETA_ORIGIN,"https://version.example.test")
+        settings.write_new(deployment)
+        journal = DesktopPublisherApprovals(deployment)
+        journal.initialize()
+        store = Store(root/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(store.close)
+        admins = ProfileAccounts(store.root)
+        admins.bootstrap("Example","Fictional-admin-12345")
+        token = admins.login("Example","Fictional-admin-12345","test")
+        with store.transaction():
+            prefs = store.require("settings","config")
+            store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+        local = store.mutate("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
+        select = lambda:select_publisher(store,admins,token,settings,{"publisher_id":local})
+        gate = HAOSVersionGate(settings,BetaDataVersion(settings.data_version_origin,"desktop","a"*43))
+        with (patch("portal.haos_pair_setup.DESKTOP",deployment),
+              patch.object(BetaDataVersion,"__call__",return_value=True)):
+            opts = dict(gate=gate,read_portal=lambda:VersionPointer("portal",1,"b"*64),deadline=monotonic()+5)
+            approval = journal.approve_guarded(store,admins,token,expected=select(),**opts)
+            journal.record_portal_access(store,admins,token,expected=select(),enable=True,**opts)
+            self.assertTrue(journal.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
+            store.mutate("publisher.save",{"id":local,"name":"TEST-HAOS Helene","group":"TEST-SYD"})
+            self.assertFalse(journal.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
+            journal.record_portal_access(store,admins,token,expected=select(),enable=False,**opts)
+            durable = journal.pointer()
+            recovered = DesktopPublisherApprovals(deployment)
+            self.assertEqual((select().group,recovered.local_access_stage(store,admins,token,expected=select())),
+                             ("TEST-SYD","disabled"))
+            with self.assertRaises(AccessDenied):
+                recovered.record_portal_access(store,admins,token,expected=select(),enable=False,**opts)
+            denied = recovered.read_portal_access(store,account_id=approval.account_id,**opts)
+            self.assertEqual((denied.enabled,denied.group_id),(False,approval.group_id))
+            self.assertEqual(recovered.pointer(),durable)
+
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():
             server.shutdown()
