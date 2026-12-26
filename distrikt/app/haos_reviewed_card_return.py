@@ -327,13 +327,14 @@ def reconcile_return_for_group(*, wake, root, recheck, deadline):
         phase="release"
         require(deliver_reviewed_card_release(**fields) is True)
         recheck()
-    except (OSError,ValueError,TypeError,RuntimeError) as error:
+    except Exception as error:
         from pathlib import Path
         from traceback import extract_tb
 
         known={"haos_reviewed_card_return.py","haos_card_delivery_transport.py","haos_publisher_selection.py",
                "haos_peer_transport.py","haos_reviewed_card_sender.py","assignment_sync.py","desktop_outbox.py",
-               "desktop_inbox.py","ltm2_fictional_pair_marker.py","haos_card_workspace.py","haos_card_source.py"}
+               "desktop_inbox.py","ltm2_fictional_pair_marker.py","haos_card_workspace.py","haos_card_source.py",
+               "haos_return_closure.py","haos_targeted_reservation.py","access_policy.py"}
         sites=[f"{Path(site.filename).name}:{site.lineno}" for site in extract_tb(error.__traceback__)
                if Path(site.filename).name in known]
         print(f"LTM-ADDRESSED-CLOSURE-CHECKPOINT desktop {phase} {' '.join(sites[-4:])}",flush=True)

@@ -106,3 +106,11 @@ class AddressedReturnReceiptTests(unittest.TestCase):
             progress.return_value={'state':'returned'}
             self.assertTrue(reconcile_return_for_group(**fields))
             self.assertEqual(calls,['ack','surrender','release'])
+
+    def test_return_closure_opcodes_fit_dispatched_frame(self):
+        from portal import haos_card_startup as startup
+
+        commands=(startup._REVIEWED_RETURN,startup._REVIEWED_CLOSING_ACK,
+                  startup._REVIEWED_SURRENDER,startup._REVIEWED_RELEASE)
+        self.assertEqual(len(set(commands)),len(commands))
+        self.assertEqual({len(opcode) for opcode in commands},{len(startup._REQUEST)})
