@@ -704,6 +704,18 @@ class PrivateBridgeTests(TestCase):
 
 
 class InstalledPairControlFrameTests(TestCase):
+    def test_group_transfer_opcodes_fit_the_installed_fixed_width_reader(self):
+        from portal import haos_peer_transport as peer
+
+        operations=(peer.ACCOUNT_SCOPE_REQUEST,peer.GROUP_INTENT_WAKE_REQUEST,
+                    peer.GROUP_IB_FENCE_REQUEST,peer.GROUP_IB_SCOPE_REQUEST,
+                    peer.GROUP_RETIRED_SCOPE,*peer._GROUP_POST_RETIRE)
+        self.assertEqual(len(set(operations)),len(operations))
+        for operation in operations:
+            with self.subTest(operation=operation):
+                self.assertEqual(len(operation),len(peer.REQUEST))
+                self.assertTrue(operation.endswith(b"\r\n\r\n"))
+
     def test_supervisor_relay_selects_the_local_socket_and_pipes(self):
         import io
         from types import SimpleNamespace
