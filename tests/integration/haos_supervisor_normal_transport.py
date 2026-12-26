@@ -1334,6 +1334,9 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                         and type(body.get("cards_pending")) is bool and type(body.get("ib_pending")) is bool):
                     code=("obligations-pending; cards-" + str(body["cards_pending"]).lower()
                           + "; ib-" + str(body["ib_pending"]).lower())
+                if status=="mail_accepted" and body.get("status") in (
+                        "mail_not_sent","mail_rejected","mail_unknown","group_transfer_mail_unconfirmed"):
+                    code=body["status"]
                 print(f"F71 reviewed transfer step {status}: HTTP {reply.value.status}; {code}.",flush=True)
                 log=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
                 points=re.findall(rb"(?m)^LTM-DESKTOP-GROUP-CHECKPOINT "
@@ -1349,6 +1352,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                     log.stdout+b"\n"+log.stderr)
                 if closure:
                     print(closure[-1].decode("ascii"),flush=True)
+                mail=re.findall(rb"(?m)^LTM-GROUP-MAIL-CHECKPOINT desktop (?:private-handoff|owner-recheck)-unconfirmed$",
+                                log.stdout+b"\n"+log.stderr)
+                if mail:
+                    print(mail[-1].decode("ascii"),flush=True)
                 log=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
                 site=(rb"(?:haos_card_startup|haos_card_delivery_transport|haos_card_journal|"
                       rb"haos_peer_transport|haos_account_runtime|haos_targeted_intake|"

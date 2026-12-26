@@ -343,9 +343,11 @@ def _handle_reviewed_transfer_mail(store, token, request, actual, wake, *,
     receipt=request_handoff(store,wake,stage="issue_mail_handoff",revalidate=revalidate)
     if (type(receipt) is not dict or receipt.keys()!={"status","portal","private_handoff"}
             or receipt["status"]!="reviewed_transfer_mail_handoff_issued"):
+        print("LTM-GROUP-MAIL-CHECKPOINT desktop private-handoff-unconfirmed",flush=True)
         return {"status":"group_transfer_mail_unconfirmed"}
     after=VersionPointer("portal",**receipt["portal"])
     if after.revision!=portal.revision+1 or revalidate(desktop,after,time.monotonic()+3) is not True:
+        print("LTM-GROUP-MAIL-CHECKPOINT desktop owner-recheck-unconfirmed",flush=True)
         return {"status":"group_transfer_mail_unconfirmed"}
     result=mailer.send(receipt["private_handoff"],wake.account,recipient,
                        context=_invite_mail_context(store,actual),group_transfer=True)
@@ -620,15 +622,15 @@ def bind_haos_publisher_selection(server, deployment_root):
                 result["last_desktop_approval_at"] = last_approval
         if stage == "enabled" and not reset and selected.fictional_workspace is True:
             if callable(group_intent) and selected.portal_role == "publisher":
-                import re
+                from portal.haos_peer_transport import _group_transfer_label
+
                 try:
                     with verified_selection(store,accounts,token,settings,{"publisher_id":selected.publisher_id},
                                             extra_rights=frozenset(("publishers.manage",))) as owner:
                         if owner==selected:
                             result["group_transfer_intent_targets"]=sorted({row["group"] for row in store.all("publishers")
-                                if type(row.get("group")) is str and row["group"]!=owner.group
-                                and re.fullmatch(r"TEST-[A-Z0-9-]{1,32}",row["group"])
-                                and row.get("name","").startswith("TEST-")})[:64]
+                                if _group_transfer_label(row.get("group")) and row["group"]!=owner.group
+                                and row.get("name")})[:64]
                 except PermissionError:
                     pass
             try:

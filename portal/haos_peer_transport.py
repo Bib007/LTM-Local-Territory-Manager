@@ -92,6 +92,16 @@ class VerifiedDesktopScope:
     role: str = "publisher"
 
 
+def _group_transfer_label(value):
+    """Bounded, exact label only; a label never authorizes or resolves a group."""
+    from unicodedata import category, normalize
+
+    return (type(value) is str and 0 < len(value) <= 64
+            and value == value.strip() == normalize("NFC",value)
+            and all(category(char)[0] in "LN" or char in " -_'’." for char in value)
+            and any(category(char)[0] in "LN" for char in value))
+
+
 @dataclass(frozen=True)
 class GroupIntentQuery:
     publisher_id: str
@@ -100,10 +110,9 @@ class GroupIntentQuery:
     target_group: str
 
     def checked(self):
-        from re import fullmatch
         require(all(uuid(value) == value for value in (self.publisher_id,self.old_group_id))
                 and type(self.access_revision) is int and 0 < self.access_revision < 2**53
-                and type(self.target_group) is str and fullmatch(r"TEST-[A-Z0-9-]{1,32}",self.target_group))
+                and _group_transfer_label(self.target_group))
         return self
 
 

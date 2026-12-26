@@ -343,7 +343,7 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         with store.transaction():
             prefs = store.require("settings","config")
             store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
-        local = store.mutate("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
+        local = store.mutate("publisher.save",{"name":"Helene Fiktiv","group":"Nord 1"})["id"]
         select = lambda:select_publisher(store,admins,token,settings,{"publisher_id":local})
         gate = HAOSVersionGate(settings,BetaDataVersion(settings.data_version_origin,"desktop","a"*43))
         with (patch("portal.haos_pair_setup.DESKTOP",deployment),
@@ -352,13 +352,16 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             approval = journal.approve_guarded(store,admins,token,expected=select(),**opts)
             journal.record_portal_access(store,admins,token,expected=select(),enable=True,**opts)
             self.assertTrue(journal.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
-            store.mutate("publisher.save",{"name":"TEST-HAOS Target","group":"TEST-SYD"})
+            store.mutate("publisher.save",{"name":"Niels Fiktiv","group":"Syd 2 - Øst"})
             gate_params = dict(gate=gate,read_portal=opts["read_portal"],deadline=opts["deadline"])
-            fields = dict(local_id=local,target_group="TEST-SYD",**gate_params)
+            fields = dict(local_id=local,target_group="Syd 2 - Øst",**gate_params)
             before = journal.pointer()
+            for invalid_group in ("Syd 2 - Øst ", "Syd\n2", "Syd\u202e2", "Ukendt gruppe"):
+                with self.assertRaises(AccessDenied):
+                    journal.publisher_group_intent(store,admins,token,**dict(fields,target_group=invalid_group))
             preview = journal.publisher_group_intent(store,admins,token,**fields)
             self.assertEqual(preview,{"status":"review_only","publisher_id":local,
-                "source_group":"TEST-NORD","target_group":"TEST-SYD","role":"publisher",
+                "source_group":"Nord 1","target_group":"Syd 2 - Øst","role":"publisher",
                 "desktop_revision":before.revision,"workspace_revision":store.revision})
             self.assertEqual(journal.pointer(),before)
             self.assertIsNone(journal.read_publisher_group_intent(local_id=local,**gate_params))
@@ -379,7 +382,7 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             self.assertEqual((evidence.account_id,evidence.old_group_id,evidence.access_revision),
                              (approval.account_id,approval.group_id,1))
             self.assertTrue(reopened.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
-            self.assertEqual(select().group,"TEST-NORD")
+            self.assertEqual(select().group,"Nord 1")
             with self.assertRaises(AccessDenied):
                 reopened.publisher_group_intent(store,admins,token,review=review,**fields)
             self.assertEqual(reopened.pointer(),after)
@@ -391,7 +394,7 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             from portal.peer_pairing import Binding
 
             binding = Binding(settings.installation,str(uuid4()),str(uuid4()),"a"*64,"b"*64).checked()
-            query = GroupIntentQuery(approval.publisher_id,approval.group_id,1,"TEST-SYD")
+            query = GroupIntentQuery(approval.publisher_id,approval.group_id,1,"Syd 2 - Øst")
             portal = opts["read_portal"]()
 
             def exchange(inquiry,snapshot,*,read_drain=False):
@@ -416,10 +419,10 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             delivered, = exchange(query,after)
             self.assertIs(type(delivered),VerifiedGroupIntent)
             self.assertEqual((delivered.scope.account_id,delivered.scope.group_id,delivered.query.target_group),
-                             (approval.account_id,approval.group_id,"TEST-SYD"))
+                             (approval.account_id,approval.group_id,"Syd 2 - Øst"))
             self.assertEqual(delivered.committed_revision,after.revision)
             for invalid, snapshot in ((GroupIntentQuery(query.publisher_id,query.old_group_id,1,"TEST-VEST"),after),
-                    (GroupIntentQuery(query.publisher_id,query.old_group_id,2,"TEST-SYD"),after),
+                    (GroupIntentQuery(query.publisher_id,query.old_group_id,2,"Syd 2 - Øst"),after),
                     (query,before)):
                 with self.assertRaises(AccessDenied):
                     exchange(invalid,snapshot)
@@ -443,7 +446,7 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
                 reopened.record_portal_group_drain_observation(store,observation=checked,
                                                               authorize=lambda:binding,**gate_params)
             self.assertTrue(reopened.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
-            self.assertEqual(select().group,"TEST-NORD")
+            self.assertEqual(select().group,"Nord 1")
 
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():

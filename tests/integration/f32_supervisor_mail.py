@@ -14,7 +14,7 @@ KEY = "f32-fictional-no-network-provider-key"
 ORIGINAL = "f32-original@example.test"
 REPLACEMENT = "f32-replacement@example.test"
 GROUP = "f71-group@example.test"
-_CAPTURE = Path("/data/ci-f71-mail-capture.json")
+_CAPTURE = Path("/data/ltm-deployment/ci-f71-mail-capture.json")
 RECIPIENTS = frozenset((ORIGINAL, REPLACEMENT))
 LEGACY_OPTIONS = {"beta_invitation_mail": True,
                   "beta_invitation_mailboxes": ORIGINAL,

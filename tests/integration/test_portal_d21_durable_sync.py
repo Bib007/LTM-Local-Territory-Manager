@@ -65,6 +65,9 @@ _GROUP_DRAIN_TESTS = frozenset(("test_d66_targeted_desktop_joint_group_drain_cur
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
+        ordinary_group_labels = self._testMethodName == "test_d66_targeted_desktop_group_transfer_code_from_reviewed_capture_mail"
+        self.transfer_source_label = "Nord 1" if ordinary_group_labels else "TEST-NORD"
+        self.transfer_target_label = "Syd 2 - Øst" if ordinary_group_labels else "TEST-SYD"
         lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
         self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_targeted_desktop", "test_d66_paired_v2_passkey_and_card_"))
         ib_updates = self._testMethodName.startswith(
@@ -99,7 +102,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 (i,e) == (self.binding.portal_id,self.binding.epoch_id) and (c.account_id,c.publisher_id) in self.accounts))
             if self._testMethodName in _GROUP_DRAIN_TESTS:
                 self.transfer_target_group_id=uid()
-                db.execute("INSERT INTO groups VALUES (?,?)",(self.transfer_target_group_id,"TEST-SYD"))
+                db.execute("INSERT INTO groups VALUES (?,?)",(self.transfer_target_group_id,self.transfer_target_label))
             for account,publisher in self.accounts:
                 group = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()[0]
                 admin.apply(AccountCommand("create",account,publisher,0,1))
@@ -133,8 +136,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             if self._testMethodName in _GROUP_DRAIN_TESTS:
                 with closing(sqlite3.connect(self.path)) as db:
                     old,=db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(self.accounts[0][1],)).fetchone()
-                directory_groups = [(old,"TEST-NORD",120),(self.transfer_target_group_id,"TEST-SYD",120)]
-                person.update(group="TEST-NORD")
+                directory_groups = [(old,self.transfer_source_label,120),(self.transfer_target_group_id,self.transfer_target_label,120)]
+                person.update(group=self.transfer_source_label)
             self.publisher = store.mutate("publisher.save",person)["id"]
             store.mutate("loan.issue",{"card_id":self.physical,"publisher_id":self.publisher,
                                        "date":date.today().isoformat(),"initial":True})
@@ -420,9 +423,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             create=AccountCommand("create",account,publisher,0,1)
             enable=AccountCommand("snapshot",account,publisher,1,1,role="publisher",group_id=group,enabled=True)
             db.execute("BEGIN IMMEDIATE")
-            db.execute("INSERT INTO groups VALUES (?,?)",(group,"TEST-NORD"))
-            db.execute("INSERT INTO groups VALUES (?,?)",(target_group_id,"TEST-SYD"))
-            db.execute("INSERT INTO publishers VALUES (?,?,?)",(publisher,group,"TEST-HAOS Same"))
+            db.execute("INSERT INTO groups VALUES (?,?)",(group,self.transfer_source_label))
+            db.execute("INSERT INTO groups VALUES (?,?)",(target_group_id,self.transfer_target_label))
+            db.execute("INSERT INTO publishers VALUES (?,?,?)",(publisher,group,"Helene Fiktiv" if mail else "TEST-HAOS Same"))
             owner=AccountAdministration(db,verify_desktop=lambda c,i,e: c in (create,enable)
                 and (i,e)==(self.binding.portal_id,self.binding.epoch_id))
             owner.apply(create)
@@ -439,8 +442,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         admins=ProfileAccounts(ordinary.root)
         admins.bootstrap("Example","Fictional-admin-12345")
         token=admins.login("Example","Fictional-admin-12345","test")
-        local=ordinary.mutate("publisher.save",{"name":"TEST-HAOS Same","group":"TEST-NORD"})["id"]
-        target_local=ordinary.mutate("publisher.save",{"name":"TEST-HAOS Target anchor","group":"TEST-SYD"})["id"]
+        local=ordinary.mutate("publisher.save",{"name":"Helene Fiktiv" if mail else "TEST-HAOS Same","group":self.transfer_source_label})["id"]
+        target_local=ordinary.mutate("publisher.save",{"name":"Niels Fiktiv" if mail else "TEST-HAOS Target anchor","group":self.transfer_target_label})["id"]
         with ordinary.transaction():
             cfg=ordinary.require("settings","config")
             ordinary.put("settings",dict(cfg,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
@@ -482,7 +485,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         from threading import Lock
         from haos_publisher_selection import guarded_group_intent
 
-        fields=dict(publisher_id=local,target_group="TEST-SYD")
+        fields=dict(publisher_id=local,target_group=self.transfer_target_label)
         route_lock=Lock()
         with patch.object(HAOSVersionGate,"load",return_value=acct_gate), patch(
             "portal.haos_peer_transport.read_verified_portal_pointer",side_effect=lambda:portal_account_pointer(paccount)):
@@ -495,7 +498,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                                                   lock=route_lock)["status"],"intent_recorded")
         desktop_pointer=journal.pointer()
         pair=replace(self.binding,contract_version="1.0.0")
-        query=GroupIntentQuery(publisher,group,1,"TEST-SYD")
+        query=GroupIntentQuery(publisher,group,1,self.transfer_target_label)
 
         def paired(inquiry):
             client,desktop=socketpair()
@@ -689,7 +692,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         retired=journal.read_portal_access(ordinary,account_id=account,**opts)
         self.assertEqual((retired.enabled,retired.account_id,retired.publisher_id,retired.group_id,retired.revision),
                          (False,account,publisher,group,2))
-        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+        self.assertEqual(ordinary.get("publishers",local)["group"],self.transfer_source_label)
         self.assertEqual(portal_account_pointer(paccount),acct_pointer)
         self.assertEqual(_read_guard(self.inbox.guard),card_before)
         self.assertEqual(portal_dir.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent),fences_before)
@@ -771,7 +774,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.assertEqual(verifier._credentials(ctx,replace(state,revision=1)),[])
             quarantined=db.execute("SELECT publisher_id,old_group_id,target_group,access_revision FROM haos_group_quarantine "
                                    "WHERE account_id=?",(account,)).fetchone()
-            self.assertEqual(quarantined,(publisher,group,"TEST-SYD",2))
+            self.assertEqual(quarantined,(publisher,group,self.transfer_target_label,2))
             for action in ("snapshot","reactivate"):
                 with self.assertRaises(AccessDenied):
                     AccountAdministration(db,verify_desktop=lambda *_:True).apply(AccountCommand(
@@ -786,7 +789,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
         acct_pointer=portal_account_pointer(paccount)
         params=dict(local_id=local,gate=acct_gate,read_portal=lambda:acct_pointer,deadline=until())
-        self.assertEqual(journal.quarantined_target_review_label(ordinary,admins,token,local_id=local),"TEST-SYD")
+        self.assertEqual(journal.quarantined_target_review_label(ordinary,admins,token,local_id=local),self.transfer_target_label)
         target_request={"publisher_id":local,"target_review":True}
         with patch.object(HAOSVersionGate,"load",return_value=acct_gate), patch(
             "portal.haos_peer_transport.read_verified_portal_pointer",side_effect=lambda:portal_account_pointer(paccount)):
@@ -811,11 +814,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertEqual(run_post("prepare_target")["status"],"target_recovery_prepared")
         with paccount.open() as db:
             self.assertEqual(db.execute("SELECT target_group_id,target_label FROM haos_group_target_ready WHERE account_id=?",
-                                       (account,)).fetchone(),(target_group_id,"TEST-SYD"))
+                                       (account,)).fetchone(),(target_group_id,self.transfer_target_label))
             self.assertEqual(db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone(),(group,))
             self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
             self.assertEqual(db.execute("SELECT revoked FROM b12_credentials WHERE account_id=?",(account,)).fetchall(),[(1,)])
-        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+        self.assertEqual(ordinary.get("publishers",local)["group"],self.transfer_source_label)
         self.assertEqual(_read_guard(self.inbox.guard),card_before)
 
         from portal.content_transport import VerifiedEnvelope
@@ -1033,11 +1036,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
             self.assertEqual(db.execute("SELECT 1 FROM b12_credentials WHERE credential_id=?",
                                         (authenticator.credential_id,)).fetchall(),[])
-        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+        self.assertEqual(ordinary.get("publishers",local)["group"],self.transfer_source_label)
         self.assertEqual(_read_guard(self.inbox.guard),card_before)
 
         plan=run_post("side_plan")
-        self.assertEqual(plan.side_row(self.binding)[4:6],(target_group_id,"TEST-SYD"))
+        self.assertEqual(plan.side_row(self.binding)[4:6],(target_group_id,self.transfer_target_label))
         # Both roles share one witnessed directory pair; each step reuses
         # the newly committed counterpart pointer rather than a stale one.
         portal_dir=PortalDirectoryProjectionJournal(gate=gate("portal","directory"),binding=self.binding,
@@ -1214,7 +1217,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             def recheck_old_selection():
                 # Match the mounted Desktop callback: the selection and
                 # pre-publication witnessed pointer must still be original.
-                self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+                self.assertEqual(ordinary.get("publishers",local)["group"],self.transfer_source_label)
                 self.assertEqual(journal.pointer(),plan.retired.scope.desktop_pointer)
                 return plan
 
@@ -1251,7 +1254,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             read_portal=lambda:portal_account_pointer(paccount),deadline=until())
         self.assertEqual((result.account_id,result.publisher_id,result.group_id,result.revision,result.enabled),
                          (account,publisher,target_group_id,plan.retired.scope.revision+1,True))
-        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-SYD")
+        self.assertEqual(ordinary.get("publishers",local)["group"],self.transfer_target_label)
         desktop_pointer=journal.pointer()
         acct_pointer=portal_account_pointer(paccount)
         cold_store=HAOSAccountStore(registry)

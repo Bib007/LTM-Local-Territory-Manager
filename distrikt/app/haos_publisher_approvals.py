@@ -112,6 +112,9 @@ def _group_target_table(db):
 
 def _resolve_reviewed_target(db, store, label):
     from portal.access_policy import uuid
+    from portal.haos_peer_transport import _group_transfer_label
+
+    require(_group_transfer_label(label))
     candidates=db.execute("SELECT local_id,group_id FROM people WHERE group_name=? ORDER BY local_id",
                           (label,)).fetchall()
     require(len({entry[1] for entry in candidates}) == 1)
@@ -120,7 +123,7 @@ def _resolve_reviewed_target(db, store, label):
     # A stale mapping alone does not define an eligible destination.
     for local_id,_ in candidates:
         row = store.get("publishers",local_id)
-        if row is not None and row.get("group") == label and row.get("name","").startswith("TEST-"):
+        if row is not None and row.get("group") == label and row.get("name"):
             if db.execute("""SELECT 1 FROM portal_access x WHERE x.local_id=? AND x.enabled=1
                 AND EXISTS(SELECT 1 FROM approvals WHERE local_id=x.local_id AND guarded=1)""",
                 (local_id,)).fetchone():
@@ -459,15 +462,15 @@ class DesktopPublisherApprovals:
     def publisher_group_intent(self, store, accounts, token, *, local_id, target_group,
                                gate, read_portal, deadline, review=None):
         """Review or record one fictional move intent; never change any access."""
-        import re
-        require(type(target_group) is str and re.fullmatch(r"TEST-[A-Z0-9-]{1,32}", target_group)
-                and type(gate) is HAOSVersionGate and callable(read_portal))
+        from portal.haos_peer_transport import _group_transfer_label
+
+        require(_group_transfer_label(target_group) and type(gate) is HAOSVersionGate and callable(read_portal))
         gate.require_role("desktop")
         with verified_selection(store,accounts,token,self.settings,{"publisher_id":local_id},
                                 extra_rights=frozenset(("publishers.manage",))) as actual:
             require(actual.fictional_workspace is True and actual.portal_role == "publisher"
                     and actual.group != target_group
-                    and any(row.get("group") == target_group and row.get("name","").startswith("TEST-")
+                    and any(row.get("group") == target_group and row.get("name")
                             for row in store.all("publishers")))
             with self._open() as db:
                 require(self._access_table(db))
@@ -523,7 +526,7 @@ class DesktopPublisherApprovals:
             live = store.get("publishers",saved.local_id)
             require(live is not None and live.get("group") == saved.old_group
                     and reviewed_portal_role(store,live) == "publisher"
-                    and any(row.get("group") == saved.target_group and row.get("name","").startswith("TEST-")
+                    and any(row.get("group") == saved.target_group and row.get("name")
                             for row in store.all("publishers"))
                     and (saved.publisher_id,saved.old_group_id,saved.access_revision,saved.target_group)
                         == (query.publisher_id,query.old_group_id,query.access_revision,query.target_group)

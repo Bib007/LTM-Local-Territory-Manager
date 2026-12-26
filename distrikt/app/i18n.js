@@ -731,6 +731,7 @@ const I18n={
   "Kontrollér det gennemgåede kort til udgivelse":"Check the reviewed card for publication",
   "Gruppeflytning i Beta":"Group transfer in Beta",
   "Gem et flytteønske. Det ændrer ikke gruppen eller Portal-adgangen.":"Save a transfer request. This does not change the group or Portal access.",
+  "Ny tjenestegruppe":"New service group",
   "Ny testgruppe":"New test group",
   "Kontrollér flytteønsket":"Review transfer request",
   "Gem flytteønsket":"Save transfer request",
