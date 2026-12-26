@@ -1,5 +1,5 @@
 """One local, administrator-selected candidate for a Portal invitation."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 import secrets
@@ -296,7 +296,8 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
                             extra_rights=frozenset(("publishers.manage",))) as actual:
         if not actual.fictional_workspace or actual.portal_role != "publisher":
             raise PermissionError()
-    with _available_portal_lock(lock):
+    with ExitStack() as probe:
+        probe.enter_context(_available_portal_lock(lock))
         gate = HAOSVersionGate.load(journal.root,role="desktop")
         portal = read_verified_portal_pointer()
         if type(portal) is not VersionPointer or portal.role != "portal":
@@ -351,8 +352,13 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
             if request.get("stage_prepare_first_card_account") is True:
                 from distrikt.app.haos_reviewed_card_sender import prepare_first_reviewed_card_account
 
+                desktop=journal.pointer()
+                # As in stock card issue, Portal will independently ask the
+                # normal account worker to read live v1 membership twice.
+                # That worker cannot perform its approved query under this lock.
+                probe.close()
                 return prepare_first_reviewed_card_account(store,accounts,token,journal=journal,local_id=saved.local_id,
-                    wake=wake,desktop=journal.pointer(),portal=portal,gate=gate,revalidate=revalidate,deadline=fields["deadline"])
+                    wake=wake,desktop=desktop,portal=portal,gate=gate,revalidate=revalidate,deadline=fields["deadline"])
             if request.get("stage_card_fence") is True:
                 from distrikt.app.haos_reviewed_card_sender import fence_reviewed_group_cards
 

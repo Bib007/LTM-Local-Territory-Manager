@@ -1789,7 +1789,8 @@ def _safe_journey_checkpoint(checkpoint):
                 "prepare-transfer-target","seed-transfer-history","read-transfer-history"}
     exact.update("f71-desktop-reviewed-"+stage for stage in (
         "review_only","intent_recorded","intent_scope_exchanged","pilot_ib_admission_fenced",
-        "old_card_admissions_fenced","portal_readiness_recorded","old_group_scope_retired","old_scope_quarantined",
+        "first_card_account_confirmed","old_card_admissions_fenced","portal_readiness_recorded",
+        "old_group_scope_retired","old_scope_quarantined",
         "target_review_only","target_review_recorded","target_recovery_prepared","reviewed_transfer_handoff_issued",
         "reviewed_staged_key_transferred","pending_remap_confirmed","side_stages_agree_not_active",
         "disabled_target_delivered","reviewed_target_credential_published"))

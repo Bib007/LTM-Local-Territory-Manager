@@ -191,7 +191,7 @@ def prepare_first_reviewed_card_account(store,accounts,token,*,journal,local_id,
 
     receipt=_run_pending_exchange(exchange,deadline=deadline)
     require(type(receipt) is dict and receipt.get("contiguous_sequence")==1
-            and receipt.get("committed_watermark")==1)
+            and receipt.get("committed_watermark")==1 and revalidate(desktop,portal,deadline) is True)
     return {"status":"first_card_account_confirmed"}
 
 
