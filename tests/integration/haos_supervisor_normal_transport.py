@@ -865,6 +865,30 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
     page.set_default_timeout(16000)
     page.add_init_script("localStorage.setItem('ltm-language','da')")
 
+    cookie_name = "ltm_profiles_beta"
+    login_probe = None
+
+    def decode_object(raw):
+        try:
+            value = json.loads(raw)
+        except (ValueError, UnicodeError):
+            return {}
+        return value if type(value) is dict else {}
+
+    def status_kind(status):
+        return str(status) if status in (200, 302, 400, 401, 403, 429, 500, 503) else "other"
+
+    def report_login():
+        if login_probe is None:
+            return
+        accepted = any(c["name"] == cookie_name for c in context.cookies(ORIGIN))
+        print("F71 Desktop login: http-" + login_probe["http"]
+              + " json-ok-" + str(login_probe["ok"]).lower()
+              + " cookie-issued-" + str(login_probe["issued"]).lower()
+              + " accepted-" + str(accepted).lower()
+              + " forwarded-" + str(login_probe["forwarded"]).lower()
+              + " state-" + login_probe["state"] + ".", flush=True)
+
     def relay(route):
         request = route.request
         url = urlsplit(request.url)
@@ -876,9 +900,29 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             path += "?" + url.query
         raw = base64.b64encode(request.post_data_buffer or b"").decode()
         packet = json.dumps([request.method,path,list(request.all_headers().items()),raw]).encode()
-        result = transport.command(DESK,"python3","-c",FETCH,data=packet,timeout=12)
-        status, headers, body = json.loads(result.stdout)
-        route.fulfill(status=status,headers=headers,body=base64.b64decode(body,validate=True))
+        try:
+            result = transport.command(DESK,"python3","-c",FETCH,data=packet,timeout=12)
+            status, headers, body = json.loads(result.stdout)
+            decoded = base64.b64decode(body,validate=True)
+        except Exception:
+            if login_probe is not None and path == "/api/login" and request.method == "POST":
+                login_probe["http"] = "relay-error"
+            raise
+        if login_probe is not None:
+            if path == "/api/login" and request.method == "POST":
+                login_probe.update(http=status_kind(status),
+                    ok=status == 200 and decode_object(decoded).get("ok") is True,
+                    issued=any(k.lower() == "set-cookie" and v.startswith(cookie_name + "=")
+                               for k,v in headers.items()))
+            elif request.method == "GET" and path in ("/", "/api/state"):
+                login_probe["forwarded"] |= any(
+                    item.strip().startswith(cookie_name + "=")
+                    for item in request.all_headers().get("cookie", "").split(";"))
+                if path == "/api/state":
+                    login_probe["state"] = (
+                        "200-profile" if status == 200 and type(decode_object(decoded).get("profile")) is dict
+                        else status_kind(status))
+        route.fulfill(status=status,headers=headers,body=decoded)
 
     def response(path):
         return page.expect_response(lambda item: item.url == ORIGIN + path and item.request.method == "POST")
@@ -895,21 +939,32 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         transport.checkpoint = "f71-desktop-" + label
 
     def open_admin():
+        nonlocal login_probe
+        login_probe = None
         phase("wait-for-login-or-nav")
         # Match the actual login or navigation DOM. Chromium's CSP does not
         # permit Playwright's string-evaluated predicate on this live page.
         page.locator("#loginName:visible, #nav button:visible").first.wait_for()
         login = page.locator("#loginName")
         if login.is_visible():
-            phase("login-submit-once")
+            phase("login-fill-ready-form")
+            page.locator("#loginForm button[type=submit]").wait_for(state="visible")
             login.fill("TEST HAOS Admin")
             page.locator("#loginPassword").fill(administrator)
+            phase("login-submit-once")
+            login_probe = dict(http="absent",ok=False,issued=False,forwarded=False,state="absent")
             with response("/api/login") as reply:
                 page.locator("#loginForm button[type=submit]").click()
-            if reply.value.status != 200 or reply.value.json().get("ok") is not True:
+            phase("login-check-relayed-receipt")
+            # Chromium may discard the response buffer during the stock form's
+            # navigation. Validate the actual app bytes before route.fulfill.
+            if reply.value.status != 200 or not login_probe["ok"] or not login_probe["issued"]:
                 raise ValueError("Installed Desktop rejected fictional browser login")
         phase("wait-for-authenticated-nav")
         page.locator("#nav button:visible").first.wait_for(timeout=30000)
+        if login_probe is not None:
+            report_login()
+            login_probe = None
         phase("open-portal-admin")
         open_portal_admin(page, phase)
 
@@ -939,6 +994,8 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         select(staff)
         expect(month).to_have_value(chosen)
     except Exception:
+        if not page.is_closed():
+            report_login()
         print("Installed Desktop cutoff stopped at " + transport.checkpoint + ".", flush=True)
         page.close()
         raise
@@ -1078,6 +1135,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     # The origin cycle intentionally replaced its private socket and CA.
     if reset_context is not None:
         print("F32 checkpoint: portal-private-origin.",flush=True)
+    transport.checkpoint = "normal-portal-origin"
     response = transport.browser_bridge()
 
     def operator(action,publisher,**fields):
@@ -1233,6 +1291,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 sleep(.2)
             raise ValueError("Desktop did not confirm the exact V3 progress")
 
+        transport.checkpoint = "normal-shared-browser"
         result = run_shared_browser_journey(context, staff_context, private_response=response,
             first_invitation=first_handoff, invite_second=invite_second, card_number=number,
             issue=lambda:run_desktop("issue-shared",second_publisher=chosen["staff"]),
@@ -1367,6 +1426,34 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     return dict(result,paper_without_portal=True)
 
 
+def _require_catalog_result(result, *, expansion):
+    """Accept only the exact scenario's independently checked conclusions."""
+    if expansion:
+        expected = {"v3_third_return_verified","v3_other_two_still_available",
+                    "three_paper_fences","paper_without_portal"}
+    else:
+        expected = {"both_saw_offer","one_loan","same_passkey","shared_return",
+                    "paper_without_portal","catalog_both_returned","both_paper_fences"}
+    if type(result) is not dict or set(result)!=expected or any(result[key] is not True for key in expected):
+        raise RuntimeError("The installed catalog result did not match its selected scenario")
+
+
+def _safe_journey_checkpoint(checkpoint):
+    # Diagnostics consume only reviewed static phase names. Never surface
+    # exceptions, route bodies, provider settings or identities here.
+    exact = {"normal-desktop-operator-setup","normal-portal-list-invitations",
+             "normal-portal-take-invitation","normal-portal-origin",
+             "normal-playwright-launch","normal-browser-contexts","normal-shared-browser",
+             "normal-catalog-result-v2","normal-catalog-result-v3","paper-without-portal"}
+    operator = {"invite","issue","issue-shared","issue-catalog","issue-expansion",
+                "prepare-catalog-card","check-catalog-fences","check-expansion-fences","paper-offline"}
+    checkpoint = checkpoint if type(checkpoint) is str else ""
+    return (checkpoint if checkpoint in exact or checkpoint in
+            {"normal-operator-"+action for action in operator} or checkpoint in
+            {"normal-v3-desktop-progress-"+str(i) for i in (1,2,3)} else "other")
+
+
+
 def main():
     import os
     from pathlib import Path
@@ -1412,18 +1499,24 @@ def main():
     except Exception:
         print(f"Normal installed setup stopped at: {transport.checkpoint}.", flush=True)
         raise
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
-            args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
-        with browser.new_context(service_workers="block") as context, \
-             browser.new_context(service_workers="block") as staff_context:
-            if reset:
-                with browser.new_context(service_workers="block") as replacement:
-                    result = run_installed_journey(transport,context,staff_context,reset_context=replacement,
-                                                   legacy_mail=legacy_mail)
-            else:
-                result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
-        browser.close()
+    try:
+        transport.checkpoint = "normal-playwright-launch"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get("PORTAL_SHELL_CHROMIUM"),
+                args=["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"])
+            transport.checkpoint = "normal-browser-contexts"
+            with browser.new_context(service_workers="block") as context, \
+                 browser.new_context(service_workers="block") as staff_context:
+                if reset:
+                    with browser.new_context(service_workers="block") as replacement:
+                        result = run_installed_journey(transport,context,staff_context,reset_context=replacement,
+                                                       legacy_mail=legacy_mail)
+                else:
+                    result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
+            browser.close()
+    except Exception:
+        print(f"Normal installed journey stopped at: {_safe_journey_checkpoint(transport.checkpoint)}.", flush=True)
+        raise
     if legacy_mail:
         if result != {"installed_legacy_mail_migration":True}:
             raise RuntimeError("The installed legacy mail migration did not complete")
@@ -1435,10 +1528,19 @@ def main():
         print("Installed F32 reset rejected the old fictional passkey and code, registered a new key and preserved Desktop paper records.")
         return
     if catalog:
-        if result != {"both_saw_offer":True,"one_loan":True,"same_passkey":True,"shared_return":True,
-                      "paper_without_portal":True,"catalog_both_returned":True,"both_paper_fences":True}:
-            raise RuntimeError("The installed catalog journey did not complete")
-        print("Installed fictional Desktop and Portal confirmed both exact returns and both offline paper holds.")
+        expansion = os.environ.get("LTM_CI_CATALOG_V3")=="1"
+        transport.checkpoint = "normal-catalog-result-v3" if expansion else "normal-catalog-result-v2"
+        try:
+            _require_catalog_result(result,expansion=expansion)
+        except RuntimeError:
+            print(f"Normal installed journey stopped at: {_safe_journey_checkpoint(transport.checkpoint)}.",
+                  flush=True)
+            raise
+        if expansion:
+            print("Installed fictional Desktop and Portal verified the third-card return, the other two available, "
+                  "and three offline paper holds.")
+        else:
+            print("Installed fictional Desktop and Portal confirmed both exact returns and both offline paper holds.")
         return
     if shared:
         if result != {"both_saw_offer":True,"one_loan":True,"same_passkey":True,
