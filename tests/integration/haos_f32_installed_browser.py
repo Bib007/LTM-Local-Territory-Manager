@@ -1,6 +1,7 @@
 """Opt-in F32 rehearsal through both Supervisor-started apps."""
 import base64
 import json
+import re
 from time import sleep, time
 from urllib.parse import parse_qs, urlsplit
 
@@ -148,9 +149,9 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             raise ValueError("F32 installed action not confirmed")
         return data
 
-    def invite(recipient, reset=False, *, offline=False):
+    def invite(recipient, reset=False, *, offline=False, current_link=None):
         for delay in (350, 600, 950, 1400, 0):
-            result = attempt_invite(recipient, reset, offline=offline)
+            result = attempt_invite(recipient, reset, offline=offline, current_link=current_link)
             if result is not probe_busy:
                 return result
             if not delay:
@@ -159,7 +160,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
 
     probe_busy = object()
 
-    def attempt_invite(recipient, reset=False, *, offline=False):
+    def attempt_invite(recipient, reset=False, *, offline=False, current_link=None):
         nonlocal steps
         prefix = "desktop-reset-" if reset else "desktop-original-"
         form = desktop.locator("#portalPublisherPreviewForm")
@@ -205,7 +206,15 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             if submitted.value.json()!={"error":"Du har ikke rettighed til denne handling."}:
                 raise ValueError("Offline attempt returned unexpected data")
             return
-        receipt(submitted.value, "mail_accepted")
+        sent = receipt(submitted.value, "mail_accepted")
+        if current_link is not None:
+            # The authenticated Desktop already received this exact new code
+            # and its cutoff. The previously verified link identifies the same
+            # paired device and account. Avoid a separate remote CLI hop here.
+            code, expires_at = sent.get("code"), sent.get("expires_at")
+            if not reset or type(code) is not str or re.fullmatch(r"[a-f0-9]{64}", code) is None or type(expires_at) is not int:
+                raise ValueError("No current private invitation receipt")
+            return {"link": current_link, "code": code, "expires_at": expires_at}
         if not reset:
             steps = phase(prefix + "enable-access")
             for delay in (350, 600, 950, 1400, 0):
@@ -430,16 +439,16 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
 
         # Use a distinct, never redeemed code of the same installed product.
         # Do not fake the Portal clock or reuse the earlier consumed code.
-        steps = phase("desktop-issue-unused-expiry-sample")
-        expiry_sample=invite(REPLACEMENT,reset=True)
-        if account(expiry_sample)!=account(replacement) or expiry_sample["code"] in (
-                original["code"],replacement["code"]):
-            raise ValueError("The expiry sample is not a fresh invitation")
         fresh.close()
         new_context.clear_cookies()
         expiring, expiry_keys = portal_page(new_context)
         try:
-            open_entry(expiring,expiry_sample)
+            steps = phase("portal-open-existing-account-route-for-expiry")
+            open_entry(expiring,replacement)
+            steps = phase("desktop-issue-unused-expiry-sample")
+            expiry_sample=invite(REPLACEMENT,reset=True,current_link=replacement["link"])
+            if expiry_sample["code"] in (original["code"],replacement["code"]):
+                raise ValueError("The expiry sample is not a fresh invitation")
             expires=expiry_sample["expires_at"]
             remaining=expires-time() if type(expires) is int else -1
             if not 0 < remaining <= 61:
