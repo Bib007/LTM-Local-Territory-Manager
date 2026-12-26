@@ -26,7 +26,8 @@ def serve_catalog_publication_probe(link,trial,*,registry,binding,credential_id,
 
     mode = _frame(link,b"M",1,deadline)
     available = (mode==b"3" and os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
-                 and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")
+                 and (os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                              or os.environ.get("LTM_CATALOG_UNCLAIMED_ACK5_FIXTURE")=="1"))
     require((mode in (b"0",b"1",b"2") or available) and authorize()==binding)
     observed,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
         credential_id=credential_id,tls=tls,deadline=deadline)

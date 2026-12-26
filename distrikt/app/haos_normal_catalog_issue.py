@@ -654,7 +654,8 @@ def bind_provisioned_catalog_issue_arm(server,root,*, opted_in=False):
 
         def guarded(connection,*,peers,credential_id,witness_key,deadline):
             available = (issue and os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
-                         and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")
+                         and (os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                              or os.environ.get("LTM_CATALOG_UNCLAIMED_ACK5_FIXTURE")=="1"))
             connection.sendall(CATALOG_GROUP_PROBE)
             _frame(connection,b"M",1,deadline,b"2" if provision else (b"3" if available else b"1" if issue else b"0"))
             with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,

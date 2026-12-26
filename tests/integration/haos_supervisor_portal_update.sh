@@ -153,6 +153,13 @@ F32_OVERLAY
       printf '\nENV LTM_CATALOG_V3_SUPERVISOR_REHEARSAL=1\n' >> "$stage/Dockerfile"
       printf '\nENV LTM_CATALOG_SUPERVISOR_REHEARSAL=1\nENV LTM_CATALOG_V3_SUPERVISOR_REHEARSAL=1\n' \
         >> "$temp/normal-desktop/distrikt/Dockerfile"
+    elif [[ ${LTM_CI_CATALOG_V3_OWNED:-} == 1 ]]; then
+      [[ $subject == '[supervisor-ci] catalog-journey v3-owned-normal '* ]] || exit 64
+      # Fixture-only ACK5 read proof for the preceding second V2 card, not the
+      # old V3 writer/action flag. Third-card routes remain ordinary.
+      printf '\nENV LTM_CATALOG_UNCLAIMED_ACK5_FIXTURE=1\n' >> "$stage/Dockerfile"
+      printf '\nENV LTM_CATALOG_SUPERVISOR_REHEARSAL=1\nENV LTM_CATALOG_UNCLAIMED_ACK5_FIXTURE=1\n' \
+        >> "$temp/normal-desktop/distrikt/Dockerfile"
     fi
   fi
 else
