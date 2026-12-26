@@ -643,7 +643,7 @@ def invite(publisher):
            {"status":"enabled"},"publisher-access")
     stage("access-enabled")
 
-if packet["action"] in ("prepare","prepare-shared","prepare-reset"):
+if packet["action"] in ("prepare","prepare-shared","prepare-reset","prepare-owned-catalog"):
     expect(re.fullmatch(r"TEST-[A-Z0-9-]{1,24}",packet["number"]),"normal-test-card")
     expect(packet["bootstrap"] in ("ci-fictional-beta10-only","ci-fictional-candidate-only"),
            "fictional-bootstrap-only")
@@ -685,16 +685,20 @@ if packet["action"] in ("prepare","prepare-shared","prepare-reset"):
             expect(False,"origin-policy-mode")
         original=read_origin("local","origin-read-initial")
         expect(original.get("eligible")==["local","off"],"origin-policy-eligible")
-        for mode, generation in (("off",original["generation"]),("local",original["generation"]+1)):
-            stage("origin-write-"+mode)
-            changed=call("/api/portal/origin-policy",{"action":"configure","mode":mode,"generation":generation})
-            expect(changed.get("mode")==mode and changed.get("generation")==generation+1,"origin-policy-receipt")
-            read_origin(mode,"origin-read-"+mode)
+        # The owned third-card scenario uses the already verified normal
+        # local origin. Toggling it off/on is a separate origin-policy test
+        # and must not interrupt this scoped catalog run.
+        if packet["action"] != "prepare-owned-catalog":
+            for mode, generation in (("off",original["generation"]),("local",original["generation"]+1)):
+                stage("origin-write-"+mode)
+                changed=call("/api/portal/origin-policy",{"action":"configure","mode":mode,"generation":generation})
+                expect(changed.get("mode")==mode and changed.get("generation")==generation+1,"origin-policy-receipt")
+                read_origin(mode,"origin-read-"+mode)
         stage("origin-control-verified")
     else:
         expect(state.get("version")=="2.0.0-beta.4","origin-policy-availability")
     publisher=change("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
-    shared=packet["action"]=="prepare-shared"
+    shared=packet["action"] in ("prepare-shared","prepare-owned-catalog")
     staff=change("publisher.save",{"name":"TEST-HAOS Anden" if shared else "TEST-HAOS Leder",
                   "group":"TEST-NORD","group_role":"" if shared else "overseer"})["id"]
     stage("publishers-saved")
@@ -1146,7 +1150,10 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     if type(transport) is not NormalInstalledTransport:
         raise ValueError("Exact installed normal transport is required")
     administrator = "Test!" + token_urlsafe(24) + "7"
-    packet = dict(action="prepare-reset" if reset_context is not None else ("prepare-shared" if shared else "prepare"),
+    owned_catalog = shared and catalog and os.environ.get("LTM_CI_CATALOG_V3_OWNED")=="1"
+    prepare = ("prepare-reset" if reset_context is not None else "prepare-owned-catalog" if owned_catalog
+               else "prepare-shared" if shared else "prepare")
+    packet = dict(action=prepare,
                   administrator=administrator,
                   bootstrap="ci-fictional-beta10-only",
                   number=number)
