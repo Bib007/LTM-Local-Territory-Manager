@@ -855,6 +855,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
     from urllib.parse import urlsplit
     from playwright.sync_api import expect
     from haos_supervisor_desktop_browser import FETCH, ORIGIN
+    from haos_f32_installed_browser import open_portal_admin
 
     if (type(transport) is not NormalInstalledTransport or transport.active_upgrade is not None
             or not re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7",administrator)
@@ -890,46 +891,55 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             raise ValueError("Installed publisher preview failed")
         return reply.value.json()
 
+    def phase(label):
+        transport.checkpoint = "f71-desktop-" + label
+
     def open_admin():
+        phase("wait-for-login-or-nav")
         # Match the actual login or navigation DOM. Chromium's CSP does not
         # permit Playwright's string-evaluated predicate on this live page.
         page.locator("#loginName:visible, #nav button:visible").first.wait_for()
         login = page.locator("#loginName")
         if login.is_visible():
+            phase("login-submit-once")
             login.fill("TEST HAOS Admin")
             page.locator("#loginPassword").fill(administrator)
             with response("/api/login") as reply:
                 page.locator("#loginForm button[type=submit]").click()
-            if reply.value.status != 200:
+            if reply.value.status != 200 or reply.value.json().get("ok") is not True:
                 raise ValueError("Installed Desktop rejected fictional browser login")
-        page.locator("#nav button:visible").first.wait_for()
-        welcome = page.locator('[data-profile=welcome-done]')
-        if welcome.count() and welcome.is_visible():
-            welcome.click()
-        page.locator("#nav").get_by_role("button",name="Portal",exact=True).click()
-        page.locator("#portalPublisher").wait_for()
+        phase("wait-for-authenticated-nav")
+        page.locator("#nav button:visible").first.wait_for(timeout=30000)
+        phase("open-portal-admin")
+        open_portal_admin(page, phase)
 
     page.route("**/*",relay)
     try:
-        transport.checkpoint = "f71-desktop-cutoff-save-and-reload"
+        phase("cutoff-open-document")
         page.goto(ORIGIN,wait_until="domcontentloaded")
         open_admin()
+        phase("cutoff-select-staff")
         select(staff)
         cutoff = page.locator("[data-portal-group-cutoff]")
         expect(cutoff).to_be_visible()
         month = cutoff.locator("input")
         chosen = "7" if month.input_value() == "6" else "6"
         month.fill(chosen)
+        phase("cutoff-submit-once")
         with response("/api/mutate") as reply:
             cutoff.locator("[data-portal-group-cutoff-save]").click()
         if reply.value.status != 200 or reply.value.json().get("ok") is not True:
             raise ValueError("Installed Desktop did not confirm group cutoff save")
+        phase("cutoff-saved-indicator")
         expect(page.locator("#saveState")).to_have_attribute("data-save-kind","saved")
+        phase("cutoff-reload-document")
         page.reload(wait_until="domcontentloaded")
         open_admin()
+        phase("cutoff-select-and-verify-after-reload")
         select(staff)
         expect(month).to_have_value(chosen)
-    except BaseException:
+    except Exception:
+        print("Installed Desktop cutoff stopped at " + transport.checkpoint + ".", flush=True)
         page.close()
         raise
     print("Mounted Desktop browser confirmed the fictional group cutoff after reload.",flush=True)

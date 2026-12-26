@@ -463,3 +463,12 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 @media (max-width: 22rem) {
   .haos-portal .territory-map-openers { grid-template-columns: 1fr; }
 }
+
+
+.congregation-tabs { display: flex; flex-wrap: wrap; gap: .5rem; }
+.congregation-tabs button { min-height: 44px; }
+.congregation-tabs button[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; font-weight: 700; }
+.group-roster-totals > .congregation-coverage { grid-column: 1 / -1; padding: 1rem; border-color: var(--accent); }
+.congregation-coverage dd { font-size: 1.6rem; }
+.congregation-coverage meter { display: block; width: 100%; height: .8rem; margin: .45rem 0; accent-color: var(--accent); }
+.congregation-coverage p { margin: .45rem 0 0; color: var(--muted); font-size: .9rem; font-weight: 400; }

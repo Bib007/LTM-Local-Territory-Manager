@@ -20,6 +20,7 @@ export function mountHAOSCongregationView(root,{send,language='da',group,statist
     throw new TypeError('Guarded congregation composition required');
   const doc = root.ownerDocument, actions = doc.createElement('div'), view = doc.createElement('section');
   const status = doc.createElement('p'), buttons = {};
+  actions.className = 'congregation-tabs';
   status.setAttribute('role','status');
   root.append(actions,status,view);
   for (const [tab,enabled] of [['group',group],['stats',statistics]]) {

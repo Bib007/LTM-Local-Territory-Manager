@@ -211,8 +211,17 @@ class CardAccountIntakeTests(unittest.TestCase):
         self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True)
 
     def test_isolated_v3_worker_adopts_claim_retain_return_incrementally(self):
-        self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True,
-                                                full_worker_v3=True)
+        from haos_normal_catalog_issue import desktop_v2_contract_root
+
+        with TemporaryDirectory() as root:
+            # Supervisor imports this module from /opt/distrikt/app, but
+            # loads ordinary contract authority from the qualified package.
+            flat = Path(root)/"distrikt"/"app"/"haos_normal_catalog_issue.py"
+            self.assertFalse((flat.parents[2]/"shared"/"contracts"/"v2").exists())
+            self.assertTrue((desktop_v2_contract_root()/"messages.schema.json").is_file())
+            with patch("haos_normal_catalog_issue.__file__",str(flat)):
+                self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True,
+                                                        full_worker_v3=True)
 
     def test_isolated_v3_progress_refuses_interleaved_card(self):
         self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True,

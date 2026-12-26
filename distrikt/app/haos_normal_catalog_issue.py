@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from time import monotonic
 
 from desktop_outbox import require
+from distrikt.app.haos_card_workspace import desktop_v2_contract_root
 from portal.haos_peer_transport import VerifiedDesktopScope
 from portal.peer_pairing import Binding
 from scripts.ltm2_fictional_pair_marker import PairMarker
@@ -372,7 +373,7 @@ def verify_isolated_desktop_pending_v3_guard(db, *, proof, predecessor, marker, 
                 and authorize()==proof.binding and monotonic()<deadline)
 
     check_guard()
-    contracts = Contracts(Path(__file__).resolve().parents[2]/"shared"/"contracts"/"v2")
+    contracts = Contracts(desktop_v2_contract_root())
     require(current["stream_id"]==slot["desktop_stream"]
             and current["guard_revision"]==predecessor["guard_revision"]+1
             and current["commit_watermark"]==predecessor["commit_watermark"]+1
@@ -1274,7 +1275,7 @@ def prepare_isolated_desktop_v3_receipt(*, proof, predecessor, portal_guard, mar
             and request==shared_group_request(batch,slot["portal_stream"]))
     b = json.loads(response)
     a = json.loads(request)
-    contracts = Contracts(Path(__file__).resolve().parents[2]/"shared"/"contracts"/"v2")
+    contracts = Contracts(desktop_v2_contract_root())
     require(canonical(b)==response and contracts.sync_response.is_valid(b) and contracts.request.is_valid(a) and
             b["status"]=="committed" and all(b[k]==a[k] for k in ("contract_version","request_id","operation_id","endpoint")))
     ack = b["result"]["ack"]
@@ -1304,7 +1305,7 @@ def open_isolated_desktop_v3_receipt(view):
     store = Store.__new__(Store)
     store._initialize(view.proof.floor.workspace)
     try:
-        store._open_sealed_d20(Path(__file__).resolve().parents[2]/"shared"/"contracts"/"v2",
+        store._open_sealed_d20(desktop_v2_contract_root(),
                                view.marker.participant("desktop"),isolated_v3_receipt=view)
         yield store
     finally:
@@ -1590,7 +1591,7 @@ def open_isolated_desktop_v3_progress(view):
     store = Store.__new__(Store)
     store._initialize(view.original.proof.floor.workspace)
     try:
-        store._open_sealed_d20(Path(__file__).resolve().parents[2]/"shared"/"contracts"/"v2",
+        store._open_sealed_d20(desktop_v2_contract_root(),
             view.marker.participant("desktop"),isolated_v3_progress=view)
         yield store
     finally:

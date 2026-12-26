@@ -18,6 +18,11 @@ from distrikt.app.store import MODULES, Store
 from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
 
 
+def desktop_v2_contract_root():
+    """Use the installed qualified Desktop layout, not a flat app module."""
+    return Path(__file__).resolve().parents[2]/"shared"/"contracts"/"v2"
+
+
 def _authorize_haos_desktop_card_peer(connection, *, peers, credential_id, deadline):
     from portal.haos_pair_setup import DESKTOP
 
@@ -88,7 +93,7 @@ def _open_authorized_card_slot(connection, *, peers, credential_id, binding, aut
     store._initialize(workspace)
     # No caller-supplied schemas. The packaged Desktop uses the same
     # installed V2 contract files as its other guarded card paths.
-    contracts = Path(__file__).resolve().parents[2]/"shared"/"contracts"/"v2"
+    contracts = desktop_v2_contract_root()
     try:
         # Merely opening registers TEMP guards. No write operation is exposed
         # while the marker and peer are still being verified.
