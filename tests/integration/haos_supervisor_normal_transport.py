@@ -1082,16 +1082,41 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         transport.checkpoint = "f71-desktop-revoke-fictional-borrower"
         page.reload(wait_until="domcontentloaded")
         open_admin()
+        phase("revoke-preview-before")
         before = select(publisher)
+        before_stage = before.get("access_stage")
+        print("F71 revoke preview: " + (before_stage if before_stage in
+              ("enabled","disabled","unapproved","ready") else "other") + ".", flush=True)
         if before.get("publisher_id") != publisher or before.get("access_stage") != "enabled":
             raise ValueError("The exact fictional borrower is not enabled")
+        phase("revoke-submit-once")
         page.once("dialog",lambda dialog: dialog.accept())
         with response("/api/portal/publisher-access") as reply:
             page.locator('[data-publisher-access="disabled"]').click()
-        if reply.value.status != 200 or reply.value.json() != {"status":"disabled"}:
+        phase("revoke-receipt")
+        status = reply.value.status
+        try:
+            result = reply.value.json()
+        except Exception:
+            result = None
+        code = result.get("error") if type(result) is dict else None
+        outcome = ("disabled" if result == {"status":"disabled"} else
+                   "precommit-probe-busy" if status == 400 and code == "En forbindelsestest kører allerede." else
+                   "precommit-pointer-missing" if status == 400 and code ==
+                   "Portal kunne ikke bekræfte den aktuelle version. Adgangen er ikke ændret." else
+                   "other")
+        print("F71 revoke receipt: http-" + status_kind(status) + " result-" + outcome + ".", flush=True)
+        if status != 200 or result != {"status":"disabled"}:
             raise ValueError("Installed Desktop did not confirm the exact revocation")
+        phase("revoke-saved-banner")
         expect(page.locator("[data-publisher-preview]")).to_contain_text("Portal-adgang er spærret")
+        phase("revoke-preview-after")
         after = select(publisher)
+        after_stage = after.get("access_stage")
+        same = all(after.get(field) == before.get(field) for field in ("publisher_id","name","group"))
+        print("F71 revoke readback: " + (after_stage if after_stage in
+              ("enabled","disabled","unapproved","ready") else "other") + " identity-preserved-"
+              + str(same).lower() + ".", flush=True)
         if (after.get("access_stage") != "disabled" or
                 any(after.get(field) != before.get(field) for field in ("publisher_id","name","group"))):
             raise ValueError("Portal revocation must preserve the Desktop borrower and group")
