@@ -29,10 +29,12 @@ def _open_available_card_list(page, *, beta4):
 
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
-                                check_other_account, beta4_before_upgrade=False):
+                                check_other_account, beta4_before_upgrade=False, revoke_access=None):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
+    if revoke_access is not None and (beta4_before_upgrade or not callable(revoke_access)):
+        raise ValueError("Revocation requires the mounted normal Desktop browser")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
         raise ValueError("Expected the protected Portal operator handoff")
     start = invitation["link"]
@@ -236,6 +238,41 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         if (type(receipt) is not dict or set(receipt) != {"card", "receipts", "completions"}
                 or receipt != {"card": card_number, "receipts": 1, "completions": 1}):
             raise ValueError("Desktop has not confirmed exactly one durable return and completion")
+        if revoke_access is not None:
+            phase = "f71-revocation-baseline-same-passkey"
+            page.goto("about:blank")
+            context.clear_cookies()
+            visit()
+            page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+            confirm()
+            if keys() != credential:
+                raise ValueError("The fictional passkey changed before revocation")
+            mine_status=page.locator("[data-mine-status]")
+            expect(mine_status).to_have_text("You have no active territories.",timeout=16000)
+            refresh=page.locator("[data-mine-retry]")
+            expect(refresh).to_be_enabled(timeout=16000)
+            phase = "f71-desktop-revoke-existing-borrower"
+            revoke_access()
+            phase = "f71-revoked-active-session-cannot-read"
+            refresh.click()
+            expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
+            phase = "f71-revoked-passkey-cannot-sign-in"
+            page.goto("about:blank")
+            context.clear_cookies()
+            visit()
+            page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+            prompt=page.get_by_role("button",name="Continue on this device",exact=True)
+            denied=page.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
+            # If the server issues a challenge before consulting the
+            # current authority, exercise it with the same virtual key.
+            prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
+            if prompt.is_visible():
+                prompt.click()
+            expect(denied).to_be_visible(timeout=16000)
+            if page.locator("#portal-login[data-auth-state=confirmed]").count() or keys() != credential:
+                raise ValueError("Revocation must deny the existing passkey, not replace it")
+            print("F71 installed browser: Desktop blocked the fictional borrower, kept the record, and denied old access.",flush=True)
+
         return {"same_passkey": True, "claim": True, "reviewed_return": True, "desktop_receipts": 1, "fictional_ib":True,
                 "other_account_denied":True,"repeat_claim_unavailable":True}
     except Exception as error:

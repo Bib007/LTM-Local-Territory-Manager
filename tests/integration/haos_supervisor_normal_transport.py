@@ -881,6 +881,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             page.locator('#portalPublisherPreviewForm button[type=submit]').first.click()
         if reply.value.status != 200:
             raise ValueError("Installed publisher preview failed")
+        return reply.value.json()
 
     def open_admin():
         # Match the actual login or navigation DOM. Chromium's CSP does not
@@ -956,7 +957,26 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             expect(page.locator("[data-portal-ib-output]")).to_contain_text(expected)
         return value
 
-    return review,page.close
+    def revoke_access():
+        transport.checkpoint = "f71-desktop-revoke-fictional-borrower"
+        page.reload(wait_until="domcontentloaded")
+        open_admin()
+        before = select(publisher)
+        if before.get("publisher_id") != publisher or before.get("access_stage") != "enabled":
+            raise ValueError("The exact fictional borrower is not enabled")
+        page.once("dialog",lambda dialog: dialog.accept())
+        with response("/api/portal/publisher-access") as reply:
+            page.locator('[data-publisher-access="disabled"]').click()
+        if reply.value.status != 200 or reply.value.json() != {"status":"disabled"}:
+            raise ValueError("Installed Desktop did not confirm the exact revocation")
+        expect(page.locator("[data-publisher-preview]")).to_contain_text("Portal-adgang er spærret")
+        after = select(publisher)
+        if (after.get("access_stage") != "disabled" or
+                any(after.get(field) != before.get(field) for field in ("publisher_id","name","group"))):
+            raise ValueError("Portal revocation must preserve the Desktop borrower and group")
+        expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
+
+    return review,revoke_access,page.close
 
 
 def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False,
@@ -1270,14 +1290,16 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             raise ValueError("Desktop did not confirm the original normal return")
 
         review_ib = lambda **fields:operator("ib-review",chosen["publisher"],**fields)
+        revoke_access = None
         if transport.active_upgrade is None:
-            review_ib, close_ib = check_f71_in_installed_desktop(transport,context,administrator=administrator,
+            review_ib, revoke_access, close_ib = check_f71_in_installed_desktop(transport,context,administrator=administrator,
                 staff=chosen["staff"],publisher=chosen["publisher"])
             lifetime.callback(close_ib)
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
             card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
             read_desktop_receipt=last_receipt,review_ib=review_ib,
-            check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None)
+            check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None,
+            revoke_access=revoke_access)
 
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
