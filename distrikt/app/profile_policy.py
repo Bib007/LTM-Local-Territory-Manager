@@ -81,6 +81,9 @@ POST={
  '/api/portal/invite-mail-settings':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/origin-policy':('settings.manage','users.manage','roles.manage','publishers.view'),
  '/api/portal/publisher-access':('settings.manage','users.manage','roles.manage','publishers.view'),
+ # Group moves require both Portal administration and publisher management.
+ '/api/portal/publisher-group-intent':('settings.manage','users.manage','roles.manage',
+                                      'publishers.view','publishers.manage'),
  '/api/portal/card-plan':('settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'),
  '/api/portal/card-preview':('settings.manage','users.manage','roles.manage',
                              'publishers.view','cards.view','loans.view','loans.issue'),
