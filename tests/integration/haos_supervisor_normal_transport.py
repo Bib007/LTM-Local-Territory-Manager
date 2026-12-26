@@ -1288,6 +1288,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 code=("precommit-probe-busy" if blocked else
                       "precommit-pointer-missing" if body.get("error")==
                       "Portal kunne ikke bekræfte den aktuelle version. Adgangen er ikke ændret." else "other")
+                if (body.get("status")=="old_group_obligations_pending" and reply.value.status==200
+                        and type(body.get("cards_pending")) is bool and type(body.get("ib_pending")) is bool):
+                    code=("obligations-pending; cards-" + str(body["cards_pending"]).lower()
+                          + "; ib-" + str(body["ib_pending"]).lower())
                 print(f"F71 reviewed transfer step {status}: HTTP {reply.value.status}; {code}.",flush=True)
                 log=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
                 points=re.findall(rb"(?m)^LTM-DESKTOP-GROUP-CHECKPOINT "

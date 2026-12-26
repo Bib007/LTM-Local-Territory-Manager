@@ -681,6 +681,7 @@ const I18n={
   "Godkendelsen er udløbet. Klik Kontrollér valget igen.":"Approval expired. Select Review selection again.",
   "Overfører til Portal…":"Transferring to Portal…",
   "Sender invitation…":"Sending the invitation…",
+  "Kontrollér valget igen.":"Review the selection again.",
   "Kontrollér valget igen. Prøv ikke at sende til en bruger med en aktiv konto.":"Review the selection again. Do not retry for a user with an active account.",
   "Godkendt testmailadresse":"Approved test email address",
   "Se invitationsmailens status og opsætning under Portal i Desktop.":"Check invitation email settings and status under Portal in Desktop.",
