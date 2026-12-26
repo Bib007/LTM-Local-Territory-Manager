@@ -1010,7 +1010,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
     if owner_fetch == FETCH:
         raise ValueError("Expected the bounded Desktop browser relay")
 
+    owner_requests = 0
+
     def relay(route):
+        nonlocal owner_requests
         request = route.request
         url = urlsplit(request.url)
         if f"{url.scheme}://{url.netloc}" != ORIGIN or request.method not in ("GET","POST"):
@@ -1022,6 +1025,8 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         raw = base64.b64encode(request.post_data_buffer or b"").decode()
         packet = json.dumps([request.method,path,list(request.all_headers().items()),raw]).encode()
         owner_step = request.method == "POST" and path == "/api/portal/publisher-group-intent"
+        if owner_step:
+            owner_requests += 1
         try:
             result = transport.command(DESK,"python3","-c",owner_fetch if owner_step else FETCH,
                                        data=packet,timeout=22 if owner_step else 12)
@@ -1244,11 +1249,18 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             button=page.locator(selector)
             for attempt in range(6):
                 expect(button).to_be_visible(timeout=16000)
-                phase("reviewed-"+status+"-await-http")
-                with page.expect_response(lambda item: item.url == ORIGIN + "/api/portal/publisher-group-intent"
-                                          and item.request.method == "POST",timeout=25500) as reply:
-                    button.click()
-                phase("reviewed-"+status+"-validate-http")
+                before_requests=owner_requests
+                point="click"
+                try:
+                    with page.expect_response(lambda item: item.url == ORIGIN + "/api/portal/publisher-group-intent"
+                                              and item.request.method == "POST",timeout=25500) as reply:
+                        button.click()
+                        point="await-http"
+                except Exception:
+                    print(f"F71 owner action {status}: {point}; relay-request-"
+                          f"{'seen' if owner_requests>before_requests else 'absent'}.",flush=True)
+                    raise
+                phase("reviewed-"+status)
                 body=decode_object(reply.value.body())
                 blocked=(reply.value.status==400 and body=={"error":"En forbindelsestest kører allerede."})
                 if reply.value.status==200 and body.get("status")==status:
@@ -1336,6 +1348,9 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 ("prepare","target_recovery_prepared"),("handoff","reviewed_transfer_handoff_issued")):
                 step("[data-group-intent-"+selector+"]",status)
         elif action=="publish":
+            # The replacement passkey was registered in another browser
+            # context. Return to the visible Desktop, just as an owner would.
+            page.bring_to_front()
             for selector,status in (
                 ("key-offer","reviewed_staged_key_transferred"),("key-ack","pending_remap_confirmed"),
                 ("prospective","side_stages_agree_not_active"),("disabled-target","disabled_target_delivered"),
