@@ -33,6 +33,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                                 reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None,
                                 review_probe=False,read_closed_history=None):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
+    from playwright.sync_api import expect
+
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
     if revoke_access is not None and (beta4_before_upgrade or not callable(revoke_access)):
@@ -227,7 +229,6 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             page.get_by_text("No approved IB addresses.",exact=True).wait_for()
             page.get_by_role("button",name="Refresh my case status",exact=True).click()
             page.locator("[data-map-ib-cases]").get_by_text("Approved: 2",exact=True).wait_for()
-            from playwright.sync_api import expect
             updated=page.locator("[data-map-ib]")
             approved_rows=updated.locator("ul > li")
             cases=page.locator("[data-map-ib-cases]")
