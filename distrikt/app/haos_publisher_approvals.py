@@ -732,6 +732,10 @@ class DesktopPublisherApprovals:
         with verified_selection(store,accounts,token,self.settings,{"publisher_id":local_id},
                                 extra_rights=frozenset(("publishers.manage",))) as selected:
             require(selected.fictional_workspace is True and selected.portal_role=="publisher")
+            # This callback rechecks the old selection and reads this journal.
+            # Do it under owner/Store locks, before taking its non-reentrant
+            # slot lock or changing the ordinary projection.
+            verify_cards()
             with self._open() as db:
                 person=store.get("publishers",local_id)
                 mapping=db.execute("SELECT account_id,publisher_id,group_id,group_name FROM people WHERE local_id=?",
@@ -751,15 +755,15 @@ class DesktopPublisherApprovals:
                         and mapping[3]!=label and access==(scope.revision,0)
                         and person["group"]==selected.group and selected.group in (mapping[3],label))
 
-                if person["group"]!=label:
-                    with store.transaction():
-                        store.put("publishers",dict(person,group=label))
-                verify_cards()
-                require(store.get("publishers",local_id)==dict(person,group=label))
-
                 def publish():
                     require(monotonic()<deadline and read_portal()==plan.retired.portal_pointer
-                            and store.get("publishers",local_id)==dict(person,group=label))
+                            and store.get("publishers",local_id)==person)
+                    updated=dict(person,group=label)
+                    if person!=updated:
+                        with store.transaction():
+                            store.put("publishers",updated)
+                    require(store.get("publishers",local_id)==updated and monotonic()<deadline
+                            and read_portal()==plan.retired.portal_pointer)
                     require(db.execute("""UPDATE people SET group_id=?,group_name=? WHERE
                         local_id=? AND account_id=? AND publisher_id=? AND group_id=? AND group_name=?""",
                         (target,label,local_id,*mapping)).rowcount==1)

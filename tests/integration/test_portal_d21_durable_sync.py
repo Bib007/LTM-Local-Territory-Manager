@@ -1163,6 +1163,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             _reviewed_transfer_browser=True) as owner_runtime:
             deadline=monotonic()+5
 
+            def recheck_old_selection():
+                # Match the mounted Desktop callback: the selection and
+                # pre-publication witnessed pointer must still be original.
+                self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+                self.assertEqual(journal.pointer(),plan.retired.scope.desktop_pointer)
+                return plan
+
             def serve_scope(expected_target):
                 current=terminal_broker._pending.pointer
                 dcurrent=journal.pointer()
@@ -1184,7 +1191,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 try:
                     finished=_finish_reviewed_target_account(card_store,ordinary,(admins,token,local),plan,delivered,
                         connection=self.client,authorize=lambda:(self.desktop.authorize_transport(self.client,self.credential),self.binding)[1],
-                        compare=lambda:marker,recheck=lambda:plan,deadline=deadline,owner=journal,account_gate=acct_gate,
+                        compare=lambda:marker,recheck=recheck_old_selection,deadline=deadline,owner=journal,account_gate=acct_gate,
                         serve_scope=serve_scope)
                 except TimeoutError:
                     finishing.result(timeout=1)
