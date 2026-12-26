@@ -761,6 +761,16 @@ else:
                sum(bool(row.get("returned")) for row in paper)==1,"f32-desktop-paper-pair")
         print(json.dumps({"publisher":person[0],"paper":sorted(paper,key=lambda row:row["id"])}))
         raise SystemExit(0)
+    if action=="preview-transfer-target":
+        selection=call("/api/portal/publisher-preview",{"publisher_id":packet["publisher"]})
+        expect(selection.get("group")=="TEST-NORD" and selection.get("access_stage")=="enabled",
+               "preview-transfer-original-identity")
+        result=call("/api/portal/publisher-group-intent",{"publisher_id":packet["publisher"],
+                                                        "target_group":"TEST-SYD"})
+        expect(result.get("status")=="review_only" and result.get("source_group")=="TEST-NORD"
+               and result.get("target_group")=="TEST-SYD","preview-transfer-read-only")
+        print(json.dumps({"f71_direct_read_only":True}))
+        raise SystemExit(0)
     if action=="prepare-transfer-target":
         expect(not any(p.get("group")=="TEST-SYD" for p in call("/api/state")["publishers"]),
                "fresh-fictional-target-group")
@@ -1208,11 +1218,34 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 raise ValueError("The installed transfer step did not return its exact status")
 
         if action in ("prepare","probe"):
-            page.reload(wait_until="domcontentloaded")
-            open_admin()
+            if action=="probe":
+                phase("reviewed-probe-direct-read")
+                result=transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",
+                    data=json.dumps(dict(action="preview-transfer-target",administrator=administrator,
+                                         publisher=publisher)).encode(),check=False,timeout=22)
+                if result.returncode:
+                    reason=re.findall(rb"(?m)^LTM-DESKTOP-CI /api/portal/publisher-group-intent "
+                                      rb"(?:http-[1-5][0-9]{2}|request-failed)$",result.stderr or b"")
+                    log=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
+                    points=re.findall(rb"(?m)^LTM-DESKTOP-GROUP-CHECKPOINT "
+                        rb"(?:haos_publisher_selection|haos_publisher_approvals|haos_peer_transport|"
+                        rb"haos_version_gate|ltm2_fictional_pair_marker|storage|server)\.py:[1-9][0-9]{0,4} "
+                        rb"(?:permission-denied|operation-failed)$",log.stdout+b"\n"+log.stderr)
+                    for item in reason[-1:]+points[-1:]:
+                        print(item.decode("ascii"),flush=True)
+                    raise ValueError("The exact installed read-only diagnostic did not confirm")
+                if json.loads(result.stdout)!={"f71_direct_read_only":True}:
+                    raise ValueError("Unexpected direct review diagnostic response")
+                print("F71 mounted direct owner preview passed; checking the normal browser next.",flush=True)
+            else:
+                phase("reviewed-reload")
+                page.reload(wait_until="domcontentloaded")
+                open_admin()
+            phase("reviewed-select-original")
             old=select(publisher)
             if (old.get("name"),old.get("group"),old.get("access_stage"))!=("TEST-HAOS Helene","TEST-NORD","enabled"):
                 raise ValueError("The exact fictional publisher is not in the original enabled group")
+            phase("reviewed-select-target")
             page.locator("[data-group-intent-target]").select_option("TEST-SYD")
             if action=="probe":
                 step("[data-group-intent-review]","review_only")
@@ -1685,7 +1718,9 @@ def _safe_journey_checkpoint(checkpoint):
     exact = {"normal-desktop-operator-setup","normal-portal-list-invitations",
              "normal-portal-take-invitation","normal-portal-origin",
              "normal-playwright-launch","normal-browser-contexts","normal-shared-browser",
-             "normal-catalog-result-v2","normal-catalog-result-v3","paper-without-portal"}
+             "normal-catalog-result-v2","normal-catalog-result-v3","paper-without-portal",
+             "f71-desktop-reviewed-probe-direct-read","f71-desktop-reviewed-reload",
+             "f71-desktop-reviewed-select-original","f71-desktop-reviewed-select-target"}
     operator = {"invite","issue","issue-shared","issue-catalog","issue-expansion",
                 "prepare-catalog-card","check-catalog-fences","check-expansion-fences","paper-offline",
                 "prepare-transfer-target"}
