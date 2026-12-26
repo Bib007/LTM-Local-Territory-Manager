@@ -611,9 +611,22 @@ class _CardCheck(socketserver.BaseRequestHandler):
             with open(keyfile,"rb") as file:
                 key=file.read(33)
             require(len(key)==32)
-            receive_reviewed_transfer_card_fence(link,runtime=server.runtime,witness_key=key,
-                                                   authorize=authorize,deadline=deadline,
-                _joined_read_only=request==_TRANSFER_JOINED_DRAIN,**inputs)
+            try:
+                receive_reviewed_transfer_card_fence(link,runtime=server.runtime,witness_key=key,
+                    authorize=authorize,deadline=deadline,
+                    _joined_read_only=request==_TRANSFER_JOINED_DRAIN,**inputs)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                from pathlib import Path
+                from traceback import extract_tb
+
+                known={"haos_card_startup.py","haos_card_delivery_transport.py","haos_card_journal.py",
+                       "haos_peer_transport.py","haos_account_runtime.py","haos_targeted_intake.py",
+                       "ltm2_fictional_pair_marker.py","storage.py"}
+                sites=[f"{Path(entry.filename).name}:{entry.lineno}"
+                       for entry in extract_tb(error.__traceback__) if Path(entry.filename).name in known]
+                if sites:
+                    print(f"LTM-PORTAL-GROUP-CARD-CHECKPOINT {' '.join(sites[-3:])}",flush=True)
+                raise
             return
         if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
             from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,

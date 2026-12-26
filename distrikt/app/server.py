@@ -810,7 +810,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         if (self.path=='/api/portal/publisher-group-intent'
                 and callable(getattr(self.server,'haos_publisher_group_intent',None))):
             known={'haos_publisher_selection.py','haos_publisher_approvals.py','haos_peer_transport.py',
-                   'haos_version_gate.py','ltm2_fictional_pair_marker.py','storage.py','server.py'}
+                   'haos_version_gate.py','ltm2_fictional_pair_marker.py','storage.py','server.py',
+                   'haos_reviewed_card_sender.py','haos_card_workspace.py','haos_card_journal.py',
+                   'haos_card_delivery_transport.py'}
             trace=error.__traceback__
             point='server.py:1'
             while trace is not None:

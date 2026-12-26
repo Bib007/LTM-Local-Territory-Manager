@@ -1242,8 +1242,18 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 log=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
                 points=re.findall(rb"(?m)^LTM-DESKTOP-GROUP-CHECKPOINT "
                     rb"(?:haos_publisher_selection|haos_publisher_approvals|haos_peer_transport|"
-                    rb"haos_version_gate|ltm2_fictional_pair_marker|storage|server)\.py:[1-9][0-9]{0,4} "
+                    rb"haos_version_gate|ltm2_fictional_pair_marker|storage|server|"
+                    rb"haos_reviewed_card_sender|haos_card_workspace|haos_card_journal|"
+                    rb"haos_card_delivery_transport)\.py:[1-9][0-9]{0,4} "
                     rb"(?:permission-denied|operation-failed)$",log.stdout+b"\n"+log.stderr)
+                if points:
+                    print(points[-1].decode("ascii"),flush=True)
+                log=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
+                site=(rb"(?:haos_card_startup|haos_card_delivery_transport|haos_card_journal|"
+                      rb"haos_peer_transport|haos_account_runtime|haos_targeted_intake|"
+                      rb"ltm2_fictional_pair_marker|storage)\.py:[1-9][0-9]{0,4}")
+                points=re.findall(rb"(?m)^LTM-PORTAL-GROUP-CARD-CHECKPOINT "
+                    +site+rb"(?: "+site+rb"){0,2}$",log.stdout+b"\n"+log.stderr)
                 if points:
                     print(points[-1].decode("ascii"),flush=True)
                 raise ValueError("The installed transfer step did not return its exact status")
