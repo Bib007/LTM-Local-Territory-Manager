@@ -463,9 +463,33 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 page.goto("about:blank")
                 context.clear_cookies(domain=portal_cookie_domain)
                 visit()
-                deny_in(page)
+                # With the target enabled, the server can issue an
+                # authentication challenge, but only for the replacement
+                # credential. A browser with just the old key can otherwise
+                # wait in a native prompt for up to the full 90 seconds.
+                # Observe the actual native call without replacing its result.
+                page.evaluate("""({prior,replacement}) => {
+                    const url64 = s => s.replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+                    const nativeGet = navigator.credentials.get.bind(navigator.credentials);
+                    navigator.credentials.get = (request) => {
+                        const allowed = request.publicKey.allowCredentials.map(item =>
+                            url64(btoa(String.fromCharCode(...new Uint8Array(item.id)))));
+                        document.documentElement.dataset.ltmF71KeyCheck = allowed.length === 1
+                            && allowed[0] === url64(replacement) && !allowed.includes(url64(prior))
+                            ? 'replacement-only' : 'unexpected';
+                        return nativeGet(request);
+                    };
+                }""",{"prior":credential[0],"replacement":fresh[0]})
+                page.bring_to_front()
+                page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+                page.get_by_role("button",name="Continue on this device",exact=True).click()
+                expect(page.locator("html")).to_have_attribute("data-ltm-f71-key-check","replacement-only")
                 if keys()!=credential:
-                    raise ValueError("The denied browser did not retain the original key")
+                    raise ValueError("The real Portal challenge did not exclude the preserved old key")
+                expect(page.locator("#portal-login[data-auth-state=confirmed]")).to_have_count(0)
+                # Close the old native prompt before completing the positive
+                # sign-in with the distinct, already registered browser key.
+                page.goto("about:blank")
                 phase="f71-reviewed-new-key-authenticated-after-restart"
                 replacement_context.clear_cookies(domain=portal_cookie_domain)
                 replacement_visit()
