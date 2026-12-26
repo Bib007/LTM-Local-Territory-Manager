@@ -160,28 +160,34 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
 
     def work(card_worker):
         pending = None
+        newer_verified_answer = False
         while not stop.wait(interval):
             held = False
+            eligible = False
             try:
-                if not ready() or not lock.acquire(blocking=False):
-                    continue
-                held = True
-                # The paired Portal claims a single live request or declines.
-                # Never persist an answer, and never retry a prior request.
-                result = answer()
-                lock.release()
-                held = False
-                if card_worker is not None and result == "verified" and (pending is None or pending.done()):
-                    # The card exchange can need another live V1 answer
-                    # before releasing its receipt. No card read may delay
-                    # the only account worker, even when it fails to bind.
-                    pending = card_worker.submit(follow)
+                eligible = ready()
+                if eligible and lock.acquire(blocking=False):
+                    held = True
+                    # The paired Portal claims a single live request or declines.
+                    # Never persist an answer, and never retry a prior request.
+                    result = answer()
+                    lock.release()
+                    held = False
+                    if result == "verified":
+                        newer_verified_answer = True
             except (OSError,ValueError,RuntimeError):
                 if stop.wait(interval):
                     return
             finally:
                 if held:
                     lock.release()
+            if (card_worker is not None and newer_verified_answer and not stop.is_set()
+                    and eligible and (pending is None or pending.done())):
+                # Coalesce a newer verified answer while the previous card
+                # worker finishes. The new task reads fresh evidence, never
+                # replays the prior account lookup or a browser mutation.
+                newer_verified_answer = False
+                pending = card_worker.submit(follow)
 
     with ExitStack() as tasks:
         card_worker = (tasks.enter_context(ThreadPoolExecutor(max_workers=1,thread_name_prefix="ltm-card-read"))

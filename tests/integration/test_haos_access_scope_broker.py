@@ -91,3 +91,45 @@ class AccessScopeBrokerTests(TestCase):
                 self.assertEqual(card_reads,[True])
             finally:
                 release_card.set()
+
+    def test_verified_answer_during_card_work_schedules_one_fresh_read(self):
+        from threading import Event, Lock
+        from scripts.haos_beta10_upgrade.upgrade_entry import serve_desktop_scope_queries
+
+        started, release, burst_seen, followed = Event(), Event(), Event(), Event()
+        replies = iter(("verified", "verified", "idle"))
+        calls = []
+
+        first_answer = True
+
+        def answer():
+            nonlocal first_answer
+            if first_answer:
+                first_answer = False
+                return "verified"
+            if not started.is_set():
+                return "idle"
+            result = next(replies, "idle")
+            if started.is_set() and result == "idle":
+                burst_seen.set()
+            return result
+
+        def card_read():
+            calls.append(True)
+            if len(calls) == 1:
+                started.set()
+                release.wait(2)
+            else:
+                followed.set()
+
+        with serve_desktop_scope_queries(answer, lambda: True, Lock(), interval=.01, after_answer=card_read):
+            try:
+                self.assertTrue(started.wait(1))
+                self.assertTrue(burst_seen.wait(1))
+                self.assertFalse(followed.is_set())
+                release.set()
+                self.assertTrue(followed.wait(1))
+                self.assertEqual(calls, [True, True])
+            finally:
+                release.set()
+        self.assertEqual(calls, [True, True])
