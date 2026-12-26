@@ -601,7 +601,19 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 raise ValueError("Desktop did not confirm the third catalog offer")
             if restart_owned_expansion:
                 phase = "catalog-member-v3-cold-ack11"
+                # Restart drops temporary B62 sessions; the passkey and its
+                # linked device stay. Confirm the same key on a fresh page
+                # rather than treating stale browser UI as authorization.
+                second.goto("about:blank")
+                second_context.clear_cookies()
                 restart()
+                phase = "catalog-member-v3-cold-same-passkey"
+                visit(second, BETA_ORIGIN+"/")
+                second.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+                confirm(second)
+                if second_key() != credential:
+                    raise ValueError("The reviewed account did not keep its original passkey")
+                print("Owned catalog reauthenticated the same passkey after restart.",flush=True)
             phase = "catalog-member-v3-three-available"
             second.get_by_role("button",name="Available cards",exact=True).click()
             second.locator("[data-available-load]").click()
