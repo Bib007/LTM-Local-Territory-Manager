@@ -1302,6 +1302,11 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                     rb"(?:permission-denied|operation-failed)$",log.stdout+b"\n"+log.stderr)
                 if points:
                     print(points[-1].decode("ascii"),flush=True)
+                closure=re.findall(rb"(?m)^LTM-ADDRESSED-CLOSURE-CHECKPOINT desktop "
+                    rb"(?:(?:acknowledge|surrender|release)(?: [a-z0-9_]+\.py:[1-9][0-9]{0,4}){0,4}|completed)$",
+                    log.stdout+b"\n"+log.stderr)
+                if closure:
+                    print(closure[-1].decode("ascii"),flush=True)
                 log=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
                 site=(rb"(?:haos_card_startup|haos_card_delivery_transport|haos_card_journal|"
                       rb"haos_peer_transport|haos_account_runtime|haos_targeted_intake|"
@@ -1311,6 +1316,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                     +site+rb"(?: "+site+rb"){0,2}$",log.stdout+b"\n"+log.stderr)
                 if points:
                     print(points[-1].decode("ascii"),flush=True)
+                normal=re.findall(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT portal (?:version-marker|receive-and-recheck)"
+                    rb"(?: (?:haos_|ltm2_)[a-z0-9_]+\.py:[1-9][0-9]{0,4}){0,3}$",log.stdout+b"\n"+log.stderr)
+                if normal:
+                    print(normal[-1].decode("ascii"),flush=True)
                 raise ValueError("The installed transfer step did not return its exact status")
 
         if action in ("prepare","probe"):

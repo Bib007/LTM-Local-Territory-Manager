@@ -318,9 +318,25 @@ def reconcile_return_for_group(*, wake, root, recheck, deadline):
     fields=dict(expected=expected,recheck=recheck,deadline=deadline)
     # The progress sidecar is a scheduling hint only. The original signed
     # addressed offer and exact guarded receipt must agree on every link.
-    require(recheck() is not False and acknowledge_reviewed_card_return(**fields) is True)
-    fetched=fetch_reviewed_card_surrender(**fields)
-    require(type(fetched) is dict and type(fetched.get("contiguous_sequence")) is int)
-    require(deliver_reviewed_card_release(**fields) is True)
-    recheck()
+    phase="acknowledge"
+    try:
+        require(recheck() is not False and acknowledge_reviewed_card_return(**fields) is True)
+        phase="surrender"
+        fetched=fetch_reviewed_card_surrender(**fields)
+        require(type(fetched) is dict and type(fetched.get("contiguous_sequence")) is int)
+        phase="release"
+        require(deliver_reviewed_card_release(**fields) is True)
+        recheck()
+    except (OSError,ValueError,TypeError,RuntimeError) as error:
+        from pathlib import Path
+        from traceback import extract_tb
+
+        known={"haos_reviewed_card_return.py","haos_card_delivery_transport.py","haos_publisher_selection.py",
+               "haos_peer_transport.py","haos_reviewed_card_sender.py","assignment_sync.py","desktop_outbox.py",
+               "desktop_inbox.py","ltm2_fictional_pair_marker.py","haos_card_workspace.py","haos_card_source.py"}
+        sites=[f"{Path(site.filename).name}:{site.lineno}" for site in extract_tb(error.__traceback__)
+               if Path(site.filename).name in known]
+        print(f"LTM-ADDRESSED-CLOSURE-CHECKPOINT desktop {phase} {' '.join(sites[-4:])}",flush=True)
+        raise
+    print("LTM-ADDRESSED-CLOSURE-CHECKPOINT desktop completed",flush=True)
     return True
