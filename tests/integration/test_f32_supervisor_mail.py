@@ -79,6 +79,26 @@ class F32SupervisorMailTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Connection(context)
 
+    def test_group_only_capture_is_single_post_and_not_external_mail(self):
+        from f32_supervisor_mail import GROUP
+
+        account = str(uuid4())
+        handoff = {"link":f"{BETA_ORIGIN}/#account={account}&device-key={'a'*64}",
+                   "code":"b"*64,"expires_at":int(time.time())+60}
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            capture=root/"capture"
+            with patch.dict("os.environ",{"LTM_CI_F71_MAIL_CAPTURE":"1"}), \
+                    patch("f32_supervisor_mail._CAPTURE",capture), \
+                    patch("socket.create_connection",side_effect=AssertionError("Unexpected network connection")):
+                mailer=BetaInviteMail(root/"budget",recipients=(GROUP,),key=KEY,connect=Connection)
+                self.assertEqual(mailer.send(handoff,account,GROUP,group_transfer=True),"mail_accepted")
+                self.assertEqual(mailer.send(handoff,account,GROUP,group_transfer=True),"mail_not_sent")
+                self.assertEqual(json.loads(capture.read_bytes()),
+                    {"account":account,"code":handoff["code"],"recipient":GROUP,"link":handoff["link"]})
+                self.assertEqual(capture.stat().st_mode&0o777,0o600)
+                self.assertEqual(len((root/"budget"/"send-budget").read_bytes().splitlines()),1)
+
     def test_not_in_either_release_role_map(self):
         root = Path(__file__).resolve().parents[2]
         for name in ("desktop","portal"):

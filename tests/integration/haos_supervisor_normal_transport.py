@@ -1151,6 +1151,17 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         raise
     print("Mounted Desktop browser confirmed the fictional group cutoff after reload.",flush=True)
     previous = None
+    stock_mail=reviewed_transfer and os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1"
+    if stock_mail:
+        from f32_supervisor_mail import KEY
+
+        phase("group-mail-configure-test-connector")
+        page.locator("#portalBrevoKey").fill(KEY)
+        page.once("dialog",lambda dialog:dialog.accept())
+        with response("/api/portal/invite-mail-settings") as saved:
+            page.locator('[data-portal-mail-setting="configure"]').click()
+        if saved.value.status != 200 or saved.value.json()!={"mode":"reviewed"}:
+            raise ValueError("The simulation could not configure reviewed group mail")
 
     def review(*,decision=None):
         nonlocal previous
@@ -1306,6 +1317,8 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 body=decode_object(reply.value.body())
                 blocked=(reply.value.status==400 and body=={"error":"En forbindelsestest kører allerede."})
                 if reply.value.status==200 and body.get("status")==status:
+                    if status=="mail_accepted" and body!={"status":"mail_accepted"}:
+                        raise ValueError("The browser received more than the mail submission result")
                     return
                 if not blocked or attempt==5:
                     break
@@ -1400,8 +1413,21 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 raise ValueError("Retirement unexpectedly changed group or access")
             for selector,status in (
                 ("review","target_review_only"),("save","target_review_recorded"),
-                ("prepare","target_recovery_prepared"),("handoff","reviewed_transfer_handoff_issued")):
+                ("prepare","target_recovery_prepared")):
                 step("[data-group-intent-"+selector+"]",status)
+            if stock_mail:
+                from f32_supervisor_mail import GROUP
+
+                if old.get("group_transfer_mail")!={"reviewed_address":True,"recipients":[]}:
+                    raise ValueError("The selected target did not offer normal reviewed mail")
+                phase("group-mail-enter-fictional-recipient")
+                address=page.locator("[data-group-mail-address]")
+                address.fill(GROUP)
+                step("[data-group-mail-review]","group_transfer_recipient_reviewed")
+                expect(page.locator("[data-group-intent-status]")).to_contain_text(GROUP)
+                step("[data-group-mail-send]","mail_accepted")
+            else:
+                step("[data-group-intent-handoff]","reviewed_transfer_handoff_issued")
         elif action=="publish":
             # The replacement passkey was registered in another browser
             # context. Return to the visible Desktop, just as an owner would.
@@ -1811,6 +1837,22 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
         def take_reviewed_handoff(account):
             if transfer_context is None or not re.fullmatch(r"[a-f0-9-]{36}",account):
                 raise ValueError("Unexpected reviewed transfer handoff request")
+            if os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1":
+                from f32_supervisor_mail import GROUP
+
+                transport.checkpoint="f71-group-mail-capture"
+                result=transport.command(DESK,"python3","-I","/opt/distrikt/f32_supervisor_mail.py",
+                    "--take-group",account,check=False,timeout=6)
+                if result.returncode:
+                    raise RuntimeError("The fictional mailbox did not capture the transfer message")
+                value=json.loads(result.stdout)
+                if (type(value) is not dict or value.keys()!={"account","code","recipient","link"}
+                        or value["account"]!=account or value["recipient"]!=GROUP
+                        or value["link"]!=handoff["link"] or type(value["code"]) is not str
+                        or not re.fullmatch(r"[a-f0-9]{64}",value["code"])):
+                    raise ValueError("The captured transfer mail did not match the reviewed fictional address")
+                print("Installed F71 group mail reached the exact fictional capture inbox.",flush=True)
+                return value["code"]
             # Captured directly; no printed output, argument, artifact or page URL carries the code.
             result=transport.command(PORT,"python3","-I","/opt/ltm/f71_supervisor_transfer_sink.py",
                                       "--take",account,check=False,timeout=6)
@@ -1887,6 +1929,7 @@ def _safe_journey_checkpoint(checkpoint):
         "first_card_account_confirmed","old_card_admissions_fenced","portal_readiness_recorded",
         "old_group_scope_retired","old_scope_quarantined",
         "target_review_only","target_review_recorded","target_recovery_prepared","reviewed_transfer_handoff_issued",
+        "group_transfer_recipient_reviewed","mail_accepted",
         "reviewed_staged_key_transferred","pending_remap_confirmed","side_stages_agree_not_active",
         "disabled_target_delivered","reviewed_target_credential_published"))
     checkpoint = checkpoint if type(checkpoint) is str else ""
@@ -2028,7 +2071,12 @@ def main():
             raise RuntimeError("The installed transfer result has no exact candidate revision")
         schema=("ltm-f71-installed-reviewed-transfer-closed-paper-v1" if closed_history
                 else "ltm-f71-installed-reviewed-transfer-v1")
+        captured=os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1"
+        if captured:
+            schema="ltm-f71-installed-reviewed-transfer-stock-mail-v1"
         evidence={"schema":schema,"fictional":True,"revision":revision,"verified":result["f71_reviewed_transfer"]}
+        if captured:
+            evidence["verified"]["reviewed_stock_mail_captured"]=True
         path=folder/"f71-reviewed-transfer-result.json"
         with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),"w") as output:
             json.dump(evidence,output,sort_keys=True,separators=(",",":"))

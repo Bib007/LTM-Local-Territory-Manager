@@ -43,7 +43,7 @@ else
 fi
 # Only an explicitly labeled, private hosted normal journey can opt in.
 # The release archives above this test boundary are not edited.
-unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE LTM_CI_F71_CLOSED_HISTORY
+unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE LTM_CI_F71_CLOSED_HISTORY LTM_CI_F71_MAIL_CAPTURE
 if [[ $fresh_profile == --normal-journey &&
       $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f32-reset '* ]]; then
   export LTM_F32_NO_NETWORK_MAIL=1
@@ -56,7 +56,9 @@ if [[ $fresh_profile == --normal-journey &&
         ( ${LTM_CI_JOURNEY:-} == shared-receipt &&
           $subject == '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ) ) ]]; then
   export LTM_CI_F71_REVIEWED_TRANSFER=1
-  if [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer review-probe '* ]]; then
+  if [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer stock-mail '* ]]; then
+    export LTM_CI_F71_MAIL_CAPTURE=1
+  elif [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer review-probe '* ]]; then
     export LTM_CI_F71_REVIEW_PROBE=1
   elif [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer closed-history '* ]]; then
     export LTM_CI_F71_CLOSED_HISTORY=1
@@ -144,7 +146,7 @@ if [[ -n $normal ]]; then
   (umask 022; tar -xzf "$normal_stage/LTM-Portal-$normal_portal_version-HAOS.tar.gz" -C "$temp/normal-portal")
   (umask 022; tar -xzf "$normal_stage/LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" -C "$temp/normal-desktop")
   stage="$temp/normal-portal/$slug"
-  if [[ ${LTM_CI_F71_REVIEWED_TRANSFER:-} == 1 ]]; then
+  if [[ ${LTM_CI_F71_REVIEWED_TRANSFER:-} == 1 && ${LTM_CI_F71_MAIL_CAPTURE:-} != 1 ]]; then
     [[ $fresh_profile == --normal-journey && -z $active_upgrade ]] || exit 64
     install -m 0644 tests/integration/f71_supervisor_transfer_sink.py "$stage/f71_supervisor_transfer_sink.py"
     cat >> "$stage/Dockerfile" <<'F71_OVERLAY'
@@ -153,7 +155,7 @@ ENV LTM_CI_F71_TRANSFER_OVERLAY=1
 ENTRYPOINT ["python", "-I", "/opt/ltm/f71_supervisor_transfer_sink.py"]
 F71_OVERLAY
   fi
-  if [[ ${LTM_F32_NO_NETWORK_MAIL:-} == 1 ]]; then
+  if [[ ${LTM_F32_NO_NETWORK_MAIL:-} == 1 || ${LTM_CI_F71_MAIL_CAPTURE:-} == 1 ]]; then
     # Keep this opt-in on the disposable normal journey; do not touch either
     # release archive or install an overlay on any other image or environment.
     [[ $fresh_profile == --normal-journey && -z $active_upgrade ]] || exit 64
@@ -166,6 +168,9 @@ F71_OVERLAY
 COPY f32_supervisor_mail.py /opt/distrikt/f32_supervisor_mail.py
 ENV LTM_CI_F32_MAIL_OVERLAY=1
 F32_OVERLAY
+    if [[ ${LTM_CI_F71_MAIL_CAPTURE:-} == 1 ]]; then
+      printf '\nENV LTM_CI_F71_MAIL_CAPTURE=1\n' >> "$overlay/Dockerfile"
+    fi
   fi
   if [[ $fresh_profile == --catalog-journey ]]; then
     # Mutate only this disposable extraction, never the checked release archive.
@@ -999,7 +1004,7 @@ if ! wait_for 25 desktop_ping; then
   exit 1
 fi
 require_app_state "$wanted"
-if [[ ${LTM_F32_NO_NETWORK_MAIL:-} == 1 ]]; then
+if [[ ${LTM_F32_NO_NETWORK_MAIL:-} == 1 || ${LTM_CI_F71_MAIL_CAPTURE:-} == 1 ]]; then
   # A successful app ping alone must never be mistaken for an active sink.
   docker exec "$name" docker logs "$nested_app" 2>&1 | grep -Fx 'LTM-F32-MAIL-NO-NETWORK READY' >/dev/null
 fi

@@ -4,12 +4,17 @@ from pathlib import Path
 import json
 import os
 import runpy
+import re
+import stat
+from urllib.parse import urlsplit, parse_qs
 import ssl
 import sys
 
 KEY = "f32-fictional-no-network-provider-key"
 ORIGINAL = "f32-original@example.test"
 REPLACEMENT = "f32-replacement@example.test"
+GROUP = "f71-group@example.test"
+_CAPTURE = Path("/data/ci-f71-mail-capture.json")
 RECIPIENTS = frozenset((ORIGINAL, REPLACEMENT))
 LEGACY_OPTIONS = {"beta_invitation_mail": True,
                   "beta_invitation_mailboxes": ORIGINAL,
@@ -21,6 +26,39 @@ def need(condition):
     if not condition:
         # Do not put address, payload, credential or invitation details in logs.
         raise ValueError("F32 fictional mail transport rejected a request")
+
+
+def _group_capture(data):
+    """Retain only the one fictional envelope needed by the browser rehearsal."""
+    text = data.get("textContent")
+    need(type(text) is str and data.get("to")==[{"email":GROUP}]
+         and "Engangskode til gruppeflytning" in text)
+    code = re.search(r"(?m)^1\. Kopiér din engangskode: ([a-f0-9]{64})$",text)
+    link = re.search(r"(?m)^2\. Åbn LTM Portal: (https://[^\s]+)$",text)
+    need(code is not None and link is not None and code[1] not in link[1])
+    fields=parse_qs(urlsplit(link[1]).fragment,strict_parsing=True)
+    account=fields.get("account",[])
+    need(len(account)==1 and re.fullmatch(r"[a-f0-9-]{36}",account[0]) is not None)
+    from portal.haos_invite_mail import invitation_link
+    invitation_link(link[1],account[0])
+    record={"account":account[0],"code":code[1],"recipient":GROUP,"link":link[1]}
+    with os.fdopen(os.open(_CAPTURE,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),"w") as out:
+        json.dump(record,out,separators=(",",":"));out.flush();os.fsync(out.fileno())
+
+
+def _take_group_capture(account):
+    need(not sys.stdout.isatty() and re.fullmatch(r"[a-f0-9-]{36}",account) is not None)
+    with os.fdopen(os.open(_CAPTURE,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+        info=os.fstat(source.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and not info.st_mode&0o077
+             and info.st_uid in (0,10002) and info.st_size<=700)
+        raw=source.read(701)
+    value=json.loads(raw)
+    need(type(value) is dict and value.keys()=={"account","code","recipient","link"}
+         and value["account"]==account and value["recipient"]==GROUP
+         and re.fullmatch(r"[a-f0-9]{64}",value["code"]) is not None)
+    _CAPTURE.unlink()
+    sys.stdout.buffer.write(raw)
 
 
 class Connection:
@@ -42,8 +80,11 @@ class Connection:
         recipients = data.get("to") if type(data) is dict else None
         need(type(recipients) is list and len(recipients) == 1 and type(recipients[0]) is dict
              and recipients[0].keys() == {"email"} and type(recipients[0]["email"]) is str
-             and recipients[0]["email"] in RECIPIENTS
+             and recipients[0]["email"] in (frozenset((GROUP,)) if os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1"
+                                              else RECIPIENTS)
              and not (data.keys() & {"cc", "bcc", "replyTo"}))
+        if os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1":
+            _group_capture(data)
         self.state = "accepted"
 
     def getresponse(self):
@@ -70,10 +111,13 @@ def install_test_connector():
 
 def main():
     root = Path("/opt/distrikt")
-    need(len(sys.argv) == 1 and Path(__file__).resolve() == root / "f32_supervisor_mail.py"
+    need(Path(__file__).resolve() == root / "f32_supervisor_mail.py"
          and os.getuid() == 0 and os.environ.get("LTM_CI_F32_MAIL_OVERLAY") == "1"
-         and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
-         and os.environ.get("LTM_CHANNEL") == "beta" and Path("/data").is_dir())
+         and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and Path("/data").is_dir())
+    if len(sys.argv)==3 and sys.argv[1]=="--take-group" and os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1":
+        _take_group_capture(sys.argv[2])
+        return
+    need(len(sys.argv) == 1 and os.environ.get("LTM_CHANNEL") == "beta")
     sys.path.insert(0, str(root))
     install_test_connector()
     print("LTM-F32-MAIL-NO-NETWORK READY", flush=True)
