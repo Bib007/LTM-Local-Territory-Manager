@@ -9,6 +9,7 @@ from f32_supervisor_mail import KEY, ORIGINAL, REPLACEMENT
 from haos_normal_browser_journey import _GET
 from haos_supervisor_desktop_browser import FETCH, ORIGIN
 from portal.haos_deployment import BETA_ORIGIN
+from portal.invitations import TTL as INVITATION_TTL
 
 
 def open_portal_admin(page, phase):
@@ -452,21 +453,21 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         # Do not fake the Portal clock or reuse the earlier consumed code.
         fresh.close()
         new_context.clear_cookies()
+        steps = phase("desktop-issue-unused-expiry-sample")
+        expiry_sample=invite(REPLACEMENT,reset=True,current_link=replacement["link"])
+        if expiry_sample["code"] in (original["code"],replacement["code"]):
+            raise ValueError("The expiry sample is not a fresh invitation")
+        # Use the product's invitation lifetime, not the separate short-lived
+        # transport or WebAuthn proofs. The provider accepts only after issue.
+        steps=phase("portal-unused-code-wait-real-cutoff")
+        sleep(max(0, expiry_sample["accepted_at"] + INVITATION_TTL + 2 - monotonic()))
         expiring, expiry_keys = portal_page(new_context)
         try:
-            steps = phase("portal-open-existing-account-route-for-expiry")
-            open_entry(expiring,replacement)
-            steps = phase("desktop-issue-unused-expiry-sample")
-            expiry_sample=invite(REPLACEMENT,reset=True,current_link=replacement["link"])
-            if expiry_sample["code"] in (original["code"],replacement["code"]):
-                raise ValueError("The expiry sample is not a fresh invitation")
-            if expiry_sample["link"] != replacement["link"]:
-                open_entry(expiring, expiry_sample)
-            # Enrollment issues a code for at most 60 seconds, before the
-            # provider acknowledges it. Wait past that maximum in real time.
-            steps=phase("portal-unused-code-expires")
-            sleep(max(0, expiry_sample["accepted_at"] + 62 - monotonic()))
+            steps = phase("portal-open-fresh-entry-after-expiry")
+            open_entry(expiring, expiry_sample)
+            steps = phase("portal-expired-first-submit")
             enter_code(expiring,expiry_sample["code"])
+            steps = phase("portal-expired-first-denial")
             deny(expiring)
             if expiry_keys():
                 raise ValueError("An expired invitation created a key")
