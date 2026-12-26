@@ -80,7 +80,10 @@ base = f"http://127.0.0.1:{port}"
 client = build_opener(ProxyHandler({}),HTTPCookieProcessor(CookieJar()))
 csrf = None
 
-def call(path, body=None, raw=False):
+class PublisherProbeBusy(Exception):
+    pass
+
+def call(path, body=None, raw=False, *, identify_publisher_probe_busy=False):
     headers = {"origin":base}
     if csrf:
         headers["X-Distrikt-Token"] = csrf
@@ -94,6 +97,15 @@ def call(path, body=None, raw=False):
             assert len(payload) <= 2_000_000
             return payload if raw else json.loads(payload)
     except HTTPError as error:
+        if (identify_publisher_probe_busy and path == "/api/portal/publisher-confirm"
+                and type(body) is dict and set(body) == {"confirmation"} and error.code == 400):
+            try:
+                refusal = json.loads(error.read(513))
+            except (OSError, ValueError, UnicodeError):
+                refusal = None
+            if refusal == {"error":"En forbindelsestest kører allerede."}:
+                # This response is produced before the permit is consumed.
+                raise PublisherProbeBusy from None
         raise SystemExit(f"LTM-DESKTOP-CI {path} http-{error.code}") from None
     except (URLError, TimeoutError, ValueError, AssertionError):
         raise SystemExit(f"LTM-DESKTOP-CI {path} request-failed") from None

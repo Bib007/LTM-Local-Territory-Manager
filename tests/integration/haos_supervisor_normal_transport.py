@@ -620,7 +620,19 @@ def invite(publisher):
     review=call("/api/portal/publisher-preview",{"publisher_id":publisher})
     expect(review.get("publisher_id")==publisher and review.get("access_action") is True,"invitation-preview")
     stage("preview-verified")
-    answer=call("/api/portal/publisher-confirm",{"confirmation":review["confirmation"]})
+    from time import monotonic, sleep
+    deadline=monotonic()+3
+    request={"confirmation":review["confirmation"]}
+    for attempt in range(7):
+        try:
+            answer=call("/api/portal/publisher-confirm",request,identify_publisher_probe_busy=True)
+            break
+        except PublisherProbeBusy:
+            # Retry only a documented refusal before commit, with the same
+            # permit; expiry, lost receipts, and other errors remain terminal.
+            if attempt == 6 or monotonic()+0.5 >= deadline:
+                raise SystemExit("LTM-DESKTOP-CI /api/portal/publisher-confirm http-400") from None
+            sleep(0.5)
     if answer != {"status":"received"}:
         state=answer.get("status")
         if state not in ("saved_locally","not_sent","receipt_unknown"):
