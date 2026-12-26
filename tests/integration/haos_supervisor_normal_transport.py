@@ -1418,6 +1418,8 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             old=select(publisher)
             if old.get("group_transfer_target_review")!="TEST-SYD" or old.get("access_stage")!="disabled":
                 raise ValueError("Retirement unexpectedly changed group or access")
+            if stock_mail and old.get("group_transfer_mail")!={"reviewed_address":True,"recipients":[]}:
+                raise ValueError("The selected target did not offer normal reviewed mail")
             for selector,status in (
                 ("review","target_review_only"),("save","target_review_recorded"),
                 ("prepare","target_recovery_prepared")):
@@ -1429,12 +1431,13 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             if stock_mail:
                 from f32_supervisor_mail import GROUP
 
-                selected=select(publisher)
-                if selected.get("group_transfer_mail")!={"reviewed_address":True,"recipients":[]}:
-                    raise ValueError("The selected target did not offer normal reviewed mail")
                 phase("group-mail-enter-fictional-recipient")
-                address=page.locator("[data-group-mail-address]")
-                address.fill(GROUP)
+                # Reselecting the publisher resets the prepared UI controls.
+                # Check that they still belong to the same selection instead.
+                mail=page.locator("[data-group-transfer-mail]")
+                expect(mail).to_be_visible(timeout=16000)
+                expect(mail).to_have_attribute("data-publisher",publisher)
+                mail.locator("[data-group-mail-address]").fill(GROUP)
                 step("[data-group-mail-review]","group_transfer_recipient_reviewed")
                 expect(page.locator("[data-group-intent-status]")).to_contain_text(GROUP)
                 step("[data-group-mail-send]","mail_accepted")
