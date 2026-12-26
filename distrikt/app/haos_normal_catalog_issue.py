@@ -1701,6 +1701,8 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
         def read_pending():
             return read_isolated_desktop_pending_v3_snapshot(db,proof=proof)[0]
         committed = read_pending()
+        require(live_authorize()==binding)
+        _frame(connection,b"Y",1,deadline,b"1")
         successor = negotiate_congregation_card_marker("desktop",connection,local_journal=read_pending,
                                                         authorize=live_authorize,deadline=deadline)
         require(successor._pair["portal"]==marker._pair["portal"])

@@ -1348,9 +1348,6 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             if reports:
                 print(reports[-1].decode("ascii"),flush=True)
             raise
-        operator("invite",chosen["publisher"])
-        handoff=invitation()
-
         def issue(card_number):
             transport.checkpoint = "normal-operator-issue-card"
             if card_number != number:
@@ -1405,6 +1402,11 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             review_ib, revoke_access, close_ib = check_f71_in_installed_desktop(transport,context,administrator=administrator,
                 staff=chosen["staff"],publisher=chosen["publisher"])
             lifetime.callback(close_ib)
+        # The no-mail enrollment is valid for 60 seconds from approval.
+        # Finish the unrelated Desktop cutoff journey before issuing it.
+        transport.checkpoint = "normal-card-fresh-invitation"
+        operator("invite",chosen["publisher"])
+        handoff=invitation()
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
             card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
             read_desktop_receipt=last_receipt,review_ib=review_ib,

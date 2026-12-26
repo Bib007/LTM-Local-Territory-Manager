@@ -266,6 +266,10 @@ def receive_isolated_catalog_issue(link, *, scope_for, registry, binding, creden
     # The Desktop must not take paper just because the comparison returned;
     # wait for the outer pair/account proof after releasing the slot lock.
     _frame(link,b"A",1,deadline,b"1")
+    # Staging the witnessed Desktop commit can take longer than a marker
+    # exchange. Keep the existing outer deadline and start the shorter
+    # reciprocal-marker window only after Desktop can participate.
+    require(_frame(link,b"Y",1,deadline)==b"1" and scope()==first and authorize()==binding)
     successor,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
     require(successor._pair["portal"]==initial._pair["portal"] and scope()==first)
     offer = _frame(link,b"T",MAX_SYNC,deadline)

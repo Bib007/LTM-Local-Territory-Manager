@@ -446,7 +446,18 @@ class CardAccountIntakeTests(unittest.TestCase):
                 receiving.result(timeout=5)
                 return result
 
+            def stage_after_marker_window(*args,**kwargs):
+                from time import sleep
+
+                negotiate = kwargs["negotiate"]
+                def delayed_negotiate(*inputs):
+                    result = negotiate(*inputs)
+                    sleep(2.15)
+                    return result
+                return stage_reviewed_v3_card_issue(*args,**dict(kwargs,negotiate=delayed_negotiate))
+
             with (patch.dict("os.environ",{"LTM_CATALOG_V3_SUPERVISOR_REHEARSAL":"1"}),
+                  patch("haos_normal_catalog_issue.stage_reviewed_v3_card_issue",side_effect=stage_after_marker_window),
                   patch("haos_normal_catalog_issue.issue_provisioned_v3_catalog",side_effect=controlled_transport)):
                 from desktop_outbox import guard_path as desktop_guard_path, read_guard as saved_guard
                 before_preview = saved_guard(desktop_guard_path(store.root))

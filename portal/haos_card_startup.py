@@ -280,7 +280,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
                              for frame in extract_tb(error.__traceback__)
                              if Path(frame.filename).name.startswith(("haos_","desktop_","ltm2_","beta_data_version"))]
                     phase = "v3-probe" if request==V3_CATALOG_PROBE else "v3-issue"
-                    print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-4:])}",flush=True)
+                    print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-6:])}",flush=True)
                 raise
             return
         if request == V3_CATALOG_PROGRESS:
