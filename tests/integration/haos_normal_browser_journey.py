@@ -7,7 +7,7 @@ an origin, or accept a fixture login as equivalent evidence.
 from contextlib import contextmanager
 import re
 from re import fullmatch
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 
 from portal.haos_deployment import BETA_ORIGIN
@@ -57,6 +57,9 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True,
     }})["authenticatorId"]
 
+    verify_exchanges = []
+    observing_invitation = False
+
     def private_only(route):
         req = route.request
         address = urlsplit(req.url)
@@ -66,8 +69,17 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                         (req.method == "POST" and path == "/v1/content"))):
             route.abort()
             return
-        status, headers, body = private_response(req.method, path, req.all_headers(),
-                                                req.post_data_buffer or b"")
+        route_kind = {"/haos-sign-in":"login", "/v1/content":"content"}.get(path)
+        watched = observing_invitation and route_kind is not None and len(verify_exchanges) < 8
+        try:
+            status, headers, body = private_response(req.method, path, req.all_headers(),
+                                                     req.post_data_buffer or b"")
+        except Exception:
+            if watched:
+                verify_exchanges.append((route_kind,"relay-error"))
+            raise
+        if watched:
+            verify_exchanges.append((route_kind, status if type(status) is int and 100 <= status <= 599 else "other"))
         route.fulfill(status=status, headers=headers, body=body)
 
     def visit():
@@ -93,9 +105,28 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         visit()
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
-        phase = "card-verify-invitation"
+        phase = "card-invitation-submit-once"
+        observing_invitation = True
         page.get_by_role("button", name="Verify invitation", exact=True).click()
-        page.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
+        phase = "card-invitation-verify-and-prepare"
+        ready = page.get_by_text("Invitation verified. Now create a passkey.", exact=True)
+        failures = {
+            "denied":"Access could not be verified. The code may be incorrect or expired. Ask for a new invitation.",
+            "uncertain":"The connection could not be confirmed. Check the local connection and start again.",
+            "invalid":"Check that you entered the full code.",
+            "unavailable":"This device cannot use passkeys in this view.",
+            "expired":"The passkey request expired. Start again.",
+        }
+        terminal = ready
+        for message in failures.values():
+            terminal = terminal.or_(page.get_by_text(message, exact=True))
+        terminal.wait_for(state="visible")
+        if not ready.is_visible():
+            print("Normal card invitation UI: " + next(
+                (label for label,message in failures.items()
+                 if page.get_by_text(message,exact=True).is_visible()), "unknown") + ".", flush=True)
+            raise ValueError("Portal did not prepare the fictional invitation")
+        observing_invitation = False
         phase = "card-enroll-passkey"
         confirm()
         credential = keys()
@@ -277,6 +308,12 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 "other_account_denied":True,"repeat_claim_unavailable":True}
     except Exception as error:
         # Never log Playwright's URLs, rendered data, or invocation arguments.
+        if observing_invitation:
+            expiry = invitation["expires_at"]
+            age = "unknown" if type(expiry) is not int else ("elapsed" if expiry <= time() else "pending")
+            print("Normal card invitation exchanges: " + (
+                ", ".join(f"{route}={result}" for route,result in verify_exchanges) or "none")
+                + "; handoff-expiry-" + age + ".", flush=True)
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         raise RuntimeError(f"Normal installed card journey did not complete: {type(error).__name__}") from None
     finally:

@@ -256,17 +256,32 @@ class _CardCheck(socketserver.BaseRequestHandler):
         if request in (V3_CATALOG_ISSUE,V3_CATALOG_PROBE):
             from .haos_account_runtime import HAOSAccountRuntime
 
-            require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
-                    and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
-                    and getattr(server,"_fictional_catalog_v3_issue_rehearsal",None)==_OPT
-                    and type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
-            path = private_key_path(server.registry.path.parent.parent / "card-startup-receipt.key")
-            with open(path,"rb") as file:
-                key = file.read(33)
-            require(len(key)==32)
-            receive_isolated_catalog_issue(link,scope_for=lambda account,deadline:
-                server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
-                authorize=authorize,deadline=deadline,witness_key=key,opt_in=_OPT,probe=request==V3_CATALOG_PROBE,**inputs)
+            try:
+                require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                        and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                        and getattr(server,"_fictional_catalog_v3_issue_rehearsal",None)==_OPT
+                        and type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+                path = private_key_path(server.registry.path.parent.parent / "card-startup-receipt.key")
+                with open(path,"rb") as file:
+                    key = file.read(33)
+                require(len(key)==32)
+                receive_isolated_catalog_issue(link,scope_for=lambda account,deadline:
+                    server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                    authorize=authorize,deadline=deadline,witness_key=key,opt_in=_OPT,probe=request==V3_CATALOG_PROBE,**inputs)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                # Checked disposable diagnostics only; no customer, key,
+                # request/response, receipt, or exception text.
+                if (os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1" and
+                        os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"):
+                    from pathlib import Path
+                    from traceback import extract_tb
+
+                    sites = [f"{Path(frame.filename).name}:{frame.lineno}"
+                             for frame in extract_tb(error.__traceback__)
+                             if Path(frame.filename).name.startswith(("haos_","desktop_","ltm2_","beta_data_version"))]
+                    phase = "v3-probe" if request==V3_CATALOG_PROBE else "v3-issue"
+                    print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-4:])}",flush=True)
+                raise
             return
         if request == V3_CATALOG_PROGRESS:
             from .haos_account_runtime import HAOSAccountRuntime

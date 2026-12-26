@@ -53,7 +53,8 @@ jobs:
           LTM_CI_JOURNEY: ${{ matrix.journey }}
         run: |
           if [[ "$LTM_CI_JOURNEY" == shared-receipt ]] &&
-             [[ $(git log -1 --format=%s) != '[supervisor-ci] active-beta4-upgrade '* ]]; then
+             [[ $(git log -1 --format=%s) != '[supervisor-ci] active-beta4-upgrade '* &&
+                $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* ]]; then
             exit 0
           fi
           if git log -1 --format=%B "${{ github.event.pull_request.head.sha }}" 2>/dev/null | grep -q '^\[supervisor-ci\]'; then
@@ -103,6 +104,14 @@ jobs:
               '[supervisor-ci] existing-portal '*) args+=(--existing-portal) ;;
               '[supervisor-ci] normal-journey '*) args+=(--normal-journey) ;;
               '[supervisor-ci] shared-group-journey '*) args+=(--shared-group-journey) ;;
+              '[supervisor-ci] catalog-journey v3-three-card-and-f71 '*)
+                if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
+                  args+=(--normal-journey)
+                else
+                  export LTM_CI_CATALOG_V3=1
+                  args+=(--catalog-journey)
+                fi
+                ;;
               '[supervisor-ci] catalog-journey v3-three-card '*) export LTM_CI_CATALOG_V3=1; args+=(--catalog-journey) ;;
               '[supervisor-ci] catalog-journey '*) args+=(--catalog-journey) ;;
               '[supervisor-ci] active-beta4-upgrade '*)

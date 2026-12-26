@@ -834,10 +834,12 @@ else:
         call("/api/portal/card-plan",{"card_id":card,"planned":True})
         selection["catalog_expansion"]=True
     if action=="issue-catalog":stage("catalog-preview")
+    if action=="issue-expansion":stage("v3-preview")
     confirmation=call("/api/portal/card-preview",selection)
     if action in ("issue-shared","issue-catalog","issue-expansion"):
         expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
     if action=="issue-catalog":stage("catalog-paper-confirm-and-issue")
+    if action=="issue-expansion":stage("v3-paper-confirm-and-issue")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
     if result != {"status":"received"}:
         state=result.get("status")
@@ -1137,16 +1139,16 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                     rb"|(?:catalog-floor-offered|normal-test-catalog-card|catalog-paper-fences|"
                     rb"catalog-offline-paper-denied|catalog-offline-no-paper-loan|shared-operator-reviewed-group)"
                     rb" unexpected-result)|LTM-NORMAL-MUTATION (?:create-card|save-card-boundary) http-[1-5][0-9]{2})$",joined)
-                phases=re.findall(rb"(?m)^LTM-NORMAL-STAGE catalog-(?:wait-confirmed-capability|preview|paper-confirm-and-issue)$",joined)
+                phases=re.findall(rb"(?m)^LTM-NORMAL-STAGE (?:catalog-(?:wait-confirmed-capability|preview|paper-confirm-and-issue)|v3-(?:preview|paper-confirm-and-issue))$",joined)
                 if phases:
                     print(phases[-1].decode("ascii"),flush=True)
                 if failures:
                     print(failures[-1].decode("ascii"),flush=True)
-                if action=="issue-catalog":
+                if action in ("issue-catalog","issue-expansion"):
                     # One bounded read of disposable logs per role. Emit
                     # only fixed source coordinates; never replay the issue.
                     labels=re.compile(rb"(?m)^LTM-NORMAL-CARD-CHECKPOINT "
-                        rb"(?:desktop catalog-followup|portal catalog-publication)"
+                        rb"(?:desktop (?:catalog-followup|catalog-expansion)|portal (?:catalog-publication|v3-probe|v3-issue))"
                         rb"(?: (?:haos_|desktop_|ltm2_|beta_data_version)[a-z0-9_]*\.py:"
                         rb"[1-9][0-9]{0,4}){1,4}\r?$")
                     for role in (DESK,PORT):
