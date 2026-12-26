@@ -250,14 +250,22 @@ def receive_isolated_catalog_issue(link, *, scope_for, registry, binding, creden
     require(_pack(approval)==approval_raw and scope()==first)
     prior = verify_portal_catalog_expansion_predecessor(prepared,old,pending,authorization_event=approval,
         connection=link,marker=initial,read_live_scope=scope,deadline=deadline,opt_in=opt_in,**inputs)
+    # The outer callback checks both paired registries and itself opens
+    # the Portal card slot. Bound it around this read-only comparison;
+    # under the slot lock, revalidate on the existing authenticated DB.
+    require(authorize()==binding and scope()==first)
     with _open_portal_card_snapshot(registry,binding) as (db,current):
         def live_pair():
             _authorize_portal(db,link,**inputs)
-            require(authorize()==binding and scope()==first)
+            require(scope()==first)
             return binding
         negotiate_isolated_catalog_v3_predecessor("portal",link,binding=binding,verified_floor=prior,
             prepared_index_sha256=prior.prepared_index_sha256,local_journal=current,authorize=live_pair,
             deadline=deadline,opt_in=opt_in)
+    require(authorize()==binding and scope()==first)
+    # The Desktop must not take paper just because the comparison returned;
+    # wait for the outer pair/account proof after releasing the slot lock.
+    _frame(link,b"A",1,deadline,b"1")
     successor,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
     require(successor._pair["portal"]==initial._pair["portal"] and scope()==first)
     offer = _frame(link,b"T",MAX_SYNC,deadline)

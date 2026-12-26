@@ -1686,9 +1686,11 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
         for code,raw,size in ((b"D",prepared,3072),(b"T",old[0],MAX_SYNC),(b"T",old[1],MAX_SYNC),
             (b"G",encode_shared_reservation(pending_scope),4096),(b"A",canonical(approval),MAX_SYNC)):
             _frame(connection,code,size,deadline,raw)
-        return negotiate_isolated_catalog_v3_predecessor("desktop",connection,binding=binding,verified_floor=floor,
+        exact = negotiate_isolated_catalog_v3_predecessor("desktop",connection,binding=binding,verified_floor=floor,
             prepared_index_sha256=index_hash,local_journal=owner.verify,authorize=live_authorize,
             deadline=deadline,opt_in=opt_in)
+        require(_frame(connection,b"A",1,deadline)==b"1" and live_authorize()==binding)
+        return exact
 
     proof,_ = stage_reviewed_v3_card_issue(store,profile,accounts,journal,token,negotiate=negotiate,
         expected=expected,local_publisher_id=local_publisher_id,gate=gate,portal_pointer=portal_pointer,

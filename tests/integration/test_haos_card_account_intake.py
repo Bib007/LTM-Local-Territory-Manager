@@ -383,6 +383,11 @@ class CardAccountIntakeTests(unittest.TestCase):
                     self.assertEqual(account,scope.account_id)
                     return live
                 def portal_wire_authorize():
+                    from portal.haos_card_startup import _current_portal_binding
+
+                    # Installed _CardCheck.authorize rereads the real card
+                    # registry under its slot lock, not just the TLS pin.
+                    self.assertEqual(_current_portal_binding(registry),(binding,credential_id))
                     self.assertEqual(tls.local_pin(server,binding=binding,credential_id=credential_id),
                                      binding.portal_pin)
                     return binding

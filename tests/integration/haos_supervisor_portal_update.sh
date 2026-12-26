@@ -34,7 +34,9 @@ elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-p
   subject=$(git log -1 --format=%s)
   [[ $subject == "[supervisor-ci] ${fresh_profile#--} "* ||
      ( $fresh_profile == --shared-group-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
-       $subject == '[supervisor-ci] active-beta4-upgrade '* ) ]] || exit 64
+       $subject == '[supervisor-ci] active-beta4-upgrade '* ) ||
+     ( $fresh_profile == --normal-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
+       $subject == '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* ) ]] || exit 64
 else
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 fi
