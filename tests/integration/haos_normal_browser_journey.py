@@ -379,6 +379,9 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             expect(page.locator("[data-mine-status]")).to_have_text(
                 "Your territories could not be loaded securely.",timeout=16000)
             phase="f71-reviewed-old-key-denied-before-registration"
+            # The invitation URL differs from the current URL by a fragment.
+            # Force new document/context state while keeping this exact passkey.
+            page.goto("about:blank")
             context.clear_cookies()
             visit()
             deny_in(page)
@@ -395,6 +398,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                     "isUserVerified":True,"automaticPresenceSimulation":True}})["authenticatorId"]
 
                 def replacement_visit():
+                    replacement.goto("about:blank")
                     replacement.goto(start)
                     replacement.locator("#language").select_option("en")
                     expect(replacement.locator("#portal-transfer-recovery")).to_be_visible(timeout=16000)
@@ -433,6 +437,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 restart_apps()
                 reviewed_transfer("restart-read")
                 phase="f71-reviewed-old-key-denied-after-restart"
+                page.goto("about:blank")
                 context.clear_cookies()
                 visit()
                 deny_in(page)
