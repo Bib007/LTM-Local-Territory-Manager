@@ -328,7 +328,31 @@ def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
             enable=request["enabled"],gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
     return {"status":"enabled" if changed.enabled else "disabled"}
 
-def guarded_group_intent(journal, store, accounts, token, request, *, lock):
+def _handle_reviewed_transfer_mail(store, token, request, actual, wake, *,
+                                   journal, portal, revalidate, permits, mailer, request_handoff):
+    """Review or send exactly one code, never expose the handoff to the browser."""
+    from portal.haos_version_gate import VersionPointer
+
+    desktop=journal.pointer()
+    if revalidate(desktop,portal,time.monotonic()+3) is not True:
+        raise PermissionError()
+    recipient=request["recipient"]
+    if request.get("review_transfer_mail") is True:
+        return permits.prepare(token,actual,wake,mailer,recipient)
+    recipient=permits.consume(token,actual,wake,mailer,recipient,request["confirmation"])
+    receipt=request_handoff(store,wake,stage="issue_mail_handoff",revalidate=revalidate)
+    if (type(receipt) is not dict or receipt.keys()!={"status","portal","private_handoff"}
+            or receipt["status"]!="reviewed_transfer_mail_handoff_issued"):
+        return {"status":"group_transfer_mail_unconfirmed"}
+    after=VersionPointer("portal",**receipt["portal"])
+    if after.revision!=portal.revision+1 or revalidate(desktop,after,time.monotonic()+3) is not True:
+        return {"status":"group_transfer_mail_unconfirmed"}
+    result=mailer.send(receipt["private_handoff"],wake.account,recipient,
+                       context=_invite_mail_context(store,actual),group_transfer=True)
+    return {"status":result}
+
+
+def guarded_group_intent(journal, store, accounts, token, request, *, lock, mail_state=None):
     from portal.haos_peer_transport import (GroupIntentQuery,ReviewedGroupWake,
         read_verified_portal_pointer,wake_reviewed_group_intent,request_reviewed_group_ib_fence,_request_reviewed_retired_stage)
     from portal.haos_version_gate import HAOSVersionGate, VersionPointer
@@ -336,10 +360,14 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
     intent_shape=({"publisher_id","target_group"},{"publisher_id","target_group","review"})
     target_shape=({"publisher_id","target_review"},{"publisher_id","target_review","review"})
     post_fields={"stage_adopt_retirement":"adopt_retirement","stage_prepare_target":"prepare_target",
-                 "stage_issue_handoff":"issue_handoff","stage_key_offer":"key_offer","stage_key_ack":"key_ack"}
+                 "stage_issue_handoff":"issue_handoff","stage_key_offer":"key_offer","stage_key_ack":"key_ack",
+                 "send_transfer_mail":"issue_mail_handoff","review_transfer_mail":"issue_mail_handoff"}
     phases=frozenset(("stage_wake","stage_ib_fence","stage_prepare_first_card_account","stage_card_fence","stage_joined_drain","stage_retire_old","stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target",*post_fields))
-    phase_shapes=tuple({"publisher_id",phase} for phase in phases)
-    if (type(request) is not dict or set(request) not in (*intent_shape,*target_shape,*phase_shapes)
+    mail_actions={"review_transfer_mail","send_transfer_mail"}
+    phase_shapes=tuple({"publisher_id",phase} for phase in phases-mail_actions)
+    mail_shapes=({"publisher_id","review_transfer_mail","recipient"},
+                 {"publisher_id","send_transfer_mail","recipient","confirmation"})
+    if (type(request) is not dict or set(request) not in (*intent_shape,*target_shape,*phase_shapes,*mail_shapes)
             or ("review" in request and type(request["review"]) is not dict)
             or any(request[key] is not True for key in request.keys() & (phases|{"target_review"}))):
         raise PermissionError()
@@ -349,6 +377,15 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
             raise PermissionError()
     with ExitStack() as probe:
         probe.enter_context(_available_portal_lock(lock))
+        if request.keys() & mail_actions:
+            from portal.haos_invite_mail import BetaInviteMail
+
+            if not callable(mail_state):
+                raise PermissionError()
+            mail_permits,mailer=mail_state()
+            if type(mail_permits) is not ReviewedGroupMailConfirmation or type(mailer) is not BetaInviteMail:
+                raise PermissionError()
+            mailer.authorize(request["recipient"])
         gate = HAOSVersionGate.load(journal.root,role="desktop")
         portal = read_verified_portal_pointer()
         if type(portal) is not VersionPointer or portal.role != "portal":
@@ -391,6 +428,10 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
                     disabled_owner=(accounts,token,saved.local_id) if request.get("stage_disabled_target") is True else None,
                     active_owner=(accounts,token,saved.local_id) if request.keys() & {"stage_active_target_cards","stage_publish_target"} else None,
                     terminal=request.get("stage_publish_target") is True)
+            if post=="issue_mail_handoff":
+                return _handle_reviewed_transfer_mail(store,token,request,actual,wake,
+                    journal=journal,portal=portal,revalidate=revalidate,permits=mail_permits,mailer=mailer,
+                    request_handoff=_request_reviewed_retired_stage)
             if post is not None:
                 receipt=_request_reviewed_retired_stage(store,wake,stage=post,revalidate=revalidate)
                 return {"status":receipt["status"] if receipt is not None else "retired_stage_unconfirmed"}
@@ -486,6 +527,7 @@ def bind_haos_publisher_selection(server, deployment_root):
         return DesktopPublisherApprovals(deployment_root).approve(store, accounts, token, expected=expected)
 
     confirm = SelectionConfirmation()
+    transfer_mail_permits = ReviewedGroupMailConfirmation()
     mail_settings = getattr(server,"haos_beta_invitation_settings",None)
     mail_admin = None
     group_intent = None
@@ -514,7 +556,7 @@ def bind_haos_publisher_selection(server, deployment_root):
                 confirm = current_confirmation()
 
                 def manage_mail(token, request):
-                    nonlocal confirm
+                    nonlocal confirm, transfer_mail_permits
                     if type(request) is not dict:
                         raise PermissionError()
                     action = request.get("action")
@@ -535,6 +577,7 @@ def bind_haos_publisher_selection(server, deployment_root):
                                 raise PermissionError()
                             # Invalidate every existing confirmation before a storage write.
                             confirm = SelectionConfirmation.for_peer(journal,store,accounts)
+                            transfer_mail_permits = ReviewedGroupMailConfirmation()
                             handlers = {"use_existing":mail_settings.adopt_legacy,
                                         "pause":mail_settings.pause,"resume":mail_settings.resume,
                                         "configure":lambda:mail_settings.configure(request["key"])}
@@ -546,8 +589,9 @@ def bind_haos_publisher_selection(server, deployment_root):
 
                 if mail_settings is not None:
                     mail_admin = manage_mail
-                group_intent = lambda token, request: guarded_group_intent(
-                    journal,store,accounts,token,request,lock=server.portal_probe_lock)
+                def group_intent(token, request):
+                    return guarded_group_intent(journal,store,accounts,token,request,lock=server.portal_probe_lock,
+                        mail_state=lambda:(transfer_mail_permits,confirm._mail[0] if confirm._mail else None))
                 access = lambda token, request: guarded_publisher_access(
                     journal,store,accounts,token,request,lock=server.portal_probe_lock)
         else:
@@ -600,6 +644,10 @@ def bind_haos_publisher_selection(server, deployment_root):
                     target=journal.quarantined_target_review_label(store,accounts,token,local_id=selected.publisher_id)
                     if target is not None:
                         result["group_transfer_target_review"]=target
+                        if confirm._mail is not None:
+                            mailer=confirm._mail[0]
+                            result["group_transfer_mail"]={"reviewed_address":mailer.reviewed_address,
+                                                            "recipients":mailer.choices()}
                 except PermissionError:
                     pass
             return result

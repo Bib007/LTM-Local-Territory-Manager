@@ -834,3 +834,56 @@ class ReviewedGroupMailConfirmationTests(unittest.TestCase):
             dict(frame,link=link.replace(self.wake.account,str(uuid4()))),dict(frame,recipient=self.recipient)):
             with self.assertRaises(PermissionError):
                 _reviewed_group_mail_handoff(altered,wake=self.wake,now=100)
+
+    def test_desktop_rechecks_retired_move_and_only_sends_to_reviewed_address(self):
+        from time import time
+        from types import SimpleNamespace
+        from haos_publisher_selection import _handle_reviewed_transfer_mail
+        from portal.haos_invite_mail import BetaInviteMail
+        from test_haos_invite_mail import Connection,KEY
+
+        desktop=VersionPointer("desktop",7,"d"*64)
+        portal=VersionPointer("portal",4,"b"*64)
+        after=VersionPointer("portal",5,"c"*64)
+        journal=SimpleNamespace(pointer=lambda:desktop)
+        provider=Connection()
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        mailer=BetaInviteMail(root/"mail",recipients=(self.recipient,),key=KEY,connect=lambda _:provider)
+        store=SimpleNamespace(all=lambda _kind:[],require=lambda *_:{"congregation":"Fiktiv"})
+        handoff={"link":f"{BETA_ORIGIN}/#account={self.wake.account}&device-key="+"d"*64,
+                 "code":"e"*64,"expires_at":int(time())+60}
+        timeline=[]
+        def revalidate(local,remote,deadline):
+            self.assertEqual(local,desktop)
+            self.assertIn(remote,(portal,after))
+            timeline.append(remote)
+            return True
+
+        def request_handoff(source,wake,*,stage,revalidate):
+            self.assertIs(source,store)
+            self.assertEqual(wake,self.wake)
+            self.assertEqual(stage,"issue_mail_handoff")
+            timeline.append("request")
+            return {"status":"reviewed_transfer_mail_handoff_issued",
+                    "portal":after.request_value(),"private_handoff":handoff}
+
+        args=dict(journal=journal,portal=portal,revalidate=revalidate,permits=self.permits,
+                  mailer=mailer,request_handoff=request_handoff)
+        review=dict(review_transfer_mail=True,recipient=self.recipient)
+        prepared=_handle_reviewed_transfer_mail(store,"session-a",review,self.selection,self.wake,**args)
+        self.assertEqual(timeline,[portal])
+        self.assertEqual(provider.posts,[])
+        send=dict(send_transfer_mail=True,recipient=self.recipient,confirmation=prepared["confirmation"])
+        with self.assertRaises(PermissionError):
+            _handle_reviewed_transfer_mail(store,"session-a",dict(send,recipient="else@example.test"),
+                                           self.selection,self.wake,**args)
+        self.assertEqual(provider.posts,[])
+        self.assertEqual(_handle_reviewed_transfer_mail(store,"session-a",send,self.selection,self.wake,**args),
+                         {"status":"mail_accepted"})
+        self.assertEqual(timeline[-3:],[portal,"request",after])
+        payload,=provider.posts
+        self.assertEqual(payload["to"],[{"email":self.recipient}])
+        self.assertIn("e"*64,payload["textContent"])
+        with self.assertRaises(PermissionError):
+            _handle_reviewed_transfer_mail(store,"session-a",send,self.selection,self.wake,**args)
+        self.assertEqual(len(provider.posts),1)

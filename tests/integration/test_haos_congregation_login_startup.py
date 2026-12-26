@@ -24,7 +24,7 @@ class CongregationLoginStartupTests(unittest.TestCase):
         flags = dict(paired_candidate=True, congregation_transport=True, rehearsal=False,
                      device_login=False, public_beta=True)
         launcher, legacy = _login_launchers(self.home, **flags)
-        self.assertIs(launcher["open_owned_accounts"], handoff.open_congregation_login)
+        self.assertIs(launcher["open_owned_accounts"], handoff.open_paired_group_mail_login)
         self.assertTrue(callable(launcher["open_owned_origin"]))
         self.assertFalse(legacy)
         self.assertEqual(_login_launchers(self.home, **{**flags, "congregation_transport": False}),
@@ -48,7 +48,7 @@ class CongregationLoginStartupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not reopen"):
             _login_launchers(self.home, **{**muted, "device_login": True, "public_beta": False})
         launchers, legacy = _login_launchers(self.home, **{**muted, "congregation_transport": True})
-        self.assertIs(launchers["open_owned_accounts"], handoff.open_congregation_login)
+        self.assertIs(launchers["open_owned_accounts"], handoff.open_paired_group_mail_login)
         self.assertFalse(legacy)
         self.assertTrue((slot / FILE).is_file())
 
@@ -78,6 +78,20 @@ class CongregationLoginStartupTests(unittest.TestCase):
         self.assertNotIn(self.code, box.take(self.account)["link"])
         with self.assertRaises(FileNotFoundError):
             box.take(self.account)
+
+    def test_stock_paired_group_mail_uses_no_fixture_sink(self):
+        box = handoff.InvitationHandoff(self.home / "handoff")
+        with patch.object(handoff,"_app_handoff",return_value=box), \
+                patch("portal.haos_account_runtime.open_existing_haos_beta_login") as account_runtime:
+            with handoff.open_paired_group_mail_login():
+                kwargs=account_runtime.call_args.kwargs
+                self.assertIs(kwargs["_transfer_mail_handoff"],True)
+                self.assertIs(kwargs["_reviewed_transfer_browser"],True)
+                self.assertNotIn("_transfer_handoff_sink",kwargs)
+                self.assertTrue(callable(kwargs["_normal_sink"]))
+            with self.assertRaises(AccessDenied), handoff.open_congregation_login(
+                    _transfer_mail_handoff=True,_reviewed_transfer_sink=lambda *_:None):
+                self.fail("A fixture sink and stock mail must not coexist")
 
     def test_repeated_handoff_does_not_replace_code_and_expiry_removes_pending_copy(self):
         ticks = [100]

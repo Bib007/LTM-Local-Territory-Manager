@@ -463,13 +463,15 @@ def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsa
         if (not paired_candidate or not congregation_transport or rehearsal or device_login
                 or public_beta or isolated_owned_login_image() or (root / "ci-local-peer").exists()):
             raise ValueError("The normal local origin requires a paired Beta without another login")
-        from portal.haos_invitation_handoff import open_congregation_login
+        from portal.haos_invitation_handoff import open_congregation_login,open_paired_group_mail_login
         from portal.container.haos_public_beta_tunnel import serve_local_congregation_origin
 
         if _reviewed_transfer_sink is not None:
             from functools import partial
-            open_congregation_login=partial(open_congregation_login,_reviewed_transfer_sink=_reviewed_transfer_sink)
-        return {"open_owned_accounts":open_congregation_login,
+            accounts=partial(open_congregation_login,_reviewed_transfer_sink=_reviewed_transfer_sink)
+        else:
+            accounts=open_paired_group_mail_login
+        return {"open_owned_accounts":accounts,
                 "open_owned_origin":serve_local_congregation_origin}, False
     isolated = _isolated_owned_login(root, paired_candidate=paired_candidate,
         congregation_transport=congregation_transport, rehearsal=rehearsal,
@@ -482,10 +484,10 @@ def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsa
         if not congregation_transport:
             return {}, False  # Keep the existing paired profile closed, not replaced.
     if paired_candidate and congregation_transport and public_beta and not (rehearsal or device_login):
-        from portal.haos_invitation_handoff import open_congregation_login
+        from portal.haos_invitation_handoff import open_paired_group_mail_login
         from portal.container.haos_public_beta_tunnel import serve_congregation_beta
 
-        return {"open_owned_accounts":open_congregation_login,
+        return {"open_owned_accounts":open_paired_group_mail_login,
                 "open_owned_origin":serve_congregation_beta}, False
     return {}, public_beta
 

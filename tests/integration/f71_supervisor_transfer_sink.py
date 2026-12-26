@@ -63,7 +63,7 @@ def main():
     from portal import haos_invitation_handoff
     from functools import partial
 
-    haos_invitation_handoff.open_congregation_login=partial(open_congregation_login,_reviewed_transfer_sink=sink)
+    haos_invitation_handoff.open_paired_group_mail_login=partial(open_congregation_login,_reviewed_transfer_sink=sink)
     runpy.run_module("portal.container.haos_preview",run_name="__main__")
 
 

@@ -124,12 +124,13 @@ def _app_handoff():
 
 
 @contextmanager
-def open_congregation_login(*,_reviewed_transfer_sink=None):
+def open_congregation_login(*,_reviewed_transfer_sink=None,_transfer_mail_handoff=False):
     """Supply normal paired startup and the private post-commit handoff."""
     from .haos_account_runtime import open_existing_haos_beta_login
     from .haos_browser_login import publisher_start_link
 
-    require(_reviewed_transfer_sink is None or callable(_reviewed_transfer_sink))
+    require(type(_transfer_mail_handoff) is bool
+            and (_reviewed_transfer_sink is None or (not _transfer_mail_handoff and callable(_reviewed_transfer_sink))))
     handoff = _app_handoff()
     handoff.pending()  # Fail on unsafe files, remove expired copies after restart.
     runtime = None
@@ -138,11 +139,19 @@ def open_congregation_login(*,_reviewed_transfer_sink=None):
         require(runtime is not None)
         handoff.put(invite, publisher_start_link(runtime, invite))
 
-    with open_existing_haos_beta_login(_normal_sink=publish,
-            _reviewed_transfer_browser=_reviewed_transfer_sink is not None,
-            _transfer_handoff_sink=_reviewed_transfer_sink) as runtime:
+    transfer_options = {}
+    if _transfer_mail_handoff:
+        transfer_options.update(_reviewed_transfer_browser=True,_transfer_mail_handoff=True)
+    elif _reviewed_transfer_sink is not None:
+        transfer_options.update(_reviewed_transfer_browser=True,_transfer_handoff_sink=_reviewed_transfer_sink)
+    with open_existing_haos_beta_login(_normal_sink=publish,**transfer_options) as runtime:
         runtime._invitation_handoff = handoff.read_for_new_enrollment
         yield runtime
+
+
+def open_paired_group_mail_login():
+    """Only the normal paired launcher opts in to the stock peer handoff."""
+    return open_congregation_login(_transfer_mail_handoff=True)
 
 
 def main():

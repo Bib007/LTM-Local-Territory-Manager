@@ -668,7 +668,8 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_cont
 @contextmanager
 def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=None,
                                   _isolated_card_lease=None, _isolated_card_actions=False, _normal_sink=None,
-                                  _reviewed_transfer_browser=False,_transfer_handoff_sink=None):
+                                  _reviewed_transfer_browser=False,_transfer_handoff_sink=None,
+                                  _transfer_mail_handoff=False):
     """Own the paired store for existing accounts without an invitation publisher.
 
     A staged operator or rehearsal can supply its private origin separately.
@@ -724,7 +725,7 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
                 issuance_scope_only=sink is not None,_card_lease=_isolated_card_lease,
                 _card_actions=_isolated_card_actions,reviewed_read_lease=reviewed_read_lease,
                 directory_statistics=use_statistics,_reviewed_transfer_browser=_reviewed_transfer_browser,
-                _transfer_handoff_sink=_transfer_handoff_sink) as runtime:
+                _transfer_handoff_sink=_transfer_handoff_sink,_transfer_mail_handoff=_transfer_mail_handoff) as runtime:
             yield runtime
     finally:
         broker.close()

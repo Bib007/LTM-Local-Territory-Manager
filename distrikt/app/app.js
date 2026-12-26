@@ -1026,6 +1026,13 @@ function portalPublisherPreview(setup){
      <button type="button" data-group-intent-retire hidden>${ui('Spær den gamle Portal-adgang')}</button>
      <button type="button" data-group-intent-adopt hidden>${ui('Bekræft spærringen i Portal')}</button>
      <button type="button" data-group-intent-prepare hidden>${ui('Klargør den godkendte målgruppe')}</button>
+     <div data-group-transfer-mail hidden>
+      <label for="portalTransferRecipient">${ui('Mailadresse til engangskoden')}</label>
+      <input id="portalTransferRecipient" data-group-mail-address type="email" autocomplete="off" maxlength="254" list="portalTransferRecipients">
+      <datalist id="portalTransferRecipients" data-group-mail-choices></datalist>
+      <button type="button" data-group-mail-review>${ui('Kontrollér mailadresse')}</button>
+      <button type="button" data-group-mail-send hidden>${ui('Send engangskode på mail')}</button>
+     </div>
      <button type="button" data-group-intent-handoff hidden>${ui('Udsted engangskode via separat overdragelse')}</button>
      <button type="button" data-group-intent-key-offer hidden>${ui('Kontrollér ny adgangsnøgle efter registrering')}</button>
      <button type="button" data-group-intent-key-ack hidden>${ui('Bekræft nøglen i begge systemer')}</button>
@@ -1323,10 +1330,23 @@ function clearPortalMail(form){
  hidePortalInviteCode(form);
 }
 const portalGroupIntentReview=new WeakMap();
+const portalGroupMailOptions=new WeakMap();
+const portalGroupMailApproval=new WeakMap();
 function hidePortalGroupIntent(form){
  const panel=form.querySelector('[data-group-intent]');
  if(!panel)return;
  portalGroupIntentReview.delete(panel);
+ portalGroupMailOptions.delete(panel);
+ portalGroupMailApproval.delete(panel);
+ const mail=panel.querySelector('[data-group-transfer-mail]');
+ if(mail){
+  mail.hidden=true;
+  const address=mail.querySelector('[data-group-mail-address]');
+  address.value='';address.readOnly=false;
+  mail.querySelector('[data-group-mail-choices]').replaceChildren();
+  mail.querySelector('[data-group-mail-review]').hidden=false;
+  mail.querySelector('[data-group-mail-send]').hidden=true;
+ }
  panel.hidden=true;
  delete panel.dataset.phase;
  panel.disabled=false;
@@ -1346,6 +1366,14 @@ function showPortalGroupIntent(form,result){
  const targets=confirmedTarget?[storedTarget]:result.group_transfer_intent_targets;
  if(!panel||!Array.isArray(targets)||!targets.length)return;
  panel.dataset.phase=confirmedTarget?'target':'intent';
+ const mail=result.group_transfer_mail;
+ if(confirmedTarget&&mail&&typeof mail.reviewed_address==='boolean'&&Array.isArray(mail.recipients)
+   &&mail.recipients.every(value=>typeof value==='string')&&(mail.reviewed_address||mail.recipients.length)){
+  portalGroupMailOptions.set(panel,mail);
+  panel.querySelector('[data-group-mail-choices]').replaceChildren(...mail.recipients.map(value=>{
+   const option=document.createElement('option');option.value=value;return option;
+  }));
+ }
  panel.querySelector('[data-group-intent-hint]').textContent=confirmedTarget
    ?I18n.text('Godkend målgruppen for den spærrede konto. Det åbner ikke adgangen.')
    :I18n.text('Gem et flytteønske. Det ændrer ikke gruppen eller Portal-adgangen.');
@@ -1372,6 +1400,64 @@ document.addEventListener('change',event=>{
  portalGroupIntentReview.delete(panel);
  panel.querySelector('[data-group-intent-save]').hidden=true;
  panel.querySelector('[data-group-intent-status]').textContent='';
+});
+document.addEventListener('input',event=>{
+ if(!event.target.matches?.('[data-group-mail-address]'))return;
+ const panel=event.target.closest('[data-group-intent]');
+ portalGroupMailApproval.delete(panel);
+ panel.querySelector('[data-group-mail-send]').hidden=true;
+ panel.querySelector('[data-group-intent-status]').textContent='';
+});
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-group-mail-review],[data-group-mail-send]');
+ const mail=button?.closest('[data-group-transfer-mail]');
+ const panel=mail?.closest('[data-group-intent]');
+ const config=panel&&portalGroupMailOptions.get(panel);
+ if(!config||panel.hidden||panel.disabled||mail.hidden||button.hidden)return;
+ const form=button.form,publisher=form.elements.publisher_id.value;
+ if(!publisher||mail.dataset.publisher!==publisher)return;
+ const address=mail.querySelector('[data-group-mail-address]');
+ const review=mail.querySelector('[data-group-mail-review]'),send=mail.querySelector('[data-group-mail-send]');
+ const keyOffer=panel.querySelector('[data-group-intent-key-offer]');
+ const output=panel.querySelector('[data-group-intent-status]');
+ const recipient=address.value.trim(), sending=button===send;
+ const previous=portalGroupMailApproval.get(panel);
+ if(sending&&(previous?.recipient!==recipient||previous.publisher!==publisher))return;
+ if(!recipient||!address.checkValidity()||(!config.reviewed_address&&!config.recipients.includes(recipient))){
+  output.textContent=I18n.text('Indtast en godkendt mailadresse.');
+  return;
+ }
+ const current={};portalGroupMailApproval.set(panel,current);panel.disabled=true;
+ if(sending)send.hidden=true;
+ const unchanged=()=>form.isConnected&&!mail.hidden&&portalGroupMailApproval.get(panel)===current
+                    &&form.elements.publisher_id.value===publisher&&mail.dataset.publisher===publisher;
+ try{
+  const request={publisher_id:publisher,recipient};
+  if(sending){request.send_transfer_mail=true;request.confirmation=previous.confirmation;}
+  else request.review_transfer_mail=true;
+  const result=await(await api('/api/portal/publisher-group-intent',request)).json();
+  if(!unchanged())return;
+  if(!sending&&result.status==='group_transfer_recipient_reviewed'&&result.recipient===recipient
+    &&typeof result.confirmation==='string'&&result.confirmation.length===32){
+   portalGroupMailApproval.set(panel,{recipient,publisher,confirmation:result.confirmation});
+   send.hidden=false;
+   output.textContent=I18n.text('Bekræft modtageren, før engangskoden sendes.')+' '+recipient;
+  }else if(sending&&result.status==='mail_accepted'){
+   mail.hidden=true;address.value='';
+   keyOffer.dataset.publisher=publisher;keyOffer.hidden=false;
+   output.textContent=I18n.text('Mailtjenesten har modtaget engangskoden. Portal-adgangen er stadig spærret.');
+  }else throw new Error();
+ }catch(error){
+  if(unchanged()){
+   const busy=groupIntentBusy(error);
+   if(sending&&busy){portalGroupMailApproval.set(panel,previous);send.hidden=false;}
+   else if(sending){mail.hidden=true;address.value='';}
+   output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.'
+     :'Afsendelsen er ikke bekræftet. Kontrollér status før et nyt forsøg.');
+  }
+ }finally{
+  if(form.isConnected&&form.elements.publisher_id.value===publisher)panel.disabled=false;
+ }
 });
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-group-intent-review],[data-group-intent-save],[data-group-intent-wake],[data-group-intent-ib-fence],[data-group-intent-card-account],[data-group-intent-card-fence],[data-group-intent-drain],[data-group-intent-retire],[data-group-intent-adopt],[data-group-intent-prepare],[data-group-intent-handoff],[data-group-intent-key-offer],[data-group-intent-key-ack],[data-group-intent-prospective],[data-group-intent-disabled-target],[data-group-intent-active-target-cards]');
@@ -1421,7 +1507,8 @@ document.addEventListener('click',async event=>{
     'Målgruppen er bekræftet i begge systemer. Portal-adgangen er stadig spærret.',
     'Adgangen er åbnet i den godkendte målgruppe. Brug den nye adgangsnøgle til at logge ind.'
    ][post]);
-   const next={1:handoff,2:keyOffer,3:keyAck,4:prospective,5:disabledTarget,6:activeCards}[post];
+   const mail=post===1&&portalGroupMailOptions.has(panel)?panel.querySelector('[data-group-transfer-mail]'):null;
+   const next=mail||{1:handoff,2:keyOffer,3:keyAck,4:prospective,5:disabledTarget,6:activeCards}[post];
    if(next){next.dataset.publisher=publisher;next.hidden=false;}
   }catch(error){
    if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt
