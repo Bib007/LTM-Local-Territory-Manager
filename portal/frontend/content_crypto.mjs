@@ -67,7 +67,7 @@ export function newIds() { return {request_id:crypto.randomUUID(),operation_id:c
 
 export async function createContentClient(descriptor, trustedFingerprint, {reviewedTransfer=false}={}) {
   require(typeof reviewedTransfer==='boolean');
-  return createPinnedClient(descriptor, trustedFingerprint, V1);
+  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer);
 }
 
 // Explicit offline test entry point: never infer this profile from a remote descriptor.
@@ -78,7 +78,8 @@ export async function createFixtureV2ContentClient(descriptor, trustedFingerprin
   return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
 }
 
-async function createPinnedClient(descriptor, trustedFingerprint, spec) {
+async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer=false) {
+  require(reviewedTransfer===false || (reviewedTransfer===true && spec===V1));
   const [profile, version, endpoint] = spec;
   // A local, independently authenticated descriptor/fingerprint is REQUIRED.
   // This method is not a defense against modified same-origin JavaScript.
@@ -198,7 +199,7 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec) {
         || (kind==='authenticated' && (domain.has(operation)||operation==='session.rotate'))
         || (kind!=='authenticated' && (operation==='auth.options'||operation==='auth.complete'))
         || (kind==='pre_auth' && ['auth.recover','auth.invitation.verify'].includes(operation))
-        || (kind==='pre_auth' && reviewedTransfer && descriptor.contract_version===V1[1]
+        || (kind==='pre_auth' && reviewedTransfer && spec===V1
           && ['auth.transfer.redeem','auth.transfer.register'].includes(operation)));
       busy=true;
       const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout',
