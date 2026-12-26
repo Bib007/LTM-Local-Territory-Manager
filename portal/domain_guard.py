@@ -32,6 +32,17 @@ def require_sync_domain(db):
     require(getattr(_local,"scope",None)[2] is True)
 
 
+def _owned_reviewed_card_fence(inbox, connection, source, commit_id):
+    from .haos_card_delivery_transport import _TransferFenceSource
+    from .haos_peer_transport import VerifiedGroupIntent
+
+    pin = inbox._reviewed_card_fence.get()
+    return (connection is not None and type(pin) is tuple and len(pin) == 3
+            and pin[1] is source and pin[2] is connection
+            and type(source) is _TransferFenceSource and type(source._intent) is VerifiedGroupIntent
+            and (pin[0] == "fence" or (pin[0] == "read" and commit_id is None)))
+
+
 @contextmanager
 def _verified_scope(db, inbox, connection, source, window, original, old, commit_id=None):
     """Private dispatcher seam; no caller-provided capability or callback.
@@ -72,6 +83,7 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
                              and ((commit_id is None and view[0] in (
                                  "group_mine", "congregation_statistics", "publisher_proposal_read"))
                                   or (commit_id is not None and view[0] == "publisher_proposal_write")))
+                         or _owned_reviewed_card_fence(inbox,connection,source,commit_id)
                          or (commit_id is not None and (inbox._return_check.get() is not None
                              or inbox._first_account.get() is not None))))
     main = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")

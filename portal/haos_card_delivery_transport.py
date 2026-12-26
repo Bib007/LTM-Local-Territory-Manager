@@ -439,6 +439,25 @@ class _TransferFenceSource:
         return self._utc_until
 
 
+def _with_reviewed_card_fence(inbox,connection,source,operation,apply):
+    """Pin only the verified peer action, source and live connection."""
+    from .haos_peer_transport import VerifiedGroupIntent
+    from .haos_targeted_intake import _CongregationIntake
+
+    require(type(source) is _TransferFenceSource and type(source._intent) is VerifiedGroupIntent
+            and operation in ("fence","read") and connection is not None and callable(apply))
+    if type(inbox) is not _CongregationIntake:
+        return apply()
+    require(inbox._reviewed_card_fence.get() is None)
+    inbox._live_transport(connection)
+    source.check()
+    token=inbox._reviewed_card_fence.set((operation,source,connection))
+    try:
+        return apply()
+    finally:
+        inbox._reviewed_card_fence.reset(token)
+
+
 def fence_and_read_reviewed_transfer_cards(inbox, *, connection,intent,read_current,deadline):
     """Guarded D21 old-epoch fence plus exact same-member obligation readback."""
     from .haos_version_gate import VersionPointer
@@ -451,8 +470,10 @@ def fence_and_read_reviewed_transfer_cards(inbox, *, connection,intent,read_curr
         return intent.scope
 
     inbox._live_transport(connection)
-    inbox._fence_transfer_admission(connection=connection,source=source,intent=intent,recheck=recheck)
-    mark,pending=inbox._read_fenced_transfer_cards(connection=connection,source=source,intent=intent,recheck=recheck)
+    _with_reviewed_card_fence(inbox,connection,source,"fence",lambda:
+        inbox._fence_transfer_admission(connection=connection,source=source,intent=intent,recheck=recheck))
+    mark,pending=_with_reviewed_card_fence(inbox,connection,source,"read",lambda:
+        inbox._read_fenced_transfer_cards(connection=connection,source=source,intent=intent,recheck=recheck))
     inbox._live_transport(connection)
     recheck()
     return VersionPointer("portal",**_pointer("portal",mark)),pending
@@ -501,7 +522,8 @@ def receive_reviewed_transfer_card_fence(link, *, runtime,registry,binding,crede
 
         directory=runtime._read_current_transfer_directory(intent,deadline=deadline)
         source=_TransferFenceSource(inbox=inbox,intent=intent,read_current=current,deadline=deadline)
-        mark,pending=inbox._read_fenced_transfer_cards(connection=link,source=source,intent=intent,recheck=current)
+        mark,pending=_with_reviewed_card_fence(inbox,link,source,"read",lambda:
+            inbox._read_fenced_transfer_cards(connection=link,source=source,intent=intent,recheck=current))
         pointer=VersionPointer("portal",**_pointer("portal",mark))
         require(runtime._read_current_transfer_directory(intent,deadline=deadline)==directory
                 and authorize()==binding and current()==intent.scope)

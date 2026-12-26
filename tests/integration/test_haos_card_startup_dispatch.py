@@ -1,5 +1,6 @@
 """Normal Portal's framed opcode dispatch for the installed card receiver."""
 from contextlib import nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -47,3 +48,40 @@ class CardStartupDispatchTest(unittest.TestCase):
                 self.assertEqual(receiver.call_args.kwargs, {
                     **negotiate.call_args.kwargs, "runtime": runtime, "witness_key": key,
                 })
+
+
+class ReviewedCardFenceScopeTest(unittest.TestCase):
+    def test_exact_peer_source_and_read_only_action_are_bound(self):
+        from portal.domain_guard import _owned_reviewed_card_fence
+        from portal.haos_peer_transport import VerifiedGroupIntent
+        from portal.haos_targeted_intake import _CongregationIntake
+
+        inbox = object.__new__(_CongregationIntake)
+        inbox._reviewed_card_fence = ContextVar("test_exact_card_fence", default=None)
+        inbox._live_transport = Mock()
+        source = object.__new__(delivery._TransferFenceSource)
+        source._intent = object.__new__(VerifiedGroupIntent)
+        source.check = Mock()
+        link, other_link, commit = object(), object(), object()
+
+        def run_read():
+            self.assertTrue(_owned_reviewed_card_fence(inbox, link, source, None))
+            self.assertFalse(_owned_reviewed_card_fence(inbox, link, source, commit))
+            self.assertFalse(_owned_reviewed_card_fence(inbox, other_link, source, None))
+            self.assertFalse(_owned_reviewed_card_fence(inbox, None, source, None))
+            self.assertFalse(_owned_reviewed_card_fence(inbox, link, object(), None))
+            raise RuntimeError("abort the read")
+
+        self.assertFalse(_owned_reviewed_card_fence(inbox, link, source, None))
+        with self.assertRaises(RuntimeError):
+            delivery._with_reviewed_card_fence(inbox, link, source, "read", run_read)
+        self.assertIsNone(inbox._reviewed_card_fence.get())
+
+        def run_fence():
+            self.assertTrue(_owned_reviewed_card_fence(inbox, link, source, None))
+            self.assertTrue(_owned_reviewed_card_fence(inbox, link, source, commit))
+
+        delivery._with_reviewed_card_fence(inbox, link, source, "fence", run_fence)
+        self.assertFalse(_owned_reviewed_card_fence(inbox, link, source, commit))
+        self.assertEqual(inbox._live_transport.call_count, 2)
+        self.assertEqual(source.check.call_count, 2)
