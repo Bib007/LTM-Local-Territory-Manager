@@ -740,6 +740,21 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                     if key()!=known:
                         raise ValueError("A reviewed account did not keep its original passkey")
                 print("Owned catalog reauthenticated the reviewed passkeys after restart.",flush=True)
+            if shared_owned_expansion:
+                phase = "catalog-member-v3-foreign-enroll"
+                foreign,foreign_key = enroll(foreign_context,invite_foreign(),"catalog-member-v3-foreign")
+                if foreign_key() in (first_credential,credential):
+                    raise ValueError("The foreign account did not enroll a distinct passkey")
+                phase = "catalog-member-v3-foreign-available"
+                foreign.get_by_role("button",name="Available cards",exact=True).click()
+                with foreign.expect_response(lambda response: is_protected_post(response.request)):
+                    foreign.locator("[data-available-load]").click()
+                phase = "catalog-member-v3-foreign-response"
+                foreign.locator("[data-available-status]").filter(has_text=re.compile(
+                    r"^(Available territories could not be loaded securely\.|No digital territories are available\.)$"
+                )).wait_for()
+                if foreign.locator("[data-claim-index]").count():
+                    raise ValueError("The separate foreign group must not receive an offer")
             phase = "catalog-member-v3-three-available"
             second.get_by_role("button",name="Available cards",exact=True).click()
             second.locator("[data-available-load]").click()
@@ -822,21 +837,6 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             phase = "catalog-member-v3-mine-after-return"
             refresh_catalog_mine(second)
             second.get_by_text("You have no active territories.",exact=True).wait_for()
-            if shared_owned_expansion:
-                phase = "catalog-member-v3-foreign-enroll"
-                foreign,foreign_key = enroll(foreign_context,invite_foreign(),"catalog-member-v3-foreign")
-                if foreign_key() in (first_credential,credential):
-                    raise ValueError("The foreign account did not enroll a distinct passkey")
-                phase = "catalog-member-v3-foreign-available"
-                foreign.get_by_role("button",name="Available cards",exact=True).click()
-                with foreign.expect_response(lambda response: is_protected_post(response.request)):
-                    foreign.locator("[data-available-load]").click()
-                phase = "catalog-member-v3-foreign-response"
-                foreign.locator("[data-available-status]").filter(has_text=re.compile(
-                    r"^(Available territories could not be loaded securely\.|No digital territories are available\.)$"
-                )).wait_for()
-                if foreign.locator("[data-claim-index]").count():
-                    raise ValueError("The separate foreign group must not receive an offer")
             phase = "catalog-member-v3-original-two-unaffected"
             second.get_by_role("button",name="Available cards",exact=True).click()
             second.locator("[data-available-load]").click()

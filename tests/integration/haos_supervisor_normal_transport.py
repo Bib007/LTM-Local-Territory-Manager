@@ -1326,7 +1326,9 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
     response = transport.browser_bridge()
 
     def operator(action,publisher,**fields):
-        if action not in ("statistics-review","statistics","group","proposal-review","invite","invite-foreign-shared","ib-review","reset-paper-snapshot"):
+        allowed = ("statistics-review","statistics","group","proposal-review","invite",
+                   "invite-foreign-shared","ib-review","reset-paper-snapshot")
+        if action not in allowed and not (transfer_context is not None and action=="prepare-transfer-target"):
             raise ValueError("Unexpected normal Desktop browser operation")
         transport.checkpoint = "normal-operator-" + action
         packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
@@ -1668,7 +1670,8 @@ def _safe_journey_checkpoint(checkpoint):
              "normal-playwright-launch","normal-browser-contexts","normal-shared-browser",
              "normal-catalog-result-v2","normal-catalog-result-v3","paper-without-portal"}
     operator = {"invite","issue","issue-shared","issue-catalog","issue-expansion",
-                "prepare-catalog-card","check-catalog-fences","check-expansion-fences","paper-offline"}
+                "prepare-catalog-card","check-catalog-fences","check-expansion-fences","paper-offline",
+                "prepare-transfer-target"}
     exact.update("f71-desktop-reviewed-"+stage for stage in (
         "review_only","intent_recorded","intent_scope_exchanged","pilot_ib_admission_fenced",
         "old_card_admissions_fenced","portal_readiness_recorded","old_group_scope_retired","old_scope_quarantined",
