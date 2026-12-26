@@ -1118,7 +1118,11 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         phase("cutoff-saved-indicator")
         expect(page.locator("#saveState")).to_have_attribute("data-save-kind","saved")
         phase("cutoff-reload-document")
-        page.reload(wait_until="domcontentloaded")
+        # Require a fresh successful document, then wait for the real DOM in
+        # open_admin. Unrelated assets must not block navigation acceptance.
+        fresh = page.reload(wait_until="commit")
+        if fresh is None or fresh.status != 200:
+            raise ValueError("Installed Desktop document did not reload")
         open_admin()
         phase("cutoff-select-and-verify-after-reload")
         select(staff)

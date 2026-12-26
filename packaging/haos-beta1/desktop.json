@@ -369,6 +369,7 @@
     "distrikt/portal/haos_peer_transport.py": "portal/haos_peer_transport.py",
     "distrikt/portal/haos_publisher_invitation.py": "portal/haos_publisher_invitation.py",
     "distrikt/portal/haos_publisher_proposals.py": "portal/haos_publisher_proposals.py",
+    "distrikt/portal/haos_return_closure.py": "portal/haos_return_closure.py",
     "distrikt/portal/haos_reviewed_browser_intent.py": "portal/haos_reviewed_browser_intent.py",
     "distrikt/portal/haos_reviewed_browser_lease.py": "portal/haos_reviewed_browser_lease.py",
     "distrikt/portal/haos_reviewed_browser_read.py": "portal/haos_reviewed_browser_read.py",

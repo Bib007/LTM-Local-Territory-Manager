@@ -114,3 +114,59 @@ class AddressedReturnReceiptTests(unittest.TestCase):
                   startup._REVIEWED_SURRENDER,startup._REVIEWED_RELEASE)
         self.assertEqual(len(set(commands)),len(commands))
         self.assertEqual({len(opcode) for opcode in commands},{len(startup._REQUEST)})
+
+    def test_desktop_seals_only_the_current_durable_terminal_event(self):
+        import sqlite3
+        from threading import RLock
+        from time import monotonic
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from haos_reviewed_card_return import _seal_closing_receipt
+        from portal.peer_pairing import Binding
+        from scripts.ltm2_fictional_pair_marker import _pointer
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE d23_inbox(sequence INTEGER, envelope TEXT,
+                envelope_sha256 TEXT, commit_id TEXT);
+            CREATE TABLE d21_config(singleton INTEGER, portal_stream TEXT, witness_key_sha256 TEXT);
+            CREATE TABLE d21_delivery(last_sequence INTEGER);
+            INSERT INTO d21_delivery VALUES(4);
+        """)
+        db.execute("INSERT INTO d21_config VALUES (1,?,?)",(self.ack['stream_id'],'a'*64))
+        claim = dict(event_type="digital.claim",payload=dict(
+            self.returned['payload'],account_id=self.target.account_id,publisher_id=self.target.publisher_id))
+        terminal = _pack(self.returned)
+        for seq,event in ((1,_pack(claim)),(3,terminal)):
+            db.execute("INSERT INTO d23_inbox VALUES (?,?,?,?)",(
+                seq,event.decode(),sha256(event).hexdigest(),self.ack["commit_id"] if seq==3 else uid()))
+        db.commit()
+        state = dict(stream_sequence=4,guard_revision=self.desktop["revision"])
+        outbox = SimpleNamespace(db=db,active=None,lock=RLock(),verify=lambda:state)
+        store = SimpleNamespace(_desktop_outbox=outbox)
+        binding = Binding(self.target.desktop_id,self.target.installation_id,
+                          self.target.epoch_id,"unused","unused","unused")
+        fields = dict(target=self.target,authorize=lambda:binding,witness_key=self.key,
+                      challenge=self.challenge,deadline=monotonic()+2)
+        with patch("haos_reviewed_card_return._targeted_journal_offer",return_value=b"pair-pinned"), \
+             patch("haos_reviewed_card_return.decode_targeted_offer",return_value=(self.target,None)):
+            wire = _seal_closing_receipt(store,**fields)
+            self.assertEqual(self.verify(wire,desktop=_pointer("desktop",state)),self.ack)
+            self.assertNotIn(b"private return note",wire)
+            db.execute("UPDATE d23_inbox SET envelope_sha256=? WHERE sequence=3",('b'*64,))
+            db.commit()
+            from desktop_outbox import OutboxQuarantined
+            with self.assertRaises(OutboxQuarantined):
+                _seal_closing_receipt(store,**fields)
+
+    def test_return_receipt_adapter_is_in_both_installed_package_maps(self):
+        import json
+        from pathlib import Path
+
+        maps = Path(__file__).resolve().parents[2] / "packaging" / "haos-beta1"
+        for component, folder in (("desktop","distrikt"),("portal","ltm_portal_fixture_preview")):
+            with self.subTest(component=component):
+                files = json.loads((maps / f"{component}.json").read_text())["files"]
+                for module in ("haos_targeted_intake.py","haos_return_closure.py"):
+                    self.assertEqual(files[f"{folder}/portal/{module}"], f"portal/{module}")
