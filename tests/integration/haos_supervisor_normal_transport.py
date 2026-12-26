@@ -1154,13 +1154,17 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
 
     def review(*,decision=None):
         nonlocal previous
-        transport.checkpoint = "f71-desktop-ib-inbox-browser"
+        phase("ib-inbox-start")
         if decision is None:
             # The Portal journey can restart the apps and clear its browser
             # context's cookies. Reload and authenticate normally before a read;
             # decisions use the exact form and case that were just reviewed.
-            page.reload(wait_until="domcontentloaded")
+            phase("ib-inbox-reload")
+            fresh = page.reload(wait_until="commit")
+            if fresh is None or fresh.status != 200:
+                raise ValueError("Installed Desktop IB document did not reload")
             open_admin()
+            phase("ib-inbox-select")
             select(publisher)
             button = page.locator('[data-fictional-ib="fetch"]')
         else:
@@ -1168,8 +1172,13 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 raise ValueError("No matching browser-reviewed IB case")
             button = page.locator('[data-fictional-ib="approved"]')
             page.once("dialog",lambda dialog: dialog.accept())
-        with response("/api/portal/fictional-ib-review") as reply:
-            button.click()
+        phase("ib-inbox-fetch" if decision is None else "ib-inbox-approve")
+        try:
+            with response("/api/portal/fictional-ib-review") as reply:
+                button.click()
+        except Exception:
+            print("Mounted Desktop IB browser stopped at " + transport.checkpoint + ".", flush=True)
+            raise
         if reply.value.status != 200:
             raise ValueError("Installed IB inbox operation did not confirm")
         value = reply.value.json()

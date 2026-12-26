@@ -224,15 +224,20 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             phase = "card-read-ib-decision"
             page.get_by_role("button",name="Load my case status",exact=True).click()
             page.locator("[data-map-ib-cases]").get_by_text("Approved",exact=False).wait_for()
-            phase = "card-desktop-review-ib-deletion"
+            phase = "card-ib-deletion-reload-approved-addresses"
             page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+            phase = "card-ib-deletion-verify-updated-date"
             page.locator("[data-map-ib]").get_by_text("2026-12-02",exact=False).wait_for()
+            phase = "card-ib-deletion-submit-once"
             page.once("dialog",lambda dialog:dialog.accept())
             page.get_by_role("button",name="Request deletion",exact=True).click()
+            phase = "card-ib-deletion-portal-receipt"
             page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
+            phase = "card-ib-deletion-desktop-fetch"
             removal=review_ib()["case"]
             if removal is None or removal.get("kind")!="delete" or removal["status"]!="pending_admin" or removal["card_number"]!=card_number:
                 raise ValueError("Desktop did not retrieve the exact fictional IB deletion")
+            phase = "card-ib-deletion-desktop-approve-once"
             remove_result=review_ib(decision={"case_id":removal["case_id"],"digest":removal["digest"],"status":"approved"})["case"]
             if remove_result is None or (remove_result["case_id"],remove_result["status"])!=(removal["case_id"],"approved"):
                 raise ValueError("Desktop did not verify Portal's fictional IB deletion receipt")

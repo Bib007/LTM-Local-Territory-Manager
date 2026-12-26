@@ -775,3 +775,47 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             journal.approve(store, server.accounts, token, expected=moved)
         self.assertEqual(journal.pointer(), after)
+
+
+class ReviewedGroupMailConfirmationTests(unittest.TestCase):
+    def setUp(self):
+        from haos_publisher_selection import PublisherSelection, ReviewedGroupMailConfirmation
+        from portal.haos_invite_mail import BetaInviteMail
+        from portal.haos_peer_transport import GroupIntentQuery, ReviewedGroupWake
+
+        uid = lambda: str(uuid4())
+        self.now = 100
+        self.recipient = "person@example.test"
+        self.permits = ReviewedGroupMailConfirmation(monotonic=lambda:self.now)
+        self.selection = PublisherSelection(uid(),uid(),1,"local-id","Fiktiv person","Nord",
+                                            fictional_workspace=True)
+        self.wake = ReviewedGroupWake(uid(),GroupIntentQuery(uid(),uid(),1,"TEST-SYD"),2)
+        self.mailer = BetaInviteMail(Path("unused"),recipients=(),key="x"*24,reviewed_address=True)
+        self.fields = ("session-a",self.selection,self.wake,self.mailer,self.recipient)
+
+    def test_exact_address_actor_session_and_transfer_are_bound(self):
+        prepared = self.permits.prepare(*self.fields)
+        self.assertEqual(prepared["recipient"],self.recipient)
+        self.assertEqual(prepared["status"],"group_transfer_recipient_reviewed")
+        token = prepared["confirmation"]
+        changes = {0:"session-b",1:replace(self.selection,actor_revision=2),
+                   2:replace(self.wake,intent_revision=3),4:"other@example.test"}
+        for position,value in changes.items():
+            fields = list(self.fields)
+            fields[position] = value
+            with self.subTest(position=position),self.assertRaises(PermissionError):
+                self.permits.consume(*fields,token)
+        self.assertEqual(self.permits.consume(*self.fields,token),self.recipient)
+        with self.assertRaises(PermissionError):
+            self.permits.consume(*self.fields,token)
+
+    def test_expired_permit_ineligible_workspace_and_invalid_address_fail(self):
+        token = self.permits.prepare(*self.fields)["confirmation"]
+        self.now += 60
+        with self.assertRaises(PermissionError):
+            self.permits.consume(*self.fields,token)
+        for position,value in ((1,replace(self.selection,fictional_workspace=False)),(4,"not an address")):
+            fields = list(self.fields)
+            fields[position] = value
+            with self.subTest(position=position),self.assertRaises(PermissionError):
+                self.permits.prepare(*fields)

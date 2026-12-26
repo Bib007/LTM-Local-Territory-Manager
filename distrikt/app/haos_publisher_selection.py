@@ -247,6 +247,57 @@ class SelectionConfirmation:
 
 
 
+class ReviewedGroupMailConfirmation:
+    """One-use address review for a specific already-reviewed group move.
+
+    The caller must obtain the selection and wake from the current authenticated
+    Desktop and witnessed group journal, never from browser-provided IDs.
+    This object only approves an address; it cannot issue or send a code.
+    """
+
+    def __init__(self, *, monotonic=time.monotonic):
+        self._tick = monotonic
+        self._pending = {}
+        self._lock = RLock()
+
+    @staticmethod
+    def _checked(session, selection, wake, mailer, recipient):
+        from portal.haos_invite_mail import BetaInviteMail
+        from portal.haos_peer_transport import ReviewedGroupWake
+
+        if (type(session) is not str or not session
+                or type(selection) is not PublisherSelection or not selection.mail_eligible
+                or selection.fictional_workspace is not True
+                or type(wake) is not ReviewedGroupWake or type(mailer) is not BetaInviteMail):
+            raise PermissionError()
+        wake.body()
+        mailer.authorize(recipient)
+        return (session,selection,wake,mailer,recipient)
+
+    def prepare(self, session, selection, wake, mailer, recipient):
+        reviewed = self._checked(session,selection,wake,mailer,recipient)
+        with self._lock:
+            now = self._tick()
+            self._pending = {key: item for key,item in self._pending.items() if item[0] > now}
+            if len(self._pending) >= 32:
+                raise ValueError("For mange åbne mailgodkendelser. Prøv igen.")
+            confirmation = secrets.token_urlsafe(24)
+            self._pending[confirmation] = (now+60,reviewed)
+        return {"status":"group_transfer_recipient_reviewed","confirmation":confirmation,
+                "recipient":recipient}
+
+    def consume(self, session, selection, wake, mailer, recipient, confirmation):
+        reviewed = self._checked(session,selection,wake,mailer,recipient)
+        if type(confirmation) is not str or len(confirmation) != 32:
+            raise PermissionError()
+        with self._lock:
+            item = self._pending.get(confirmation)
+            if item is None or item[0] <= self._tick() or item[1] != reviewed:
+                raise PermissionError()
+            self._pending.pop(confirmation)
+        return recipient
+
+
 @contextmanager
 def _available_portal_lock(lock):
     # HTTP already holds the account lock. A background probe may need it.
