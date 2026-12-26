@@ -427,6 +427,11 @@ def bind_haos_publisher_selection(server, deployment_root):
         return result
 
     def commit(token,request):
+        if type(request) is dict and set(request) == {"confirmation","review_recipient"}:
+            # Exact address review only rotates the authenticated session's
+            # in-memory permit under SelectionConfirmation's own lock.
+            # No Desktop journal write, Portal call or mail send happens here.
+            return confirm.commit(token,request)
         with _available_portal_lock(server.portal_probe_lock):
             return confirm.commit(token,request)
 

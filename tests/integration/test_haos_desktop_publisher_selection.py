@@ -19,6 +19,81 @@ from store import Store
 
 
 class DesktopPublisherSelectionTests(unittest.TestCase):
+    def test_review_address_while_probe_owned_keeps_send_serialized(self):
+        from portal import haos_pair_setup
+        from portal.haos_invite_mail import BetaInviteMail
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        deployment = root/"ltm-deployment"
+        deployment.mkdir(mode=0o700)
+        self.enterContext(patch.object(haos_pair_setup,"DESKTOP",deployment))
+        settings = HAOSDeployment(str(uuid4()),"desktop",BETA_ORIGIN,"https://version.example.test")
+        settings.write_new(deployment)
+        config = deployment/"beta-data-version.json"
+        config.write_text(json.dumps({"role":"desktop","origin":settings.data_version_origin,"token":"x"*43}))
+        config.chmod(0o600)
+        journal = DesktopPublisherApprovals(deployment)
+        journal.initialize()
+        store = Store(root/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(store.close)
+        person = store.mutate("publisher.save",{"name":"Fictional publisher","group":"Nord"})["id"]
+        with store.transaction():
+            prefs = store.require("settings","config")
+            store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+
+        with Server(("127.0.0.1",0),store) as server:
+            server.accounts.bootstrap("Example","Fictional-admin-12345")
+            do_not_connect = lambda _: self.fail("An address review must never connect to mail")
+            server.haos_beta_invitation_mailer = BetaInviteMail(root/"mail",recipients=(),
+                key="fictional-local-test-key",reviewed_address=True,connect=do_not_connect)
+            bind_haos_publisher_selection(server,deployment)
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                headers = {"Origin":server.origin,"Content-Type":"application/json"}
+
+                def post(path,body):
+                    with urlopen(Request(server.origin+path,data=json.dumps(body).encode(),
+                                         headers=headers),timeout=5) as response:
+                        if path=="/api/login":
+                            headers["Cookie"] = response.headers["Set-Cookie"].split(";",1)[0]
+                        return json.load(response)
+
+                post("/api/login",{"name":"Example","password":"Fictional-admin-12345"})
+                headers["X-Distrikt-Token"] = server.profiles.csrf(headers["Cookie"].split("=",1)[1])
+                preview="/api/portal/publisher-preview"
+                confirm="/api/portal/publisher-confirm"
+                proposal=post(preview,{"publisher_id":person})
+                self.assertTrue(proposal["review_mail_address"])
+                pending=proposal["confirmation"]
+                address="reviewed-fictional@example.test"
+                before=journal.pointer()
+                with server.portal_probe_lock, patch.object(DesktopPublisherApprovals,"approve_peer") as approve:
+                    try:
+                        reviewed=post(confirm,{"confirmation":pending,"review_recipient":address})
+                    except HTTPError as error:
+                        # Surface the exact historical diagnostic without any request data.
+                        self.fail(("review unexpectedly returned",error.code,json.load(error).get("error")))
+                    self.assertEqual((reviewed["status"],reviewed["recipient"]),("recipient_reviewed",address))
+                    self.assertNotEqual(reviewed["confirmation"],pending)
+                    with self.assertRaises(HTTPError) as stale:
+                        post(confirm,{"confirmation":pending,"review_recipient":address})
+                    self.assertEqual(stale.exception.code,403)
+                    with self.assertRaises(HTTPError) as extra:
+                        post(confirm,{"confirmation":reviewed["confirmation"],"review_recipient":address,
+                                      "recipient":address})
+                    self.assertEqual(extra.exception.code,400)
+                    with self.assertRaises(HTTPError) as sending:
+                        post(confirm,{"confirmation":reviewed["confirmation"],"recipient":address})
+                    self.assertEqual(sending.exception.code,400)
+                    self.assertEqual(json.load(sending.exception).get("error"),"En forbindelsestest kører allerede.")
+                    approve.assert_not_called()
+                self.assertEqual(journal.pointer(),before)
+                self.assertFalse((root/"mail"/"send-budget").exists())
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_pairing_status_does_not_depend_on_the_network_probe(self):
         from haos_peer_registry import HAOSDesktopPeerRegistry, desktop_pairing_status
 
