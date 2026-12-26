@@ -73,6 +73,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
 
     verify_exchanges = []
     observing_invitation = False
+    transfer_exchanges = []
+    observing_transfer = False
 
     def private_only(route):
         req = route.request
@@ -85,15 +87,20 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             return
         route_kind = {"/haos-sign-in":"login", "/v1/content":"content"}.get(path)
         watched = observing_invitation and route_kind is not None and len(verify_exchanges) < 8
+        transfer_watched = observing_transfer and route_kind is not None and len(transfer_exchanges)<8
         try:
             status, headers, body = private_response(req.method, path, req.all_headers(),
                                                      req.post_data_buffer or b"")
         except Exception:
             if watched:
                 verify_exchanges.append((route_kind,"relay-error"))
+            if transfer_watched:
+                transfer_exchanges.append((route_kind,"relay-error"))
             raise
         if watched:
             verify_exchanges.append((route_kind, status if type(status) is int and 100 <= status <= 599 else "other"))
+        if transfer_watched:
+            transfer_exchanges.append((route_kind,status if type(status) is int and 100<=status<=599 else "other"))
         route.fulfill(status=status, headers=headers, body=body)
 
     def visit():
@@ -412,11 +419,22 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 phase="f71-reviewed-redeem-in-new-browser"
                 replacement_visit()
                 code=take_reviewed_handoff(fields["account"][0])
+                observing_transfer=True
                 panel=submit_transfer(code)
+                failure=panel.get_by_text("The action could not be confirmed. Ask the owner to check its status before trying again.",
+                                          exact=True)
+                create=panel.get_by_role("button",name="Create new passkey",exact=True)
+                create.or_(failure).first.wait_for(state="visible")
+                if not create.is_visible():
+                    raise ValueError("The reviewed one-time code was not accepted")
                 phase="f71-reviewed-register-new-passkey-while-quarantined"
-                panel.get_by_role("button",name="Create new passkey",exact=True).click()
-                expect(panel.get_by_text("The passkey is registered. Wait for the owner’s approval before signing in.",
-                                         exact=True)).to_be_visible(timeout=16000)
+                create.click()
+                staged=panel.get_by_text("The passkey is registered. Wait for the owner’s approval before signing in.",
+                                         exact=True)
+                staged.or_(failure).first.wait_for(state="visible")
+                if not staged.is_visible():
+                    raise ValueError("The new passkey was not staged")
+                observing_transfer=False
                 new_keys=lambda:[entry["credentialId"] for entry in cdp_new.send("WebAuthn.getCredentials",
                     {"authenticatorId":newslot})["credentials"]]
                 fresh=new_keys()
@@ -478,6 +496,9 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             print("Normal card invitation exchanges: " + (
                 ", ".join(f"{route}={result}" for route,result in verify_exchanges) or "none")
                 + "; handoff-expiry-" + age + ".", flush=True)
+        if observing_transfer:
+            print("F71 transfer login exchanges: " + (
+                ", ".join(f"{route}={result}" for route,result in transfer_exchanges) or "none") + ".",flush=True)
         print(f"Normal installed browser stopped at {phase}: {type(error).__name__}.",flush=True)
         raise RuntimeError(f"Normal installed card journey did not complete: {type(error).__name__}") from None
     finally:

@@ -769,15 +769,19 @@ class ContentTransport:
             except (p.Denied, AccessDenied, RateLimited, OSError):
                 return response
         except (p.Denied, AccessDenied, RateLimited) as error:
-            if (evidence is not None and evidence.operation in ("auth.invitation.verify","groups.mine")
-                    and getattr(self,"_reviewed_card_lease",None) is not None):
+            if (evidence is not None and
+                    ((evidence.operation in ("auth.invitation.verify","groups.mine")
+                      and getattr(self,"_reviewed_card_lease",None) is not None)
+                     or (evidence.operation in ("auth.transfer.redeem","auth.transfer.register")
+                         and getattr(self,"_transfer_browser",False) is True))):
                 # The normal fictional HAOS service keeps the exact server
                 # checkpoint, not a traceback, account, URL, code or payload.
                 allowed_modules = {"haos_login.py","haos_access_scope_broker.py","haos_version_gate.py",
                     "haos_publisher_invitation.py","invitations.py","passkey_auth.py",
                     "content_transport.py","session_security.py","access_policy.py","account_administration.py",
                     "content_profile.py","domain_guard.py","haos_congregation_views.py",
-                    "haos_directory_portal.py","congregation_view_routes.py","storage.py"}
+                    "haos_directory_portal.py","congregation_view_routes.py","storage.py",
+                    "haos_account_version.py","haos_account_store.py","content_replay.py"}
                 trace = error.__traceback__
                 checkpoint = None
                 while trace is not None:

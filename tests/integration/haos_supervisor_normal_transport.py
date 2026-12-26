@@ -1736,15 +1736,24 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 raise ValueError("Invalid private reviewed fixture handoff")
             return value["code"]
 
-        result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
-            card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
-            read_desktop_receipt=last_receipt,review_ib=review_ib,
-            check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None,
-            revoke_access=revoke_access if reviewed is None else None, group_action=group_action,
-            reviewed_transfer=reviewed,replacement_context=transfer_context,
-            take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None,
-            review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1",
-            read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None)
+        try:
+            result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
+                card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
+                read_desktop_receipt=last_receipt,review_ib=review_ib,
+                check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None,
+                revoke_access=revoke_access if reviewed is None else None, group_action=group_action,
+                reviewed_transfer=reviewed,replacement_context=transfer_context,
+                take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None,
+                review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1",
+                read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None)
+        except RuntimeError:
+            if transfer_context is not None:
+                logs=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
+                allowed=rb"(?m)^LTM-PORTAL-CHECKPOINT auth\.transfer\.(?:redeem|register) [a-z_]+\.py:[1-9][0-9]{0,4}$"
+                reports=re.findall(allowed,logs.stdout+b"\n"+logs.stderr)
+                if reports:
+                    print(reports[-1].decode("ascii"),flush=True)
+            raise
         if closed_history or result == {"f71_owner_preview_only":True}:
             return result
 
