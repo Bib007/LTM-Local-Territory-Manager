@@ -1197,6 +1197,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             with response("/api/portal/publisher-group-intent") as reply:
                 button.click()
             if reply.value.status!=200 or reply.value.json().get("status")!=status:
+                print(f"F71 reviewed transfer step {status}: HTTP {reply.value.status}; expected result absent.",flush=True)
                 raise ValueError("The installed transfer step did not return its exact status")
 
         if action=="prepare":

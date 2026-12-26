@@ -370,6 +370,10 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 @media (max-width: 42rem) {
   .haos-portal .reviewed-portal-cards .territory-list-cover { min-height: 6rem; }
   .haos-portal .reviewed-portal-cards .territory-list-body { padding: .75rem; }
+  .haos-portal #portal-login.reviewed-portal-cards :is(
+    .territory-list-body > button, [data-see-available], [data-available-load], [data-mine-retry]
+  ) { min-block-size: 44px; }
+  .haos-portal .reviewed-portal-cards .territory-list-heading { flex-wrap: wrap; }
   .haos-portal .haos-territory-nav { box-shadow: 0 -4px 18px #0000000d; }
 }
 .haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"] > :is(h2[data-auth-copy="title"],.auth-actions) {

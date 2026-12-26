@@ -1608,7 +1608,7 @@ document.addEventListener('submit',async event=>{
      panel.hidden=false;
      wait.hidden=true;
     }else if(Array.isArray(recipients)){
-     wait.textContent=I18n.text('Betamail er ikke sat op under Distrikt Beta i Home Assistant.');
+     wait.textContent=I18n.text('Se invitationsmailens status og opsætning under Portal i Desktop.');
     }else{
      wait.textContent=I18n.text('Mailinvitationer kræver en godkendt Beta-testprofil og en forkynder med almindelig Portal-adgang.');
     }
@@ -1927,7 +1927,7 @@ document.addEventListener('click',async event=>{
   }
  }
  const question={
-  use_existing:'Brug eksisterende mailopsætning og tillad bekræftede testadresser?',
+  use_existing:'Flyt den eksisterende mailopsætning til Desktop? En eventuel pause bevares.',
   pause:'Sæt invitationsmail på pause? Tidligere invitationer tilbagekaldes ikke.',
   resume:'Genoptag invitationsmail med samme opsætning? Ingen invitation sendes nu.',
   configure:'Gem den nye Brevo-nøgle uden at sende en invitation?',
@@ -1941,14 +1941,14 @@ document.addEventListener('click',async event=>{
   const result=await(await api('/api/portal/invite-mail-settings',request)).json();
   if(!panel.isConnected)return;
   const messages={
-   legacy:'Den eksisterende Home Assistant-opsætning bruges stadig.',
+   legacy:'Den tidligere mailopsætning bruges stadig. Flyt den hertil med Brug eksisterende mailopsætning.',
    unconfigured:'Der er ikke gemt en mailopsætning.',
    reviewed:'Invitationsmail er sat op i Desktop. Ingen mail er sendt.',
    paused:'Invitationsmail er sat på pause. Ingen mail er sendt.',
   };
   if(!Object.hasOwn(messages,result.mode))throw new Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
   output.textContent=I18n.text(messages[result.mode]);
-  panel.querySelector('[data-portal-mail-setting="use_existing"]').hidden=result.mode!=='legacy';
+  panel.querySelector('[data-portal-mail-setting="use_existing"]').hidden=result.mode!=='legacy'&&result.can_adopt_legacy!==true;
   panel.querySelector('[data-portal-mail-setting="pause"]').hidden=!['legacy','reviewed'].includes(result.mode);
   panel.querySelector('[data-portal-mail-setting="resume"]').hidden=result.mode!=='paused'||result.can_resume!==true;
   if(action!=='status'){

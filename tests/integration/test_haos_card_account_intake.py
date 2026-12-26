@@ -971,7 +971,6 @@ class CardAccountIntakeTests(unittest.TestCase):
                         dispatcher = _CardCheck.__new__(_CardCheck)
                         from portal.haos_card_startup import _current_portal_binding
                         from portal.haos_offer_expand import SHARED_CATALOG_ISSUE,SHARED_CATALOG_PREVIEW
-                        from portal.card_assignments import _pack
 
                         dispatcher.server = SimpleNamespace(runtime=runtime,registry=registry,tls=tls,
                             pair=lambda:_current_portal_binding(registry))

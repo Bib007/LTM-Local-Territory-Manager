@@ -18,9 +18,9 @@ class InviteMailSettingsTests(unittest.TestCase):
         manager = InviteMailSettings(self.path,legacy_mailer=self.legacy)
         self.assertEqual(manager.state(),{"mode":"legacy"})
         self.assertIs(manager.mailer(),self.legacy)
-        self.assertEqual(manager.pause(),{"mode":"paused","can_resume":True})
+        self.assertEqual(manager.pause(),{"mode":"paused","can_resume":True,"can_adopt_legacy":True})
         reopened = InviteMailSettings(self.path,legacy_mailer=self.legacy)
-        self.assertEqual(reopened.state(),{"mode":"paused","can_resume":True})
+        self.assertEqual(reopened.state(),{"mode":"paused","can_resume":True,"can_adopt_legacy":True})
         self.assertIsNone(reopened.mailer())
         self.assertEqual(reopened.resume(),{"mode":"legacy"})
         self.assertIs(reopened.mailer(),self.legacy)
@@ -45,6 +45,24 @@ class InviteMailSettingsTests(unittest.TestCase):
         self.assertEqual(without_legacy.resume(),{"mode":"reviewed"})
         self.assertTrue(without_legacy.mailer().reviewed_address)
         self.assertEqual(stat.S_IMODE((self.path/"mail-settings.json").stat().st_mode),0o600)
+        self.assertEqual(self.connection.posts,[])
+
+    def test_adopt_paused_legacy_without_enabling_mail_then_skip_legacy_options(self):
+        old = InviteMailSettings(self.path,legacy_mailer=self.legacy)
+        old.pause()
+        self.assertIsNone(old.mailer())
+        self.assertEqual(old.adopt_legacy(),{"mode":"paused","can_resume":True})
+        self.assertIsNone(old.mailer())
+        # Skip the intermediate release; no old options remain on restart.
+        current = InviteMailSettings(self.path)
+        self.assertEqual(current.state(),{"mode":"paused","can_resume":True})
+        self.assertIsNone(current.mailer())
+        self.assertNotIn(KEY,repr(current.state()))
+        with self.assertRaises(PermissionError):
+            current.adopt_legacy()
+        self.assertEqual(current.resume(),{"mode":"reviewed"})
+        self.assertTrue(current.mailer().reviewed_address)
+        self.assertEqual(current.mailer()._key,KEY)
         self.assertEqual(self.connection.posts,[])
 
     def test_configure_from_scratch_and_rotate_without_resuming_or_sending(self):

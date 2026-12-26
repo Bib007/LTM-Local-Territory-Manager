@@ -15,7 +15,8 @@ let approved=false;
 const output={textContent:''},button={disabled:false};
 const form={id:'portalSharedGroupForm',isConnected:true,reportValidity:()=>true,
  elements:{card_id:{value:'a'},publisher_id:{value:'p1'},second_publisher_id:{value:'p2'}},
- querySelector:selector=>selector==='button'?button:output};
+ querySelector:selector=>selector==='button'?button:output,
+ querySelectorAll:selector=>{assert.equal(selector,'button[type=submit]');return [button];}};
 const scope={state:{publishers:people,cards:[prepared,unprepared]},ui:s=>s,
  esc:s=>String(s).replaceAll('<','&lt;').replaceAll('>','&gt;'),
  I18n:{text:s=>s},document:{addEventListener:(event,fn)=>listeners.push([event,fn])},
