@@ -112,12 +112,13 @@ def install_test_connector():
 def main():
     root = Path("/opt/distrikt")
     need(Path(__file__).resolve() == root / "f32_supervisor_mail.py"
-         and os.getuid() == 0 and os.environ.get("LTM_CI_F32_MAIL_OVERLAY") == "1"
+         and os.environ.get("LTM_CI_F32_MAIL_OVERLAY") == "1"
          and os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1" and Path("/data").is_dir())
     if len(sys.argv)==3 and sys.argv[1]=="--take-group" and os.environ.get("LTM_CI_F71_MAIL_CAPTURE")=="1":
+        need(os.getuid()==10002)
         _take_group_capture(sys.argv[2])
         return
-    need(len(sys.argv) == 1 and os.environ.get("LTM_CHANNEL") == "beta")
+    need(len(sys.argv) == 1 and os.getuid()==0 and os.environ.get("LTM_CHANNEL") == "beta")
     sys.path.insert(0, str(root))
     install_test_connector()
     print("LTM-F32-MAIL-NO-NETWORK READY", flush=True)
