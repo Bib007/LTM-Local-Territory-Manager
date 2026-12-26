@@ -37,7 +37,7 @@ class CardStartupDispatchTest(unittest.TestCase):
                 )
 
                 with patch.object(startup, "private_key_path", side_effect=lambda path: path), \
-                     patch.object(journal, "_negotiate_portal_card_journal") as negotiate, \
+                     patch.object(journal, "_negotiate_portal_card_journal", return_value=(object(), 1)) as negotiate, \
                      patch.object(delivery, name) as receiver:
                     receiver.side_effect = lambda *a, **k: self.assertEqual(negotiate.call_count, 1)
                     handler.handle()
