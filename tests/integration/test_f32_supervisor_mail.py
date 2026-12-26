@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from f32_supervisor_mail import Connection, KEY, install_test_connector
+from f32_supervisor_mail import Connection, KEY, LEGACY_OPTIONS, REPLACEMENT, install_test_connector
 from portal.haos_deployment import BETA_ORIGIN
 from portal.haos_invite_mail import BetaInviteMail
+from portal.haos_invite_mail_settings import InviteMailSettings
 from portal.secure_mail import BrevoMail
 
 
@@ -30,6 +31,30 @@ class F32SupervisorMailTests(unittest.TestCase):
             with patch("socket.create_connection",side_effect=AssertionError("Unexpected network connection")):
                 self.assertEqual(mailer.send(handoff,account,"f32-replacement@example.test"),"mail_accepted")
                 self.assertEqual(mailer.send(handoff,account,"f32-replacement@example.test"),"mail_not_sent")
+
+    def test_adopt_legacy_without_send_then_reopen_without_options(self):
+        account = str(uuid4())
+        handoff = {"link":f"{BETA_ORIGIN}/#account={account}&device-key={'a'*64}",
+                   "code":"b"*64, "expires_at":int(time.time())+120}
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                BetaInviteMail.__init__,"__kwdefaults__",dict(BetaInviteMail.__init__.__kwdefaults__)), \
+                patch("socket.create_connection",side_effect=AssertionError("Unexpected network connection")):
+            install_test_connector()
+            path = Path(directory)/"invite-mail"
+            legacy = InviteMailSettings(path,legacy_mailer=BetaInviteMail.from_options(path,LEGACY_OPTIONS))
+            self.assertEqual(legacy.state(),{"mode":"legacy"})
+            with self.assertRaises(PermissionError):
+                legacy.mailer().authorize(REPLACEMENT)
+            with patch.object(Connection,"request",side_effect=AssertionError("Adoption must not send")):
+                self.assertEqual(legacy.adopt_legacy(),{"mode":"reviewed"})
+            self.assertFalse((path/"send-budget").exists())
+            restarted = InviteMailSettings(path,legacy_mailer=BetaInviteMail.from_options(
+                path,{"beta_invitation_mail":False}))
+            self.assertEqual(restarted.state(),{"mode":"reviewed"})
+            with self.assertRaises(PermissionError):
+                restarted.adopt_legacy()
+            self.assertEqual(restarted.mailer().send(handoff,account,REPLACEMENT),"mail_accepted")
+            self.assertEqual(len((path/"send-budget").read_bytes().splitlines()),1)
 
     def test_rejects_unapproved_recipient_endpoint_and_weakened_tls(self):
         context = ssl.create_default_context()

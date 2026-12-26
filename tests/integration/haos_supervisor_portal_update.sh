@@ -40,11 +40,23 @@ else
 fi
 # Only an explicitly labeled, private hosted normal journey can opt in.
 # The release archives above this test boundary are not edited.
-unset LTM_F32_NO_NETWORK_MAIL
+unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION
 if [[ $fresh_profile == --normal-journey &&
       $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f32-reset '* ]]; then
   export LTM_F32_NO_NETWORK_MAIL=1
+elif [[ $fresh_profile == --normal-journey &&
+        $(git log -1 --format=%s) == '[supervisor-ci] normal-journey legacy-mail-migration '* ]]; then
+  export LTM_F32_NO_NETWORK_MAIL=1 LTM_CI_LEGACY_MAIL_MIGRATION=1
 fi
+legacy_mail_options() {
+  PYTHONPATH=tests/integration python3 -B -c '
+import json, sys
+from f32_supervisor_mail import LEGACY_OPTIONS
+value = json.load(sys.stdin)
+value["options"].update(LEGACY_OPTIONS)
+json.dump(value, sys.stdout)
+'
+}
 paired_full=
 if [[ $fresh_profile == --paired-full ]]; then
   paired_full=1
@@ -838,7 +850,9 @@ if [[ -n $normal || $fresh_profile == --existing-desktop ]]; then
     wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \
       --header "Content-Type: application/json" \
       --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
-  ' sh "$initial_opts" |
+  ' sh "$(if [[ ${LTM_CI_LEGACY_MAIL_MIGRATION:-} == 1 ]]; then
+            legacy_mail_options <<< "$initial_opts"
+          else printf '%s' "$initial_opts"; fi)" |
     jq -e '.result == "ok"' >/dev/null
 fi
 # A refused start is required here; don't equate a failed start or any arbitrary
@@ -882,6 +896,9 @@ if [[ -n $normal ]]; then
   opts="$(jq -cn --arg hash "$backup_sha" '{options:{password:"ci-fictional-beta10-only",
     access_host:"homeassistant.local", drift_status:false, congregation_peer_transport:true,
     private_pc_browser:false, operator_fictional_beta10_import:true, operator_beta10_record_sha256:$hash}}')"
+  if [[ ${LTM_CI_LEGACY_MAIL_MIGRATION:-} == 1 ]]; then
+    opts="$(legacy_mail_options <<< "$opts")"
+  fi
   timeout 20 docker exec "$name" docker exec hassio_cli sh -ec '
       test -n "$SUPERVISOR_TOKEN"
       wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" \

@@ -8,7 +8,12 @@ import ssl
 import sys
 
 KEY = "f32-fictional-no-network-provider-key"
-RECIPIENTS = frozenset(("f32-original@example.test", "f32-replacement@example.test"))
+ORIGINAL = "f32-original@example.test"
+REPLACEMENT = "f32-replacement@example.test"
+RECIPIENTS = frozenset((ORIGINAL, REPLACEMENT))
+LEGACY_OPTIONS = {"beta_invitation_mail": True,
+                  "beta_invitation_mailboxes": ORIGINAL,
+                  "beta_invitation_brevo_key": KEY}
 _RECEIPT = b'{"messageId":"<f32-fictional-accepted@example.test>"}'
 
 

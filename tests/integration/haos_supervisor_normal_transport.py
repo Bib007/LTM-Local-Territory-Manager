@@ -302,7 +302,8 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             for outcome in sorted(known):
                 print(f"Account witness: {role} startup {outcome}.",flush=True)
 
-    def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca, *, catalog=False):
+    def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca, *,
+                       catalog=False, legacy_mail=False):
         """Pair only the two installed normal apps with distinct disposable credentials."""
         roles = {DESK, PORT, "provisioner"}
         if (set(account_tokens) != roles or set(card_tokens) != roles
@@ -329,6 +330,10 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
                        password="ci-fictional-beta10-only", private_pc_browser=False, drift_status=False,
                        operator_fictional_beta10_import=True,
                        operator_beta10_record_sha256=self.operator_backup_sha256)
+        if legacy_mail:
+            from f32_supervisor_mail import LEGACY_OPTIONS
+            desktop.update(LEGACY_OPTIONS)
+            self._legacy_mail_desktop_options = desktop.copy()
         if catalog:
             desktop["fictional_catalog_followup"] = True
             portal["fictional_catalog_followup"] = True
@@ -368,6 +373,64 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         if self.paired_credential() != initial:
             raise ValueError("Card setup unexpectedly changed the independent account pairing")
         self._verified_account_pair = initial
+
+    def verify_legacy_mail_fixture(self, *, expected, legacy):
+        from f32_supervisor_mail import LEGACY_OPTIONS
+
+        options = dict(self._legacy_mail_desktop_options)
+        if not legacy:
+            for name in LEGACY_OPTIONS:
+                del options[name]
+            options["beta_invitation_mail"] = False
+        # Inspect in the disposable container. Do not export options, invite
+        # codes, recipient addresses or send-budget fingerprints into CI logs.
+        self.run("docker","exec","-i","--user","0:0",self.app(DESK),"python3","-c", """
+import json, sys
+from pathlib import Path
+from re import fullmatch
+expected = json.load(sys.stdin)
+options = json.loads(Path("/data/options.json").read_bytes())
+assert all(name in options and options[name] == value for name,value in expected["options"].items())
+assert not (options.keys() & set(expected["absent"]))
+try:
+    budget = Path("/data/ltm-deployment/invite-mail/send-budget").read_bytes().splitlines()
+except FileNotFoundError:
+    budget = []
+assert len(budget) == expected["budget"] and all(fullmatch(rb"[0-9]+ [0-9a-f]{64}", row) for row in budget)
+""", data=json.dumps({
+            "options": options, "budget": expected,
+            "absent": sorted(set(LEGACY_OPTIONS) - set(options)),
+        }).encode())
+
+    def restart_without_legacy_mail(self):
+        from f32_supervisor_mail import LEGACY_OPTIONS
+
+        self.verify_legacy_mail_fixture(expected=0, legacy=True)
+        portal_id = self.app(PORT)
+
+        def identity(container):
+            return self.run("docker","inspect","--format","{{.Id}} {{.State.StartedAt}}",container).stdout
+
+        portal_before = identity(portal_id)
+        desktop_before = identity(self.app(DESK))
+        # Use the same complete allowlisted Desktop option packet as pairing;
+        # retain the peer fingerprint, all role tokens and operator options.
+        options = self._legacy_mail_desktop_options.copy()
+        for name in LEGACY_OPTIONS:
+            del options[name]
+        options["beta_invitation_mail"] = False
+        self.options(DESK,options)
+        self.restart(DESK)
+        self.await_result(DESK,_DESKTOP_HTTP_READY,self.versions[DESK],seconds=30)
+        desktop = self.app(DESK)
+        if identity(desktop) == desktop_before or identity(portal_id) != portal_before:
+            raise ValueError("Legacy mail scenario must restart only Desktop")
+        since = self.run("docker","inspect","--format","{{.State.StartedAt}}",desktop).stdout.decode().strip()
+        logs = self.run("docker","logs","--since",since,desktop)
+        if b"LTM-F32-MAIL-NO-NETWORK READY" not in (logs.stdout+b"\n"+logs.stderr).splitlines():
+            raise ValueError("No-network mail was not active after Desktop restart")
+        if self.paired_credential() != self._verified_account_pair:
+            raise ValueError("Migration restarted Desktop without preserving the Portal pair")
 
     def _prepare_v2_cards(self):
         import time
@@ -877,7 +940,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
 
 
 def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False,
-                          reset_context=None):
+                          reset_context=None, legacy_mail=False):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -1000,8 +1063,10 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
 
         run_reset_browser(transport,context,staff_context,reset_context,administrator=administrator,
             publisher=chosen["publisher"],private_response=response,take_invitation=invitation,
-            paper_snapshot=lambda:operator("reset-paper-snapshot",chosen["publisher"]))
-        return {"installed_fictional_reset":True}
+            paper_snapshot=lambda:operator("reset-paper-snapshot",chosen["publisher"]),
+            migrate_options=transport.restart_without_legacy_mail if legacy_mail else None,
+            verify_mail_budget=transport.verify_legacy_mail_fixture if legacy_mail else None)
+        return {"installed_legacy_mail_migration" if legacy_mail else "installed_fictional_reset":True}
 
     if shared:
         first_handoff = invitation()
@@ -1223,7 +1288,8 @@ def main():
     shared = mode == "--shared-group-journey" or catalog
     upgrade = mode == "--active-beta4-upgrade"
     reset = os.environ.get("LTM_F32_NO_NETWORK_MAIL") == "1"
-    if reset and mode != "--normal-journey":
+    legacy_mail = os.environ.get("LTM_CI_LEGACY_MAIL_MIGRATION") == "1"
+    if (reset and mode != "--normal-journey") or (legacy_mail and not reset):
         raise SystemExit("F32 is only permitted in the private normal Supervisor rehearsal")
     folder = Path(work)
     if (folder.name != "normal-witness" or not folder.is_absolute()
@@ -1249,7 +1315,7 @@ def main():
             for value in all_tokens) or len(set(all_tokens)) != 9):
         raise SystemExit("Normal witness roles must be isolated across all three channels")
     try:
-        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca,catalog=catalog)
+        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca,catalog=catalog,legacy_mail=legacy_mail)
     except Exception:
         print(f"Normal installed setup stopped at: {transport.checkpoint}.", flush=True)
         raise
@@ -1260,10 +1326,16 @@ def main():
              browser.new_context(service_workers="block") as staff_context:
             if reset:
                 with browser.new_context(service_workers="block") as replacement:
-                    result = run_installed_journey(transport,context,staff_context,reset_context=replacement)
+                    result = run_installed_journey(transport,context,staff_context,reset_context=replacement,
+                                                   legacy_mail=legacy_mail)
             else:
                 result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog)
         browser.close()
+    if legacy_mail:
+        if result != {"installed_legacy_mail_migration":True}:
+            raise RuntimeError("The installed legacy mail migration did not complete")
+        print("Installed Desktop adopted legacy fictional mail without sending, retained reviewed mode after options removal and Desktop-only restart, and sent exactly one simulated invitation.")
+        return
     if reset:
         if result != {"installed_fictional_reset":True}:
             raise RuntimeError("The installed F32 reset journey did not complete")

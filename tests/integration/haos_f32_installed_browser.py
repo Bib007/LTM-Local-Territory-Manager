@@ -3,13 +3,10 @@ import base64
 import json
 from urllib.parse import parse_qs, urlsplit
 
-from f32_supervisor_mail import KEY
+from f32_supervisor_mail import KEY, ORIGINAL, REPLACEMENT
 from haos_normal_browser_journey import _GET
 from haos_supervisor_desktop_browser import FETCH, ORIGIN
 from portal.haos_deployment import BETA_ORIGIN
-
-ORIGINAL = "f32-original@example.test"
-REPLACEMENT = "f32-replacement@example.test"
 
 
 def open_portal_admin(page, phase):
@@ -46,7 +43,8 @@ def open_portal_admin(page, phase):
 
 
 def run_reset_browser(transport, desktop_context, old_context, new_context, *,
-                      administrator, publisher, private_response, take_invitation, paper_snapshot):
+                      administrator, publisher, private_response, take_invitation, paper_snapshot,
+                      migrate_options=None, verify_mail_budget=None):
     """No browser request reaches the public network; use existing private relays."""
     desktop = desktop_context.new_page()
     desktop.add_init_script("localStorage.setItem('ltm-language','da')")
@@ -237,9 +235,9 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         print("F32 checkpoint: " + name + ".", flush=True)
         return name
 
-    desktop.route("**/*", desktop_relay)
-    steps = phase("desktop-auth-navigate")
-    try:
+    def open_desktop():
+        nonlocal steps
+        steps = phase("desktop-auth-navigate")
         entry = desktop.goto(ORIGIN, wait_until="domcontentloaded")
         if entry is None or entry.status != 200:
             raise RuntimeError("F32 installed Desktop entry not available")
@@ -266,16 +264,47 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         boot["watch"] = False
         steps = phase("desktop-open-portal-admin")
         open_portal_admin(desktop, phase)
-        steps = phase("desktop-mock-mail-configure")
-        desktop.locator("#portalBrevoKey").fill(KEY)
-        desktop.once("dialog", lambda dialog: dialog.accept())
-        with reply_for("/api/portal/invite-mail-settings") as configured:
-            desktop.locator('[data-portal-mail-setting="configure"]').click()
-        if configured.value.status != 200 or configured.value.json().get("mode") != "reviewed":
-            raise ValueError("F32 reviewed fictional mail configuration failed")
+
+    def mail_setting(action, mode):
+        button = desktop.locator('[data-portal-mail-setting="' + action + '"]')
+        if action != "status":
+            desktop.once("dialog", lambda dialog: dialog.accept())
+        with reply_for("/api/portal/invite-mail-settings") as response:
+            button.click()
+        if response.value.status != 200 or response.value.json() != {"mode": mode}:
+            raise ValueError("Installed Desktop did not confirm the expected mail mode")
+        button.wait_for(state="hidden" if action == "use_existing" else "visible")
+
+    desktop.route("**/*", desktop_relay)
+    steps = phase("desktop-auth-navigate")
+    try:
+        open_desktop()
+        if migrate_options is None:
+            steps = phase("desktop-mock-mail-configure")
+            desktop.locator("#portalBrevoKey").fill(KEY)
+            mail_setting("configure", "reviewed")
+        else:
+            steps = phase("legacy-mail-status-before-adoption")
+            mail_setting("status", "legacy")
+            verify_mail_budget(expected=0, legacy=True)
+            steps = phase("legacy-mail-adopt-once")
+            mail_setting("use_existing", "reviewed")
+            verify_mail_budget(expected=0, legacy=True)
+            steps = phase("legacy-mail-restart-desktop-only")
+            migrate_options()
+            verify_mail_budget(expected=0, legacy=False)
+            desktop_context.clear_cookies()
+            boot.update(watch=True,posted=False,login_ok=False,cookie_set=False,
+                        forwarded=False,document="absent",state="absent",script_error=False)
+            open_desktop()
+            steps = phase("legacy-mail-reviewed-after-restart")
+            mail_setting("status", "reviewed")
+            desktop.locator('[data-portal-mail-setting="pause"]').wait_for()
+            if desktop.locator('[data-portal-mail-setting="use_existing"]').is_visible():
+                raise ValueError("Adopted settings unexpectedly require legacy migration again")
         steps = phase("desktop-original-paper-snapshot")
         before = paper_snapshot()
-        original = invite(ORIGINAL)
+        original = invite(ORIGINAL if migrate_options is None else REPLACEMENT)
         steps = phase("portal-original-open-origin")
         old, old_ids = portal_page(old_context)
         open_entry(old, original)
@@ -290,6 +319,10 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         original_key = old_ids()
         if len(original_key) != 1:
             raise ValueError("F32 original fictional key was not registered")
+        if migrate_options is not None:
+            steps = phase("legacy-mail-exactly-one-simulated-send")
+            verify_mail_budget(expected=1, legacy=False)
+            return
         # End the original session before proving that its stored key cannot sign in again.
         steps = phase("portal-original-account-sign-out")
         old.locator('[data-territory-tab="account"]').click()
