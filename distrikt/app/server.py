@@ -807,6 +807,19 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
 
     def _log_directory_review_error(self,error):
+        if (self.path=='/api/portal/publisher-group-intent'
+                and callable(getattr(self.server,'haos_publisher_group_intent',None))):
+            known={'haos_publisher_selection.py','haos_publisher_approvals.py','haos_peer_transport.py',
+                   'haos_version_gate.py','ltm2_fictional_pair_marker.py','storage.py','server.py'}
+            trace=error.__traceback__
+            point='server.py:1'
+            while trace is not None:
+                filename=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                if filename in known:
+                    point=f'{filename}:{trace.tb_lineno}'
+                trace=trace.tb_next
+            kind='permission-denied' if isinstance(error,PermissionError) else 'operation-failed'
+            print(f'LTM-DESKTOP-GROUP-CHECKPOINT {point} {kind}',flush=True)
         if (self.path in ('/api/portal/directory-proposal','/api/portal/fictional-ib-review')
                 and callable(self.server.haos_directory_available)):
             known_files={'haos_directory_projection.py','haos_directory_transport.py',

@@ -1198,6 +1198,13 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 button.click()
             if reply.value.status!=200 or reply.value.json().get("status")!=status:
                 print(f"F71 reviewed transfer step {status}: HTTP {reply.value.status}; expected result absent.",flush=True)
+                log=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
+                points=re.findall(rb"(?m)^LTM-DESKTOP-GROUP-CHECKPOINT "
+                    rb"(?:haos_publisher_selection|haos_publisher_approvals|haos_peer_transport|"
+                    rb"haos_version_gate|ltm2_fictional_pair_marker|storage|server)\.py:[1-9][0-9]{0,4} "
+                    rb"(?:permission-denied|operation-failed)$",log.stdout+b"\n"+log.stderr)
+                if points:
+                    print(points[-1].decode("ascii"),flush=True)
                 raise ValueError("The installed transfer step did not return its exact status")
 
         if action=="prepare":
