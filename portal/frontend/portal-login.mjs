@@ -954,16 +954,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if (!disposed && client === current && stage === 'confirmed') paint();
     }
   }
-  async function refreshAfterRetain(current, version) {
+  async function refreshAfterAction(current, version, kind) {
     const expected=mineVersion+1;
     await loadMine();
     if (mineVersion!==expected || mineState!=='mineError') return;
     // The witnessed receipt is already final on Portal, but Desktop may
     // still be adopting it on the single-flight card peer. Try one fresh
-    // read, never rerun the retain and never display stale card bindings.
+    // read, never rerun a mutation and never display stale card bindings.
     await new Promise(resolve=>setTimeout(resolve,850));
     if (!disposed && client===current && stage==='confirmed' && actionVersion===version
-        && mineVersion===expected && mineState==='mineError' && actionMessage==='retained')
+        && mineVersion===expected && mineState==='mineError'
+        && actionMessage===(kind==='return'?'returned':'retained'))
       await loadMine();
   }
   function clearProposal() {
@@ -1166,7 +1167,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         actionDraft=null;paint();
         actionResult.focus(); // Bring the receipt into view on a narrow screen.
         if(refresh) {
-          if(kind==='retain' && autoLoadAvailable) void refreshAfterRetain(current,version);
+          if(autoLoadAvailable) void refreshAfterAction(current,version,kind);
           else void loadMine();
         }
       }

@@ -1629,8 +1629,10 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 if events==[str(i).encode() for i in range(1,sequence+1)]:
                     return
                 if events and int(events[-1])>=sequence:
+                    print("Installed V3 receipt order: "+",".join(v.decode("ascii") for v in events[-8:]),flush=True)
                     raise ValueError("Unexpected duplicate or out-of-order Desktop V3 confirmation")
                 sleep(.2)
+            print("Installed V3 last accepted receipts: "+",".join(v.decode("ascii") for v in events[-8:]),flush=True)
             raise ValueError("Desktop did not confirm the exact V3 progress")
 
         def invite_foreign():

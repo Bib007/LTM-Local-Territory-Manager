@@ -80,6 +80,26 @@ class InviteMailTests(unittest.TestCase):
             with self.assertRaises((ValueError, PermissionError)):
                 mail_payload(bad,self.account,RECIPIENT,self.handoff["code"])
 
+    def test_reviewed_transfer_mail_uses_same_recipient_and_one_submission_guard(self):
+        mailer = self.mailer()
+        self.assertEqual(mailer.send(self.handoff,self.account,"other@example.test",group_transfer=True),
+                         "mail_not_sent")
+        self.assertEqual(mailer.send(self.handoff,self.account,RECIPIENT,group_transfer=True),
+                         "mail_accepted")
+        self.assertEqual(mailer.send(self.handoff,self.account,RECIPIENT),"mail_not_sent")
+        payload, = self.conn.posts
+        self.assertEqual(payload["to"],[{"email":RECIPIENT}])
+        self.assertIn("Ny adgangsnøgle",payload["subject"])
+        links = Links()
+        links.feed(payload["htmlContent"])
+        self.assertEqual(links.links,[self.handoff["link"]])
+        self.assertNotIn(self.handoff["code"],links.links[0])
+        for version in ("htmlContent","textContent"):
+            self.assertIn("Engangskode til gruppeflytning",payload[version])
+            self.assertIn("Vent på administratorens bekræftelse",payload[version])
+            self.assertIn(self.handoff["code"],payload[version])
+            self.assertNotIn("Jeg har en invitation",payload[version])
+
     def test_congregation_and_contacts_in_both_formats_without_mail_header_injection(self):
         context = InviteMailContext("Fiktiv <Nord>\nBcc: usynlig",
             InviteContact("Fiktiv Anna","+4512345678"),

@@ -68,7 +68,8 @@ def _mail_contacts(context):
     return people
 
 
-def mail_payload(link, account, recipient, code, *, context=InviteMailContext()):
+def mail_payload(link, account, recipient, code, *, context=InviteMailContext(), group_transfer=False):
+    require(type(group_transfer) is bool)
     link = invitation_link(link, account)
     require(type(recipient) is str and len(recipient) <= 254 and MAILBOX.fullmatch(recipient))
     require(type(code) is str and HEX.fullmatch(code) is not None)
@@ -77,6 +78,18 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext())
     heading = "Invitation til LTM Portal Beta"
     intro = (f"Du er inviteret til at bruge LTM Portal Beta i {congregation}."
              if congregation else "Du er inviteret til at bruge LTM Portal Beta.")
+    title = "Du er inviteret"
+    step_three = "Vælg Jeg har en invitation, indsæt koden, og opret din adgangsnøgle."
+    after = "Invitationen udløber. Videresend den ikke."
+    unexpected = "Forventede du ikke invitationen? Du kan se bort fra mailen."
+    if group_transfer:
+        heading = "Ny adgangsnøgle til LTM Portal Beta"
+        title = "Opret en ny adgangsnøgle"
+        intro = "Din administrator har godkendt en gruppeflytning i LTM Portal Beta."
+        step_three = ("Indsæt koden under Engangskode til gruppeflytning, og opret din nye adgangsnøgle. "
+                      "Vent på administratorens bekræftelse, før du logger ind.")
+        after = "Engangskoden udløber. Videresend den ikke."
+        unexpected = "Forventede du ikke gruppeflytningen? Kontakt din administrator."
     contact_text = "\n".join(f"{role}: {name}" + (f" · {phone}" if phone else "")
                                for role,name,phone in contacts)
     help_text = ("Har du brug for hjælp?\n" + contact_text if contacts
@@ -85,15 +98,15 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext())
         intro + "\n\n"
         "1. Kopiér din engangskode: " + code + "\n"
         "2. Åbn LTM Portal: " + link + "\n"
-        "3. Vælg Jeg har en invitation, indsæt koden, og opret din adgangsnøgle.\n\n"
-        "Invitationen udløber. Videresend den ikke.\n\n" + help_text + "\n\n"
-        "Forventede du ikke invitationen? Du kan se bort fra mailen."
+        "3. " + step_three + "\n\n" + after + "\n\n" + help_text + "\n\n" + unexpected
     )
     lines = "".join(f'<p style="margin:5px 0"><strong>{escape(role)}</strong>: {escape(name)}'
                     + (f' · {escape(phone)}' if phone else "") + "</p>"
                     for role,name,phone in contacts)
     help_html = (f'<p style="margin:0 0 7px;font-weight:bold">Har du brug for hjælp?</p>{lines}'
                  if contacts else '<p style="margin:0">Har du brug for hjælp? Kontakt din administrator.</p>')
+    html_step = (escape(step_three) if group_transfer else
+                 "Vælg <strong>Jeg har en invitation</strong>, indsæt koden, og følg vejledningen.")
     html = f"""<!doctype html><html lang="da"><meta charset="utf-8">
 <body style="margin:0;background:#f0f6fc;color:#15304a;font:16px Arial,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
@@ -101,17 +114,17 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext())
 <tr><td style="padding:22px 26px;background:#e6f2ff;color:#133b5e;border-radius:19px 19px 0 0">
 <strong style="font-size:21px">LTM Portal</strong> <span style="font-size:12px;color:#245986;letter-spacing:1px">BETA</span></td></tr>
 <tr><td style="padding:26px;line-height:1.55">
-<h1 style="margin:0 0 9px;font-size:26px;line-height:1.2">Du er inviteret</h1>
+<h1 style="margin:0 0 9px;font-size:26px;line-height:1.2">{escape(title)}</h1>
 <p style="margin:0 0 19px">{escape(intro)}</p>
 <p style="margin:0 0 6px;font-weight:bold">1. Kopiér din engangskode</p>
 <p style="margin:0 0 18px;padding:12px;background:#edf5ff;border:1px solid #d6e5f4;border-radius:8px;overflow-wrap:anywhere;word-break:break-all"><code style="font:15px monospace">{escape(code)}</code></p>
 <p style="margin:0 0 9px;font-weight:bold">2. Åbn Portal og opret din adgangsnøgle</p>
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#045bb0" style="border-radius:8px">
 <a href="{escape(link, quote=True)}" style="display:inline-block;padding:13px 22px;background:#045bb0;color:#fff;border-radius:8px;font-weight:bold;text-decoration:none">Åbn LTM Portal</a></td></tr></table>
-<p style="margin:11px 0 0">Vælg <strong>Jeg har en invitation</strong>, indsæt koden, og følg vejledningen.</p>
-<p style="margin:14px 0 0;color:#43566a;font-size:14px">Invitationen udløber. Videresend den ikke.</p>
+<p style="margin:11px 0 0">{html_step}</p>
+<p style="margin:14px 0 0;color:#43566a;font-size:14px">{escape(after)}</p>
 </td></tr><tr><td style="padding:17px 26px;background:#f5f9fe;border-top:1px solid #dce5ef;font-size:14px">{help_html}</td></tr>
-<tr><td style="padding:13px 26px;color:#53687d;font-size:13px">Forventede du ikke invitationen? Du kan se bort fra mailen.</td></tr>
+<tr><td style="padding:13px 26px;color:#53687d;font-size:13px">{escape(unexpected)}</td></tr>
 </table></td></tr></table></body></html>"""
     return {"sender": {"name": "LTM Portal Beta", "email": SENDER},
             "to": [{"email": recipient}], "subject": heading + (f" · {congregation}" if congregation else ""),
@@ -187,14 +200,14 @@ class BetaInviteMail:
             finally:
                 os.close(fd)
 
-    def send(self, handoff, account, recipient, *, context=InviteMailContext()):
+    def send(self, handoff, account, recipient, *, context=InviteMailContext(), group_transfer=False):
         try:
             self.authorize(recipient)
             key = self._key
             code = handoff.get("code")
             require(type(code) is str and HEX.fullmatch(code) is not None)
             require(type(handoff["expires_at"]) is int and self.clock() + 15 < handoff["expires_at"])
-            data = mail_payload(handoff["link"], account, recipient, code, context=context)
+            data = mail_payload(handoff["link"], account, recipient, code, context=context, group_transfer=group_transfer)
             self._reserve(int(self.clock()), sha256(code.encode("ascii")).hexdigest())
         except (OSError, ValueError):
             return "mail_not_sent"
